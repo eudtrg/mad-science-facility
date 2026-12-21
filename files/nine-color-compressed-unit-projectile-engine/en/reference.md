@@ -48,6 +48,77 @@ A table that sets the default drawing function (Drawing Function, 0–17) per im
 - Combine function 17 with removal within 16 frames for a one-shot white flash effect.
 - Split the firing frames of two firing groups and switch the drawing function per frame to show effects in different colors with one image type.
 
+<a id="eud-666160"></a>
+
+## Sprites.dat - Image
+
+`0x666160` · 2B × 517 · RW*
+
+> Takes effect only when both u16s (u16×2) are 0–998 (999 or more is ignored)
+
+A table that sets the default main image number (0–998) of each sprite number. It decides the final image that unit and weapon graphics reach through Flingy, and it is read when a sprite is created.
+
+**Behavior**
+
+- The graphics reference chain goes Units.dat (or Weapons.dat) → Flingy.dat → Sprites.dat - Image Index → Images.dat.
+- A write reaches the real table only when every element value is below 999. Newly created units, turrets, scan effects and standalone sprites read the value at creation time to create their main image.
+- A sprite that already exists keeps the image chosen at creation and its per-window local appearance, even if the DAT value is later restored.
+- Creating a standalone decoration (THG2) splits by flag into a standalone sprite that uses no CUnit slot or a unit creation. Units with a body and turret, such as tanks and Goliaths, use separate image numbers.
+- A sprite re-creation (order 41, etc.) reads this value again to make the new main image and its Init overlays, and restores only the selection circle · HP bar · cloak state · the 8 kinds of status overlays whose timers remain.
+
+**Caveats**
+
+- Changing a unit's Sprites.dat - Image Index to an incompatible image, such as a nuke target dot or a building overlay, without matching the target image's Iscript ID, Graphics Turns and Use Full Iscript, and then creating the unit crashes the client within 2 frames.
+- Two adjacent entries sit in the same 4-byte word, so a 4-byte write must keep the adjacent entry according to whether the index is even or odd.
+- Even with compatible settings, some replacement images do not show in the main view, or show different dot sizes, glow and tileset variants in HD and SD.
+- When you change the image number temporarily to create effects or dots, restore the original value right after creation so the change does not spread to normal units and effects created later.
+- A unit type used to carry dots or effects can fail to place or get scattered depending on collision, flying and placement conditions, so pick it together with its collision size and movement traits.
+- A stopped unit carrying one dot uses 1 image, and for status overlays, Defensive Matrix uses 2 more and Irradiate · Lockdown · Stasis Field · Maelstrom · Ensnare · Plague · Acid Spore use 1 more each.
+
+**Uses**
+
+- Replace the image number of a scan (Scanner Sweep) or a display-only unit with dot, circle, building overlay or explosion images to draw position-based letters, damage and HP numbers, shapes (circles, polygons, stars), attack warning lines, motion titles and composite image scenes.
+- Briefly swap the image number and script just before creation to create promotion, death, reward or scan decoration effects, then restore the DAT right after.
+- Set the image of a building or beacon type together with its placement and collision size to use it as a guide dot or a static decoration object that does not cover other objects.
+- Change the image number locally at the moment a tank or Goliath turret is created to build per-window appearance effects.
+
+<a id="dat-images-290"></a>
+
+## Covert Ops Overlay
+
+images.dat · 290
+
+<a id="eud-66e860"></a>
+
+## Images.dat - Graphics Turns
+
+`0x66E860` · 1B × 999 · RW
+
+A table that sets whether an image uses a 17-direction frame set and horizontal flipping by direction (0: not used, 1: used). It controls per-direction graphics rotation and frame selection rules.
+
+**Behavior**
+
+- Only when the value is 1, the direction is rounded in steps of 8 to compute the frame offset and whether to flip horizontally (for example, direction 0→0, 4→1, 16→2).
+- In the normal range, if the starting direction d is 16 or less the frame is used as is, and if it is 17–31, frame 32−d is used with a horizontal flip.
+- Even an image with no per-direction drawings can show different frames by direction value when Graphics Turns is set to 1. The other way around, a short effect without enough frames for each direction may not show when it rotates.
+- For units that support directions (for example, the Marine and the Goliath turret), iscript playfram base values are multiples of 17, forming 17-frame units per pose.
+- The usable direction slots are 0 ≤ d < min(17, GRP frame count − base frame), and other frames get a draw rectangle of 0 and are not drawn.
+- In iscript, playfram changes only the base frame and leaves the direction slot and horizontal flip as they are.
+
+**Caveats**
+
+- When an image is swapped through Sprites.dat - Image Index, not matching Graphics Turns with the target image's frame structure, Iscript ID and Use Full Iscript crashes the client within 2 frames.
+- While an air unit whose image has Graphics Turns 1 is moved every frame with Halt, leaving the turn radius (CUnit+0x22) at 0 crashes the client within a few seconds (with 1 or more it does not crash).
+- Turning on Graphics Turns for a short effect image with no frames for some directions can make the graphics disappear when it rotates while casting or moving.
+- Design direction changes of display-only frames apart from the real combat direction. When changing the script to hide a selection circle, the result also depends on the direction and rotation settings.
+- Writing only the current direction (CUnit+0x21) of a stopped unit directly does not change the image frame, and the frame follows only after movement · turning processing (turn radius CUnit+0x22 of 1 or more).
+
+**Uses**
+
+- Turn on Graphics Turns for effect or dot images that had no per-direction drawings and change the starting direction to pick and hold different frames of the same asset.
+- Adjust the direction and horizontal flip of display-only units to control frame selection and visibility effects.
+- When swapping a unit image to a nuke target dot, building overlay or similar, match 0/1 together with Iscript ID and Use Full Iscript to show the replacement look without a crash.
+
 <a id="eud-66ec48"></a>
 
 ## Images.dat - Iscript ID
@@ -87,6 +158,195 @@ A table that sets the iscript header ID (0–410) used by each image number. It 
 - Hold static tiles and dots with stock scripts that loop a single-frame wait in Init (for example, 345·347), or combine a script that reads the tileset with a temporary change of the global tileset to fix the wanted terrain variant frame.
 - Used for UI effects that hide the selection circle by changing the selection circle image's script together with Use Full Iscript and Graphics Turns.
 
+<a id="eud-664d40"></a>
+
+## Orders.dat - Animation
+
+`0x664D40` · 1B × 189 · RW
+
+The iscript animation number that the common spell-casting order requests from all of the caster's images. Other orders do not read this field.
+
+**Behavior**
+
+- In the stop branch, the matching end animation depends on the main image's current animation number (for example, 2·5 give 8 and 3·6 give 9).
+- Even if an order only returns immediately on the slow path (for example, 12·13), the slow path is separate from the normal update, so it does not mean there is no screen change at all.
+
+**Caveats**
+
+- Playing a death animation on a living unit is a visual effect that is separate from the unit's real death state. Forcing an animation that the target image's iscript does not declare risks a crash.
+
+**Uses**
+
+- Used to play only a specific iscript animation, such as death, on a living object.
+
+<a id="dat-orders-119"></a>
+
+## Use Ability (Dark Swarm)
+
+orders.dat · 119
+
+- **Does** Casts with the orders.dat weapon · tech on the target (CUnit+0x5C) or the target position. Moves closer when out of range, and when in range, stops, turns to face it, spends energy and starts the animation in the orders.dat Animation column
+- **Ends** Goes on to the next order when the cast animation ends. Goes on to the next order right away if the target is invalid (error message), energy is short, or it cannot get closer
+- **Runs** every 9 frames
+
+<a id="game-ec"></a>
+
+## Tileset
+
+`0x57F1DC` · 2B · RW
+
+Holds the current map's tileset number (0–7). On map load it is normalized to the low 3 bits of the CHK ERA section. Changing it during the game affects the star display on the space background and the look that tileset-branching iscripts choose.
+
+**Behavior**
+
+- On map load only the low 3 bits of the ERA value (0–7) are normalized into a valid tileset. The high bits make no difference to rendering, construction or walking.
+- On an SD Space Platform (1) map, changing the value to 0 or 2 during the game hides the background stars, and setting it back to 1 shows them again in the same places. Terrain, minimap and unit info cards stay the same.
+- An iscript that picks its look frame by the tileset value, such as a Vespene Geyser or a turret, reads this value when the image is created or recreated. Restoring the global tileset value does not change graphics that were already chosen.
+- The terrain palettes of the 8 tilesets share a common range (index 0, 14–199, 255). The classic original assets of the expansion tilesets (5–7) are in BrooDat, not StarDat.
+- Each tileset megatile has SD (32px), HD2 (64px) and HD (128px) graphics assets, and in Carbot mode the tile property data is the same as standard. The installed VX4EX (u32×16, 64 bytes) is not compatible with the classic VX4 (u16×16, 32 bytes).
+- During the game only the +0x02 flags of a CV5 group and the 16 megatile entries from +0x14 are read while bytes 12–19 are not, and the properties of space tiles with graphic reference 0 are also set by the +0x02 flags.
+- The game itself does not read the CHK ISOM · TILE sections or the CV5 edge codes (+0x04–+0x0B) and builds the terrain from MTXM alone.
+
+**Caveats**
+
+- Changing this value during the game does not replace the terrain graphics or the whole palette of the map that is already loaded.
+- Tileset-branching images such as Vespene Geysers update when they are created or recreated with the Images.dat - Use Full Iscript setting applied. With HD or Carbot graphics the look difference can be small or told apart in a different way.
+- In tileset assets, the CV5 representative height and the VF4 minitile height disagree in places and are mixed inside megatiles, so one cannot stand in for the other when analyzing terrain properties.
+- On Space Platform (1), empty space groups whose graphics reference is 0 are also normal terrain, so a graphics reference of 0 alone does not identify a bad tile.
+- The actual walkability · buildability checks use tile flags made from the installed CV5 · VF4 flags plus the edge overwrite at map load (the whole bottom row and the left and right 5 tiles of the row above it become unbuildable · unwalkable).
+
+**Uses**
+
+- Used for background effects on Space Platform maps: change the value to 0 or 2 during the game to hide the stars on the space background, or restore it to 1 to show them again.
+- Changes the tileset value briefly right before creating or recreating a tileset-branching image such as a Vespene Geyser or turret and restores it at once, to mix the look variants of other tilesets on one map.
+
+<a id="cunit-4d"></a>
+
+## Main Order ID
+
+`0x59CCF5` · 1B × 1700 · RW
+
+Holds the Order ID (0–188) of the main order the unit is currently carrying out. A value of 0 means the death (Die) state. It is used as a basis for controlling unit behavior, switching animations and checking survival.
+
+**Behavior**
+
+- When unit creation completes, the unit gets its initial order from Units.dat (Human Init Action or Computer Init Action) depending on whether the owner is a human or a computer. After that order ends, it returns to the default idle order (Idle Order) through the order queue and AI decisions.
+- When a queued order becomes the current main order, Main Order State is reset to 0 and the previous animation's end handling follows.
+- On death, Main Order ID first changes to 0 (Die). After the death animation and cleanup, the Sprite pointer later becomes 0 and the slot is reclaimed to the free list. Entry into death and actual slot reclamation happen at different times.
+- Right-click input branches by unit type and target into stop cleanup, replacement with an attack order, storing a building rally point, or queuing a normal order.
+- Some secondary orders and attached unit orders read the main order of Order Target Unit or the parent unit, not their own, to decide whether to continue.
+- Unit movement, state and main order updates run before trigger evaluation every frame, so the value a trigger reads is the state after that frame's update.
+- A worker's resource-carry overlay (images 397–404) is attached in harvest orders 81–83 · 85–87, using the base image when the carried amount is 8 or more and the next-numbered image when it is below 8.
+- The warp-in order (174) removes all existing images and creates only a new main image when it starts, so the status overlays that were attached disappear.
+- Order 150 writes the units.dat elevation value straight back to the sprite elevation (CSprite+0x0D).
+- Making a unit whose units.dat Computer AI Idle is order 26 computer-owned sends it down the failure branch because its order position is (0,0), so the air shadow Y offset changes to 7 (ground height) and order 150 runs.
+- A spell order rechecks every 9 frames, but while the facing is outside the allowed angle it rechecks every frame until the turn is done.
+
+**Caveats**
+
+- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
+- Trying to transform into an out-of-range Unit Type of 228 or higher with a transform order crashes the game. The range is 0–227.
+- When only the local selection array is forcibly changed to show a selection circle and status panel, player input such as right-click or stop does not reach that unit's Main Order ID.
+- Death order 0 (Die) can last several frames, so use Uniqueness Identifier or removal from a managed set as well to prevent duplicate handling. Death can be canceled only on some paths before the unit moves to the dying list; melee attacks, Remove Timer expiry, burning buildings, RemoveUnit and the like cannot be undone.
+- Right after a normal removal, the unit slot is not reused within the same frame. Cutting the Sprite pointer to 0 in the death (0) state makes only the unit slot get reclaimed at once on the next frame, while the sprite remains.
+- During Zerg morphing, Unit Type keeps its old value for a while, so orders can be issued twice unless the main order, state and build queue are checked together.
+- The Move order (6) reads the order position (CUnit+0x58) only when the order state (CUnit+0x4E) is 0, so to change the destination while moving, CUnit+0x4E must also be written to 0. It takes effect up to 9 frames later.
+- Killing a unit by writing 0 (Die) to this field directly puts it through death processing with HP remaining, and Deaths does not go up.
+
+**Uses**
+
+- Survival/death checks and one-time death events: checks Main Order ID 0 together with Uniqueness Identifier or a managed set to run kill rewards, hero revival and reference cleanup only once per unit.
+- Custom skills and input detection: combines specific spell order IDs with Order Coordinates and Order Target Unit to implement custom skill casting, gather/return bonus settlement, heal target checks and building placement coordinate input.
+- Slot reuse for mass dot and sprite effects: after KillUnit, at the moment the main order is 0, cuts the Sprite pointer to 0 so the unit slot is reclaimed at once while only the sprite stays on screen.
+- Appearance reset and cinematic effects: gives specific orders such as warp-in, construction, landing and nuke launch to control sprite re-creation, tileset-dependent frame updates and the progress of effect stages.
+- Order-based behavior separation: uses initial and idle order settings or the split between order entry and holding states to control decoration unit creation and movement, defensive behavior and computer burrow orders.
+
+<a id="cunit-4e"></a>
+
+## Main Order State
+
+`0x59CCF6` · 1B × 1700 · RW
+
+Holds the detailed progress step inside the current main order (Main Order ID). It is reset to 0 when a new order starts, and each order's state machine updates it according to its step transition conditions.
+
+**Behavior**
+
+- When a queued order becomes the current main order, Main Order State is reset to 0.
+- Its meaning depends on the current Main Order ID. Construction, morphing, warp-in, spellcasting, healing and attack orders each branch on their own step numbers (0 reset, entry, waiting, completion, etc.).
+- The Terran building construction order (44) advances its step from 1 to 6 by the current-to-max HP thresholds (2/5, 3/5, 4/5). At max HP, the sixth call requests the follow-up order for completion.
+- In animation-based appearance effects such as warp-in, the progress state holds until the Order Signal completion signal arrives, and on the next trigger cycle it switches to the return order and state 0.
+- The morph order (42) proceeds in state 0 only for Larva · Hydralisk · Mutalisk and checks only supply, and when supply is short it clears the production queue and returns to the default order. Minerals · gas · tech are not checked.
+- In state 2 of the morph order (42), when bit 0x04 of the order signal (CUnit+0x4F) is set, the unit turns into the target type at once with no supply · type check.
+- A spell order ends at once when energy is short, and when out of range it approaches the target and ends only if the movement fails.
+- When a move order arrives in state 2 after a spell is cast, it switches at once if bits 0x1000 · 0x2000 of CUnit+0xDC are both cleared, and waits in the order queue if either one is set.
+- Writing order 44 · state 5 to a completed building plays only the construction appearance while it stays completed, and once HP exceeds 4/5 of max it returns to order 23 in the next frame and keeps functioning.
+- During the warp-in order (174), a move order switches at once if bits 0x1000 · 0x2000 of CUnit+0xDC are cleared, and takes effect when the warp-in ends if they are set.
+- A completed unit moved with MoveUnit has its current order ended and returns to its default order.
+
+**Caveats**
+
+- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
+- Changing the main order directly without resetting Main Order State to 0 leaves the old order's step number, which can enter an unwanted branch or stall the behavior.
+- Player ID, Main Order ID, Main Order State and Order Signal sit next to each other in the same 4-byte word, so 4-byte writes use masks and bit shifts.
+- Unit Type does not change at once during morphing, so orders can be issued twice unless Main Order State or the build queue is checked too.
+- The Move order (6) reads the order position only in state 0 and then goes straight to state 1, so to change the destination while moving, this field must be set back to 0.
+
+**Uses**
+
+- Detecting order steps: detects Medic healing steps, morphing steps, Bunker and transport loading states, nuke launch cinematic steps and the like to run trigger effects only at the right moment.
+- Forcing an order restart: resets Main Order State to 0 together when writing Main Order ID, so the order starts from its first step.
+- Merging conditions on a shared 4-byte word: checks the adjacent Player ID, Main Order ID and Main Order State with one masked comparison to cut unit traversal cost.
+
+<a id="cunit-0c"></a>
+
+## Sprite
+
+`0x59CCB4` · 4B × 1700 · RW
+
+A logical pointer to the unit's CSprite object, which handles its appearance, team color, selection circle and HP bar.
+
+**Behavior**
+
+- The unit is drawn on screen by the CSprite this pointer points to and its child CImage list. When all child images are released by iscript ending or engine cleanup, the sprite is released too.
+- In normal death cleanup, after Main Order ID (CUnit+0x4D) changes to Die (0), the hidden sprite and dependent sprites are freed and this pointer becomes 0. Then the CUnit slot returns to the free list.
+- Writing 0 to this field of a unit whose Main Order ID is 0 (Die) after KillUnit makes the CUnit slot get reclaimed on the next frame, and only the detached sprite stays on screen.
+- A CUnit unlinked from the engine's unit linked list skips death processing and cleanup of its dependent sprites and images, so its appearance is preserved.
+- In the branch where Transmission finds a valid target, it writes 45 to the target sprite's selection circle timer (CSprite+0x0F).
+- A slot where CreateUnit failed placement can keep this pointer at 0. THG2 standalone decoration objects have their own sprite reference, separate from CUnit.
+- The front overlay of Defensive Matrix attaches to the subunit sprite when there is a subunit (Siege Tank · Goliath) and to the parent unit sprite otherwise, while the back overlay always attaches to the parent unit sprite.
+- A siege transition and a Lurker morph discard both the old sprite and the extra overlays and create a new sprite in the same frame, reattaching only the status overlays whose timers have time left.
+- Sprite drawing order is decided by values such as elevation (CSprite+0x0D) · Y coordinate, not by the CSprite address.
+- When CreateUnit fails because there is no slot left for a subunit such as a turret, this value in the main unit's slot becomes 0 before the action finishes. When a non-building unit fails because there is no room to place it, the value is not 0 within the same cycle and becomes 0 on the next frame, so within that cycle it cannot be told apart from a success by this value.
+- Even when MoveUnit or ModifyHangarCount fails for lack of placement space, the unit's sprite stays as it is.
+
+**Caveats**
+
+- Even when this pointer reads as 0, a real sprite can exist. Objects allocated outside the default logical sprite pool (2,500 slots), such as under extended limits, can also read as 0.
+- CSprite members (display color, etc.) are accessed after checking that this pointer is a valid nonzero address.
+- Calling KillUnit or RemoveUnit while a unit is unlinked from the unit linked list to preserve its sprite corrupts memory, so it is linked back into the list before removal.
+- Cutting this field to 0 to reclaim only the unit slot leaves the sprite occupying the pool. Its address is stored separately and freed by a cleanup path.
+- The moment Main Order ID becomes 0 (Die) differs from the moment this pointer empties to 0 when freeing completes.
+- For some CSprite fields, such as the logical position, elevation and image list pointer, writes to logical space do not take effect on the real screen.
+- The logical CImage space is an isolated buffer for EUD only, so it does not reflect the actual image lists even after a supported sprite update.
+- A 0 in this field does not mean an empty slot. Slots in the dead list waiting to be reclaimed are also 0, so an empty slot has to be identified by whether it is actually linked into the free list.
+
+**Uses**
+
+- Right after creation or during a unit traversal, this pointer is followed to change CSprite+0x0A (Player ID), which changes the display color and warp color without changing ownership.
+- Changing CSprite+0x08 (Sprite ID) switches display properties from Sprites.dat, such as selection circle size and HP bar length.
+- After KillUnit, at the Die (0) moment, this field is cut to 0 to reuse the unit slot while leaving many dot and decoration sprites. The stored sprite addresses are put in a Pylon's CUnit+0xD0 and deleted all at once with RemoveUnit.
+- Only valid objects with a nonzero pointer are selected for HP change tracking and dot number displays.
+
+<a id="dat-orders-142"></a>
+
+## Use Ability (Psionic Storm)
+
+orders.dat · 142
+
+- **Does** Casts with the orders.dat weapon · tech on the target (CUnit+0x5C) or the target position. Moves closer when out of range, and when in range, stops, turns to face it, spends energy and starts the animation in the orders.dat Animation column
+- **Ends** Goes on to the next order when the cast animation ends. Goes on to the next order right away if the target is invalid (error message), energy is short, or it cannot get closer
+- **Runs** every 9 frames
+
 <a id="dat-orders-23"></a>
 
 ## Nothing 2 (Normal)
@@ -97,109 +357,106 @@ orders.dat · 23
 - **Ends** Stays if there is no queued order. If there is one, goes on to that order
 - **Runs** every 9 frames
 
-<a id="eud-666160"></a>
+<a id="eud-664b00"></a>
 
-## Sprites.dat - Image
+## Orders.dat - Use Weapon Targeting
 
-`0x666160` · 2B × 517 · RW*
+`0x664B00` · 1B × 189 · RW
 
-> Takes effect only when both u16s (u16×2) are 0–998 (999 or more is ignored)
+<a id="eud-664e00"></a>
 
-A table that sets the default main image number (0–998) of each sprite number. It decides the final image that unit and weapon graphics reach through Flingy, and it is read when a sprite is created.
+## Orders.dat - Energy Technology
+
+`0x664E00` · 1B × 189 · RW
+
+<a id="cunit-20"></a>
+
+## Movement Flags
+
+`0x59CCC8` · 1B × 1700 · RW
+
+A 1-byte flag field showing the unit's current movement state, such as turning · moving · accelerating · braking, as a bitmask.
 
 **Behavior**
 
-- The graphics reference chain goes Units.dat (or Weapons.dat) → Flingy.dat → Sprites.dat - Image Index → Images.dat.
-- A write reaches the real table only when every element value is below 999. Newly created units, turrets, scan effects and standalone sprites read the value at creation time to create their main image.
-- A sprite that already exists keeps the image chosen at creation and its per-window local appearance, even if the DAT value is later restored.
-- Creating a standalone decoration (THG2) splits by flag into a standalone sprite that uses no CUnit slot or a unit creation. Units with a body and turret, such as tanks and Goliaths, use separate image numbers.
-- A sprite re-creation (order 41, etc.) reads this value again to make the new main image and its Init overlays, and restores only the selection circle · HP bar · cloak state · the 8 kinds of status overlays whose timers remain.
+- Several state bits can be set at once, so test each bit with a mask operation.
+- Movement states 2 and 8 return at once in the selected-move handling. In states 4 and 5, a branch clears the Accelerating (0x02) bit when the current coordinates become equal to the move destination.
+- Normal walking requests the Walking (11) or WalkingToIdle (12) animation at departure and arrival, and walking does not start when the current position equals the destination.
+- When a unit with bits 0x02 · 0x08 cleared has a destination different from its current position, the engine sets bit 0x02 and requests the Walking animation right away in the same movement processing.
 
 **Caveats**
 
-- Changing a unit's Sprites.dat - Image Index to an incompatible image, such as a nuke target dot or a building overlay, without matching the target image's Iscript ID, Graphics Turns and Use Full Iscript, and then creating the unit crashes the client within 2 frames.
-- Two adjacent entries sit in the same 4-byte word, so a 4-byte write must keep the adjacent entry according to whether the index is even or odd.
-- Even with compatible settings, some replacement images do not show in the main view, or show different dot sizes, glow and tileset variants in HD and SD.
-- When you change the image number temporarily to create effects or dots, restore the original value right after creation so the change does not spread to normal units and effects created later.
-- A unit type used to carry dots or effects can fail to place or get scattered depending on collision, flying and placement conditions, so pick it together with its collision size and movement traits.
-- A stopped unit carrying one dot uses 1 image, and for status overlays, Defensive Matrix uses 2 more and Irradiate · Lockdown · Stasis Field · Maelstrom · Ensnare · Plague · Acid Spore use 1 more each.
+- This is a bit combination field, not a single enumeration, so only the needed bits are tested and changed with a bitmask instead of comparing the whole value.
+- Setting this flag alone does not enter the normal walking path unless the position, move destination (CUnit+0x10) and Movement State (CUnit+0x97) match.
 
 **Uses**
 
-- Replace the image number of a scan (Scanner Sweep) or a display-only unit with dot, circle, building overlay or explosion images to draw position-based letters, damage and HP numbers, shapes (circles, polygons, stars), attack warning lines, motion titles and composite image scenes.
-- Briefly swap the image number and script just before creation to create promotion, death, reward or scan decoration effects, then restore the DAT right after.
-- Set the image of a building or beacon type together with its placement and collision size to use it as a guide dot or a static decoration object that does not cover other objects.
-- Change the image number locally at the moment a tank or Goliath turret is created to build per-window appearance effects.
+- Checks the overlap state together with the movement flags to detect a unit temporarily stuck (blocked path), and clears the correction flag when it returns to normal.
+- Used to detect and control the movement state of circular bullet-pattern and decoration units.
 
-<a id="eud-66e860"></a>
+<a id="cunit-55"></a>
 
-## Images.dat - Graphics Turns
+## Ground Weapon Cooldown
 
-`0x66E860` · 1B × 999 · RW
+`0x59CCFD` · 1B × 1700 · RW
 
-A table that sets whether an image uses a 17-direction frame set and horizontal flipping by direction (0: not used, 1: used). It controls per-direction graphics rotation and frame selection rules.
+Stores the remaining cooldown of the ground weapon (in frames). It is filled just before the attack animation starts, with the weapon cooldown plus −1 to +2, and drops by 1 every update; at 0 the next ground attack is possible.
 
 **Behavior**
 
-- Only when the value is 1, the direction is rounded in steps of 8 to compute the frame offset and whether to flip horizontally (for example, direction 0→0, 4→1, 16→2).
-- In the normal range, if the starting direction d is 16 or less the frame is used as is, and if it is 17–31, frame 32−d is used with a horizontal flip.
-- Even an image with no per-direction drawings can show different frames by direction value when Graphics Turns is set to 1. The other way around, a short effect without enough frames for each direction may not show when it rotates.
-- For units that support directions (for example, the Marine and the Goliath turret), iscript playfram base values are multiples of 17, forming 17-frame units per pose.
-- The usable direction slots are 0 ≤ d < min(17, GRP frame count − base frame), and other frames get a draw rectangle of 0 and are not drawn.
-- In iscript, playfram changes only the base frame and leaves the direction slot and horizontal flip as they are.
+- While positive, it goes down by 1 whenever the unit update function is called. Units in the hidden list (loaded in a transport, etc.) also count down by 1 together with Main Order Timer, the air weapon cooldown and the spell cooldown when they reach that decrement function.
+- The value goes up at the moment of firing, so a transition to a larger value than the previous frame's can be read as a ground attack firing event of that unit.
+- Even if the Weapons.dat cooldown or this field is reduced, the length of the unit's attack iscript animation can limit the real minimum firing interval.
+- Managed independently of the air weapon cooldown (CUnit+0x56) and spell cooldown (CUnit+0x57) right after it.
+- With Acid Spores attached, max(3, floor(base cooldown ÷ 8)) × the spore count is added to the cooldown, and the remaining time of each spore has no effect.
+- A Reaver fires its next Scarab only when no Scarab is in flight and Main Order Timer (CUnit+0x54) is 0, and sets that timer to 60 when it fires.
 
 **Caveats**
 
-- When an image is swapped through Sprites.dat - Image Index, not matching Graphics Turns with the target image's frame structure, Iscript ID and Use Full Iscript crashes the client within 2 frames.
-- While an air unit whose image has Graphics Turns 1 is moved every frame with Halt, leaving the turn radius (CUnit+0x22) at 0 crashes the client within a few seconds (with 1 or more it does not crash).
-- Turning on Graphics Turns for a short effect image with no frames for some directions can make the graphics disappear when it rotates while casting or moving.
-- Design direction changes of display-only frames apart from the real combat direction. When changing the script to hide a selection circle, the result also depends on the direction and rotation settings.
-- Writing only the current direction (CUnit+0x21) of a stopped unit directly does not change the image frame, and the frame follows only after movement · turning processing (turn radius CUnit+0x22 of 1 or more).
+- Writing a small value such as 1 to suppress attacks can fail, since it drops to 0 on the next update, so a value with some margin is used.
+- The offset is not on a 4-byte boundary, so 4-byte writes need matching masks and bit shifts to avoid corrupting the adjacent Main Order Timer and air weapon cooldown.
+- When a cooldown rise is used for attack detection, take a new baseline when the target unit or selected object changes, to avoid false detections.
+- The firing frame and the frame of actual damage (HP or shield loss) can differ by several frames because of first-shot aiming or projectile travel.
+- Units that use a hangar, such as the Reaver, use the Main Order Timer (CUnit+0x54) instead of this field.
+- Death processing does not change this field, so a cooldown change cannot tell a combat death · self-destruction · trigger removal apart.
 
 **Uses**
 
-- Turn on Graphics Turns for effect or dot images that had no per-direction drawings and change the starting direction to pick and hold different frames of the same asset.
-- Adjust the direction and horizontal flip of display-only units to control frame selection and visibility effects.
-- When swapping a unit image to a nuke target dot, building overlay or similar, match 0/1 together with Iscript ID and Use Full Iscript to show the replacement look without a crash.
+- Per-unit attack speed: right after firing, resets the ground weapon cooldown to a lower or higher value to give different attack speeds per unit or upgrade level, even for the same Unit Type.
+- Firing detection and consecutive attack and skill triggers: counts cooldown rises versus the previous frame to implement consecutive attack displays, special skills or helper unit spawns every set number of hits, knockback, and per-frame firing color separation.
+- Conditional attack suppression: keeps the cooldown up to block firing when the target's owner or the map rules require attacks to be stopped.
 
-<a id="eud-6605f0"></a>
+<a id="cunit-21"></a>
 
-## Units.dat - Start Direction
+## Current Direction 1
 
-`0x6605F0` · 1B × 228 · RW
+`0x59CCC9` · 1B × 1700 · RW
 
-The initial direction value (0–31, 32 for random) applied when a unit is created.
+A 1-byte field holding the direction the unit currently faces as 0–255 (256 directions).
 
 **Behavior**
 
-- If the starting direction d in the normal range is 16 or less, that direction's frame is shown as is. If it is 17 or more, frame 32 - d is shown flipped horizontally.
-- It is separate from the current direction (CUnit+0x21) of a unit that already exists, and it decides the initial direction at the moment of creation.
-- An image with images.dat GraphicsTurns off does not change frames regardless of direction.
-- At creation, the starting direction d goes into the current direction (CUnit+0x21) as d × 8, and if it is 32 a random value in 0–31 is chosen, and the displayed frame changes in steps of 8 of the current direction (boundaries 4, 12, …, 252).
+- For images with Graphics Turns on in Images.dat, this 256-direction value is rounded to steps of 8 (32 directions) to pick the displayed frame and whether it is mirrored (for example, direction 0→0, 4→1, 16→2).
+- Even an image that had no per-direction graphics shows different frames by direction value when Graphics Turns is on.
+- The initial direction of a normal unit created with CreateUnit depends on the shared random number (32-bit linear congruential state).
+- When casting or attacking, the unit turns toward the target. The 256-direction angle difference is folded to 128 or less, and when it exceeds the weapon's Attack Angle limit, the recheck wait is reset.
+- Short visual effects with no frame for a direction may not show, depending on the target direction.
+- Spellcasting orders compare the facing difference against the weapons.dat Attack Angle of the weapon set in orders.dat, and check again every 9 frames.
+- Directions 0–131 use frames 0–16 as they are, and 132–255 draw frames 15–0 mirrored horizontally.
+- Changing the direction does not rotate the collision box, so the distances for unit-to-unit collision · area search · range checks do not change.
 
 **Caveats**
 
-- A short effect image whose asset has no frame for a direction may not show on screen when it is created or rotated to that direction.
+- For a turret (subunit) attached to a moving parent unit, the engine overwrites values written to several direction and order fields, including this one, so it cannot keep the wanted direction.
+- The current direction (0–255) and Units.dat - Start Direction (0–31, 32 for random) differ in range and unit.
+- Effects that change the direction just to pick the displayed frame are kept apart from the real combat aiming direction.
+- A unit at rest (movement state 2 · 10) does not recalculate its graphic direction, so writing this field directly does not show on screen.
 
 **Uses**
 
-- Used to fix the choice of a specific frame (angle) at creation for decoration objects or fixed-direction projectile effects.
-
-<a id="eud-66c150"></a>
-
-## Images.dat - Clickable
-
-`0x66C150` · 1B × 999 · RW
-
-A table that sets, per image number, whether the image is included in the mouse single-click selection test (0: no, 1: yes).
-
-**Behavior**
-
-- It takes part in the per-image hit test on the single-click selection path. Drag-box selection uses the unit's collision box, visibility and ownership instead of the image's Clickable (with more than 12 units, the draw key order applies).
-
-**Caveats**
-
-- Setting Clickable to 0 may not block drag selection or other selection paths.
+- Converts the 256-direction byte to an angle to place a location at a chosen distance and direction in front of the unit, or to compute point coordinates for firing effects, circular bullet patterns and range guides.
+- Sets the direction of dot and decoration units with GraphicsTurns on to choose the frame number, mirroring and dot size.
+- Skips polar coordinate calculations such as knockback on frames where the direction did not change, to cut repeated cost.
 
 <a id="cunit-dc"></a>
 
@@ -244,244 +501,69 @@ Stores 32 unit states as a bitmask: air, building, cloaked, burrowed, loaded, co
 - Uses the SpeedUpgrade (0x10000000) and CooldownUpgrade (0x20000000) bits to adjust the movement and attack speed of specific units independently of player upgrades.
 - Combines CloakingForFree (0x00000800) and cloaking bits to make cloaking without energy cost or custom energy-draining cloaking.
 
-<a id="eud-664b00"></a>
+<a id="cimage-30"></a>
 
-## Orders.dat - Use Weapon Targeting
+## draw_parameter
 
-`0x664B00` · 1B × 189 · RW
+`0x52F598` · 4B × 5000 · DMY
 
-<a id="eud-664e00"></a>
-
-## Orders.dat - Energy Technology
-
-`0x664E00` · 1B × 189 · RW
-
-<a id="dat-orders-185"></a>
-
-## Use Ability (Optical Flare)
-
-orders.dat · 185
-
-- **Does** Casts with the orders.dat weapon · tech on the target (CUnit+0x5C) or the target position. Moves closer when out of range, and when in range, stops, turns to face it, spends energy and starts the animation in the orders.dat Animation column
-- **Ends** Goes on to the next order when the cast animation ends. Goes on to the next order right away if the target is invalid (error message), energy is short, or it cannot get closer
-- **Runs** every 9 frames
-
-<a id="eud-664d40"></a>
-
-## Orders.dat - Animation
-
-`0x664D40` · 1B × 189 · RW
-
-The iscript animation number that the common spell-casting order requests from all of the caster's images. Other orders do not read this field.
+The logical storage field that corresponds to a CImage's color table, remap and effect parameter (draw_parameter). In Remastered it works as a dedicated storage space with initial value 0, separate from the real engine images, so writing it has no effect on screen colors, cloak thresholds or selection circle colors.
 
 **Behavior**
 
-- In the stop branch, the matching end animation depends on the main image's current animation number (for example, 2·5 give 8 and 3·6 give 9).
-- Even if an order only returns immediately on the slow path (for example, 12·13), the slow path is separate from the normal update, so it does not mean there is no screen change at all.
+- A value written to this address reads back from the logical storage field, but has no effect at all on the color table, cloak threshold or transition timer of the real on-screen graphic. Add and Subtract without a mask also store the passed operand value itself, not an accumulated value.
+- In the real engine, drawing function 13 uses the image's color table byte, and depending on the shader chosen (normal, cloak, shadow, warp texture, solid silhouette, etc.), palette remap invalidation, alpha blending, the effect buffer and the brightness threshold apply or not.
+- The on-screen trails of cloaking and shockwaves are drawn as horizontal displacement distortion, and the wide-looking edges of a solid silhouette come from painting pixels that were originally dark as well. The cloak transition applies a brightness threshold, and stopping the script does not freeze the shader threshold.
+- To change a real image's color or drawing function, set Drawing Function and Remapping Table in Images.dat before creation or image reinitialization.
+- The native draw parameter field at CImage+0x30 in the real engine. Remastered has no matching logical EUD address. It internally holds the color table byte of selection circles and drawing function 13, the warp flash alpha step, and the cloak transition threshold and timer.
+- When a selection circle is created, the value from the per-owner 1-byte color table (including green 186, yellow 166, red 98 and others) is copied into the low color byte of the new drawing function 13 image.
+- Warp Flash: after the first two updates, the step value increases while the white alpha decreases unevenly, and it then leads into the end animation.
+- In the cloak transition, an integer threshold (0–8) moves one step every 4 updates. The finished cloak effect is drawn first, and then only pixels whose RGB brightness before team color is applied is at or above the threshold (c/8) are redrawn in their original color.
+- These native thresholds and timers do not freeze when the iscript animation is stopped, and writes to the logical CImage+0x30 address cannot control them.
+- Shadows (drawing function 10) are painted in solid black · 0.5 opacity only when the ShadowStacking setting is on, and when it is off the shadow asset is drawn with a different shader.
+- The selection circle color is read from Player Selection Circle Colors (0x581D6A) by owner number, and the HP bar (function 11) is filled by reading that unit's current · max HP through the unit pointer in CImage+0x30.
+- Image updates happen once per game frame, after the unit state · order processing of the same frame, and the warp flash (function 17) reaches alpha 0 on the 45th update and moves to Death on the 48th.
+- When a unit transforms or its sprite is recreated, the in-progress cloak threshold (CImage+0x30) · timer (CImage+0x31) are carried over as is from the previous main image, and the stage is set by CUnit+0xDC bits 8–9 (1 cloaking, 2 decloaking, 3 cloaked).
 
 **Caveats**
 
-- Playing a death animation on a living unit is a visual effect that is separate from the unit's real death state. Forcing an animation that the target image's iscript does not declare risks a crash.
+- Writing to this logical field cannot control the real selection circle color table or the cloaking threshold and timer.
+- Running Add or Subtract without a mask writes the passed value itself instead of adding to or subtracting from the old value, so misusing it as a temporary variable for arithmetic accumulation gives wrong values.
+- Even after the drawing function or color settings in Images.dat change, objects already created keep their old colors until they go through image reinitialization.
+- It has no matching logical EUD address, so trigger memory writes cannot read or overwrite it directly. The logical CImage+0x30 address is a separate storage space.
+- Stopping the script cannot stop the shader threshold, so visual colors and effects are controlled through public paths such as Images.dat settings before creation or the standard selection circle color table.
+- Giving an ordinary image only drawing function 11 through Images.dat does not put a valid unit pointer in CImage+0x30.
 
 **Uses**
 
-- Used to play only a specific iscript animation, such as death, on a living object.
+- DAT-based warp and tint effects: combine the drawing function and remap in Images.dat before creation or image reinitialization to give spell overlays and warp color effects.
+- Per-frame projectile color split: divide the frames in which two groups can fire, and change the DAT color settings of the same image ID each frame so they look different colors.
 
-<a id="game-ec"></a>
+<a id="dat-weapons-66"></a>
 
-## Tileset
+## Phase Disruptor (Normal)
 
-`0x57F1DC` · 2B · RW
+weapons.dat · 66
 
-Holds the current map's tileset number (0–7). On map load it is normalized to the low 3 bits of the CHK ERA section. Changing it during the game affects the star display on the space background and the look that tileset-branching iscripts choose.
+<a id="eud-656670"></a>
 
-**Behavior**
+## Weapons.dat - Behavior
 
-- On map load only the low 3 bits of the ERA value (0–7) are normalized into a valid tileset. The high bits make no difference to rendering, construction or walking.
-- On an SD Space Platform (1) map, changing the value to 0 or 2 during the game hides the background stars, and setting it back to 1 shows them again in the same places. Terrain, minimap and unit info cards stay the same.
-- An iscript that picks its look frame by the tileset value, such as a Vespene Geyser or a turret, reads this value when the image is created or recreated. Restoring the global tileset value does not change graphics that were already chosen.
-- The terrain palettes of the 8 tilesets share a common range (index 0, 14–199, 255). The classic original assets of the expansion tilesets (5–7) are in BrooDat, not StarDat.
-- Each tileset megatile has SD (32px), HD2 (64px) and HD (128px) graphics assets, and in Carbot mode the tile property data is the same as standard. The installed VX4EX (u32×16, 64 bytes) is not compatible with the classic VX4 (u16×16, 32 bytes).
-- During the game only the +0x02 flags of a CV5 group and the 16 megatile entries from +0x14 are read while bytes 12–19 are not, and the properties of space tiles with graphic reference 0 are also set by the +0x02 flags.
-- The game itself does not read the CHK ISOM · TILE sections or the CV5 edge codes (+0x04–+0x0B) and builds the terrain from MTXM alone.
+`0x656670` · 1B × 130 · RW
 
-**Caveats**
+A behavior class value that sets how the weapon's projectile flies, homes in and hits.
 
-- Changing this value during the game does not replace the terrain graphics or the whole palette of the map that is already loaded.
-- Tileset-branching images such as Vespene Geysers update when they are created or recreated with the Images.dat - Use Full Iscript setting applied. With HD or Carbot graphics the look difference can be small or told apart in a different way.
-- In tileset assets, the CV5 representative height and the VF4 minitile height disagree in places and are mixed inside megatiles, so one cannot stand in for the other when analyzing terrain properties.
-- On Space Platform (1), empty space groups whose graphics reference is 0 are also normal terrain, so a graphics reference of 0 alone does not identify a bad tile.
-- The actual walkability · buildability checks use tile flags made from the installed CV5 · VF4 flags plus the edge overwrite at map load (the whole bottom row and the left and right 5 tiles of the row above it become unbuildable · unwalkable).
+<a id="dat-images-427"></a>
 
-**Uses**
+## Phase Disruptor Hit
 
-- Used for background effects on Space Platform maps: change the value to 0 or 2 during the game to hide the stars on the space background, or restore it to 1 to show them again.
-- Changes the tileset value briefly right before creating or recreating a tileset-branching image such as a Vespene Geyser or turret and restores it at once, to mix the look variants of other tilesets on one map.
+images.dat · 427
 
-<a id="dat-orders-180"></a>
+<a id="dat-images-523"></a>
 
-## Use Ability (Restoration)
+## Phase Disruptor
 
-orders.dat · 180
-
-- **Does** Casts with the orders.dat weapon · tech on the target (CUnit+0x5C) or the target position. Moves closer when out of range, and when in range, stops, turns to face it, spends energy and starts the animation in the orders.dat Animation column
-- **Ends** Goes on to the next order when the cast animation ends. Goes on to the next order right away if the target is invalid (error message), energy is short, or it cannot get closer
-- **Runs** every 9 frames
-
-<a id="cunit-85"></a>
-
-## Order Queue Timer
-
-`0x59CD2D` · 1B × 1700 · RW
-
-A countdown timer that controls the target search and condition recheck period of the current order. When it reaches 0, the engine evaluates the attack target, range and direction conditions again.
-
-**Behavior**
-
-- It goes down during the unit movement, state and order processing step of the frame update, and at 0 the target search or the recheck of spell conditions runs.
-- When the target goes beyond the weapon attack angle limit, this value becomes 0 and the check runs again on the next frame.
-- Writing 0 to this timer can trigger a target search immediately on the next frame and update Order Target Unit.
-- Every 150 frames this value is scattered again to 0–7 for all active units, so even units under the same conditions recheck on different frames.
-- In the frame a spell is cast, this value is refilled to 8, and a random number from -1 to +2 is added to the spell cooldown (CUnit+0x57).
-
-**Caveats**
-
-- When a spell or move order is issued directly while this timer remains, there can be a response delay of up to about 9 frames.
-- Even if setting the timer to 0 brings reevaluation forward, firing or casting does not happen at once unless the turning time, range and script conditions are met.
-
-**Uses**
-
-- Shortening order response delay and immediate target search: when giving move, attack or spell orders through EUD, resets Order Queue Timer to 0 together so the unit responds on the next frame.
-- Appearance re-creation helper: sets the timer to 0 together with the tileset-based image update order for turrets, Vespene Geysers and the like so reevaluation runs at once.
-
-<a id="cunit-4d"></a>
-
-## Main Order ID
-
-`0x59CCF5` · 1B × 1700 · RW
-
-Holds the Order ID (0–188) of the main order the unit is currently carrying out. A value of 0 means the death (Die) state. It is used as a basis for controlling unit behavior, switching animations and checking survival.
-
-**Behavior**
-
-- When unit creation completes, the unit gets its initial order from Units.dat (Human Init Action or Computer Init Action) depending on whether the owner is a human or a computer. After that order ends, it returns to the default idle order (Idle Order) through the order queue and AI decisions.
-- When a queued order becomes the current main order, Main Order State is reset to 0 and the previous animation's end handling follows.
-- On death, Main Order ID first changes to 0 (Die). After the death animation and cleanup, the Sprite pointer later becomes 0 and the slot is reclaimed to the free list. Entry into death and actual slot reclamation happen at different times.
-- Right-click input branches by unit type and target into stop cleanup, replacement with an attack order, storing a building rally point, or queuing a normal order.
-- Some secondary orders and attached unit orders read the main order of Order Target Unit or the parent unit, not their own, to decide whether to continue.
-- Unit movement, state and main order updates run before trigger evaluation every frame, so the value a trigger reads is the state after that frame's update.
-- A worker's resource-carry overlay (images 397–404) is attached in harvest orders 81–83 · 85–87, using the base image when the carried amount is 8 or more and the next-numbered image when it is below 8.
-- The warp-in order (174) removes all existing images and creates only a new main image when it starts, so the status overlays that were attached disappear.
-- Order 150 writes the units.dat elevation value straight back to the sprite elevation (CSprite+0x0D).
-- Making a unit whose units.dat Computer AI Idle is order 26 computer-owned sends it down the failure branch because its order position is (0,0), so the air shadow Y offset changes to 7 (ground height) and order 150 runs.
-- A spell order rechecks every 9 frames, but while the facing is outside the allowed angle it rechecks every frame until the turn is done.
-
-**Caveats**
-
-- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
-- Trying to transform into an out-of-range Unit Type of 228 or higher with a transform order crashes the game. The range is 0–227.
-- When only the local selection array is forcibly changed to show a selection circle and status panel, player input such as right-click or stop does not reach that unit's Main Order ID.
-- Death order 0 (Die) can last several frames, so use Uniqueness Identifier or removal from a managed set as well to prevent duplicate handling. Death can be canceled only on some paths before the unit moves to the dying list; melee attacks, Remove Timer expiry, burning buildings, RemoveUnit and the like cannot be undone.
-- Right after a normal removal, the unit slot is not reused within the same frame. Cutting the Sprite pointer to 0 in the death (0) state makes only the unit slot get reclaimed at once on the next frame, while the sprite remains.
-- During Zerg morphing, Unit Type keeps its old value for a while, so orders can be issued twice unless the main order, state and build queue are checked together.
-- The Move order (6) reads the order position (CUnit+0x58) only when the order state (CUnit+0x4E) is 0, so to change the destination while moving, CUnit+0x4E must also be written to 0. It takes effect up to 9 frames later.
-- Killing a unit by writing 0 (Die) to this field directly puts it through death processing with HP remaining, and Deaths does not go up.
-
-**Uses**
-
-- Survival/death checks and one-time death events: checks Main Order ID 0 together with Uniqueness Identifier or a managed set to run kill rewards, hero revival and reference cleanup only once per unit.
-- Custom skills and input detection: combines specific spell order IDs with Order Coordinates and Order Target Unit to implement custom skill casting, gather/return bonus settlement, heal target checks and building placement coordinate input.
-- Slot reuse for mass dot and sprite effects: after KillUnit, at the moment the main order is 0, cuts the Sprite pointer to 0 so the unit slot is reclaimed at once while only the sprite stays on screen.
-- Appearance reset and cinematic effects: gives specific orders such as warp-in, construction, landing and nuke launch to control sprite re-creation, tileset-dependent frame updates and the progress of effect stages.
-- Order-based behavior separation: uses initial and idle order settings or the split between order entry and holding states to control decoration unit creation and movement, defensive behavior and computer burrow orders.
-
-<a id="cunit-123"></a>
-
-## Blind State
-
-`0x59CDCB` · 1B × 1700 · RW
-
-A 1-byte player bitmask storing the Blind state caused by the Medic's Optical Flare. When it is not 0 the unit's sight range becomes 2.
-
-**Behavior**
-
-- The sight range calculation checks for an unfinished building before Blind; otherwise, when blind (+0x123≠0), it returns range 2 regardless of the sight upgrade or the Units.dat sight value.
-- A unit's vision repaint runs on periodic fog update rounds or when it crosses a 32px tile boundary, and each time the blind state and sight radius are read again.
-
-**Caveats**
-
-- Even if the vision conditions of a unit standing still change, the existing lit area does not shrink at once until the next fog update round or tile boundary crossing.
-- Irradiate Player ID (+0x120), Parasite Flags (+0x121) and Cycle Counter (+0x122) sit next to it in the same DWORD, so DWORD writes need mask operations.
-
-<a id="eud-657040"></a>
-
-## Weapons.dat - Remove After
-
-`0x657040` · 1B × 130 · RW
-
-The base lifetime (removal time) a weapon projectile (CBullet) lasts before it disappears.
-
-**Behavior**
-
-- When the projectile is created, this value is copied to the CBullet remaining-lifetime field (CBullet+0x61). Depending on the update state, the projectile is simply removed or goes through separate target handling.
-- For projectiles that hit at once or disappear early, raising this value a lot does not make them live proportionally longer.
-
-**Uses**
-
-- A reference for timing designs that leave the moments just before a projectile disappears out of the filtered targets, when handling projectiles with a lifetime such as the Scarab.
-
-<a id="eud-6607c0"></a>
-
-## Units.dat - Subunit 1
-
-`0x6607C0` · 2B × 228 · RW
-
-The unit ID of the secondary unit attached to the parent unit (for example, the Siege Tank or Goliath turret).
-
-**Behavior**
-
-- It points to another unit entry in Units.dat. When a subunit is set, applying unit settings at map load uses the subunit's ground and air weapon entries instead of the parent unit's.
-- The subunit also shows its own look with its own Flingy, sprite and image links.
-
-<a id="cunit-0c"></a>
-
-## Sprite
-
-`0x59CCB4` · 4B × 1700 · RW
-
-A logical pointer to the unit's CSprite object, which handles its appearance, team color, selection circle and HP bar.
-
-**Behavior**
-
-- The unit is drawn on screen by the CSprite this pointer points to and its child CImage list. When all child images are released by iscript ending or engine cleanup, the sprite is released too.
-- In normal death cleanup, after Main Order ID (CUnit+0x4D) changes to Die (0), the hidden sprite and dependent sprites are freed and this pointer becomes 0. Then the CUnit slot returns to the free list.
-- Writing 0 to this field of a unit whose Main Order ID is 0 (Die) after KillUnit makes the CUnit slot get reclaimed on the next frame, and only the detached sprite stays on screen.
-- A CUnit unlinked from the engine's unit linked list skips death processing and cleanup of its dependent sprites and images, so its appearance is preserved.
-- In the branch where Transmission finds a valid target, it writes 45 to the target sprite's selection circle timer (CSprite+0x0F).
-- A slot where CreateUnit failed placement can keep this pointer at 0. THG2 standalone decoration objects have their own sprite reference, separate from CUnit.
-- The front overlay of Defensive Matrix attaches to the subunit sprite when there is a subunit (Siege Tank · Goliath) and to the parent unit sprite otherwise, while the back overlay always attaches to the parent unit sprite.
-- A siege transition and a Lurker morph discard both the old sprite and the extra overlays and create a new sprite in the same frame, reattaching only the status overlays whose timers have time left.
-- Sprite drawing order is decided by values such as elevation (CSprite+0x0D) · Y coordinate, not by the CSprite address.
-- When CreateUnit fails because there is no slot left for a subunit such as a turret, this value in the main unit's slot becomes 0 before the action finishes. When a non-building unit fails because there is no room to place it, the value is not 0 within the same cycle and becomes 0 on the next frame, so within that cycle it cannot be told apart from a success by this value.
-- Even when MoveUnit or ModifyHangarCount fails for lack of placement space, the unit's sprite stays as it is.
-
-**Caveats**
-
-- Even when this pointer reads as 0, a real sprite can exist. Objects allocated outside the default logical sprite pool (2,500 slots), such as under extended limits, can also read as 0.
-- CSprite members (display color, etc.) are accessed after checking that this pointer is a valid nonzero address.
-- Calling KillUnit or RemoveUnit while a unit is unlinked from the unit linked list to preserve its sprite corrupts memory, so it is linked back into the list before removal.
-- Cutting this field to 0 to reclaim only the unit slot leaves the sprite occupying the pool. Its address is stored separately and freed by a cleanup path.
-- The moment Main Order ID becomes 0 (Die) differs from the moment this pointer empties to 0 when freeing completes.
-- For some CSprite fields, such as the logical position, elevation and image list pointer, writes to logical space do not take effect on the real screen.
-- The logical CImage space is an isolated buffer for EUD only, so it does not reflect the actual image lists even after a supported sprite update.
-- A 0 in this field does not mean an empty slot. Slots in the dead list waiting to be reclaimed are also 0, so an empty slot has to be identified by whether it is actually linked into the free list.
-
-**Uses**
-
-- Right after creation or during a unit traversal, this pointer is followed to change CSprite+0x0A (Player ID), which changes the display color and warp color without changing ownership.
-- Changing CSprite+0x08 (Sprite ID) switches display properties from Sprites.dat, such as selection circle size and HP bar length.
-- After KillUnit, at the Die (0) moment, this field is cut to 0 to reuse the unit slot while leaving many dot and decoration sprites. The stored sprite addresses are put in a Pylon's CUnit+0xD0 and deleted all at once with RemoveUnit.
-- Only valid objects with a nonzero pointer are selected for HP change tracking and dot number displays.
+images.dat · 523
 
 <a id="eud-6283f0"></a>
 
@@ -511,73 +593,112 @@ A global counter of the total number of slots currently allocated and in use in 
 
 - Used as a pool management baseline that watches whether the CUnit pool is near full (close to the 1,700-slot limit) to limit bullet-pattern and decoration creation or reuse existing effect units.
 
-<a id="eud-6617c8"></a>
+<a id="eud-657470"></a>
 
-## Units.dat - Unit Dimensions
+## Weapons.dat - Maximum Range
 
-`0x6617C8` · 8B × 228 · RW
+`0x657470` · 4B × 130 · RW
 
-Four 16-bit pixel collision extents from the unit center to the left, top, right and bottom (Left·Top·Right·Bottom). They are used for movement collision, spatial index searches and area boundary checks such as Bring.
-
-**Behavior**
-
-- The four values Left·Top·Right·Bottom are set independently, so a unit can have an asymmetric collision box with different lengths per direction.
-- Position-based conditions such as Bring and spatial index searches check whether the edge of the collision box touches the boundary, not the unit's center point.
-- Shrinking the collision box and applying the position again opens a passage that was blocked, and restoring it and repositioning blocks it again.
-- When a building is created, the collision dimensions are applied first, then the position is snapped to the tile grid and the placement box is checked to be inside the map.
-- Shrinking the collision box and placement size allows placement in narrow areas, but creating many units in a row at the same point does not bring the placement spread fully to 0.
-- In the placement collision check, which candidates are excluded (such as the unit itself) depends on the call mode, and the first candidate hit affects the result.
-- Drag selection ignores images.dat Clickable and gathers candidates only by overlap with this collision box, and for both click · drag a subunit is changed to its parent unit.
-- Weapon range and auto-acquisition distance are measured as the approximate distance between the edges of this box, and the unit's direction (CUnit+0x21) does not rotate the box.
-- When placing a building, CreateUnit checks only map bounds · terrain and occupancy · resource distance · unit overlap, and does not check reachability · gas · power · creep requirement · unexplored vision.
-
-**Caveats**
-
-- For units whose top/bottom or left/right dimensions are asymmetric, the same location boundary check based on the center point can trigger at different rates depending on the direction.
-- Creating a unit again at the same position in the same frame it was removed can push it off position. Creating it in the next frame places it normally.
-- It is a separate field from Building Dimensions (placement size XY), which defines the placement size, so the two values are adjusted separately when handling building occupancy or decoration placement.
-- If the location width (height) is at least the largest unit width (height), a unit whose left edge exactly touches the location's right boundary (whose top edge touches the bottom boundary) is not counted by Bring.
-- A unit loaded in a transport is counted by Bring At least · Exactly but not by At most, and it is counted by Command (global count) even while loaded.
-
-**Uses**
-
-- Used to shrink the collision box temporarily to open a passage, or to pack units tightly in a narrow area or on a 4px grid.
-- Combine inverted locations no larger than the Bunker's collision box to classify loaded units with the Bring condition.
-- Read the unit's center position and the bottom (Bottom) edge of its collision box to compute a marker location that fits the object's size.
-- Adjust the collision extent, elevation and look together to build guide dots or decoration buildings that do not cover other objects.
-- Use a dummy unit's movement result as a collision check to compute the allowed X-axis and Y-axis movement separately.
-
-<a id="cunit-d0"></a>
-
-## Resource - Resource Count
-
-`0x59CD78` · 2B × 1700 · RW*
-
-A union field used for different purposes depending on unit type. For resource units it is the 16-bit remaining resource amount (0–65535); for Pylons it is the aura CSprite pointer (4 bytes), for workers the target resource pointer, and for power-ups the move target coordinates.
+The maximum range (in pixels) at which a weapon attack or weapon-based spell can trigger.
 
 **Behavior**
 
-- For resource units such as minerals and gas, the amount is stored as an unsigned 16-bit integer. Giving the standard ModifyUnitResourceAmount action a value above 65535 keeps only the low 16 bits, and the adjacent +0xD2 byte stays the same.
-- For Pylons, +0xD0 is 0 right after CreateUnit, and on the first order path of the next frame the aura sprite is created and overwrites it without checking the old value. When a Pylon is removed by KillUnit or RemoveUnit and +0xD0 is not 0, the sprite it points to is reclaimed too.
-- When a worker links to a resource, the target resource pointer is written to +0xD0. For power-ups it is used as 4-byte coordinates (x | y<<16) to move the object together with a given order.
-- If it holds an object outside the logical sprite pool, such as a Ghost's nuke target marker, the logical pointer can read as 0, so 0 does not necessarily mean there is no helper object.
-- The Pylon aura (sprite 321) is visible only when its owner is the local player and is hidden for observers · in replays, and selecting one Pylon turns on the auras of all locally owned Pylons.
-- A frame updates units, bullets and standalone effects in that order, and the triggers run last. The aura sprite of a Pylon removed by a trigger is returned in the unit update of the next frame.
-- The carry overlays of the harvest orders (minerals 85–87, gas 81–83) are, for a carried amount of 8 or more / below 8, minerals 397/398, Assimilator 399/400, Extractor 401/402 and Refinery 403/404.
-
-**Caveats**
-
-- Its meaning differs by unit type, as a 2-byte integer or a 4-byte pointer or coordinates, so the target unit's type is checked before reading or writing.
-- Overwriting +0xD0 with 0 after a Pylon's aura has been created leaks the existing aura sprite instead of returning it.
-- When reclaiming an orphan sprite through a Pylon's +0xD0, if the bullet (CBullet) that originally held the sprite is still in state 0, only the sprite returns to the pool and the bullet slot remains (bullets in state 5 are cleaned up too).
-- Unlike with normal ground units, the standard MoveUnit action may not apply to repeated movement of power-ups.
-- Standard unit actions read the count field on every run, so changing it to 0 during the game is the same as a constant 0 (all units for KillUnitAt · RemoveUnitAt, 1 unit for CreateUnitWithProperties).
+- Even in techniques that use a target unit reference as a spell target, the cast succeeds only when the weapon's maximum range condition is met.
+- Range is measured not by center distance but by the approximate distance between collision box edges, and on diagonals the distance is measured about 7.5% shorter, so attacks actually reach farther than head-on.
+- A moving attacker gets extra range equal to its stopping distance, and range upgrades add +32 for Marine · Hydralisk, +64 for Dragoon, +96 for Goliath air, and +64 for Bunker.
+- Spell casting range uses this value of the weapon that the order's orders.dat weapon (0x665880) points to, plus upgrades, and the minimum range · attack angle are also read from the same weapon.
 
 **Uses**
 
-- Writes the logical address of an orphan CSprite to a newly created Pylon's +0xD0 and calls RemoveUnit in the same frame, so mass dot sprites or held bullet sprites are safely reclaimed to the pool on the next frame.
-- Tracks worker gather/return order transitions together with the target resource pointer to handle gather bonus settlement and resource pile remaining-amount correction.
-- Writes target coordinates to a power-up's +0xD0 and refreshes a move order periodically to move power-ups without MoveUnit.
+- Used for helper UI that reads the aim direction and the weapon's maximum range to show range guide dots on screen.
+
+<a id="eud-6c9ef8"></a>
+
+## Flingy.dat - Top Speed
+
+`0x6C9EF8` · 4B × 209 · RW
+
+A table that stores, per Flingy number, the default top speed applied under Flingy movement control. It decides the maximum movement speed of units and projectiles that use this movement type.
+
+**Behavior**
+
+- When a unit that uses Flingy control is created, this value is read to initialize CUnit+0x34 (Flingy Top Speed), and together with Acceleration and Halt Distance it decides movement behavior.
+- The conditions for a change to apply differ between existing and new objects, so a DAT change alone may not immediately change the speed of units already created.
+- Script-driven movers that update their position with the iscript move opcode do not follow this table's cap, because on firing or moving the script overwrites the top speed field or moves the position directly.
+- The maximum distance a Flingy-controlled unit moves per frame is CUnit+0x34 ÷ 256 px.
+- The adjusted top speed is 1.5 times with a speed upgrade (minimum 0x355, 0x6AB for types 70 · 80 · 88) and half under Ensnare.
+
+**Caveats**
+
+- For script-driven movers (for example, the Scarab), changing this table or the object's top speed does not change the real movement speed or hit timing.
+- To change the speed of units that already exist too, edit the top speed field of each CUnit.
+
+**Uses**
+
+- To give every unit of a type the same flying or movement speed, set it once in this table instead of walking through CUnits every frame to overwrite it, which cuts processing load.
+- Set up the movement speed of small display-only decoration units together with Flingy.dat - Sprite Index.
+
+<a id="game-e544"></a>
+
+## Player Alliances
+
+`0x58D634` · 144B · RW
+
+A table storing one-way alliance status between Players 1–12 as a 12×12 byte matrix. Byte j of row p is player p's alliance status toward player j (0=enemy, 1=ally, 2=allied victory).
+
+**Behavior**
+
+- It is laid out as row (source player 0–11)×12 + column (target player 0–11), with 1 byte of alliance status per slot for 12 slots.
+- Setting Allied Victory with the standard SetAllianceStatus trigger, even for a single target, changes every column that was 1 (Ally) in the running player's row to 2 (Allied Victory), and columns that were 0 (Enemy) stay as they are. Setting Enemy changes only the 1 byte of the target column to 0.
+- Going through the engine's normal alliance change path rechecks the attack target (CUnit+0x5C) of every unit in that player's unit list and clears to 0 any target that can no longer be attacked because it is now an ally.
+- The classic AI shared vision command of a computer slot with no start location gives no vision even while allied.
+- Foes picks the active P1–P8 whose value in the CP row is 0, Allies those with 2 and NeutralPlayers those with 1, while NonAlliedVictoryPlayers picks players unless the value is 2 in both directions.
+- SetAllianceStatus changes this table as soon as the action runs, so later conditions · actions in the same trigger cycle see the changed value.
+
+**Caveats**
+
+- Writing values directly to the memory table bypasses SetAllianceStatus and the alliance command handler, so follow-up work such as rechecking existing units' attack targets (CUnit+0x5C) or recoloring selection circles does not happen automatically.
+- Allied Victory in the standard SetAllianceStatus action changes all ally (1) columns in the row to 2 at once, not a single target, so changing one player alone also changes unintended columns.
+
+**Uses**
+
+- Used to read one-way alliance or enemy status between players directly, or to change only one player pair's relation in the 12×12 matrix.
+
+<a id="eud-6284e8"></a>
+
+## Player 1 Selection Group
+
+`0x6284E8` · 4B × 12 · RW*
+
+> Only a valid CUnit pointer or 0 takes effect (invalid values are ignored)
+
+A shared selection array holding the CUnit pointers of player 1's synced selected units. Players 1–8 follow at a 48-byte (12 DWORD) stride. All clients keep the same values, and it is the real target of game orders such as right-click and stop.
+
+**Behavior**
+
+- Each player has 12 DWORDs (48 bytes) in a row. It is synced to all clients, separately from the local screen selection array.
+- While a player has their own units actually selected, overwriting that player's shared selection array with a different unit list sends later right-click moves and stop (S) orders to the units in the shared selection array, regardless of the screen display array or the console.
+- Changing only the shared selection array does not change the selection circles or status panel on screen. To match the display too, update the local selection array and the status panel refresh flag (or an ownership round trip or vision loss path) together.
+- In multiplayer, when every client writes the same pointer list to the shared selection array of the same player slot, each player works independently without a desync.
+- A normal selection candidate is stored after its unit identifier, duplicates and current state are checked. When the selection is empty, the pointer is 0.
+- Selecting with a normal click changes the local selection array and the button set first, and this array is updated in the frame the selection command packet arrives.
+- When a selected unit dies or changes owner, that unit is removed from this array for every player in the same frame.
+
+**Caveats**
+
+- It is a synced state shared by all clients, so writing this array inside a local player condition causes a multiplayer desync. Run shared selection writes the same way on every client.
+- With no own unit actually selected (or right after a selection change, when the internal last-sent selection is empty), writing a target to the shared selection array does not send a right-click order packet at all.
+- Use the local selection array for per-client name changes or local HUD display. Reading only player 1's shared selection array can miss other players' input or add network delay.
+- When the selection is cleared the pointer becomes 0, so check for 0 and the valid range before converting to a CUnit slot number or EPD or reading struct fields.
+- Checking only the shared selection array to detect a skill cast or command input can overlap with objects other players have selected, so also check the real caster's owner, type, order and target position.
+- If 0 is written to an entry of this array through EUD, an EUD read can return 0 instead of the pointer even after the engine puts a real unit into that entry again.
+
+**Uses**
+
+- Converts the CUnit pointer of a player's selected unit to a slot number or EPD to read its owner, type, build queue, order and target position, and uses it as an input device for production button input, custom combining, cancelling, board tile selection and so on.
+- Instead of looping over all units every frame, updates the queue, struct and reverse index caches of the selected units only when a player's shared selection array changes, which lowers trigger load.
+- Keeps an own unit as a selection handle and combines the shared selection array with the local selection display to switch the controlled hero or unit, the console and the button set without a click.
+- Reads each player's selected units at player number × 48 bytes from the start address, for use in diagnostic viewers or shared multiplayer state checks.
 
 <a id="eud-6644f8"></a>
 
@@ -651,100 +772,6 @@ A table that sets whether an image uses the full iscript animation table (1) or 
 
 - Set it together with Iscript ID and Graphics Turns when swapping a unit image to another asset or playing spell and warp overlays (for example, script 193) and per-tileset Vespene Geyser and turret variants.
 - Used to meet script compatibility conditions when building static background tiles (for example, stock 345) or hiding the selection circle.
-
-<a id="eud-656670"></a>
-
-## Weapons.dat - Behavior
-
-`0x656670` · 1B × 130 · RW
-
-A behavior class value that sets how the weapon's projectile flies, homes in and hits.
-
-<a id="eud-6566f8"></a>
-
-## Weapons.dat - Effect
-
-`0x6566F8` · 1B × 130 · RW
-
-A value that sets the explosion type or special status effect applied when the weapon hits.
-
-**Behavior**
-
-- A special weapon effect leaves a caster reference on the hit unit on impact. When another shooter hits it again, the reference changes to the new shooter.
-
-**Caveats**
-
-- The handled values are 0–18 and 21 · 22 · 24. When a bullet of a weapon set to 19 · 20 · 23 or to 25 or more hits, the game ends.
-
-**Uses**
-
-- Used for a technique that reads the caster reference left on impact by a special weapon effect to track the shooter that last hit the unit.
-
-<a id="eud-656888"></a>
-
-## Weapons.dat - Splash Inner Radius
-
-`0x656888` · 2B × 130 · RW
-
-Inner splash radius (100% damage zone) of an area-attack weapon.
-
-<a id="eud-665880"></a>
-
-## Orders.dat - Targeting
-
-`0x665880` · 1B × 189 · RW
-
-<a id="eud-657998"></a>
-
-## Weapons.dat - Target Flags
-
-`0x657998` · 2B × 130 · RW
-
-A bit mask that sets which targets a weapon or weapon-based spell can attack or cast on.
-
-**Behavior**
-
-- Combines bits for air, ground and terrain with bits such as mechanical, organic and non-building to limit valid targets.
-- The bits are 0x01 air, 0x02 ground, 0x04 mechanical, 0x08 organic, 0x10 non-building, 0x20 non-robotic, 0x40 terrain, 0x80 organic or mechanical, 0x100 own, and 0x200 and above are not checked.
-
-<a id="eud-663320"></a>
-
-## Units.dat - Attack Unit Order
-
-`0x663320` · 1B × 228 · RW
-
-The order ID run when the unit attacks a specific enemy target.
-
-**Behavior**
-
-- Setting a spell order instead of the normal attack order can make the unit follow that spell's cast and range rules instead of the normal weapon cooldown.
-
-<a id="cunit-4f"></a>
-
-## Order Signal
-
-`0x59CCF7` · 1B × 1700 · RW
-
-A bit flag field that passes completion and transition signals between the iscript animation and the main order state machine. It is used to advance an order to its next step or end it when the animation reaches a certain point.
-
-**Behavior**
-
-- When the iscript sigorder opcode sets a given bit, the main order handler detects that bit and switches to the next step or the return order.
-- Bit 0x01 is consumed as the completion signal for warp-in, appearance re-creation and the like, and bits such as 0x02 and 0x04 are condition flags for certain transformation, special order and animation paths.
-- In appearance re-creation effects for turrets, Vespene Geysers and the like that pick frames by tileset, the order, state and signal combination drives the animation rerun, and the chosen graphic stays even after the global tileset or script setting is restored.
-- The morph order (42) turns into the target type at once on receiving bit 0x04 in state 2, and a spell order that uses a projectile ends only after receiving bit 0x02 after the cast.
-
-**Caveats**
-
-- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
-- Giving a warp-in-type order to a unit with no WarpIn animation, or with an iscript header that does not set the end signal bit (0x01), means no completion signal arrives, and the order state can keep waiting.
-- On paths that need the full script setting (Use Full Iscript), such as updating the Vespene Geyser image by tileset, the graphic changes only when that setting is applied too.
-- Giving the warp-in order to an image without a WarpIn animation makes the engine run the start of iscript.bin or data outside the header as script without checking that entry.
-
-**Uses**
-
-- Controlling appearance re-creation and completion return: updates tileset-based frames with an order ID, state and signal combination, or writes the completion signal bit (0x01) directly to a waiting warp-in effect to return it to its default order.
-- Controlling morphing and cinematic progress: changes the order state and signal bits together in morphing, infestation, nuke launch cinematics and the like to advance effect stages.
 
 <a id="eud-628438"></a>
 
@@ -944,3 +971,89 @@ A CUnit pointer to the next unit in the doubly linked list of units owned by the
 **Uses**
 
 - Fast traversal of a player's active units: instead of scanning every unit slot, follows Next Player Unit from that player's list head to apply Stim, order step changes and skills only to that player's units.
+
+<a id="eud-6566f8"></a>
+
+## Weapons.dat - Effect
+
+`0x6566F8` · 1B × 130 · RW
+
+A value that sets the explosion type or special status effect applied when the weapon hits.
+
+**Behavior**
+
+- A special weapon effect leaves a caster reference on the hit unit on impact. When another shooter hits it again, the reference changes to the new shooter.
+
+**Caveats**
+
+- The handled values are 0–18 and 21 · 22 · 24. When a bullet of a weapon set to 19 · 20 · 23 or to 25 or more hits, the game ends.
+
+**Uses**
+
+- Used for a technique that reads the caster reference left on impact by a special weapon effect to track the shooter that last hit the unit.
+
+<a id="eud-656888"></a>
+
+## Weapons.dat - Splash Inner Radius
+
+`0x656888` · 2B × 130 · RW
+
+Inner splash radius (100% damage zone) of an area-attack weapon.
+
+<a id="eud-665880"></a>
+
+## Orders.dat - Targeting
+
+`0x665880` · 1B × 189 · RW
+
+<a id="eud-657998"></a>
+
+## Weapons.dat - Target Flags
+
+`0x657998` · 2B × 130 · RW
+
+A bit mask that sets which targets a weapon or weapon-based spell can attack or cast on.
+
+**Behavior**
+
+- Combines bits for air, ground and terrain with bits such as mechanical, organic and non-building to limit valid targets.
+- The bits are 0x01 air, 0x02 ground, 0x04 mechanical, 0x08 organic, 0x10 non-building, 0x20 non-robotic, 0x40 terrain, 0x80 organic or mechanical, 0x100 own, and 0x200 and above are not checked.
+
+<a id="eud-663320"></a>
+
+## Units.dat - Attack Unit Order
+
+`0x663320` · 1B × 228 · RW
+
+The order ID run when the unit attacks a specific enemy target.
+
+**Behavior**
+
+- Setting a spell order instead of the normal attack order can make the unit follow that spell's cast and range rules instead of the normal weapon cooldown.
+
+<a id="cunit-4f"></a>
+
+## Order Signal
+
+`0x59CCF7` · 1B × 1700 · RW
+
+A bit flag field that passes completion and transition signals between the iscript animation and the main order state machine. It is used to advance an order to its next step or end it when the animation reaches a certain point.
+
+**Behavior**
+
+- When the iscript sigorder opcode sets a given bit, the main order handler detects that bit and switches to the next step or the return order.
+- Bit 0x01 is consumed as the completion signal for warp-in, appearance re-creation and the like, and bits such as 0x02 and 0x04 are condition flags for certain transformation, special order and animation paths.
+- In appearance re-creation effects for turrets, Vespene Geysers and the like that pick frames by tileset, the order, state and signal combination drives the animation rerun, and the chosen graphic stays even after the global tileset or script setting is restored.
+- The morph order (42) turns into the target type at once on receiving bit 0x04 in state 2, and a spell order that uses a projectile ends only after receiving bit 0x02 after the cast.
+
+**Caveats**
+
+- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
+- Giving a warp-in-type order to a unit with no WarpIn animation, or with an iscript header that does not set the end signal bit (0x01), means no completion signal arrives, and the order state can keep waiting.
+- On paths that need the full script setting (Use Full Iscript), such as updating the Vespene Geyser image by tileset, the graphic changes only when that setting is applied too.
+- Giving the warp-in order to an image without a WarpIn animation makes the engine run the start of iscript.bin or data outside the header as script without checking that entry.
+
+**Uses**
+
+- Controlling appearance re-creation and completion return: updates tileset-based frames with an order ID, state and signal combination, or writes the completion signal bit (0x01) directly to a waiting warp-in effect to return it to its default order.
+- Controlling morphing and cinematic progress: changes the order state and signal bits together in morphing, infestation, nuke launch cinematics and the like to advance effect stages.

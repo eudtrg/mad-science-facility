@@ -817,7 +817,7 @@ A per-client (local) selection array that stores, in order, the CUnit pointers o
 
 <a id="eud-6509b0"></a>
 
-## Trigger Current Player aka CP Trick
+## Trigger Current Player
 
 `0x6509B0` · 4B · RW
 

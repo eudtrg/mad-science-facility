@@ -94,7 +94,7 @@ orders.dat · 78
 
 ## Building - Larva Spawn Timer
 
-`0x59CD72` · 1B × 1700 · RW*
+`0x59CD72` · 1B × 1700 · RW* · 건물 - 라바 생성 타이머
 
 <a id="cunit-4c"></a>
 

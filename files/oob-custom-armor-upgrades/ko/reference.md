@@ -83,7 +83,7 @@
 
 ## Is Expansion
 
-`0x58F440` · 1B · RW
+`0x58F440` · 1B · RW · 확장팩 여부
 
 <a id="eud-656eb0"></a>
 
@@ -317,4 +317,4 @@ upgrades.dat · 15
 
 ## Damage type/factor multipliers vs unit size
 
-`0x515B84` · 20B × 5 · RW
+`0x515B84` · 20B × 5 · RW · 공격 유형별 크기 피해 배율

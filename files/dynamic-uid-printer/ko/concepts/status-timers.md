@@ -29,7 +29,7 @@ Cycle Counter  0 → 1 → … → 7 → 0 ──▶ 8프레임마다 한 번
 ### 행동 불가 검사
 세 타이머 중 하나라도 0이 아니면 엔진은 그 유닛의 주 오더 처리를 건너뛴다. [Status Flags](../reference.md#cunit-dc)의 `0x400`도 같다.
 - 그동안 [Main Order ID](../reference.md#cunit-4d)에 쓴 오더는 돌지 않고 칸에 남는다. 트리거 스킬은 비용·쿨다운만 쓰고 아무 일도 일어나지 않거나, 풀린 뒤 늦게 실행된다. 그래서 오더를 써 넣기 전에 세 타이머와 `0x400`을 먼저 보고 거른다.
-- 걸리는 순간 지금 오더의 [Orders.dat - Unknown 9](../reference.md#eud-6651c0)가 `0`이면 [Order Target Unit](../reference.md#cunit-5c)이 비워진다.
+- 걸리는 순간 지금 오더의 [Orders.dat - Keep Target When Disabled](../reference.md#eud-6651c0)가 `0`이면 [Order Target Unit](../reference.md#cunit-5c)이 비워진다.
 - 이미 잡힌 이동은 오더 처리와 따로 돌아 계속된다. Status Flags의 `0x08`(Disabled)은 이름과 달리 행동 불가 표시가 아니다.
 
 ## 주의 사항

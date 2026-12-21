@@ -1083,7 +1083,7 @@ Flingy 번호별로 이동 물리 제어 방식(Flingy 물리 제어, 부분 이
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW · 행동 불가 때 대상 유지
 

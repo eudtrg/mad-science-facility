@@ -6,6 +6,12 @@
 
 `0x59CD2C` · 1B × 1700 · RW
 
+<a id="eud-664ec0"></a>
+
+## Orders.dat - Highlight Button
+
+`0x664EC0` · 2B × 189 · RW
+
 <a id="cunit-4d"></a>
 
 ## Main Order ID

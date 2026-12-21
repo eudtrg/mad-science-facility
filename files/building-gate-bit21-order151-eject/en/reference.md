@@ -845,7 +845,7 @@ A bitmask recording, as one bit per player, which players have put a Queen's Par
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW
 

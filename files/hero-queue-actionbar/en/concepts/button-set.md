@@ -13,7 +13,7 @@ Unit type ──▶ s_button Offset (one row per unit)
 ```
 
 ### s_button Offset
-[s_button Offset](../reference.md#eud-5187e8) (`0x5187E8`) is one 12-byte row per unit type, holding the button count, the button array address and `0xFFFF`. Point the row at another array and that unit's whole card changes.
+[s_button Offset](../reference.md#eud-5187e8) (`0x5187E8`) is one 12-byte row per unit type, holding the button count, the button array address and the linked unit type ID for shared multi-selection button groups (`228` = empty group). Point the row at another array and that unit's whole card changes.
 
 ### One button
 A button is 20 bytes: slot (1–9), icon, show condition, action, two values, and the text numbers for enabled and disabled. The show condition and action can only take values found in stock buttons, so only stock actions can be attached. The stock arrays are listed in [Button Set Records](../reference.md#buttons-sets-summary).

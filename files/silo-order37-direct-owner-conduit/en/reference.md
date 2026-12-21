@@ -233,7 +233,7 @@ The sprite's team color (player color) slot number. In Remastered, writing a val
 
 `0x581E44` · 4B × 12 · RW
 
-The unit count used for scoring. It goes up when a unit is completed or received, and does not drop when a unit is given away or dies. EUDDB names this Score Units Owned, but it actually holds the unit count used for scoring, so it was renamed Unit Count for Score.
+The unit count used for scoring. It goes up when a unit is completed or received, and does not drop when a unit is given away or dies.
 
 **Behavior**
 

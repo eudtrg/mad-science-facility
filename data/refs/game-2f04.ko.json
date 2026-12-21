@@ -1,1 +1,1 @@
-{"kind":"eud","id":"game-2f04","name":"Number of Buildings Razed","ko":"","address":"0x581FF4","size":4,"count":12,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"game-2f04","name":"Number of Buildings Razed","ko":"파괴한 건물 수","address":"0x581FF4","size":4,"count":12,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

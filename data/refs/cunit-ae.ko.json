@@ -1,1 +1,1 @@
-{"kind":"eud","id":"cunit-ae","name":"Previous HP","ko":"앞 체력","address":"0x59CD56","size":2,"count":1700,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"cunit-ae","name":"Previous HP","ko":"변신 전 체력","address":"0x59CD56","size":2,"count":1700,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

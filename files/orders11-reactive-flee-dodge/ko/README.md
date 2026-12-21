@@ -10,7 +10,7 @@
  피격 ──▶ 피격 반응 처리 ── 반격할 수 있나? (대공 무기 · 은폐 탐지)
                 │ 못 한다
                 ▼
- ① 지금 오더의 회피 플래그 ── Orders.dat - Unknown 11이 1인 오더만 도망친다
+ ① 지금 오더의 회피 플래그 ── Orders.dat - Can Flee When Attacked가 1인 오더만 도망친다
                 │             원판: 대기·순찰 13종만 1, 전투 오더 6종은 0
                 ▼ 1이면
  ② 도망칠 자리 고르기      ── 공격자 반대 방향 192 → 128 → 64 → 32 → 16px, 첫 통행 지점으로 이동
@@ -22,7 +22,7 @@
 ### ① 회피 플래그 — 전투 오더 6종을 연다
 → 개념 카드: [현재 오더](concepts/current-order.md)
 
-엔진의 피격 반응 처리가 [Orders.dat - Unknown 11](reference.md#eud-664c80)을 읽는 곳은 한 군데뿐이다. 맞은 유닛이 반격할 수 없고 지금 오더의 이 값이 `1`이면 공격자 반대 방향으로 이동 오더([Ignore (Normal)](reference.md#dat-orders-6))를 낸다.
+엔진의 피격 반응 처리가 [Orders.dat - Can Flee When Attacked](reference.md#eud-664c80)를 읽는 곳은 한 군데뿐이다. 맞은 유닛이 반격할 수 없고 지금 오더의 이 값이 `1`이면 공격자 반대 방향으로 이동 오더([Ignore (Normal)](reference.md#dat-orders-6))를 낸다.
 - 원판에서도 대기·순찰·AI 대기 계열 13종(`2, 3, 4, 7, 50, 52, 93, 95, 152, 156, 160, 162, 166`)은 이미 `1`이다. 가만히 서 있는 유닛이 반격 못 할 공격에 도망치는 것은 그래서다.
 - 반면 전투 오더 6종 [Stop](reference.md#dat-orders-1)(`1`), 이동([Ignore (Normal)](reference.md#dat-orders-6), `6`), [Attack Unit (Normal)](reference.md#dat-orders-10)(`10`), [Attack In Range](reference.md#dat-orders-11)(`11`), [Attack Move](reference.md#dat-orders-14)(`14`), [Hold Position (Normal)](reference.md#dat-orders-107)(`107`)은 `0`이다. 교전·행군·홀드 중에는 반격 못 할 공격을 맞고도 서 있는다.
 - 이 6종을 `1`로 열면, 움직일 수 있는 비건물 유닛이 대공 무기가 없거나 은폐한 공격자를 탐지하지 못해 반격할 수 없을 때만 회피한다.

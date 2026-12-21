@@ -1,8 +1,0 @@
-[main]
-input: warp-color-frame-control-base.scx
-output: warp-color-frame-control.scx
-
-[freeze]
-freeze : 0
-
-[main.eps]

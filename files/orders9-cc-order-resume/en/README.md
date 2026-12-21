@@ -10,7 +10,7 @@
 ## Concepts
 ```
  the moment Lockdown, Stasis or Maelstrom hits
-   if Orders.dat - Unknown 9 [current order] is 0 → clear Order Target Unit
+   if Orders.dat - Keep Target When Disabled [current order] is 0 → clear Order Target Unit
         │
  ① Keep-target list of 25 ── set to 1, the target stays and chase, launch and unit-target spells resume on release
                               (infest and harvest 27, 81, 85 are kept at 0)
@@ -23,7 +23,7 @@
 ### ① Keep-target list of 25 — do not clear the target on entry
 → Concept card: [Status timers and disable checks](concepts/status-timers.md)
 
-Every entry path into the three disables looks at a single byte, the current order's entry in [Orders.dat - Unknown 9](reference.md#eud-6651c0), and clears [Order Target Unit](reference.md#cunit-5c) if it is `0`. The order number, target position and Shift queue are not cleared even in stock. So with only 25 safe orders set to `1`, target chasing, Interceptor launches and unit-target spells continue naturally on release.
+Every entry path into the three disables looks at a single byte, the current order's entry in [Orders.dat - Keep Target When Disabled](reference.md#eud-6651c0), and clears [Order Target Unit](reference.md#cunit-5c) if it is `0`. The order number, target position and Shift queue are not cleared even in stock. So with only 25 safe orders set to `1`, target chasing, Interceptor launches and unit-target spells continue naturally on release.
 - 6 combat and chase orders: `10, 11, 21, 49, 100, 177`
 - 9 Carrier, Reaver, transport and shield orders: `53, 56, 57, 59, 61, 62, 66, 92, 94`
 - 10 unit-target spell orders: `113, 115, 120, 121, 135, 143, 180, 182, 184, 185`
@@ -75,6 +75,6 @@ if (st == 2 && (bread(u + 0x4F) & 2) == 0) {        // stalled right before cast
 
 ## Caveats
 - **The keep-target table is global data.** Opening the 25 orders applies to every player and every unit running those orders.
-- **Never open the three infest and harvest orders.** Setting [Orders.dat - Unknown 9](reference.md#eud-6651c0) to `1` for `27`, `81` and `85` makes units judge themselves as arrived even from far away right after release, causing mining from 10 tiles away, teleporting into Refineries and infesting Command Centers remotely. Keep those three at `0` and keep the risky-state reset as well.
+- **Never open the three infest and harvest orders.** Setting [Orders.dat - Keep Target When Disabled](reference.md#eud-6651c0) to `1` for `27`, `81` and `85` makes units judge themselves as arrived even from far away right after release, causing mining from 10 tiles away, teleporting into Refineries and infesting Command Centers remotely. Keep those three at `0` and keep the risky-state reset as well.
 - **The energy refund is only capped at 250.** It is limited by the single `64000` cap that prevents 16-bit overflow, not by each unit's maximum energy.
 - **Do not use the actual queue for the patrol check.** Do not read [Order Queue Head](reference.md#cunit-74); only look at [Order Queue Count](reference.md#cunit-84).

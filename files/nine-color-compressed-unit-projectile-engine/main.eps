@@ -1,24 +1,18 @@
-// nine-color-compressed-unit-projectile-engine 진입점
+import tech as T;
 import stage as S;
 
 function onPluginStart() {
+    T.initEngine();
     S.initStage();
 }
 
+function beforeTriggerExec() {
+    T.restoreTables();
+    S.stepStage();
+}
+
 function afterTriggerExec() {
-    const tick = S.nextTick();
-    if (tick == 0) {
-        S.tickStress();
-        S.drawHud();
-        SetMemory(0x6509A0, SetTo, 0);
-        return;
-    }
-
-    const cmd = S.pollCommand();
-    if (cmd == 1) S.startNineColorShowcase();
-    if (cmd == 2) S.startOrphanTrack2();
-    if (cmd == 3) S.resetStage();
-
     S.drawHud();
+    setcurpl(0);
     SetMemory(0x6509A0, SetTo, 0);
 }

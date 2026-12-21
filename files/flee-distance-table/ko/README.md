@@ -56,7 +56,7 @@ function setFleeReverseCharge() {
 → 개념 카드: [현재 오더](concepts/current-order.md)
 - 구한 후보 좌표는 무조건 맵 경계 안으로 잘린다. 지상 유닛은 같은 연결 구역이고 실제로 갈 수 있는 첫 칸을 고르고, 공중 유닛은 첫 칸을 바로 쓴다. 다섯 칸이 모두 벽이나 바다에 막히면 지금 자리를 돌려주고 끝낸다.
 - 고른 자리로 원판 이동 오더 [Ignore (Normal)](reference.md#dat-orders-6)만 내리므로 없는 애니메이션을 부르는 바위(고인돌)가 생기지 않는다.
-- 원판에서도 대기·순찰 계열 13종 오더([Guard (Player)](reference.md#dat-orders-3), [Guard (Normal)](reference.md#dat-orders-2), [Patrol (Normal)](reference.md#dat-orders-152) 등)는 [Orders.dat - Unknown 11](reference.md#eud-664c80)이 이미 `1`이다. 그래서 오더 표를 건드리지 않아도 태어나자마자 기본 대기 상태에서 바로 먹는다.
+- 원판에서도 대기·순찰 계열 13종 오더([Guard (Player)](reference.md#dat-orders-3), [Guard (Normal)](reference.md#dat-orders-2), [Patrol (Normal)](reference.md#dat-orders-152) 등)는 [Orders.dat - Can Flee When Attacked](reference.md#eud-664c80)가 이미 `1`이다. 그래서 오더 표를 건드리지 않아도 태어나자마자 기본 대기 상태에서 바로 먹는다.
 
 ### 0으로 막을 때와 순찰
 표를 모두 `0`으로 채우면 피격 반응이 지금 자리로 [Ignore (Normal)](reference.md#dat-orders-6)를 내리고, 곧바로 도착해 [Guard (Player)](reference.md#dat-orders-3) 대기로 돌아온다. 맞고도 움직인 거리는 0픽셀이다.

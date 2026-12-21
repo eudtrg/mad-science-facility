@@ -144,7 +144,7 @@
 
 ## Building - Addon Building Type
 
-`0x59CD6C` · 2B × 1700 · RW*
+`0x59CD6C` · 2B × 1700 · RW* · 건물 - 애드온 종류
 
 <a id="cunit-64"></a>
 

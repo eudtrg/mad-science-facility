@@ -237,7 +237,7 @@ orders.dat · 156
 
 ## AI Action Flag
 
-`0x59CD3A` · 1B × 1700 · RW
+`0x59CD3A` · 1B × 1700 · RW · AI 오더 대상 표시
 
 <a id="cunit-a2"></a>
 

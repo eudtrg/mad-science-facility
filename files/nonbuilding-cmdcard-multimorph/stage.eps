@@ -32,8 +32,7 @@ var morphCount   = 0;
 var lastUid      = 0;
 var initOk       = 0;
 
-var keyFlashSlot = 0;
-var keyFlashTick = 0;
+var activeHudSlot = 4;
 
 // F12 스트레스
 var stPhase      = 0;
@@ -74,8 +73,6 @@ function keyPressed(slot, vk) {
     if (bread(VK_ARRAY + vk) != 0) {
         if (_keyPrev[slot] == 0) {
             _keyPrev[slot] = 1;
-            keyFlashSlot = slot;
-            keyFlashTick = 18;
             return 1;
         }
         return 0;
@@ -128,6 +125,7 @@ function initStage() {
     refillResources();
     morphCount = 0;
     initOk = 0;
+    activeHudSlot = 4;
     spawnHero();
     lookAt(CAM_X, CAM_Y);
 }
@@ -152,6 +150,7 @@ function nextTick() {
     if (initOk == 1 && isAlive(heroU) == 1) {
         if (T.pollMorphQueue(heroU) == 1) {
             morphCount += 1;
+            activeHudSlot = 4;
         }
         const curUid = wread(heroU + 0x64);
         if (curUid != lastUid) {
@@ -160,19 +159,14 @@ function nextTick() {
             SetMemoryX(T.CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
         }
     }
-
-    if (keyFlashTick > 0) {
-        keyFlashTick -= 1;
-        if (keyFlashTick == 0) keyFlashSlot = 0;
-    }
     return t;
 }
 
 function pollCommand() {
     if (Deaths(P8, AtLeast, 1, 219)) return 0;
-    if (keyPressed(0, KEY_J) == 1) return 1;
-    if (keyPressed(1, KEY_K) == 1) return 2;
-    if (keyPressed(2, KEY_L) == 1) return 3;
+    if (keyPressed(0, KEY_J) == 1) { activeHudSlot = 1; return 1; }
+    if (keyPressed(1, KEY_K) == 1) { activeHudSlot = 2; return 2; }
+    if (keyPressed(2, KEY_L) == 1) { activeHudSlot = 3; return 3; }
     return 0;
 }
 
@@ -281,9 +275,9 @@ function drawHud() {
         else if (curUid == T.UID_FIREBAT) printAt(0, "\x03[Multi-Morph Hero] \x06FIREBAT (32) \x04| Morphs: \x07{} \x04| Matrix: \x07{} \x04| Ore: \x07{} \x04| [7] Marine  [8] Ghost", morphCount, matHp, ore);
         else                              printAt(0, "\x03[Multi-Morph Hero] \x07GHOST (1) \x04| Morphs: \x07{} \x04| Matrix: \x07{} \x04| Ore: \x07{} \x04| [7] Marine  [8] Firebat", morphCount, matHp, ore);
 
-        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Apply Matrix+Stim Buff\x04   [K] Refill Ore   [L] Reset   [Click 7/8] Live Morph");
-        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Apply Matrix+Stim Buff   \x07[K] Refill Ore\x04   [L] Reset   [Click 7/8] Live Morph");
-        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Apply Matrix+Stim Buff   [K] Refill Ore   \x07[L] Reset\x04   [Click 7/8] Live Morph");
-        else                        printAt(10, "\x04[J] Apply Matrix+Stim Buff   [K] Refill Ore   [L] Reset   [Click 7/8] Live Morph");
+        if (activeHudSlot == 1)      printAt(10, "\x07[J] Apply Matrix+Stim Buff   \x04[K] Refill Ore   \x04[L] Reset   \x04[Click 7/8] Live Morph");
+        else if (activeHudSlot == 2) printAt(10, "\x04[J] Apply Matrix+Stim Buff   \x07[K] Refill Ore   \x04[L] Reset   \x04[Click 7/8] Live Morph");
+        else if (activeHudSlot == 3) printAt(10, "\x04[J] Apply Matrix+Stim Buff   \x04[K] Refill Ore   \x07[L] Reset   \x04[Click 7/8] Live Morph");
+        else                         printAt(10, "\x04[J] Apply Matrix+Stim Buff   \x04[K] Refill Ore   \x04[L] Reset   \x07[Click 7/8] Live Morph");
     }
 }

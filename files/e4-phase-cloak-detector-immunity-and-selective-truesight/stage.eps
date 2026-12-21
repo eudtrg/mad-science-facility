@@ -338,6 +338,18 @@ function observe() {
     SetDeaths(P8, SetTo, T.isVisionIsolated(0, 1),        219);
 }
 
+function drawModeBar(slot) {
+    if (soloMode != 0) {
+        if (slot == 1)      hud.printAt(10, "\x07[J] P1-Only TrueSight   \x04[K] P2-Only Flip   \x04[L] Unlock Normal Detection");
+        else if (slot == 2) hud.printAt(10, "\x04[J] P1-Only TrueSight   \x07[K] P2-Only Flip   \x04[L] Unlock Normal Detection");
+        else                hud.printAt(10, "\x04[J] P1-Only TrueSight   \x04[K] P2-Only Flip   \x07[L] Unlock Normal Detection");
+    } else {
+        if (slot == 1)      hud.printAt(10, "\x07[1] P1-Only TrueSight   \x04[2] 1-Tick Phase Flip   \x04[3] Normal Detection");
+        else if (slot == 2) hud.printAt(10, "\x04[1] P1-Only TrueSight   \x07[2] 1-Tick Phase Flip   \x04[3] Normal Detection");
+        else                hud.printAt(10, "\x04[1] P1-Only TrueSight   \x04[2] 1-Tick Phase Flip   \x07[3] Normal Detection");
+    }
+}
+
 function drawHud() {
     observe();
     const p1Vis = T.isDetectedBy(uDt, 0);
@@ -348,20 +360,24 @@ function drawHud() {
     if (act == 1 && tick < ACT1_COMMIT_TICK) {
         hud.printAt(8, "\x03[ACT 1/3] Deploying P2 Observer, Turret, and Comsat Scanner Sweep");
         hud.printAt(9, "\x04Left: P1 Red Marines (0 Detectors)   Right: P2 Blue Marines + 3 Detectors");
-        hud.printAt(10, "\x07Preparing selective TrueSight lock on central cloaked Dark Templar");
+        drawModeBar(1);
     } else if (act == 1) {
         hud.printAt(8, "\x03[ACT 1/3] Phase Cloak Active: P1-Only TrueSight & P2 Detector Immunity");
         hud.printfAt(9, "\x04Visible  P1: {}   P2: {}   Shots  P1: {}   P2: {}   Active Scans: {}", p1Vis, p2Vis, a1P1Shots, a1P2Shots, activeScans);
-        hud.printAt(10, "\x07P1 shoots with 0 detectors while P2 Observer, Turret, and Scan stay blind");
+        drawModeBar(1);
     } else if (act == 2) {
         hud.printAt(8, "\x03[ACT 2/3] 1-Tick Phase Flip: P1 Blind <-> P2 TrueSight");
         hud.printfAt(9, "\x04Visible  P1: {}   P2: {}   Shots  P1: {}   P2: {}   P1 Evicted: {}", p1Vis, p2Vis, a2P1Shots, a2P2Shots, a2P1Evicted);
-        hud.printAt(10, "\x07P1 squad instantly loses target while P2 squad opens fire on Dark Templar");
+        drawModeBar(2);
     } else {
         hud.printAt(8, "\x03[ACT 3/3] Phase Lock Released: Normal Detection & Sandbox");
         hud.printfAt(9, "\x04Visible  P1: {}   P2: {}   Lock: {}   Shots  P1: {}   P2: {}", p1Vis, p2Vis, lockOn, a3P1Shots, a3P2Shots);
-        if (soloMode != 0) hud.printAt(10, "\x07[J] P1-Only TrueSight   [K] P2-Only Flip   [L] Unlock Normal Detection");
-        else               hud.printAt(10, "\x07Normal detection restored: P2 detectors reveal DT while P1 stays blind");
+        var activeSlot = 3;
+        if (soloMode != 0) {
+            if (sandboxMode == 1)      activeSlot = 1;
+            else if (sandboxMode == 2) activeSlot = 2;
+        }
+        drawModeBar(activeSlot);
     }
     setcurpl(cp);
 }

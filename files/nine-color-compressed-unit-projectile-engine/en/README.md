@@ -1,96 +1,104 @@
-# Zealots and Projectiles in Nine Colors
+# Zealots and Dragoons in Nine Colors
 
 ## What the video shows
-- Nine Zealots stand in a row: stock, blue hallucination, green, 50% translucent, navy warp, white glow, yellow, red and black. The yellow, red and black Zealots switch between idle, attack and walk poses every 24 ticks.
-- Next to them, a Medic really casts Optical Flare on an enemy Marine, and five Dragoons fire projectiles in five colors: stock, blue, green, translucent and white.
-- `[K]`: five sprites in yellow, red, black, navy and white (Yamato charge) fly in formation without any unit slots, crossing the fog boundary from P1's vision into P2's.
+- `[J]` Nine Zealots march to the right, turn south, and slash the opponents in front of them. From left to right they are stock, hallucination blue, green, 50% translucent, pure white, navy warp, yellow, red, and black.
+- `[K]` Nine Dragoons fire in sequence from the top down, then fire a tighter volley. All nine shots cross the screen together, each bursting in its own color.
+- `[L]` Drag-selecting the nine Zealots brings up nine wireframes. The formation changes direction with each of four right-clicks on the ground.
 
 ## Concepts
 ```
- Unit colors (3 extra units per set of nine)
-   ① Body, 6 colors  ── switch the image's drawing function at creation, then restore    0 · 16 · 13 (green) · 6 · 12 · 17
-   ② Shell, 3 colors ── layer one colored shell unit over a real Zealot hidden at 0 px   13 (yellow · red · black)
-        │
-        ▼ when changing the shell's pose
-   ③ One-tick order borrow ── repurpose two spell orders for one tick as "frame swap" and "hold"
+9 bodies + 5 neutral controllers = 14 slots
+  |-- 4 colors  stock / blue / green / translucent  --> color the body directly
+  |-- 5 colors  white / navy / yellow / red / black
+  |             hidden body --> position, facing, attack timing --> one stored pose
+  |
+  +-- 9 Dragoons fire real bullets
+       |-- 4 colors  bullet 523 --> hit image 427
+       +-- 5 colors  hide bullet 523 --> play the burst when the target loses HP
 
- Projectile and skill colors (0 extra units)
-   ④ Direct fire, 5 colors ── keep the projectile image's drawing function changed until the bullet exists
-   ⑤ Leftover sprite pool  ── return the unit, keep the sprite, move it with a P12 controller, reclaim with a Pylon
+Stored sprites  5 colors x (13 Zealot + 16 Dragoon + 5 flight + 14 impact) = 240
 ```
 
-### ① Body, 6 colors — stamps the color at creation with no extra units
+### ① Give identical units different colors
 → Concept card: [Images and iscript](concepts/iscript.md)
 
-Right before `CreateUnit`, change the Zealot image's [Images.dat - Drawing Function](reference.md#eud-669e28), then restore it right after in the same tick. The drawing function is copied when the image is created, so only that unit keeps the color.
-- `0` stock, `16` blue hallucination, `13` green warp (its color index is 0 at creation, so it is green by itself), `6` 50% translucent.
-- `12` navy warp: also switch [Images.dat - Iscript ID](reference.md#eud-66ec48) to warp script `193` at creation and park the unit with [Nothing 2 (Normal)](reference.md#dat-orders-23). After the script runs 16 ticks, stop it with the hold order from ③ to fix it at navy.
-- `17` white glow: it self-destructs and crashes after 48 ticks, so every 32 ticks make the unit turn slightly in place to relight it.
-- For the ninth color, translucent (`6`) replaces a color that broke at random depending on memory layout, so HD, SD and cartoon graphics all give the same result.
+An image copies its [Images.dat - Drawing Function](reference.md#eud-669e28) when it appears. Change the value just before `CreateUnit` and restore it in the same tick so the next unit gets its own color.
+Use `0` for stock, `16` for hallucination blue, `13` with color index 0 for green, and `6` for translucency. The blue unit still deals full damage.
 
-```eps
-// 0x669E28: start of the global Images.dat - Drawing Function table (1 byte per image)
-function spawnDirectColorUnit(uid, mainImg, drawMode, owner, loc) {
-    const u = dwread(0x628438);              // First Empty Unit: address of the unit about to be made
-    const origDf = bread(0x669E28 + mainImg);
-    bwrite(0x669E28 + mainImg, drawMode);    // 0, 16, 13, 6, 17
-    CreateUnit(1, uid, loc, owner);          // the drawing function is copied as the image is made
-    bwrite(0x669E28 + mainImg, origDf);      // restore in the same tick
-    if (dwread(0x628438) == u) return 0;     // creation failed
-    return u;
-}
-```
+For the other five colors, temporarily set [Sprites.dat - Image](reference.md#eud-666160) to the single-frame [image 290](reference.md#dat-images-290) when creating the body. Enable [Images.dat - Graphics Turns](reference.md#eud-66e860) and use shadow mode `10` to hide its graphic.
+Keep the original [Images.dat - Iscript ID](reference.md#eud-66ec48), `163` for a Zealot or `153` for a Dragoon. The body handles selection, movement, and attacks while a sprite above it supplies the color and pose.
 
-### ② Shell, 3 colors — layer a colored shell over a hidden body
-Drawing function `13` is green at color index 0 and yellow, red and black at 1, 2 and 3. Getting 1-3 means running warp script `193`, which raises the color index by 1 each frame, for 1, 2 or 3 ticks and then stopping it, so one more unit is needed.
-- **Hidden body (the Zealot that actually fights)**: at creation, set the Zealot sprite's [Sprites.dat - Image](reference.md#eud-666160) to `290` (a tiny one-frame graphic), image 290's [Images.dat - Graphics Turns](reference.md#eud-66e860) to `1`, its drawing function to `10` (shadow), its Iscript ID to the Zealot script and the Zealot's [Units.dat - Start Direction](reference.md#eud-6605f0) to `8`, then restore them all. A graphic with only one direction facing a non-zero direction is skipped when drawing, so it stays at 0 px even with shadow stacking on.
-- **Shell**: create a Shuttle, Dropship or Queen at the same position as the body. At creation, switch that sprite's main image to the Zealot image, its drawing function to `13` and its Iscript ID to `193`, and block clicking and selection with [Images.dat - Clickable](reference.md#eud-66c150) `0` and the unselectable flag. Restore the tables afterwards, turn on only ignore-collision (`0x200000`) in the shell's [Status Flags](reference.md#cunit-dc), and park it with order 23.
-- The body is pinned in place and only the shell's pose changes through ③. The demo cycles frames `85` (idle) → `68` (attack) → `153` (walk) every 24 ticks.
-
-### ③ One-tick order borrow — frame swap and hold
-→ Concept card: [Weapon behaviors and spell-order attacks](concepts/spell-weapons.md)
-
-Two spell orders are repurposed for one tick only. Both get [Orders.dat - Use Weapon Targeting](reference.md#eud-664b00) `0` and [Orders.dat - Energy Technology](reference.md#eud-664e00) `44` (no tech).
-- **Frame swap**: set [Use Ability (Optical Flare)](reference.md#dat-orders-185)'s [Orders.dat - Animation](reference.md#eud-664d40) to `208`. In script 193 this animation is `playframtile 0` followed by `wait 3`, and `playframtile` shows the frame offset by the [Tileset](reference.md#game-ec) value, so writing the wanted frame number into the tileset field that tick swaps the frame at once.
-- **Hold**: set [Use Ability (Restoration)](reference.md#dat-orders-180)'s animation to `115`. That entry loops forever around `wait 125`, so the unit stops safely. Apply the hold on the tick after the frame swap.
-- On the unit, set the target positions to its own position, the target unit to 0, the order state and [Order Queue Timer](reference.md#cunit-85) to 0, then change [Main Order ID](reference.md#cunit-4d). Restore the three order fields and the tileset at the very start of the next frame.
-- If a real Medic is running either order that tick, write `1` to that Medic's Order Queue Timer for one tick to push its cast to the next frame. Even when it casts on the same tick, nothing misfires or freezes, and Optical Flare applies [Blind State](reference.md#cunit-123) normally.
-
-```eps
-// Frame swap: repurpose order 185 for one tick and give it to shell u (restored at the start of next frame)
-function requestPft185(u, frameIdx) {
-    bwrite(0x664B00 + 185, 0);     // entry 185 in the global Orders.dat - Use Weapon Targeting table
-    bwrite(0x664E00 + 185, 44);    // Orders.dat - Energy Technology: no tech
-    bwrite(0x664D40 + 185, 208);   // Orders.dat - Animation: playframtile 0 -> wait 3
-    wwrite(0x57F1DC, frameIdx);    // wanted frame number into the global Tileset field
-    const pos = dwread(u + 0x28);  // Position X/Y
-    dwwrite(u + 0x10, pos);        // Target Pos X/Y = in place
-    dwwrite(u + 0x58, pos);        // Order Target X/Y = in place
-    dwwrite(u + 0x5C, 0);          // no Order Target Unit
-    bwrite(u + 0x4E, 0);           // Main Order State
-    bwrite(u + 0x85, 0);           // Order Queue Timer
-    bwrite(u + 0x4D, 185);         // Use Ability (Optical Flare)
-}
-```
-
-### ④ Direct fire, 5 colors — colors real bullets
-Stock, `16`, `13` (green), `6` and `17` are fired as real bullets. Change the projectile image's [Images.dat - Drawing Function](reference.md#eud-669e28) right before firing and restore it after the bullet is created.
-- The demo restores Dragoon weapon 66 13 ticks later, after its attack windup (about 9 ticks), and Psionic Storm weapon 84 on the next tick.
-- `17` crashes when it expires at 48 ticks, so also shorten [Weapons.dat - Remove After](reference.md#eud-657040) so that Init wait ticks plus removal time stay at 47 or less (normally 46 or less, 42 or less for Psionic Storm). Restore it along with the drawing function.
-
-### ⑤ Leftover sprite pool — keeps graphics up with zero unit slots
+### ② Prepare each pose once and return the unit slot
 → Concept card: [Unit linked lists and free pool](concepts/unit-lists.md)
 
-The remaining yellow, red, black and navy, plus the long-lived white (Yamato charge image `543`, 50 ticks), are made as host units, then only the unit slot is returned and the sprite stays.
-- At creation, bake one of 32 directions in with [Units.dat - Start Direction](reference.md#eud-6605f0), along with the sprite image, drawing function and Iscript ID. Use only host types whose [Units.dat - Subunit 1](reference.md#eud-6607c0) is `228` (no turret) and that are not buildings.
-- Script 193's Death attaches an explosion with `imgol 332; wait 3; end`. On the kill tick, switch image 332's Iscript ID to `250` (`wait 2; end`) for one tick, kill the host with `KillUnitAt`, and restore it at the start of the next frame. Kill one host at a time.
-- On the next frame, confirm the death order (`0`) and state `1` and write `0` to [Sprite](reference.md#cunit-0c); only the unit slot goes back to the free list and [Unit Pool In-Use Count](reference.md#eud-6283f0) ends up unchanged. Before `wait 3; end` runs out, plug the sprite into the controller's sprite field and give a one-tick hold order (animation 115) to keep it alive in the endless wait. The long-lived white is created with endless-wait script `289` from the start.
-- **P12 controller**: create it as P3 and hand it to neutral (P12) with `GiveUnits`, set its type's [Units.dat - Unit Dimensions](reference.md#eud-6617c8) to `[1,1,1,1]`, turn on ignore-collision and invincible (`0x04000000`) in its status flags, and park it with order 23. Since one neutral controller moves the sprites, crossing a fog boundary where P1 and P2 see different areas does not desync.
-- **Reclaim**: create a dummy Pylon (`156`) on 2x2 flat ground, check that it was created, has the right type, has a sprite and has an empty aura field, then hang the leftover sprite on [Resource - Resource Count](reference.md#cunit-d0) and remove it with `RemoveUnitAt`. Confirm success by the Pylon's order becoming `0`.
+For each pose, create temporary hosts for navy, black, red, and yellow at ticks `0, 13, 14, 15` respectively. This lines up the `warpoverlay` values from script `193` on one tick, giving navy `12[16]`, black `13[3]`, red `13[2]`, and yellow `13[1]`.
+
+Set [Orders.dat - Animation](reference.md#eud-664d40) for [Dark Swarm](reference.md#dat-orders-119) to `208` for one tick. All four colors share the frame that `playframtile 0` reads from [Tileset](reference.md#game-ec). Storing each pose separately lets the units choose different poses in combat.
+
+On the tick after killing the host, check that its type and sprite still match, its [death order](reference.md#cunit-4d) is `0`, and its [order state](reference.md#cunit-4e) is `1`. Detaching [Sprite](reference.md#cunit-0c) returns just the unit slot on the next cleanup pass.
+Zealot poses need to turn again later. Lend each sprite to a neutral controller for one tick and hold it with animation `115` on [Psionic Storm](reference.md#dat-orders-142). Give the controller its own sprite back and return it to [Nothing 2 (Normal)](reference.md#dat-orders-23).
+For each spell, set [Use Weapon Targeting](reference.md#eud-664b00) to `0` and [Energy Technology](reference.md#eud-664e00) to `44` only while using the order.
+
+```eps
+function detach(slot) {
+    const u = hosts[slot];
+    const sp = sprites[slot];
+    if (u == 0 || !validSprite(sp) || dwread(u + 0x0C) != sp) return 0;
+    if (wread(u + 0x64) != HOST || bread(u + 0x4D) != 0 || bread(u + 0x4E) != 1) return 0;
+    dwwrite(u + 0x0C, 0);
+    hosts[slot] = 0;
+    return 1;
+}
+```
+
+### ③ Match the body’s stride and strikes
+Bit `0x02` of [Movement Flags](reference.md#cunit-20) tracks walking. The stride continues even if the body spends a tick turning in place.
+The Zealot advances through eight poses, `85, 102, …, 204`, one per tick. A jump in [Ground Weapon Cooldown](reference.md#cunit-55) starts a two-hit slash. The first attack starts at `17` and a repeat starts at `34`. Both reach `68` and return to `0`.
+
+Convert [Current Direction 1](reference.md#cunit-21) to one of 32 headings and turn the next pose in advance. Place the displayed pose at the body’s current coordinates with `MoveUnit`.
+Placing the sprite can set the collision recovery bit `0x40000` in the body’s [Status Flags](reference.md#cunit-dc) and stall the Zealot. Clear the bit only if it changed during that placement.
+
+```eps
+    const before = bread(body + 0xDE);
+    present(k, queued[k] - 1, wread(body + 0x28), wread(body + 0x2A));
+    const after = bread(body + 0xDE);
+    if ((before & 4) == 0 && (after & 4) != 0) {
+        bwrite(body + 0xDE, after & 0xFB);
+        nudges += 1;
+    }
+```
+
+### ④ Refresh pure white only when the heading changes
+After three image updates, the low byte of [draw_parameter](reference.md#cimage-30) increments and drawing function `17` starts to dim. A small change in angle cannot reset the glow if the displayed direction and mirror state stay the same.
+Use `playframtile` in script `201` to prepare the white poses, then leave them detached. After moving the sprite, give the controller its own sprite back in the same tick. The next image update leaves the white sprite’s timer untouched.
+
+After setup, only a pose whose stored heading differs from the body’s stays on a controller for a full tick. Changing direction or mirror state also resets the glow to `0x0230`. The body keeps its own facing and movement path.
+
+### ⑤ Color launch and impact separately
+→ Concept card: [Weapon behaviors and spell-order attacks](concepts/spell-weapons.md)
+
+Dragoons use 8 idle poses and 8 firing poses. All nine lanes fire real [Phase Disruptor](reference.md#dat-weapons-66) shots.
+For stationary targets, set [Weapons.dat - Behavior](reference.md#eud-656670) to `9`. This straight shot travels 20 pixels beyond the weapon range and skips the random miss roll. At impact, bullet script `234` adds [Phase Disruptor Hit](reference.md#dat-images-427) immediately before dealing damage.
+
+- **Top four lanes** set the drawing function separately when [bullet image 523](reference.md#dat-images-523) appears and when hit image `427` appears. The next shot leaves bullets already in flight unchanged.
+- **Bottom five lanes** enable directional frames and use east-facing direction `8` to hide the five-frame bullet. The hit image uses script `248`, which selects only frames `17, 34, 51`, all outside its 14-frame range.
+- In place of each hidden bullet, cycle the 5 stored frames at up to 9 pixels per tick. Show explosion frames `0–13` one at a time, starting on the tick the target loses HP. A request to switch acts stops new launches and lets the last burst finish.
+
+```eps
+function bracketHit(lane) {
+    if (lane < 4) {
+        bwrite(DRAW + IMPACT, COLORS[lane]);
+        dwwrite(SCRIPT + 4 * IMPACT, hitScript);
+    } else {
+        bwrite(DRAW + IMPACT, 10);
+        dwwrite(SCRIPT + 4 * IMPACT, BLANK_SCRIPT);
+    }
+    hitOpen = 1;
+}
+```
 
 ## Caveats
-- **Every table changed is shared by the whole game.** [Tileset](reference.md#game-ec), the three fields of orders 185 and 180, the image Graphics Turns, Drawing Function and Iscript ID, [Sprites.dat - Image](reference.md#eud-666160), the unit Start Direction and [Weapons.dat - Remove After](reference.md#eud-657040) apply to every unit and projectile while changed. Restore creation changes right after `CreateUnit` in the same tick, and orders 185/180, the tileset and image 332's script at the very start of the next frame. While a projectile color is changed, other units firing the same weapon get the same color.
-- **The controller type's collision box is not restored.** It stays at `[1,1,1,1]`, so use a unit type your map does not otherwise use as the controller.
-- **Use it only with the default limits (1,700 units, 2,500 sprites, 5,000 images, 500 effects).** In modes with enlarged pools, the address ranges that go into [Sprite](reference.md#cunit-0c) and [Resource - Resource Count](reference.md#cunit-d0) do not match.
-- **Drawing functions 17 and 6 have fixed uses.** Do not fire Glave Wurms (weapons 48 and 49), effects that live longer than 48 ticks or the Yamato charge (50 ticks) directly with `17`; route them through the sprite pool in ⑤. With `6`, the engine overwrites the drawing function on units entering an Arbiter's cloaking field or toggling their own cloak, so use it only on non-cloaking units and projectiles.
-- **Remove shells with `RemoveUnit`, and set aside flat ground for reclaiming.** Killing one with `KillUnit` makes script 193's Death attach the explosion (`332`). Pylon reclaim needs separate 2x2 flat ground for the dummy Pylon. Do not give the hold order to disabled units or units in stasis, lockdown or a maelstrom.
+- **The 14 slots cover the squad after setup.** Including nine targets and five stage units, the [Unit Pool In-Use Count](reference.md#eud-6283f0) is 28 in combat and peaks at 60 during setup. All acts reuse the same 240 stored sprites. The sprite address check assumes the default limit of 2,500.
+- **Other units share these tables.** Restore creation changes immediately and spell, tileset, bullet, and impact changes on the next tick. Restore the Dragoon’s weapon behavior, [range](reference.md#eud-657470), and [projectile speed](reference.md#eud-6c9ef8) when `[K]` ends.
+- **Recheck impact timing if the distance changes.** The targets sit 372 pixels away, 20 pixels beyond the 352-pixel range. Damage lands 42 ticks after launch. Moving targets need a different timing calculation.
+- **Input travels through shared commands.** P1’s act keys use the [alliance entries](reference.md#game-e544) for P7 and P8, which have no units. The formation spreads destinations only when all nine units in [P1’s selection](reference.md#eud-6284e8) move toward the same point.

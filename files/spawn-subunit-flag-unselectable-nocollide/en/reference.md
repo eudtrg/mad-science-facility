@@ -247,7 +247,7 @@ The whole completed unit count table, recording the number of units whose constr
 
 `0x581DE4` · 4B × 12 · RW
 
-The number of units the player currently has. Units in production are counted, and it drops when a unit is given away or dies. EUDDB names this Score Total Units Produced, but it actually holds the number of units the player currently has, including incomplete ones, so it was renamed Current Unit Count (Incl. Incomplete).
+The number of units the player currently has. Units in production are counted, and it drops when a unit is given away or dies.
 
 **Behavior**
 
@@ -259,7 +259,7 @@ The number of units the player currently has. Units in production are counted, a
 
 `0x581E14` · 4B × 12 · RW
 
-The number of completed units the player currently has. It drops when a unit is given away or dies. EUDDB names this Score Units Produced, but it actually holds the number of completed units the player currently has, so it was renamed Current Unit Count (Completed).
+The number of completed units the player currently has. It drops when a unit is given away or dies.
 
 **Behavior**
 

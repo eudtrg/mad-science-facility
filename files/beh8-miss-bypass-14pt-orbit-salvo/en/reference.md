@@ -587,7 +587,7 @@ Holds the Order ID (0–188) of the main order the unit is currently carrying ou
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW
 

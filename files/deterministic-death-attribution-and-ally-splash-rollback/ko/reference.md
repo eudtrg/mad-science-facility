@@ -368,7 +368,7 @@ iscript 애니메이션과 주 명령 상태 처리 사이에서 완료·전환 
 
 ## Number of Buildings Razed
 
-`0x581FF4` · 4B × 12 · RW
+`0x581FF4` · 4B × 12 · RW · 파괴한 건물 수
 
 <a id="game-2f64"></a>
 
@@ -392,7 +392,7 @@ iscript 애니메이션과 주 명령 상태 처리 사이에서 완료·전환 
 
 ## Number of Factories Razed
 
-`0x582114` · 4B × 12 · RW
+`0x582114` · 4B × 12 · RW · 파괴한 생산 건물 수
 
 <a id="eud-6637a0"></a>
 

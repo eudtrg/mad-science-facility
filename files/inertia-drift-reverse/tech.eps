@@ -1,0 +1,107 @@
+// Reusable Flingy.dat - Halt Distance drift / reverse brake primitives
+//
+// Stop fixes a halt point = current exact position + (Velocity Direction 1 unit vector) * Halt Distance / 256 px.
+// The engine reads Flingy.dat - Halt Distance only while the unit runs at exactly its Flingy.dat Top Speed
+// and Acceleration, so a brake is: write the value, keep the unit at top speed, run Stop on the next frame,
+// then restore the table as soon as the halt point is fixed (the global entry stays dirty for 1 frame).
+
+const HALT_TABLE   = 0x6C9930; // Flingy.dat - Halt Distance (signed 4 B per flingy, 1/256 px)
+const TOP_TABLE    = 0x6C9EF8; // Flingy.dat - Top Speed (4 B per flingy)
+const ACCEL_TABLE  = 0x6C9C78; // Flingy.dat - Acceleration (2 B per flingy)
+
+const FID_VULTURE  = 88;
+const FID_WRAITH   = 80;
+
+const HALT_VULTURE_STOCK = 14569;      // 1707 * 1707 / (2 * 100)
+const HALT_WRAITH_STOCK  = 21745;      // 1707 * 1707 / (2 * 67)
+const HALT_DRIFT         = 51200;      // halt point 200 px ahead
+const HALT_REVERSE       = 0xFFFF6A00; // -38400: halt point 150 px behind
+
+const KIND_STOCK   = 0;
+const KIND_DRIFT   = 1;
+const KIND_REVERSE = 2;
+
+const MF_BRAKING   = 0x04; // Movement Flags: halt point fixed, braking toward it
+const MF_CRUISE    = 0x10; // with 0x40 off: skip the per-frame brake check
+const MF_DECEL     = 0x40;
+
+const ORD_STOP     = 1;
+
+var savedHaltVulture = 14569;
+var savedHaltWraith  = 21745;
+
+function initDefaults() {
+    savedHaltVulture = dwread(HALT_TABLE + FID_VULTURE * 4);
+    savedHaltWraith  = dwread(HALT_TABLE + FID_WRAITH * 4);
+}
+
+function stockHalt(fid) {
+    if (fid == FID_WRAITH) return savedHaltWraith;
+    return savedHaltVulture;
+}
+
+function haltValue(fid, kind) {
+    if (kind == KIND_DRIFT)   return HALT_DRIFT;
+    if (kind == KIND_REVERSE) return HALT_REVERSE;
+    return stockHalt(fid);
+}
+
+function restoreHaltDistance(fid) {
+    dwwrite(HALT_TABLE + fid * 4, stockHalt(fid));
+}
+
+// 1 when both touched entries hold their original values (Vulture 14569, Wraith 21745)
+function isDatClean() {
+    if (dwread(HALT_TABLE + FID_VULTURE * 4) != savedHaltVulture) return 0;
+    if (dwread(HALT_TABLE + FID_WRAITH * 4) != savedHaltWraith) return 0;
+    if (savedHaltVulture != HALT_VULTURE_STOCK) return 0;
+    if (savedHaltWraith != HALT_WRAITH_STOCK) return 0;
+    return 1;
+}
+
+// The halt lookup returns the table value only for flingy movement at exact table Top Speed and Acceleration
+function isAtTableTopSpeed(u) {
+    if (bread(u + 0x27) != 0) return 0;                           // Flingy Movement Type 0
+    const fid = wread(u + 0x24);                                  // Flingy ID
+    const top = dwread(TOP_TABLE + fid * 4);
+    if (dwread(u + 0x38) != top) return 0;                        // Current Speed 1
+    if (dwread(u + 0x3C) != top) return 0;                        // Move Speed (read by the halt lookup)
+    if (wread(u + 0x48) != wread(ACCEL_TABLE + fid * 2)) return 0; // Flingy Acceleration
+    return 1;
+}
+
+// 0x10 on, 0x40 off: the per-frame brake check is skipped, so speed stays exactly at Top Speed.
+// Needed for negative values: that check compares distance with the halt value as unsigned.
+function pinCruise(u) {
+    bwrite(u + 0x20, (bread(u + 0x20) | MF_CRUISE) & (0xFF - MF_DECEL));
+}
+
+// Write the halt value and issue Stop that runs on the next frame
+function requestHalt(u, halt) {
+    const fid = wread(u + 0x24);
+    dwwrite(HALT_TABLE + fid * 4, halt);
+    pinCruise(u);
+    bwrite(u + 0x4E, 0);        // Main Order State
+    bwrite(u + 0x85, 0);        // Order Queue Timer: Stop runs only on the frame this reaches 0
+    bwrite(u + 0x4D, ORD_STOP); // Main Order ID: Stop
+}
+
+function applyStockBrake(u)   { requestHalt(u, stockHalt(wread(u + 0x24))); }
+function applyDriftBrake(u)   { requestHalt(u, HALT_DRIFT); }   // long inertia slide
+function applyReverseBrake(u) { requestHalt(u, HALT_REVERSE); } // slides back while facing forward
+
+// Call every frame after a request; returns 1 once the engine has fixed the halt point
+function isHaltFixed(u) {
+    if ((bread(u + 0x20) & MF_BRAKING) != 0) return 1;
+    if (bread(u + 0x4D) != ORD_STOP) return 1;
+    pinCruise(u);
+    bwrite(u + 0x85, 0);
+    return 0;
+}
+
+// Halt point reached: braking flag cleared and speed 0
+function isAtRest(u) {
+    if ((bread(u + 0x20) & MF_BRAKING) != 0) return 0;
+    if (dwread(u + 0x38) != 0) return 0;
+    return 1;
+}

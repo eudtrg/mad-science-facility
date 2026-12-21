@@ -330,6 +330,18 @@ function observe() {
     SetDeaths(P8, SetTo, outHi,                 216);
 }
 
+function drawModeBar(slot) {
+    if (soloMode != 0) {
+        if (slot == 1)      hud.printAt(10, "\x07[J] Cross-Swap   \x04[K] Blackout + Flashlight   \x04[L] Restore Vision");
+        else if (slot == 2) hud.printAt(10, "\x04[J] Cross-Swap   \x07[K] Blackout + Flashlight   \x04[L] Restore Vision");
+        else                hud.printAt(10, "\x04[J] Cross-Swap   \x04[K] Blackout + Flashlight   \x07[L] Restore Vision");
+    } else {
+        if (slot == 1)      hud.printAt(10, "\x07[1] 2P Cross-Swap   \x04[2] Blackout + Flashlight   \x04[3] Restore Vision");
+        else if (slot == 2) hud.printAt(10, "\x04[1] 2P Cross-Swap   \x07[2] Blackout + Flashlight   \x04[3] Restore Vision");
+        else                hud.printAt(10, "\x04[1] 2P Cross-Swap   \x04[2] Blackout + Flashlight   \x07[3] Restore Vision");
+    }
+}
+
 function drawHud() {
     observe();
     const v1 = T.readSharedVision(0);
@@ -339,28 +351,32 @@ function drawHud() {
     if (act == 1 && subStep == 10) {
         hud.printAt(8, "\x03[ACT 1/3] Normal Vision Baseline (Left P1 Red vs Right P2 Blue)");
         hud.printfAt(9, "\x04SharedVision Mask  P1: {}   P2: {}   Own Squads Visible", v1, v2);
-        hud.printAt(10, "\x07Preparing full 2P vision cross-swap without modifying unit data");
+        drawModeBar(1);
     } else if (act == 1) {
         hud.printAt(8, "\x03[ACT 1/3] 2P Vision Cross-Swap Active (Self-Bit Stripped)");
         hud.printfAt(9, "\x04SharedVision Mask  P1: {}   P2: {}   Own Units Hidden & Unselectable", v1, v2);
-        hud.printAt(10, "\x07P1 sees only P2 Blue Squad   P2 sees only P1 Red Squad");
+        drawModeBar(1);
     } else if (act == 2 && subStep <= 21) {
         hud.printAt(8, "\x03[ACT 2/3] P1 Total Blackout vs P2 Spectator View: Muzzle Flash");
         hud.printfAt(9, "\x04SharedVision Mask  P1: {} (Dark)   P2: {} (View)   Flash: {}", v1, v2, muzzleFlashOk);
-        hud.printAt(10, "\x07Enemy shot triggers 1-tile muzzle flash through P1 blackout");
+        drawModeBar(2);
     } else if (act == 2 && subStep <= 23) {
         hud.printAt(8, "\x03[ACT 2/3] 0-Slot Whitelist Flashlight under Total Blackout");
         hud.printfAt(9, "\x04SharedVision Mask  P1: {}   Flashlight Unit Bit: {}   Hit: {}", v1, flashFlagVal, flashlightHitOk);
-        hud.printAt(10, "\x07Only the single flashlight unit opens a bright circle for P1");
+        drawModeBar(2);
     } else if (act == 2) {
         hud.printAt(8, "\x03[ACT 2/3] Zero-Vision Observer Detects Cloaked Dark Templar");
         hud.printfAt(9, "\x04SharedVision Mask  P1: {}   DT Detected: {}   DT Killed: {}", v1, obsDtDetected, obsDtKilled);
-        hud.printAt(10, "\x07Detector keeps self-bit inside flashlight beam and enables kill");
+        drawModeBar(2);
     } else {
         hud.printAt(8, "\x03[ACT 3/3] Vision Restored & Interactive Sandbox");
         hud.printfAt(9, "\x04SharedVision Mask  P1: {}   P2: {}   Mode: {}", v1, v2, sandboxMode);
-        if (soloMode != 0) hud.printAt(10, "\x07[J] Cross-Swap   [K] Blackout + Flashlight   [L] Restore Vision");
-        else               hud.printAt(10, "\x07Both players regain own squad vision and full unit selection");
+        var activeSlot = 3;
+        if (soloMode != 0) {
+            if (sandboxMode == 1)      activeSlot = 1;
+            else if (sandboxMode == 2) activeSlot = 2;
+        }
+        drawModeBar(activeSlot);
     }
     setcurpl(cp);
 }

@@ -1,1 +1,1 @@
-{"kind":"eud","id":"eud-6d0f64","name":"Replay Header - MapSize","ko":"","address":"0x6D0F64","size":2,"count":2,"perm":"RO","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"eud-6d0f64","name":"Replay Header - MapSize","ko":"맵 크기","address":"0x6D0F64","size":2,"count":2,"perm":"RO","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

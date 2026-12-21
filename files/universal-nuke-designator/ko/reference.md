@@ -1104,7 +1104,7 @@ Flingy 번호별로 연결할 Sprites.dat 스프라이트 번호(0~516)를 지�
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW · 행동 불가 때 대상 유지
 

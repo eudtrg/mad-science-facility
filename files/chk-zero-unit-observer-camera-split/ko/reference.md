@@ -44,7 +44,7 @@
 
 ## Local Human ID
 
-`0x512688` · 4B · RW*
+`0x512688` · 4B · RW* · 내 플레이어 번호
 
 > 0~7만 반영 (8 이상은 가상 캐시만 저장)
 
@@ -665,7 +665,7 @@ Windows 가상 키 코드(VK)별 현재 눌림 상태를 1바이트씩 저장하
 
 <a id="eud-6509b0"></a>
 
-## Trigger Current Player aka CP Trick
+## Trigger Current Player
 
 `0x6509B0` · 4B · RW · 현재 플레이어 (CP)
 

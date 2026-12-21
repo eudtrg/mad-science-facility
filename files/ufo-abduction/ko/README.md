@@ -25,7 +25,7 @@
 
 납치되는 쪽의 운반 그림은 그 종류 번호 `+ 177`번 이미지다(`128`은 `958`, `129`는 `959`). 이 이미지의 [Images.dat - Use Full Iscript](reference.md#eud-66d4d8)를 `0`으로 두면 운반자의 이동·공격 애니메이션이 그림에 번지지 않는다.
 
-일꾼은 대기 중 맞으면 도망친다. 막으려면 [Orders.dat - Unknown 11](reference.md#eud-664c80)에서 [Guard (Normal)](reference.md#dat-orders-2)·[Guard (Player)](reference.md#dat-orders-3) 두 오더의 값을 `0`으로 둔다.
+일꾼은 대기 중 맞으면 도망친다. 막으려면 [Orders.dat - Can Flee When Attacked](reference.md#eud-664c80)에서 [Guard (Normal)](reference.md#dat-orders-2)·[Guard (Player)](reference.md#dat-orders-3) 두 오더의 값을 `0`으로 둔다.
 
 ### ② 납치 오더 — 대상이 스스로 들려 간다
 → 개념 카드: [유닛 종류 잠시 바꾸기](concepts/type-swap.md)

@@ -10,7 +10,7 @@
  hit ──▶ hit reaction ── can it fight back? (anti-air weapon, cloak detection)
                 │ no
                 ▼
- ① Flee flag of the current order ── only orders with Orders.dat - Unknown 11 = 1 flee
+ ① Flee flag of the current order ── only orders with Orders.dat - Can Flee When Attacked = 1 flee
                 │                     stock: only 13 idle/patrol orders are 1; the 6 combat orders are 0
                 ▼ if 1
  ② Picking where to run           ── away from the attacker at 192 → 128 → 64 → 32 → 16px, move to the first passable spot
@@ -22,7 +22,7 @@
 ### ① Flee flag — open the 6 combat orders
 → Concept card: [Current order](concepts/current-order.md)
 
-The engine reads [Orders.dat - Unknown 11](reference.md#eud-664c80) in exactly one place, the hit reaction routine. If the unit cannot fight back and its current order has this value set to `1`, it issues a move order ([Ignore (Normal)](reference.md#dat-orders-6)) away from the attacker.
+The engine reads [Orders.dat - Can Flee When Attacked](reference.md#eud-664c80) in exactly one place, the hit reaction routine. If the unit cannot fight back and its current order has this value set to `1`, it issues a move order ([Ignore (Normal)](reference.md#dat-orders-6)) away from the attacker.
 - In stock, 13 idle, patrol and AI idle orders (`2, 3, 4, 7, 50, 52, 93, 95, 152, 156, 160, 162, 166`) are already `1`. That is why units standing still run from attacks they cannot answer.
 - The 6 combat orders [Stop](reference.md#dat-orders-1) (`1`), move ([Ignore (Normal)](reference.md#dat-orders-6), `6`), [Attack Unit (Normal)](reference.md#dat-orders-10) (`10`), [Attack In Range](reference.md#dat-orders-11) (`11`), [Attack Move](reference.md#dat-orders-14) (`14`) and [Hold Position (Normal)](reference.md#dat-orders-107) (`107`) are `0`. While fighting, marching or holding, units just stand there and take attacks they cannot answer.
 - With these 6 set to `1`, movable non-building units flee only when they cannot fight back: no anti-air weapon, or a cloaked attacker they cannot detect.

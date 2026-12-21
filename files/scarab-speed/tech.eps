@@ -1,0 +1,132 @@
+// Reusable Reaver Scarab speed control primitives (zero iscript swaps, zero glitches)
+
+const NEXT_UNIT        = 0x628438; // First Empty Unit
+const START_DIR        = 0x6605F0; // Units.dat - Start Direction (0..31; 8 = East)
+const IMG_ISCRIPT      = 0x66EC48; // Images.dat - Iscript ID (4B per image)
+
+const UID_TANK         = 5;        // Terran Siege Tank (Tank Mode)
+const UID_REAVER       = 83;       // Protoss Reaver
+const UID_SCARAB       = 85;       // Protoss Scarab
+const UID_REVEALER     = 101;      // Map Revealer
+const UID_DEPOT        = 109;      // Terran Supply Depot
+
+const IMG_SCARAB       = 147;
+const ISC_SCARAB_STOCK = 160;      // Stock Scarab iscript (kept completely untouched)
+
+const ORD_MOVE         = 6;        // Move
+const ORD_NOTHING      = 23;       // Nothing 2 (Normal)
+const ORD_IDLE_REAVER  = 58;       // Idle (Reaver)
+const ORD_HOLD_REAVER  = 62;       // Hold Position (Reaver) — fires without walking
+const ORD_SCARAB       = 65;       // Move&Attack (Scarab)
+
+const FLAG_NO_COLLIDE  = 0x00200000;
+const FLAG_INVINCIBLE  = 0x04000000;
+const FLAG_AUTOTARGET  = 0x08000000;
+const FLAG_SPEED_UPG   = 0x10000000;
+
+const SCARAB_BASE_SPD  = 4096;     // 16 px/f (16 * 256)
+const DIR_EAST_32      = 8;        // 8 << 3 = 64 (exact East in 256-step circle)
+
+var savedReaverDir = 32;
+var savedScarabIsc = 160;
+
+function initDefaults() {
+    savedReaverDir = bread(START_DIR + UID_REAVER);
+    savedScarabIsc = dwread(IMG_ISCRIPT + IMG_SCARAB * 4);
+}
+
+function isGlobalDatClean() {
+    if (bread(START_DIR + UID_REAVER) != savedReaverDir) return 0;
+    if (dwread(IMG_ISCRIPT + IMG_SCARAB * 4) != savedScarabIsc) return 0;
+    return 1;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+// Spawn a unit facing exact East (restores Units.dat - Start Direction in the same tick)
+function spawnFacingEast(uid, owner, loc, x, y) {
+    const origDir = bread(START_DIR + uid);
+    bwrite(START_DIR + uid, DIR_EAST_32);
+    boxLoc(loc, x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    bwrite(START_DIR + uid, origDir);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// Spawn a unit without touching Start Direction and return its CUnit address
+function spawnUnitAt(uid, owner, loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// Load 1 Scarab into a specific Reaver and fire directly at target without walking
+function loadAndFireAt(reaver, target, owner, loc) {
+    if (isAlive(reaver) == 0 || isAlive(target) == 0) return 0;
+    if (bread(reaver + 0xC8) == 0) {
+        const rx = wread(reaver + 0x28);
+        const ry = wread(reaver + 0x2A);
+        boxLoc(loc, rx, ry, 20);
+        ModifyUnitHangarCount(1, 1, "Protoss Reaver", owner, loc);
+    }
+    const tx = wread(target + 0x28);
+    const ty = wread(target + 0x2A);
+    dwwrite(reaver + 0xDC, dwread(reaver + 0xDC) & (0xFFFFFFFF - FLAG_AUTOTARGET));
+    wwrite(reaver + 0x58, tx);
+    wwrite(reaver + 0x5A, ty);
+    dwwrite(reaver + 0x5C, target);
+    bwrite(reaver + 0x4E, 0);
+    bwrite(reaver + 0x54, 0);
+    bwrite(reaver + 0x85, 0);
+    bwrite(reaver + 0x4D, ORD_HOLD_REAVER);
+    return 1;
+}
+
+// Path 1A: 0.5x slow (8 px/f) via Ensnare timer (+0x116)
+function applySlowEnsnare(scarab) {
+    bwrite(scarab + 0x116, 64);
+}
+
+// Path 1B: 1.5x fast (24 px/f) via Stim timer (+0x115); Status Flags 0x10000000 gives identical 1.5x
+function applyFastStim(scarab) {
+    bwrite(scarab + 0x115, 64);
+}
+
+// Path 2: 2.0x straight East (32 px/f) via direct X velocity (+0x40) while preserving +0x38 for arrival snap.
+// Pins moveWaypoint (+0x18/+0x1A) straight to (targetX, posY) and heading to East (64) so intermediate A* waypoints
+// never trigger +0x40/<dist overshoot reversal or 0x16CDD0 direction-change velocity resets, and keeps NoCollide (0x200000).
+function applyDirectVelocityEast(scarab, vx, targetX) {
+    dwwrite(scarab + 0xDC, dwread(scarab + 0xDC) | FLAG_NO_COLLIDE);
+    if (dwread(scarab + 0x38) == SCARAB_BASE_SPD) {
+        const uy = wread(scarab + 0x2A);
+        dwwrite(scarab + 0x18, (uy << 16) | targetX);
+        bwrite(scarab + 0x23, 64);
+        bwrite(scarab + 0x4A, 64);
+        dwwrite(scarab + 0x40, vx);
+        dwwrite(scarab + 0x44, 0);
+    }
+}
+
+// Path 3: Arbitrary glitch-free speed (0.25x..3.0x+) with full 360-deg homing via Flingy movement mode swap
+// Must be called every tick in flight because stock iscript 160 runs `setflspeed 2048` each frame.
+function applyFlingySpeed(scarab, speedPx256, turnRadius) {
+    if (speedPx256 > SCARAB_BASE_SPD) {
+        dwwrite(scarab + 0xDC, dwread(scarab + 0xDC) | FLAG_NO_COLLIDE);
+    }
+    bwrite(scarab + 0x27, 1);          // Flingy Movement Type: 2 (iscript) -> 1 (partial flingy)
+    wwrite(scarab + 0x48, 0x7FFF);     // Flingy Acceleration: lock to Top Speed in 1 tick
+    bwrite(scarab + 0x22, turnRadius); // Flingy Turn Radius (halved when mode != 2: 54 -> 27 stock)
+    dwwrite(scarab + 0x34, speedPx256);// Flingy Top Speed (pixels/frame * 256)
+}

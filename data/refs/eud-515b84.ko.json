@@ -1,1 +1,1 @@
-{"kind":"eud","id":"eud-515b84","name":"Damage type/factor multipliers vs unit size","ko":"","address":"0x515B84","size":20,"count":5,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"eud-515b84","name":"Damage type/factor multipliers vs unit size","ko":"공격 유형별 크기 피해 배율","address":"0x515B84","size":20,"count":5,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

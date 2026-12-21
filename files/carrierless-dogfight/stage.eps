@@ -1,0 +1,507 @@
+// Three acts for carrierless Order 64 flight. [J] / [K] / [L] pick an act; nothing advances on a timer.
+//   [J] Act 1: the same Wraith-vs-Scout duel twice. Left: stock Attack Unit. Right: Order 64.
+//   [K] Act 2: Wraith, Scout, Corsair, Mutalisk and Battlecruiser strafe an air and a ground target.
+//   [L] Act 3: kills drop fighters into Order 69; each is re-aimed at the nearest foe the same frame.
+import tech as T;
+
+const WORK  = $L("Location 1");
+const CAM   = $L("Location 3");
+const CAM_X = 960;
+const CAM_Y = 912;
+
+// Order 64 arena (inside the view, above the bottom text lines)
+const ARENA_L = 692;
+const ARENA_T = 772;
+const ARENA_R = 1232;
+const ARENA_B = 992;
+const SPLIT_X = 904;        // Act 1: stock duel left of this line, Order 64 duel right of it
+
+const WRAITH   = 8;
+const BATTLE   = 12;
+const MUTALISK = 43;
+const CORSAIR  = 60;
+const SCOUT    = 70;
+const TANK     = 5;
+const REVEALER = 101;
+const DEPOT    = 109;
+
+const ATTACK_UNIT = 10;     // Attack Unit (Normal)
+const HOLD        = 107;    // Hold Position (Normal)
+
+const ALLIES = 0x58D634;    // P1 alliance row
+const KEYS   = 0x596A18;    // Virtual Key Array (local)
+const INPUT  = Db(8);
+const keyDown = EUDArray(3);
+const hud = StringBuffer(1024);
+
+// Order 64 fighters
+const pilot     = EUDArray(8);
+const aim       = EUDArray(8);
+const kind      = EUDArray(8);
+const lastState = EUDArray(8);
+const lastOrder = EUDArray(8);
+const lastCd    = EUDArray(8);
+const lastPos   = EUDArray(8);
+const wasAlive  = EUDArray(8);
+var pilots;
+
+// Act 1 stock duel
+const stock     = EUDArray(4);
+const stockAim  = EUDArray(4);
+const stockPos  = EUDArray(4);
+var stocks;
+
+// Units kept at full health; bin 1 = Order 64 side, 2 = stock side, 3 = not counted
+const keep   = EUDArray(16);
+const keepHp = EUDArray(16);
+const keepSh = EUDArray(16);
+const keepIn = EUDArray(16);
+var keeps;
+
+// Units parked on Hold Position
+const still = EUDArray(8);
+var stills;
+
+const shots = EUDArray(5);  // Act 2 shots per class: Wraith, Scout, Corsair, Mutalisk, Battlecruiser
+
+var tick, act, age, request;
+var boxL, boxT, boxR, boxB;
+var ready, onStrafe, overshoots, loops, strafeDmg, stockDmg, stockTravel, strafeTravel;
+var classesFired, shotTotal, kills, caught, reaimed, commanded, errors, tablesOk, leashed, fliers;
+var tableBase, wave, emptyFor, flagship;
+var strafeDmg256, stockDmg256;
+
+function aimCamera() {
+    setloc(CAM, CAM_X, CAM_Y);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(CAM);
+    setcurpl(cp);
+}
+
+function make(uid, owner, x, y) {
+    setloc(WORK, x - 8, y - 8, x + 8, y + 8);
+    const u = dwread(0x628438);              // First Empty Unit
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(0x628438) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    const u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// P7 and P8 own no units. P1 sends the act number in its alliance bits for them,
+// so every player switches acts on the same frame.
+function sendAct(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendAct(key + 1);
+                keyDown[key] = 1;
+            } else keyDown[key] = 0;
+        }
+    }
+    const n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function addPilot(u, target, k) {
+    if (u == 0 || pilots >= 8) return;
+    pilot[pilots] = u;
+    aim[pilots] = target;
+    kind[pilots] = k;
+    lastState[pilots] = 0;
+    lastOrder[pilots] = 0;
+    lastCd[pilots] = 0;
+    lastPos[pilots] = dwread(u + 0x28);
+    wasAlive[pilots] = 1;
+    pilots += 1;
+}
+
+function addStock(u, target) {
+    if (u == 0 || stocks >= 4) return;
+    stock[stocks] = u;
+    stockAim[stocks] = target;
+    stockPos[stocks] = dwread(u + 0x28);
+    stocks += 1;
+}
+
+function addKeep(u, bin) {
+    if (u == 0 || keeps >= 16) return;
+    keep[keeps] = u;
+    keepHp[keeps] = dwread(u + 0x08);
+    keepSh[keeps] = dwread(u + 0x60);
+    keepIn[keeps] = bin;
+    keeps += 1;
+}
+
+function addStill(u) {
+    if (u == 0 || stills >= 8) return;
+    still[stills] = u;
+    stills += 1;
+}
+
+function stockAttack(u, t) {
+    if (!T.alive(u) || !T.alive(t)) return;
+    dwwrite(u + 0x58, dwread(t + 0x28));     // Order Target X/Y
+    dwwrite(u + 0x5C, t);                    // Order Target Unit
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ATTACK_UNIT);
+}
+
+function holdStill(u) {
+    if (!T.alive(u) || bread(u + 0x4D) == HOLD) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, HOLD);
+}
+
+function delta(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+function travel(oldXY, newXY) {
+    return delta(oldXY & 0xFFFF, newXY & 0xFFFF) + delta(oldXY >> 16, newXY >> 16);
+}
+
+function clearArena() {
+    RemoveUnit(WRAITH, P1);
+    RemoveUnit(SCOUT, P1);
+    RemoveUnit(CORSAIR, P1);
+    RemoveUnit(MUTALISK, P1);
+    RemoveUnit(BATTLE, P1);
+    RemoveUnit(SCOUT, P2);
+    RemoveUnit(BATTLE, P2);
+    RemoveUnit(TANK, P2);
+    T.clearPool();
+    for (var i = 0; i < 8; i++) {
+        pilot[i] = 0;
+        aim[i] = 0;
+        still[i] = 0;
+    }
+    for (var j = 0; j < 16; j++) keep[j] = 0;
+    for (var k = 0; k < 4; k++) stock[k] = 0;
+    for (var c = 0; c < 5; c++) shots[c] = 0;
+    pilots = 0;
+    stocks = 0;
+    keeps = 0;
+    stills = 0;
+    ready = 0;
+    onStrafe = 0;
+    overshoots = 0;
+    loops = 0;
+    strafeDmg256 = 0;
+    stockDmg256 = 0;
+    stockTravel = 0;
+    strafeTravel = 0;
+    classesFired = 0;
+    shotTotal = 0;
+    kills = 0;
+    caught = 0;
+    reaimed = 0;
+    commanded = 0;
+    leashed = 0;
+    fliers = 0;
+    wave = 0;
+    emptyFor = 0;
+    flagship = 0;
+}
+
+// [J] Stock Attack Unit duel on the left, the same duel on Order 64 on the right.
+function setupDuel() {
+    for (var k = 0; k < 2; k++) {
+        const y = 836 + k * 104;
+        const w = spawn(WRAITH, P1, 688, y);
+        const s = spawn(SCOUT, P2, 800, y);
+        addStock(w, s);
+        addStock(s, w);
+        addKeep(w, 2);
+        addKeep(s, 2);
+    }
+    for (var m = 0; m < 2; m++) {
+        const y = 836 + m * 104;
+        const w = spawn(WRAITH, P1, 968, y);
+        const s = spawn(SCOUT, P2, 1176, y);
+        addPilot(w, s, 0);
+        addPilot(s, w, 1);
+        T.addFoe(w);
+        T.addFoe(s);
+        addKeep(w, 1);
+        addKeep(s, 1);
+    }
+    boxL = SPLIT_X;
+    if (stocks == 4 && pilots == 4) ready = 1;
+}
+
+// [K] Five fighter classes against an air target and a ground target.
+function setupSquadron() {
+    const bc = spawn(BATTLE, P2, 904, 872);
+    const tk = spawn(TANK, P2, 1104, 912);
+    addStill(bc);
+    addStill(tk);
+    addKeep(bc, 1);
+    addKeep(tk, 1);
+    T.addFoe(bc);
+    T.addFoe(tk);
+    addPilot(spawn(WRAITH,   P1, 716, 800), bc, 0);
+    addPilot(spawn(SCOUT,    P1, 716, 840), bc, 1);
+    addPilot(spawn(CORSAIR,  P1, 716, 880), bc, 2);
+    addPilot(spawn(MUTALISK, P1, 716, 920), tk, 3);
+    addPilot(spawn(BATTLE,   P1, 716, 960), tk, 4);
+    for (var i = 0; i < pilots; i++) addKeep(pilot[i], 3);
+    boxL = ARENA_L;
+    if (pilots == 5 && bc != 0 && tk != 0) ready = 1;
+}
+
+// [L] A wave of four Scouts and a flagship. They die for real; the fighters do not.
+function spawnWave() {
+    T.clearPool();
+    for (var i = 0; i < 8; i++) still[i] = 0;
+    stills = 0;
+    for (var k = 0; k < 4; k++) {
+        const x = 948 + (k / 2) * 104;
+        const y = 804 + (k % 2) * 156;
+        const s = spawn(SCOUT, P2, x, y);
+        if (s != 0) {
+            dwwrite(s + 0x60, 0);            // no shields
+            dwwrite(s + 0x08, 40 * 256);     // 40 HP
+        }
+        addStill(s);
+        T.addFoe(s);
+    }
+    flagship = spawn(BATTLE, P2, 1152, 880);
+    if (flagship != 0) dwwrite(flagship + 0x08, 120 * 256);
+    addStill(flagship);
+    T.addFoe(flagship);
+    wave += 1;
+    emptyFor = 0;
+}
+
+function setupSandbox() {
+    for (var k = 0; k < 4; k++) {
+        const w = spawn(WRAITH, P1, 712, 812 + k * 48);
+        addPilot(w, 0, 0);
+        addKeep(w, 3);
+    }
+    spawnWave();
+    boxL = ARENA_L;
+    if (pilots == 4 && flagship != 0) ready = 1;
+}
+
+function startAct(n) {
+    clearArena();
+    act = n;
+    age = 0;
+    boxT = ARENA_T;
+    boxR = ARENA_R;
+    boxB = ARENA_B;
+    if (n == 1) setupDuel();
+    else if (n == 2) setupSquadron();
+    else setupSandbox();
+    aimCamera();
+}
+
+// Order 64 fighters: catch Order 69, keep or adopt Order 64, frame, and measure.
+function tickPilots() {
+    var on = 0;
+    var living = 0;
+    for (var i = 0; i < pilots; i++) {
+        const u = pilot[i];
+        if (u == 0) continue;
+        if (!T.alive(u)) {
+            if (wasAlive[i]) errors += 1;    // no fighter may die in this map
+            wasAlive[i] = 0;
+            continue;
+        }
+        living += 1;
+        const order = bread(u + 0x4D);
+        const st = bread(u + 0x4E);
+        if (order == T.STRAFE && lastOrder[i] == T.STRAFE) {
+            if (lastState[i] == 3 && st == 4) overshoots += 1;
+            if (lastState[i] == 5 && st == 3) loops += 1;
+        }
+        if (T.recover(u)) {
+            caught += 1;
+            if (bread(u + 0x4D) == T.STRAFE) reaimed += 1;
+        }
+        if (act == 3) {
+            const t = dwread(u + 0x5C);
+            if (T.adopt(u)) {
+                if (t == flagship) commanded += 1;
+                else reaimed += 1;
+            } else if (T.engage(u)) {
+                if (lastOrder[i] != 0) reaimed += 1;   // the first pick of the act is not a re-aim
+            }
+        } else if (bread(u + 0x4D) != T.STRAFE) {
+            if (!T.strafe(u, aim[i])) T.strafe(u, T.nearestFoe(u));
+        }
+        if (T.leash(u, boxL, boxT, boxR, boxB)) leashed += 1;
+        if (dwread(u + 0xC0) != 0) errors += 1;  // never gains a carrier
+
+        const pos = dwread(u + 0x28);
+        strafeTravel += travel(lastPos[i], pos);
+        lastPos[i] = pos;
+        var cd = bread(u + 0x55);
+        if (bread(u + 0x56) > cd) cd = bread(u + 0x56);
+        if (cd > lastCd[i]) {
+            shots[kind[i]] += 1;
+            shotTotal += 1;
+        }
+        lastCd[i] = cd;
+        lastOrder[i] = bread(u + 0x4D);
+        lastState[i] = bread(u + 0x4E);
+        if (lastOrder[i] == T.STRAFE) on += 1;
+    }
+    onStrafe = on;
+    fliers = living;
+}
+
+function tickStock() {
+    for (var i = 0; i < stocks; i++) {
+        const u = stock[i];
+        if (!T.alive(u)) continue;
+        if (bread(u + 0x4D) != ATTACK_UNIT || dwread(u + 0x5C) != stockAim[i]) stockAttack(u, stockAim[i]);
+        const pos = dwread(u + 0x28);
+        stockTravel += travel(stockPos[i], pos);
+        stockPos[i] = pos;
+    }
+}
+
+function tickKeep() {
+    for (var i = 0; i < keeps; i++) {
+        const u = keep[i];
+        if (!T.alive(u)) continue;
+        var loss = 0;
+        const hp = dwread(u + 0x08);
+        const sh = dwread(u + 0x60);
+        if (hp < keepHp[i]) loss += keepHp[i] - hp;
+        if (sh < keepSh[i]) loss += keepSh[i] - sh;
+        if (keepIn[i] == 1) strafeDmg256 += loss;
+        else if (keepIn[i] == 2) stockDmg256 += loss;
+        dwwrite(u + 0x08, keepHp[i]);
+        dwwrite(u + 0x60, keepSh[i]);
+    }
+    strafeDmg = strafeDmg256 / 256;
+    stockDmg = stockDmg256 / 256;
+}
+
+function tickStill() {
+    for (var i = 0; i < stills; i++) holdStill(still[i]);
+}
+
+function tickWave() {
+    kills += T.forgetDead();
+    if (T.poolAlive() != 0) return;
+    emptyFor += 1;
+    if (emptyFor >= 24) spawnWave();
+}
+
+function stepStage() {
+    tick += 1;
+    if (T.tableSum() == tableBase) tablesOk = 1;
+    else tablesOk = 0;
+    readInput();
+    if (tick == 12) startAct(1);
+    if (act == 0) return;
+    if (request != 0) {
+        startAct(request);
+        request = 0;
+    }
+    age += 1;
+    if (act == 3) tickWave();
+    else if (T.forgetDead() != 0) errors += 1;
+    tickStill();
+    tickStock();
+    tickPilots();
+    tickKeep();
+    var fired = 0;
+    for (var c = 0; c < 5; c++) {
+        if (shots[c] != 0) fired += 1;
+    }
+    classesFired = fired;
+}
+
+function initStage() {
+    tableBase = T.tableSum();
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+    setloc(WORK, CAM_X - 16, CAM_Y - 16, CAM_X + 16, CAM_Y + 16);
+    CreateUnit(1, REVEALER, WORK, P1);
+    // Off-screen invincible depots keep both players in the game while acts swap units.
+    const d1 = make(DEPOT, P1, 160, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | T.INVINCIBLE);
+    const d2 = make(DEPOT, P2, 288, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | T.INVINCIBLE);
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,         200);
+    SetDeaths(P8, SetTo, act,          201);
+    SetDeaths(P8, SetTo, ready,        202);
+    SetDeaths(P8, SetTo, onStrafe,     203);
+    SetDeaths(P8, SetTo, overshoots,   204);
+    SetDeaths(P8, SetTo, loops,        205);
+    SetDeaths(P8, SetTo, strafeDmg,    206);
+    SetDeaths(P8, SetTo, stockTravel,  207);
+    SetDeaths(P8, SetTo, strafeTravel, 208);
+    SetDeaths(P8, SetTo, classesFired, 209);
+    SetDeaths(P8, SetTo, kills,        210);
+    SetDeaths(P8, SetTo, caught,       211);
+    SetDeaths(P8, SetTo, reaimed,      212);
+    SetDeaths(P8, SetTo, commanded,    213);
+    SetDeaths(P8, SetTo, errors,       214);
+    SetDeaths(P8, SetTo, tablesOk,     215);
+    SetDeaths(P8, SetTo, leashed,      216);
+    SetDeaths(P8, SetTo, fliers,       217);
+    SetDeaths(P8, SetTo, stockDmg,     218);
+    SetDeaths(P8, SetTo, shotTotal,    219);
+}
+
+function drawHud() {
+    observe();
+    if (act == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printfAt(9, "\x03[ACT 1/3] \x04Stock: {} px, {} dmg   |   \x07Order 64\x04: {} px, {} loops, {} dmg",
+            stockTravel, stockDmg, strafeTravel, loops, strafeDmg);
+        hud.printAt(10, "\x07[J] Stock vs Order 64   \x04[K] Five-class squadron   \x04[L] Retarget sandbox");
+    } else if (act == 2) {
+        hud.printfAt(9, "\x03[ACT 2/3] \x04Order 64 shots  Wraith {}  Scout {}  Corsair {}  Muta {}  BC {}   |   \x07{}\x04 dmg",
+            shots[0], shots[1], shots[2], shots[3], shots[4], strafeDmg);
+        hud.printAt(10, "\x04[J] Stock vs Order 64   \x07[K] Five-class squadron   \x04[L] Retarget sandbox");
+    } else {
+        hud.printfAt(9, "\x03[ACT 3/3] \x04Kills {}   |   Order 69 caught \x07{}\x04   |   Re-aimed {}   |   Fighters {}/4",
+            kills, caught, reaimed, fliers);
+        hud.printAt(10, "\x04[J] Stock vs Order 64   \x04[K] Five-class squadron   \x07[L] Retarget sandbox");
+    }
+    setcurpl(cp);
+}

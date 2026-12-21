@@ -29,7 +29,7 @@ disabled = Lockdown Timer ≠ 0  or  Stasis Timer ≠ 0  or  Maelstrom Timer ≠
 ### Disable check
 If any of the three timers is nonzero, the engine skips that unit's main order processing. `0x400` in [Status Flags](../reference.md#cunit-dc) does the same.
 - An order written to [Main Order ID](../reference.md#cunit-4d) meanwhile does not run and stays in the field. A trigger skill spends its cost and cooldown with nothing happening, or runs late once the unit is freed. So check the three timers and `0x400` before writing an order.
-- At the moment the effect lands, if the current order's [Orders.dat - Unknown 9](../reference.md#eud-6651c0) is `0`, [Order Target Unit](../reference.md#cunit-5c) is cleared.
+- At the moment the effect lands, if the current order's [Orders.dat - Keep Target When Disabled](../reference.md#eud-6651c0) is `0`, [Order Target Unit](../reference.md#cunit-5c) is cleared.
 - Movement already under way runs apart from order processing and continues. Despite its name, `0x08` (Disabled) in Status Flags is not the disable marker.
 
 ## Caveats

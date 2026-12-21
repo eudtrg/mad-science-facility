@@ -1,1 +1,1 @@
-{"kind":"eud","id":"eud-6651c0","name":"Orders.dat - Unknown 9","ko":"행동 불가 때 대상 유지","address":"0x6651C0","size":1,"count":189,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"eud-6651c0","name":"Orders.dat - Keep Target When Disabled","ko":"행동 불가 때 대상 유지","address":"0x6651C0","size":1,"count":189,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

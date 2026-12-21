@@ -69,6 +69,7 @@ if (st == 6 || (st >= 2 && life > 0 && life <= 2))
 When the queue empties, the Reaver's [Secondary Order State](reference.md#cunit-e2) goes up to `4`, and the secondary order stops reading the queue.
 - To refill, check that Unit beingBuilt is `0`, then write a 4-byte `0` to [Resource Type](reference.md#cunit-e0) so the Secondary Order State inside it becomes 0 as well.
 - This 4-byte write can also overwrite the [Visibility Status](reference.md#cunit-e4) right after it. Read Visibility Status just before the write and restore it right away.
+- In SC:R, direct EUD reads of `+0xE2`/`+0xE3` return `+0xE6`/`+0xE7` and writes also overwrite the 4 bytes at `+0xE4`, so do not access it directly.
 
 ## Caveats
 - **The two changed DAT cells apply to every Infested Terran.** Supply Used [50] and Build Time [50] apply to all players and all Infested Terrans on the map. If the map also uses Infested Terrans as regular troops, change them only while loading and restore the stock values (Supply Used `2`, Build Time `600`) otherwise.

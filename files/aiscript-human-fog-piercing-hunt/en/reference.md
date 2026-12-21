@@ -624,7 +624,7 @@ Stores the number of game command bytes now in the local send buffer (Network Bu
 
 <a id="eud-6509b0"></a>
 
-## Trigger Current Player aka CP Trick
+## Trigger Current Player
 
 `0x6509B0` · 4B · RW
 

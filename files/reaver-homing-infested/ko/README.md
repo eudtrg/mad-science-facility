@@ -69,6 +69,7 @@ if (st == 6 || (st >= 2 && life > 0 && life <= 2))
 대기열이 비면 리버의 [Secondary Order State](reference.md#cunit-e2)가 `4`로 올라가, 보조 오더가 더는 대기열을 읽지 않는다.
 - 다시 채울 때는 Unit beingBuilt가 `0`인지 보고 [Resource Type](reference.md#cunit-e0)에 4바이트 `0`을 써서 그 안에 든 Secondary Order State까지 0으로 만든다.
 - 이 4바이트 쓰기가 바로 뒤의 [Visibility Status](reference.md#cunit-e4)까지 덮는 일이 있다. 쓰기 직전에 Visibility Status를 읽어 두었다가 바로 되돌린다.
+- SC:R에서는 `+0xE2`/`+0xE3`을 EUD로 직접 읽으면 `+0xE6`/`+0xE7` 값이 나오고 쓰면 `+0xE4`의 4바이트까지 함께 덮으므로 직접 건드리지 않는다.
 
 ## 주의 사항
 - **바꾼 두 DAT 칸은 모든 인페스티드 테란에 먹는다.** Supply Used [50]과 Build Time [50]은 맵의 모든 플레이어와 모든 인페스티드 테란에 적용된다. 인페스티드 테란을 일반 병력으로도 쓰는 맵이면 장전할 때만 바꾸고 그 밖에는 원판 값(Supply Used `2`, Build Time `600`)으로 되돌린다.

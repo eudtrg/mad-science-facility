@@ -1,1 +1,1 @@
-{"kind":"eud","id":"cunit-ca","name":"Building - Larva Spawn Timer","ko":"","address":"0x59CD72","size":1,"count":1700,"perm":"RW*","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"cunit-ca","name":"Building - Larva Spawn Timer","ko":"건물 - 라바 생성 타이머","address":"0x59CD72","size":1,"count":1700,"perm":"RW*","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

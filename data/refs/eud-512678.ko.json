@@ -1,1 +1,1 @@
-{"kind":"eud","id":"eud-512678","name":"Active Nation ID","ko":"","address":"0x512678","size":4,"count":1,"perm":"RW*","writeNote":"0~7만 반영 (8 이상은 가상 캐시만 저장)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"eud-512678","name":"Active Nation ID","ko":"명령 실행 진영 번호","address":"0x512678","size":4,"count":1,"perm":"RW*","writeNote":"0~7만 반영 (8 이상은 가상 캐시만 저장)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

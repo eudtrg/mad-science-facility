@@ -56,7 +56,7 @@ When a unit is hit by an attack it cannot answer, the engine's flee position cal
 → Concept card: [Current order](concepts/current-order.md)
 - The candidate position is always clamped inside the map bounds. Ground units take the first spot in the same connected region that is actually reachable; air units take the first spot as is. If all five are blocked by walls or water, it returns the current position and stops.
 - It only issues the stock move order [Ignore (Normal)](reference.md#dat-orders-6) to the chosen spot, so no rock appears from calling a missing animation.
-- Even in stock, 13 idle and patrol orders ([Guard (Player)](reference.md#dat-orders-3), [Guard (Normal)](reference.md#dat-orders-2), [Patrol (Normal)](reference.md#dat-orders-152) and others) already have [Orders.dat - Unknown 11](reference.md#eud-664c80) at `1`. So without touching the order table, it works in the default idle state right after a unit spawns.
+- Even in stock, 13 idle and patrol orders ([Guard (Player)](reference.md#dat-orders-3), [Guard (Normal)](reference.md#dat-orders-2), [Patrol (Normal)](reference.md#dat-orders-152) and others) already have [Orders.dat - Can Flee When Attacked](reference.md#eud-664c80) at `1`. So without touching the order table, it works in the default idle state right after a unit spawns.
 
 ### Blocking with 0, and patrols
 With every cell at `0`, the hit reaction issues [Ignore (Normal)](reference.md#dat-orders-6) to the current position, arrives at once and returns to [Guard (Player)](reference.md#dat-orders-3). The unit moves 0 pixels despite being hit.

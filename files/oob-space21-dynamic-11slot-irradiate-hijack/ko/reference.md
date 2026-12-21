@@ -16,7 +16,7 @@
 
 ## Building - Addon Building Type
 
-`0x59CD6C` · 2B × 1700 · RW*
+`0x59CD6C` · 2B × 1700 · RW* · 건물 - 애드온 종류
 
 <a id="cunit-c8"></a>
 
@@ -748,7 +748,7 @@ orders.dat · 92
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW · 행동 불가 때 대상 유지
 

@@ -509,7 +509,7 @@ Windows 가상 키 코드(VK)별 현재 눌림 상태를 1바이트씩 저장하
 
 <a id="eud-6509b0"></a>
 
-## Trigger Current Player aka CP Trick
+## Trigger Current Player
 
 `0x6509B0` · 4B · RW · 현재 플레이어 (CP)
 
@@ -821,7 +821,7 @@ Windows 가상 키 코드(VK)별 현재 눌림 상태를 1바이트씩 저장하
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW · 행동 불가 때 대상 유지
 

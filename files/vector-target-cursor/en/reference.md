@@ -721,7 +721,7 @@ A table storing one-way alliance status between Players 1–12 as a 12×12 byte 
 
 <a id="eud-6509b0"></a>
 
-## Trigger Current Player aka CP Trick
+## Trigger Current Player
 
 `0x6509B0` · 4B · RW
 

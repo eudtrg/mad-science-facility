@@ -1,0 +1,590 @@
+// Halt Distance Drift & Reverse — 3-Act Interactive Stage
+//   [J] Act 1: three Vultures brake at one flag — stock 14569 / drift 51200 / reverse -38400
+//   [K] Act 2: hit & run around an enemy cannon — Vulture backstep, drive-by drift, Wraith backstep
+//   [L] Act 3: clean restore — the same three lanes now stop identically on the stock table
+import tech as T;
+
+const VK_ARRAY  = 0x596A18;
+const NEXT_UNIT = 0x628438; // First Empty Unit
+const START_DIR = 0x6605F0; // Units.dat - Start Direction (0..31)
+
+const LOC_WORK  = $L("Unit");
+const LOC_DST   = $L("Goal");
+const LOC_CAM   = $L("Camera");
+
+const UID_VULTURE  = 2;
+const UID_WRAITH   = 8;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_PYLON    = 156;
+const UID_CANNON   = 162;
+const UID_FLAG     = 198; // Terran Flag Beacon
+
+const DIR_EAST  = 8;   // Start Direction 8  -> Current Direction 1 = 64
+const DIR_WEST  = 24;  // Start Direction 24 -> Current Direction 1 = 192
+const FACE_EAST = 64;
+
+const FLAG_INVINCIBLE = 0x04000000;
+const HP_VULTURE      = 20480; // 80 HP * 256
+const HP_WRAITH       = 30720; // 120 HP * 256
+
+const CAM_X = 1024;
+const CAM_Y = 1024;
+
+// Act 1 / Act 3: three lanes, one brake line marked by a flag post above the lanes
+const LANE_Y  = [912, 968, 1024];
+const START_X = 848;
+const BRAKE_X = 976;
+const GOAL_X  = 1396;
+const FLAG_Y  = 864;
+
+// Act 2: Vulture A (upper lane), Vulture B (lower lane), Wraith A / B (air line over the cannon)
+const A2_Y          = [896, 1024, 960, 960];
+const A2_START_E    = [1, 0, 1, 0]; // 1 = starts on the west edge heading East
+const A2_EDGE       = 300;
+const A2_GOAL       = 420;
+const A2_BACK_TRIG  = 120; // backstep once this close to the cannon
+const A2_DRIFT_TRIG = 40;  // drift once this far past the cannon
+const A2_DANGER     = 70;  // never get closer than this without a valid halt
+const CANNON_X      = 992;
+const PYLON_X       = 1056;
+const MID_Y         = 960;
+
+const hud     = StringBuffer(1024);
+const keyPrev = EUDArray(3);
+const SIGNS   = [0x2B, 0x2D]; // "+", "-": an EUDArray value is its EPD, so SIGNS + n feeds {:t}
+
+// Managed units (Act 1/3: lanes 0..2, Act 2: Vulture A, Vulture B, Wraith A, Wraith B)
+const su       = EUDArray(4);
+const sIsAir   = EUDArray(4);
+const sDirE    = EUDArray(4); // 1 = runs East, 0 = runs West
+const sState   = EUDArray(4); // 0 parked, 1 running, 2 halt requested, 3 sliding, 4 at rest
+const sKind    = EUDArray(4); // T.KIND_STOCK / KIND_DRIFT / KIND_REVERSE
+const sLeg     = EUDArray(4);
+const sTimer   = EUDArray(4);
+const sCmdX    = EUDArray(4); // X when the brake was requested
+const sCmdFace = EUDArray(4);
+const sProcX   = EUDArray(4); // X when the engine fixed the halt point
+const sHaltX   = EUDArray(4); // engine halt point (Target Pos X)
+const sRestX   = EUDArray(4);
+const sFace    = EUDArray(4);
+const sSlide   = EUDArray(4); // signed travel from the command X along the run direction
+const sOk      = EUDArray(4); // last finished brake passed the engine checks
+
+var tick       = 0;
+var act        = 1;
+var actTick    = 0;
+var pendingAct = 0;
+var slotCount  = 0;
+
+// Telemetry (Deaths P8 200..215)
+var dirtyFrames   = 0; // 214: frames that started with a non-stock Halt Distance entry
+var obsCleanOk    = 0; // 213
+var a1Done        = 0; // 202
+var a1Slide0      = 0; // 203 (+1000)
+var a1Slide1      = 0; // 204 (+1000)
+var a1Slide2      = 0; // 205 (+1000)
+var a1HaltOk      = 0; // 206: engine halt points +57 / +200 / -150 px, rest exactly on them, facing kept
+var a1OrderOk     = 0; // 207: drift >= stock + 100 px, reverse <= -100 px and still facing East
+var a1ReverseFace = 0; // 215
+var a2BackOk      = 0; // 208: verified Vulture backsteps
+var a2DriftOk     = 0; // 209: verified Vulture drive-by drifts
+var a2AirBackOk   = 0; // 210: verified Wraith backsteps
+var a2LastBack    = 0;
+var a2LastDrift   = 0;
+var a2LastAir     = 0;
+var a3Done        = 0; // 211
+var a3SameOk      = 0; // 212: three stock stops identical, table clean
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (keyPrev[slot] == 0) { keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+function spawnAt(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// Spawn facing a fixed direction (Units.dat - Start Direction restored in the same tick)
+function spawnFacing(uid, owner, x, y, dir32) {
+    const origDir = bread(START_DIR + uid);
+    bwrite(START_DIR + uid, dir32);
+    const u = spawnAt(uid, owner, x, y);
+    bwrite(START_DIR + uid, origDir);
+    return u;
+}
+
+function setInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_INVINCIBLE);
+}
+
+// Signed helpers for HUD and checks (values are 32-bit two's complement)
+function sgn(v) {
+    if (v >= 0x80000000) return 1;
+    return 0;
+}
+
+function mag(v) {
+    if (v >= 0x80000000) return 0 - v;
+    return v;
+}
+
+function near1(a, b) {
+    const d = a - b;
+    if (d == 0 || d == 1 || d == 0xFFFFFFFF) return 1;
+    return 0;
+}
+
+function inRange(v, lo, hi) {
+    if (v >= 0x80000000) return 0;
+    if (v < lo || v > hi) return 0;
+    return 1;
+}
+
+// Signed distance from a to b along the unit's run direction
+function along(i, a, b) {
+    if (sDirE[i] == 1) return b - a;
+    return a - b;
+}
+
+function resetSlot(i) {
+    su[i]       = 0;
+    sIsAir[i]   = 0;
+    sDirE[i]    = 1;
+    sState[i]   = 0;
+    sKind[i]    = 0;
+    sLeg[i]     = 0;
+    sTimer[i]   = 0;
+    sCmdX[i]    = 0;
+    sCmdFace[i] = 0;
+    sProcX[i]   = 0;
+    sHaltX[i]   = 0;
+    sRestX[i]   = 0;
+    sFace[i]    = 0;
+    sSlide[i]   = 0;
+    sOk[i]      = 0;
+}
+
+function clearArena() {
+    RemoveUnit(UID_VULTURE, P1);
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_FLAG, P1);
+    RemoveUnit(UID_CANNON, P2);
+    RemoveUnit(UID_PYLON, P2);
+    T.restoreHaltDistance(T.FID_VULTURE);
+    T.restoreHaltDistance(T.FID_WRAITH);
+    for (var i = 0; i < 4; i++) resetSlot(i);
+    slotCount = 0;
+}
+
+function orderMove(i, gx, gy) {
+    const u = su[i];
+    boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 3);
+    boxLoc(LOC_DST, gx, gy, 2);
+    if (sIsAir[i] == 1) Order(UID_WRAITH, P1, LOC_WORK, Move, LOC_DST);
+    else                Order(UID_VULTURE, P1, LOC_WORK, Move, LOC_DST);
+    sState[i] = 1;
+    sTimer[i] = 0;
+}
+
+// The entry is global per flingy: never request two different values for one flingy in the same frame
+function canRequest(i, kind) {
+    for (var j = 0; j < slotCount; j++) {
+        if (j != i && sState[j] == 2 && sIsAir[j] == sIsAir[i] && sKind[j] != kind) return 0;
+    }
+    return 1;
+}
+
+function requestBrake(i, kind) {
+    if (canRequest(i, kind) == 0) return 0;
+    const u = su[i];
+    sKind[i]    = kind;
+    sCmdX[i]    = wread(u + 0x28);
+    sCmdFace[i] = bread(u + 0x21);
+    if (kind == T.KIND_DRIFT)        T.applyDriftBrake(u);
+    else if (kind == T.KIND_REVERSE) T.applyReverseBrake(u);
+    else                             T.applyStockBrake(u);
+    sState[i] = 2;
+    sTimer[i] = 0;
+    return 1;
+}
+
+// Record the engine halt point, then restore each entry once nothing is pending on it
+function pollBrakes() {
+    var pendV = 0;
+    var pendW = 0;
+    for (var i = 0; i < slotCount; i++) {
+        if (sState[i] == 2) {
+            const u = su[i];
+            if (T.isHaltFixed(u) == 1) {
+                sProcX[i] = wread(u + 0x28);
+                sHaltX[i] = wread(u + 0x10);
+                sState[i] = 3;
+                sTimer[i] = 0;
+            } else {
+                if (sIsAir[i] == 1) pendW = 1;
+                else                pendV = 1;
+            }
+        }
+    }
+    if (pendV == 0) T.restoreHaltDistance(T.FID_VULTURE);
+    if (pendW == 0) T.restoreHaltDistance(T.FID_WRAITH);
+}
+
+// Engine checks: halt point offset matches the value, unit rests exactly on it, facing never changed
+function haltCheck(i) {
+    const off = along(i, sProcX[i], sHaltX[i]);
+    if (near1(sRestX[i], sHaltX[i]) == 0) return 0;
+    if (sFace[i] != sCmdFace[i]) return 0;
+    if (sKind[i] == T.KIND_DRIFT)   return inRange(off, 188, 202);
+    if (sKind[i] == T.KIND_REVERSE) return inRange(0 - off, 140, 160);
+    return inRange(off, 45, 60);
+}
+
+function finishLeg(i) {
+    sSlide[i] = along(i, sCmdX[i], sRestX[i]);
+    sOk[i] = haltCheck(i);
+    if (act == 2) {
+        if (sKind[i] == T.KIND_REVERSE) {
+            if (sIsAir[i] == 1) {
+                a2LastAir = sSlide[i];
+                if (sOk[i] == 1) a2AirBackOk += 1;
+            } else {
+                a2LastBack = sSlide[i];
+                if (sOk[i] == 1) a2BackOk += 1;
+            }
+        } else if (sKind[i] == T.KIND_DRIFT && sIsAir[i] == 0) {
+            a2LastDrift = sSlide[i];
+            if (sOk[i] == 1) a2DriftOk += 1;
+        }
+    }
+}
+
+function trackRest() {
+    for (var i = 0; i < slotCount; i++) {
+        if (sState[i] == 3) {
+            const u = su[i];
+            sTimer[i] = sTimer[i] + 1;
+            if (T.isAtRest(u) == 1 || sTimer[i] > 160) {
+                sRestX[i] = wread(u + 0x28);
+                sFace[i]  = bread(u + 0x21);
+                sState[i] = 4;
+                sTimer[i] = 0;
+                finishLeg(i);
+            }
+        }
+    }
+}
+
+function liveSlide(i) {
+    if (sState[i] < 2) return 0;
+    if (sState[i] == 4) return sSlide[i];
+    return along(i, sCmdX[i], wread(su[i] + 0x28));
+}
+
+// ---------------------------------------------------------------- Act 1 / Act 3 lanes
+
+function spawnLanes() {
+    spawnAt(UID_FLAG, P1, BRAKE_X, FLAG_Y); // flag post marks the brake line
+    for (var i = 0; i < 3; i++) {
+        su[i]     = spawnFacing(UID_VULTURE, P1, START_X, LANE_Y[i], DIR_EAST);
+        sIsAir[i] = 0;
+        sDirE[i]  = 1;
+        sState[i] = 0;
+    }
+    slotCount = 3;
+}
+
+// Brake as the lane crosses the flag at exact top speed (fallback keeps the act finishing)
+function laneBrake(i, kind) {
+    if (sState[i] != 1) return;
+    const u = su[i];
+    const x = wread(u + 0x28);
+    if (x >= BRAKE_X) {
+        if (T.isAtTableTopSpeed(u) == 1 || x >= BRAKE_X + 60) requestBrake(i, kind);
+    }
+}
+
+function startAct1() {
+    clearArena();
+    act = 1;
+    actTick = 0;
+    a1Done = 0;
+    a1Slide0 = 0;
+    a1Slide1 = 0;
+    a1Slide2 = 0;
+    a1HaltOk = 0;
+    a1OrderOk = 0;
+    a1ReverseFace = 0;
+    spawnLanes();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function tickAct1() {
+    // Lanes leave 20 ticks apart so each brake owns the shared Vulture entry alone
+    for (var i = 0; i < 3; i++) {
+        if (sState[i] == 0 && actTick == 12 + 20 * i) orderMove(i, GOAL_X, LANE_Y[i]);
+        laneBrake(i, i); // lane 0 stock, lane 1 drift, lane 2 reverse
+    }
+
+    if (a1Done == 0 && sState[0] == 4 && sState[1] == 4 && sState[2] == 4) {
+        a1Done = 1;
+        a1Slide0 = sSlide[0];
+        a1Slide1 = sSlide[1];
+        a1Slide2 = sSlide[2];
+        a1ReverseFace = sFace[2];
+        if (sOk[0] == 1 && sOk[1] == 1 && sOk[2] == 1) a1HaltOk = 1;
+        if (inRange(a1Slide0, 1, 400) == 1 && inRange(a1Slide1, a1Slide0 + 100, 600) == 1
+            && inRange(0 - a1Slide2, 100, 400) == 1 && a1ReverseFace == FACE_EAST) {
+            a1OrderOk = 1;
+        }
+    }
+}
+
+function startAct3() {
+    clearArena();
+    act = 3;
+    actTick = 0;
+    a3Done = 0;
+    a3SameOk = 0;
+    spawnLanes();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function tickAct3() {
+    // All three lanes leave together and brake on the restored stock table
+    for (var i = 0; i < 3; i++) {
+        if (sState[i] == 0 && actTick == 12) orderMove(i, GOAL_X, LANE_Y[i]);
+        laneBrake(i, T.KIND_STOCK);
+    }
+
+    if (a3Done == 0 && sState[0] == 4 && sState[1] == 4 && sState[2] == 4) {
+        a3Done = 1;
+        if (sOk[0] == 1 && sOk[1] == 1 && sOk[2] == 1
+            && near1(sSlide[0], sSlide[1]) == 1 && near1(sSlide[1], sSlide[2]) == 1
+            && near1(sSlide[0], sSlide[2]) == 1 && T.isDatClean() == 1) {
+            a3SameOk = 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Act 2 hit & run
+
+function startAct2() {
+    clearArena();
+    act = 2;
+    actTick = 0;
+    a2BackOk = 0;
+    a2DriftOk = 0;
+    a2AirBackOk = 0;
+    a2LastBack = 0;
+    a2LastDrift = 0;
+    a2LastAir = 0;
+
+    // Enemy outpost: invincible P2 Photon Cannon powered by a P2 Pylon
+    setInvincible(spawnAt(UID_PYLON, P2, PYLON_X, MID_Y));
+    setInvincible(spawnAt(UID_CANNON, P2, CANNON_X, MID_Y));
+
+    for (var i = 0; i < 4; i++) {
+        const air = (i >= 2) ? 1 : 0;
+        const de  = A2_START_E[i];
+        const x   = (de == 1) ? (CAM_X - A2_EDGE) : (CAM_X + A2_EDGE);
+        const uid = (air == 1) ? UID_WRAITH : UID_VULTURE;
+        const dir = (de == 1) ? DIR_EAST : DIR_WEST;
+        su[i]     = spawnFacing(uid, P1, x, A2_Y[i], dir);
+        sIsAir[i] = air;
+        sDirE[i]  = de;
+        sState[i] = 0;
+        sLeg[i]   = 0;
+    }
+    slotCount = 4;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// Even legs: dash at the cannon and backstep. Odd legs: drive past it and drift.
+function startLeg(i) {
+    if (sLeg[i] % 2 == 0) sKind[i] = T.KIND_REVERSE;
+    else                  sKind[i] = T.KIND_DRIFT;
+    const gx = (sDirE[i] == 1) ? (CAM_X + A2_GOAL) : (CAM_X - A2_GOAL);
+    orderMove(i, gx, A2_Y[i]);
+}
+
+function legTriggered(i, x) {
+    if (sKind[i] == T.KIND_REVERSE) {
+        if (sDirE[i] == 1) { if (x >= CAM_X - A2_BACK_TRIG) return 1; }
+        else               { if (x <= CAM_X + A2_BACK_TRIG) return 1; }
+        return 0;
+    }
+    if (sDirE[i] == 1) { if (x >= CAM_X + A2_DRIFT_TRIG) return 1; }
+    else               { if (x <= CAM_X - A2_DRIFT_TRIG) return 1; }
+    return 0;
+}
+
+function legOverrun(i, x) {
+    if (sKind[i] == T.KIND_REVERSE) {
+        if (sDirE[i] == 1) { if (x >= CAM_X - A2_DANGER) return 1; }
+        else               { if (x <= CAM_X + A2_DANGER) return 1; }
+        return 0;
+    }
+    if (sDirE[i] == 1) { if (x >= CAM_X + A2_DRIFT_TRIG + 80) return 1; }
+    else               { if (x <= CAM_X - A2_DRIFT_TRIG - 80) return 1; }
+    return 0;
+}
+
+function tickAct2() {
+    for (var i = 0; i < 4; i++) {
+        const u = su[i];
+        if (u != 0) {
+            // the cannon really shoots; keep the actors alive
+            dwwrite(u + 0x08, (sIsAir[i] == 1) ? HP_WRAITH : HP_VULTURE);
+
+            if (sState[i] == 0) {
+                if (actTick == 12) startLeg(i);
+            } else if (sState[i] == 1) {
+                const x = wread(u + 0x28);
+                if (legTriggered(i, x) == 1) {
+                    if (T.isAtTableTopSpeed(u) == 1)  requestBrake(i, sKind[i]);
+                    else if (legOverrun(i, x) == 1)   requestBrake(i, T.KIND_STOCK);
+                }
+            } else if (sState[i] == 4) {
+                sTimer[i] = sTimer[i] + 1;
+                if (sTimer[i] >= 8) {
+                    if (sLeg[i] % 2 == 1) sDirE[i] = 1 - sDirE[i]; // after a drive-by, turn back
+                    sLeg[i] = sLeg[i] + 1;
+                    startLeg(i);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- frame loop
+
+function initStage() {
+    T.initDefaults();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Full vision over the arena (air revealers kept below the Wraith line)
+    boxLoc(LOC_WORK, CAM_X - 160, CAM_Y + 76, 16);
+    CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+    boxLoc(LOC_WORK, CAM_X + 160, CAM_Y + 76, 16);
+    CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+
+    // Invincible offscreen keep-alive depots so act switches never end the game
+    setInvincible(spawnAt(UID_DEPOT, P1, 176, 160));
+    setInvincible(spawnAt(UID_DEPOT, P2, 336, 160));
+
+    lookAt(CAM_X, CAM_Y);
+}
+
+function stepStage() {
+    tick += 1;
+    if (T.isDatClean() == 0) dirtyFrames += 1; // counted before this frame's restore
+    pollBrakes();
+    obsCleanOk = T.isDatClean();
+
+    if (tick < 8) return;
+    if (tick == 8) {
+        startAct1();
+        return;
+    }
+
+    // Pure manual key selector: [J] Act 1, [K] Act 2, [L] Act 3
+    if (keyPressed(0, 0x4A) == 1) pendingAct = 1; // J
+    if (keyPressed(1, 0x4B) == 1) pendingAct = 2; // K
+    if (keyPressed(2, 0x4C) == 1) pendingAct = 3; // L
+
+    if (pendingAct != 0) {
+        var nextA = pendingAct;
+        pendingAct = 0;
+        if (nextA == 1)      startAct1();
+        else if (nextA == 2) startAct2();
+        else if (nextA == 3) startAct3();
+        obsCleanOk = T.isDatClean();
+        return;
+    }
+
+    actTick += 1;
+    trackRest();
+    if (act == 1)      tickAct1();
+    else if (act == 2) tickAct2();
+    else if (act == 3) tickAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,            200);
+    SetDeaths(P8, SetTo, act,             201);
+    SetDeaths(P8, SetTo, a1Done,          202);
+    SetDeaths(P8, SetTo, a1Slide0 + 1000, 203);
+    SetDeaths(P8, SetTo, a1Slide1 + 1000, 204);
+    SetDeaths(P8, SetTo, a1Slide2 + 1000, 205);
+    SetDeaths(P8, SetTo, a1HaltOk,        206);
+    SetDeaths(P8, SetTo, a1OrderOk,       207);
+    SetDeaths(P8, SetTo, a2BackOk,        208);
+    SetDeaths(P8, SetTo, a2DriftOk,       209);
+    SetDeaths(P8, SetTo, a2AirBackOk,     210);
+    SetDeaths(P8, SetTo, a3Done,          211);
+    SetDeaths(P8, SetTo, a3SameOk,        212);
+    SetDeaths(P8, SetTo, obsCleanOk,      213);
+    SetDeaths(P8, SetTo, dirtyFrames,     214);
+    SetDeaths(P8, SetTo, a1ReverseFace,   215);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        const v0 = liveSlide(0);
+        const v1 = liveSlide(1);
+        const v2 = liveSlide(2);
+        hud.printfAt(9, "\x03[ACT 1/3] \x04Brake at the flag | Stock 14569: \x07{:t}{}px \x04| Drift 51200: \x07{:t}{}px \x04| Reverse -38400: \x07{:t}{}px",
+            SIGNS + sgn(v0), mag(v0), SIGNS + sgn(v1), mag(v1), SIGNS + sgn(v2), mag(v2));
+        hud.printAt(10, "\x07[J] 3-Lane Brake   \x04[K] Hit & Run   \x04[L] Clean Restore");
+    } else if (act == 2) {
+        hud.printfAt(9, "\x03[ACT 2/3] \x04Backstep \x07{}x {:t}{}px \x04| Drive-by drift \x07{}x {:t}{}px \x04| Wraith backstep \x07{}x {:t}{}px",
+            a2BackOk, SIGNS + sgn(a2LastBack), mag(a2LastBack),
+            a2DriftOk, SIGNS + sgn(a2LastDrift), mag(a2LastDrift),
+            a2AirBackOk, SIGNS + sgn(a2LastAir), mag(a2LastAir));
+        hud.printAt(10, "\x04[J] 3-Lane Brake   \x07[K] Hit & Run   \x04[L] Clean Restore");
+    } else {
+        const w0 = liveSlide(0);
+        const w1 = liveSlide(1);
+        const w2 = liveSlide(2);
+        hud.printfAt(9, "\x03[ACT 3/3] \x04Restored \x07{} / {} \x04| Stock stops \x07{:t}{} / {:t}{} / {:t}{}px \x04| Dirty frames \x07{}",
+            dwread(T.HALT_TABLE + T.FID_VULTURE * 4), dwread(T.HALT_TABLE + T.FID_WRAITH * 4),
+            SIGNS + sgn(w0), mag(w0), SIGNS + sgn(w1), mag(w1), SIGNS + sgn(w2), mag(w2),
+            dirtyFrames);
+        hud.printAt(10, "\x04[J] 3-Lane Brake   \x04[K] Hit & Run   \x07[L] Clean Restore");
+    }
+    setcurpl(cp);
+}

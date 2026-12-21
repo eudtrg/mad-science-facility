@@ -98,7 +98,7 @@ orders.dat · 3
 
 <a id="eud-664c80"></a>
 
-## Orders.dat - Unknown 11
+## Orders.dat - Can Flee When Attacked
 
 `0x664C80` · 1B × 189 · RW
 

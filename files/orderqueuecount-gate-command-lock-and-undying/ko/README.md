@@ -24,7 +24,7 @@
 ### ① 오더 넣기 문 — 예약 개수 하나로 모든 오더를 막는다
 → 개념 카드: [현재 오더](concepts/current-order.md)
 
-[Order Queue Count](reference.md#cunit-84)는 Shift로 예약된 명령 개수다. 엔진의 오더 넣기 처리는 이 값이 `8` 이상이면 새 오더 대신 지금 [Main Order ID](reference.md#cunit-4d)가 끊길 수 있는지를 본다. 일반 대기·이동·공격 오더는 여기서 거짓이 나오므로, 값이 `8` 이상인 동안 새 오더는 하나도 들어가지 않는다.
+[Order Queue Count](reference.md#cunit-84)는 Shift로 예약된 명령 중 [Orders.dat - Highlight Button](reference.md#eud-664ec0)이 `65535`가 아닌 것의 수다. 엔진의 오더 넣기 처리는 이 값이 `8` 이상이면 새 오더 대신 지금 [Main Order ID](reference.md#cunit-4d)가 끊길 수 있는지를 본다. 일반 대기·이동·공격 오더는 여기서 거짓이 나오므로, 값이 `8` 이상인 동안 새 오더는 하나도 들어가지 않는다.
 - 우클릭 이동, 정지, 홀드, 어택땅이 모두 무시된다.
 - 전역 데이터는 건드리지 않고 유닛 하나의 1바이트만 쓴다. 다른 유닛과 다른 플레이어는 그대로다.
 

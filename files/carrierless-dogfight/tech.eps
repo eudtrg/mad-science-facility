@@ -1,0 +1,183 @@
+// Carrierless Move&Attack (Interceptor): Order 64 flown by plain air fighters.
+//
+// Order 64 reads its carrier from CUnit+0xC0. A fighter that never left a hangar keeps 0 there,
+// so the carrier-only checks (low-shield recall, distance to the carrier) are skipped.
+// Only state 0 (launch) kills a unit without a carrier, so the order is entered at state 3:
+//   state 3: fire while in range and fly at the target; within 50 px pick a point
+//            up to 128 px from it -> state 4
+//   state 4: within 50 px of that point, pick a point up to 256 px from the target -> state 5
+//   state 5: within 50 px of that point, fly back at the target -> state 3
+// A lost target with an empty Auto-Target Unit slot switches the fighter to Order 69, and
+// Order 69 kills a unit without a carrier on its next order update. Triggers run after the
+// unit updates of the same frame, so recover() re-aims the fighter before that update.
+
+const STRAFE     = 64;          // Move&Attack (Interceptor)
+const RETURN     = 69;          // Return To Parent (Interceptor)
+const GUARD      = 3;           // Guard (Player)
+const INVINCIBLE = 0x04000000;  // Status Flags: Order 64 treats such a target as lost
+const POOL       = 32;
+
+const FIGHTERS = [8, 12, 43, 60, 70];   // fighter types used by this map, for the table check
+
+const pool = EUDArray(POOL);
+var poolSize;
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+// Plain air fighters. Carriers, Reavers, Interceptors, Scarabs, Vultures, Ghosts, workers and
+// buildings use the CUnit+0xC0..+0xCC union for other data, so they are never put on Order 64.
+// Wraith 8, Battlecruiser 12, Mutalisk 43, Guardian 44, Valkyrie 58, Corsair 60, Devourer 62, Scout 70.
+function fighterType(t) {
+    if (t == 8 || t == 12 || t == 43 || t == 44) return 1;
+    if (t == 58 || t == 60 || t == 62 || t == 70) return 1;
+    return 0;
+}
+
+function canStrafe(u) {
+    if (!alive(u)) return 0;
+    if (!fighterType(wread(u + 0x64))) return 0;
+    if (dwread(u + 0xC0) != 0) return 0;     // the carrier slot must stay empty
+    return 1;
+}
+
+function validTarget(u, t) {
+    if (t == u || !alive(t)) return 0;
+    if ((dwread(t + 0xDC) & INVINCIBLE) != 0) return 0;
+    if (bread(t + 0x4C) == bread(u + 0x4C)) return 0;
+    return 1;
+}
+
+// The whole recipe: three writes, the order byte last.
+function strafe(u, t) {
+    if (!canStrafe(u) || !validTarget(u, t)) return 0;
+    dwwrite(u + 0x5C, t);        // Order Target Unit
+    bwrite(u + 0x4E, 3);         // Main Order State 3: past the launch state
+    bwrite(u + 0x4D, STRAFE);    // Main Order ID 64
+    return 1;
+}
+
+// Idle without a carrier: Guard (Player) hovers in place.
+function park(u) {
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, GUARD);
+}
+
+// Target pool shared by every fighter in the scene. Each fighter only picks other owners.
+function clearPool() {
+    for (var i = 0; i < POOL; i++) pool[i] = 0;
+    poolSize = 0;
+}
+
+function addFoe(u) {
+    if (u == 0 || poolSize >= POOL) return;
+    pool[poolSize] = u;
+    poolSize += 1;
+}
+
+// Drops dead entries and returns how many died since the last call.
+function forgetDead() {
+    var gone = 0;
+    for (var i = 0; i < poolSize; i++) {
+        const t = pool[i];
+        if (t != 0 && !alive(t)) {
+            pool[i] = 0;
+            gone += 1;
+        }
+    }
+    return gone;
+}
+
+function poolAlive() {
+    var n = 0;
+    for (var i = 0; i < poolSize; i++) {
+        if (alive(pool[i])) n += 1;
+    }
+    return n;
+}
+
+function nearestFoe(u) {
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    var best = 0;
+    var bestD = 0xFFFFFFFF;
+    for (var i = 0; i < poolSize; i++) {
+        const t = pool[i];
+        if (!validTarget(u, t)) continue;
+        const dx = wread(t + 0x28) - x;
+        const dy = wread(t + 0x2A) - y;
+        const d = dx * dx + dy * dy;
+        if (d < bestD) {
+            bestD = d;
+            best = t;
+        }
+    }
+    return best;
+}
+
+// Every frame, for every fighter. Returns 1 when Order 69 was caught.
+// While on Order 64 the Auto-Target Unit slot is kept empty: when it holds an enemy, Order 64
+// swaps to the unit's stock attack order instead of Order 69, and the fighter starts hovering.
+function recover(u) {
+    if (!alive(u)) return 0;
+    const order = bread(u + 0x4D);
+    if (order == STRAFE) {
+        dwwrite(u + 0x7C, 0);    // Auto-Target Unit
+        return 0;
+    }
+    if (order != RETURN) return 0;
+    const t = nearestFoe(u);
+    if (t == 0 || strafe(u, t) == 0) park(u);
+    return 1;
+}
+
+// A stock attack order (right-click, attack-move or Guard pickup) becomes Order 64 on the same target.
+function adopt(u) {
+    if (!alive(u)) return 0;
+    const order = bread(u + 0x4D);
+    if (order < 8 || order > 14) return 0;   // Attack .. Attack Move
+    const t = dwread(u + 0x5C);
+    if (!validTarget(u, t)) return 0;
+    return strafe(u, t);
+}
+
+// An idle fighter takes the nearest foe.
+function engage(u) {
+    if (!alive(u)) return 0;
+    const order = bread(u + 0x4D);
+    if (order != 2 && order != GUARD) return 0;
+    const t = nearestFoe(u);
+    if (t == 0) return 0;
+    return strafe(u, t);
+}
+
+// Framing for a small arena: the state 5 swing can reach 256 px from the target. A fighter that
+// leaves the box in state 4 or 5 is put back to state 3, which turns it straight at the target.
+function leash(u, l, t, r, b) {
+    if (!alive(u) || bread(u + 0x4D) != STRAFE) return 0;
+    const st = bread(u + 0x4E);
+    if (st != 4 && st != 5) return 0;
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    if (x >= l && x <= r && y >= t && y <= b) return 0;
+    bwrite(u + 0x4E, 3);
+    return 1;
+}
+
+// Sum of the global tables this technique must not touch.
+function tableSum() {
+    var s = wread(0x660E00 + 73 * 2);        // Units.dat - Shield Amount [Interceptor]
+    s += bread(0x663320 + 73) * 5;           // Units.dat - Attack Unit Order [Interceptor]
+    for (var i = 0; i < 5; i++) {
+        const t = FIGHTERS[i];
+        s += bread(0x663320 + t);            // Units.dat - Attack Unit Order
+        s += bread(0x6616E0 + t) * 3;        // Units.dat - Air Weapon
+        s += bread(0x6636B8 + t) * 7;        // Units.dat - Ground Weapon
+        s += wread(0x660E00 + t * 2);        // Units.dat - Shield Amount
+    }
+    return s;
+}

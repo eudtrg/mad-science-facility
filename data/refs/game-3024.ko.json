@@ -1,1 +1,1 @@
-{"kind":"eud","id":"game-3024","name":"Number of Factories Razed","ko":"","address":"0x582114","size":4,"count":12,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"game-3024","name":"Number of Factories Razed","ko":"파괴한 생산 건물 수","address":"0x582114","size":4,"count":12,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

@@ -1,1 +1,1 @@
-{"kind":"eud","id":"eud-664c80","name":"Orders.dat - Unknown 11","ko":"반격 못 하면 도망","address":"0x664C80","size":1,"count":189,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"eud-664c80","name":"Orders.dat - Can Flee When Attacked","ko":"반격 못 하면 도망","address":"0x664C80","size":1,"count":189,"perm":"RW","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

@@ -1,0 +1,16 @@
+// Carrierless Order 64 dogfight
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);   // Trigger Execution Timer: run triggers every frame
+}

@@ -481,7 +481,7 @@ orders.dat · 143
 
 <a id="eud-6651c0"></a>
 
-## Orders.dat - Unknown 9
+## Orders.dat - Keep Target When Disabled
 
 `0x6651C0` · 1B × 189 · RW · 행동 불가 때 대상 유지
 
@@ -673,4 +673,4 @@ upgrades.dat · 15
 
 ## Damage type/factor multipliers vs unit size
 
-`0x515B84` · 20B × 5 · RW
+`0x515B84` · 20B × 5 · RW · 공격 유형별 크기 피해 배율

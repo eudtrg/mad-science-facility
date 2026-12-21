@@ -1,1 +1,1 @@
-{"kind":"eud","id":"eud-6d0f38","name":"Replay Header - Rand Seed","ko":"","address":"0x6D0F38","size":4,"count":1,"perm":"RO","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}
+{"kind":"eud","id":"eud-6d0f38","name":"Replay Header - Rand Seed","ko":"시작 난수 시드","address":"0x6D0F38","size":4,"count":1,"perm":"RO","writeNote":"","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

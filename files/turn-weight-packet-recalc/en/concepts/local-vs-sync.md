@@ -33,6 +33,6 @@ To use local input in the game, append a game command to [Network Buffer](../ref
 
 ## Caveats
 - **Do not write shared state inside a local branch.** If unit creation, removal or movement, resources, DAT tables or the shared RNG change in only one client, the game desyncs.
-- **Restore the current player inside the branch that changed it.** If [Trigger Current Player aka CP Trick](../reference.md#eud-6509b0), changed to show text, stays different in one client, later shared triggers run differently per client.
+- **Restore the current player inside the branch that changed it.** If [Trigger Current Player](../reference.md#eud-6509b0), changed to show text, stays different in one client, later shared triggers run differently per client.
 - **Do not overwrite the start of the buffer.** If the `0x37` command the engine put there first is lost, the sending client's game clock stops and the game desyncs. Append after the current length, and do not pad with `0x05` bytes for alignment.
 - **Keep the raised length within [Network Maximum Buffer Size](../reference.md#eud-57f0d8).** A buffer written directly is sent without checking the length again.

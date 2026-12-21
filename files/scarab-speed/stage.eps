@@ -1,0 +1,456 @@
+// Reaver Scarab Speed Control — 3-Act Interactive Stage
+//   [J] Act 1: Stock Iscript Mode (+0x27=2) — 4-Path Race (0.5x / 1.0x / 1.5x / 2.0x)
+//   [K] Act 2: Flingy Mode Swap (+0x27=1)   — Arbitrary Glitch-Free Speed (0.25x / 1.0x / 2.0x / 3.0x)
+//   [L] Act 3: 360-Deg Curved Homing        — 0.4x Slow vs 2.5x Fast chasing moving targets
+import tech as T;
+
+const VK_ARRAY  = 0x596A18;
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_CAM   = $L("Location 3");
+const LOC_ARENA = $L("Location 4");
+
+const CAM_X     = 960;
+const CAM_Y     = 992;
+
+const REAVER_X  = 804;
+const DEPOT_X   = 1104;
+const LANE_Y    = [832, 896, 960, 1024];
+
+// Act 2 arbitrary Flingy Top Speed values (px/frame * 256): 0.25x, 0.5x, 1.0x, 2.5x
+const A2_SPEEDS = [1024, 2048, 4096, 10240];
+
+// Act 3 moving target geometry (all diagonals stay well inside 256px Reaver range)
+const A3_REAVER_Y = [864, 992];
+const A3_TANK_X   = [980, 1032];
+const A3_TOP_Y    = 832;
+const A3_BOT_Y    = 1024;
+const A3_SPEEDS   = [1638, 10240]; // 0.4x (6.4 px/f) slow curved homing vs 2.5x (40 px/f) intercept
+
+const hud       = StringBuffer(1024);
+const keyPrev   = EUDArray(3);
+
+const reaverU   = EUDArray(4);
+const targetU   = EUDArray(4);
+const prevHp    = EUDArray(4);
+const spawnX    = EUDArray(4);
+const launchT   = EUDArray(4);
+const hitDone   = EUDArray(4);
+
+// Act 1 & Act 2 recorded flight-to-impact ticks per lane
+const a1Flight  = EUDArray(4);
+const a2Flight  = EUDArray(4);
+
+// Act 3 moving tank & curved-flight tracking
+const tankDir    = EUDArray(2); // 0 = moving South, 1 = moving North
+const a3StartY   = EUDArray(2);
+const a3MaxDy    = EUDArray(2);
+const a3FireNext = EUDArray(2);
+const a3HitLatch = EUDArray(2);
+
+var tick       = 0;
+var act        = 1;
+var actTick    = 0;
+var pendingAct = 0;
+
+// Telemetry (Deaths P8 200..217)
+var obsA1Done     = 0; // 202: all 4 lanes hit in Act 1
+var obsA1OrderOk  = 0; // 207: 0.5x > 1.0x > 1.5x > 2.0x > 0
+var obsA2Done     = 0; // 208: all 4 lanes hit in Act 2
+var obsA2OrderOk  = 0; // 213: 0.25x > 0.5x > 1.0x > 2.5x > 0 and 0.25x >= 40
+var obsA3SlowHits = 0; // 214: Act 3 slow curved homing hits
+var obsA3FastHits = 0; // 215: Act 3 fast curved intercept hits
+var obsA3CurvedOk   = 0; // 216: Scarab curved >= 20px in Y and hit moving target
+var obsCleanOk      = 0; // 217: stock iscript 160 & Start Direction untouched
+var obsA1L3VxWrites = 0; // 218: count of +0x40=8192 writes applied on Act 1 Lane 3
+var obsA1L3StepMax  = 0; // 219: max single-tick +X pixel step observed on Act 1 Lane 3
+var prevX3          = 0;
+
+function lookAt(x, y) {
+    T.boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (keyPrev[slot] == 0) { keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+function clearArena() {
+    setloc(LOC_ARENA, 640, 740, 1280, 1140);
+    RemoveUnit(T.UID_SCARAB, P1);
+    RemoveUnit("Protoss Reaver", P1);
+    RemoveUnit("Terran Siege Tank (Tank Mode)", P2);
+    RemoveUnitAt(All, "Terran Supply Depot", LOC_ARENA, P2);
+    for (var i = 0; i < 4; i++) {
+        reaverU[i] = 0;
+        targetU[i] = 0;
+        prevHp[i]  = 0;
+        spawnX[i]  = 0;
+        launchT[i] = 0;
+        hitDone[i] = 0;
+    }
+    prevX3 = 0;
+}
+
+function setup4Lanes() {
+    for (var i = 0; i < 4; i++) {
+        const y = LANE_Y[i];
+        const r = T.spawnFacingEast(T.UID_REAVER, P1, LOC_WORK, REAVER_X, y);
+        const d = T.spawnUnitAt(T.UID_DEPOT, P2, LOC_WORK, DEPOT_X, y);
+        if (r != 0) {
+            dwwrite(r + 0xDC, dwread(r + 0xDC) | T.FLAG_INVINCIBLE);
+        }
+        if (d != 0) {
+            dwwrite(d + 0x08, 10000 * 256);
+        }
+        reaverU[i] = r;
+        targetU[i] = d;
+        prevHp[i]  = 10000;
+        spawnX[i]  = 0;
+        launchT[i] = 0;
+        hitDone[i] = 0;
+    }
+}
+
+function fire4LaneSalvo() {
+    RemoveUnit(T.UID_SCARAB, P1);
+    prevX3 = 0;
+    for (var i = 0; i < 4; i++) {
+        spawnX[i]  = 0;
+        launchT[i] = 0;
+        hitDone[i] = 0;
+        const d = targetU[i];
+        if (T.isAlive(d) != 0) {
+            dwwrite(d + 0x08, 10000 * 256);
+            prevHp[i] = 10000;
+        }
+        T.loadAndFireAt(reaverU[i], d, P1, LOC_WORK);
+    }
+}
+
+function startAct1() {
+    clearArena();
+    act = 1;
+    actTick = 0;
+    setup4Lanes();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct2() {
+    clearArena();
+    act = 2;
+    actTick = 0;
+    setup4Lanes();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function orderTankMove(idx, destY) {
+    const t = targetU[idx];
+    if (T.isAlive(t) == 0) return;
+    const tx = wread(t + 0x28);
+    const ty = wread(t + 0x2A);
+    T.boxLoc(LOC_WORK, tx, ty, 16);
+    T.boxLoc(LOC_DST, A3_TANK_X[idx], destY, 12);
+    Order("Terran Siege Tank (Tank Mode)", P2, LOC_WORK, Move, LOC_DST);
+}
+
+function startAct3() {
+    clearArena();
+    act = 3;
+    actTick = 0;
+
+    for (var i = 0; i < 2; i++) {
+        const r = T.spawnFacingEast(T.UID_REAVER, P1, LOC_WORK, REAVER_X, A3_REAVER_Y[i]);
+        if (r != 0) {
+            dwwrite(r + 0xDC, dwread(r + 0xDC) | T.FLAG_INVINCIBLE);
+        }
+        const sy = (i == 0) ? A3_TOP_Y : A3_BOT_Y;
+        const t = T.spawnUnitAt(T.UID_TANK, P2, LOC_WORK, A3_TANK_X[i], sy);
+        if (t != 0) {
+            dwwrite(t + 0x08, 10000 * 256);
+        }
+        reaverU[i]    = r;
+        targetU[i]    = t;
+        prevHp[i]     = 10000;
+        tankDir[i]    = i; // Tank 0 starts moving South (0), Tank 1 starts moving North (1)
+        a3StartY[i]   = 0;
+        a3MaxDy[i]    = 0;
+        a3FireNext[i] = 12;
+        a3HitLatch[i] = 0;
+        orderTankMove(i, (i == 0) ? A3_BOT_Y : A3_TOP_Y);
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+function update4LaneStatus(isAct2) {
+    var allHit = 1;
+    for (var i = 0; i < 4; i++) {
+        if (isAct2 == 0) {
+            if (a1Flight[i] == 0) allHit = 0;
+        } else {
+            if (a2Flight[i] == 0) allHit = 0;
+        }
+    }
+
+    if (allHit == 1) {
+        if (isAct2 == 0) {
+            obsA1Done = 1;
+            if (a1Flight[0] > a1Flight[1] && a1Flight[1] > a1Flight[2] && a1Flight[2] > a1Flight[3] && a1Flight[3] > 0) {
+                obsA1OrderOk = 1;
+            }
+        } else {
+            obsA2Done = 1;
+            if (a2Flight[0] > a2Flight[1] && a2Flight[1] > a2Flight[2] && a2Flight[2] > a2Flight[3] && a2Flight[3] > 0 && a2Flight[0] >= 40) {
+                obsA2OrderOk = 1;
+            }
+        }
+    }
+}
+
+function tickAct1() {
+    // Synchronized 4-lane salvo at tick 12 and every 72 ticks (~3.0s)
+    if (actTick == 12 || (actTick > 12 && (actTick - 12) % 72 == 0)) {
+        fire4LaneSalvo();
+    }
+
+    foreach (ptr, epd : EUDLoopUnit2()) {
+        if (wread(ptr + 0x64) == T.UID_SCARAB && bread(ptr + 0x4D) == T.ORD_SCARAB) {
+            const tgt = dwread(ptr + 0x5C);
+            const st  = bread(ptr + 0x4E);
+            const ux  = wread(ptr + 0x28);
+            for (var i = 0; i < 4; i++) {
+                if (tgt == targetU[i]) {
+                    if (spawnX[i] == 0) spawnX[i] = ux;
+                    else if (launchT[i] == 0 && ux > spawnX[i]) launchT[i] = actTick;
+                    if (i == 3) {
+                        if (prevX3 > 0 && ux > prevX3) {
+                            const step = ux - prevX3;
+                            if (step > obsA1L3StepMax) obsA1L3StepMax = step;
+                        }
+                        prevX3 = ux;
+                    }
+                    if (st < 6) {
+                        if (i == 0)      T.applySlowEnsnare(ptr);
+                        else if (i == 2) T.applyFastStim(ptr);
+                        else if (i == 3) {
+                            if (dwread(ptr + 0x38) == T.SCARAB_BASE_SPD) obsA1L3VxWrites += 1;
+                            T.applyDirectVelocityEast(ptr, 8192, DEPOT_X);
+                        }
+                    } else if (hitDone[i] == 0) {
+                        // Exact per-lane movement ticks (excludes spawn-offset & case 0x12 random startup wait)
+                        hitDone[i] = 1;
+                        const dur = (launchT[i] > 0 && actTick >= launchT[i]) ? (actTick - launchT[i] + 1) : 1;
+                        a1Flight[i] = dur;
+                    }
+                }
+            }
+        }
+    }
+
+    update4LaneStatus(0);
+}
+
+function tickAct2() {
+    // Synchronized 4-lane salvo at tick 12 and every 96 ticks (~4.0s, lets 0.25x complete ~60f flight)
+    if (actTick == 12 || (actTick > 12 && (actTick - 12) % 96 == 0)) {
+        fire4LaneSalvo();
+    }
+
+    foreach (ptr, epd : EUDLoopUnit2()) {
+        if (wread(ptr + 0x64) == T.UID_SCARAB && bread(ptr + 0x4D) == T.ORD_SCARAB) {
+            const tgt = dwread(ptr + 0x5C);
+            const st  = bread(ptr + 0x4E);
+            const ux  = wread(ptr + 0x28);
+            for (var i = 0; i < 4; i++) {
+                if (tgt == targetU[i]) {
+                    if (spawnX[i] == 0) spawnX[i] = ux;
+                    else if (launchT[i] == 0 && ux > spawnX[i]) launchT[i] = actTick;
+                    if (st < 6) {
+                        T.applyFlingySpeed(ptr, A2_SPEEDS[i], 54);
+                        if (i == 3) {
+                            const uy = wread(ptr + 0x2A);
+                            dwwrite(ptr + 0x18, (uy << 16) | DEPOT_X);
+                        }
+                    } else if (hitDone[i] == 0) {
+                        hitDone[i] = 1;
+                        const dur = (launchT[i] > 0 && actTick >= launchT[i]) ? (actTick - launchT[i] + 1) : 1;
+                        a2Flight[i] = dur;
+                    }
+                }
+            }
+        }
+    }
+
+    update4LaneStatus(1);
+}
+
+function tickAct3() {
+    // Keep both target Tanks shuttling smoothly North/South and topped up in HP
+    for (var i = 0; i < 2; i++) {
+        const t = targetU[i];
+        if (T.isAlive(t) != 0) {
+            dwwrite(t + 0x08, 10000 * 256);
+            const ty = wread(t + 0x2A);
+            if (tankDir[i] == 0 && ty >= A3_BOT_Y - 10) {
+                tankDir[i] = 1;
+                orderTankMove(i, A3_TOP_Y);
+            } else if (tankDir[i] == 1 && ty <= A3_TOP_Y + 10) {
+                tankDir[i] = 0;
+                orderTankMove(i, A3_BOT_Y);
+            } else if (bread(t + 0x4D) != T.ORD_MOVE) {
+                orderTankMove(i, (tankDir[i] == 0) ? A3_BOT_Y : A3_TOP_Y);
+            }
+        }
+    }
+
+    // Track in-flight Scarabs, apply Flingy arbitrary 360-deg speed, and count exact per-lane detonations
+    var inFlight0 = 0;
+    var inFlight1 = 0;
+    foreach (ptr, epd : EUDLoopUnit2()) {
+        if (wread(ptr + 0x64) == T.UID_SCARAB && bread(ptr + 0x4D) == T.ORD_SCARAB) {
+            const tgt = dwread(ptr + 0x5C);
+            const st  = bread(ptr + 0x4E);
+            const uy  = wread(ptr + 0x2A);
+            for (var i = 0; i < 2; i++) {
+                if (tgt == targetU[i]) {
+                    if (i == 0) inFlight0 = 1; else inFlight1 = 1;
+                    if (a3StartY[i] == 0) a3StartY[i] = uy;
+                    const dy = (uy >= a3StartY[i]) ? (uy - a3StartY[i]) : (a3StartY[i] - uy);
+                    if (dy > a3MaxDy[i]) a3MaxDy[i] = dy;
+                    if (st < 6) {
+                        T.applyFlingySpeed(ptr, A3_SPEEDS[i], 120);
+                    } else if (a3HitLatch[i] == 0) {
+                        a3HitLatch[i] = 1;
+                        if (i == 0) obsA3SlowHits += 1;
+                        else        obsA3FastHits += 1;
+                        if (a3MaxDy[i] >= 20) obsA3CurvedOk = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Fire each Reaver independently when its lane is clear and timer is ready
+    if (inFlight0 == 0 && actTick >= a3FireNext[0]) {
+        a3StartY[0]   = 0;
+        a3MaxDy[0]    = 0;
+        a3HitLatch[0] = 0;
+        T.loadAndFireAt(reaverU[0], targetU[0], P1, LOC_WORK);
+        a3FireNext[0] = actTick + 52;
+    }
+    if (inFlight1 == 0 && actTick >= a3FireNext[1]) {
+        a3StartY[1]   = 0;
+        a3MaxDy[1]    = 0;
+        a3HitLatch[1] = 0;
+        T.loadAndFireAt(reaverU[1], targetU[1], P1, LOC_WORK);
+        a3FireNext[1] = actTick + 36;
+    }
+}
+
+function initStage() {
+    T.initDefaults();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetResources(P1, SetTo, 10000, OreAndGas);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Full vision over arena
+    T.boxLoc(LOC_WORK, CAM_X, CAM_Y, 32);
+    CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+
+    // Invincible offscreen keep-alive depots so switching acts never triggers Victory/Defeat
+    const k1 = T.spawnUnitAt(T.UID_DEPOT, P1, LOC_WORK, 160, 160);
+    if (k1 != 0) dwwrite(k1 + 0xDC, dwread(k1 + 0xDC) | T.FLAG_INVINCIBLE);
+    const k2 = T.spawnUnitAt(T.UID_DEPOT, P2, LOC_WORK, 256, 160);
+    if (k2 != 0) dwwrite(k2 + 0xDC, dwread(k2 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    lookAt(CAM_X, CAM_Y);
+}
+
+function stepStage() {
+    tick += 1;
+    obsCleanOk = T.isGlobalDatClean();
+
+    if (tick < 8) return;
+    if (tick == 8) {
+        startAct1();
+        return;
+    }
+
+    // Pure manual key selector: [J] Act 1, [K] Act 2, [L] Act 3
+    if (keyPressed(0, 0x4A) == 1) pendingAct = 1; // J
+    if (keyPressed(1, 0x4B) == 1) pendingAct = 2; // K
+    if (keyPressed(2, 0x4C) == 1) pendingAct = 3; // L
+
+    if (pendingAct != 0) {
+        var nextA = pendingAct;
+        pendingAct = 0;
+        if (nextA == 1)      startAct1();
+        else if (nextA == 2) startAct2();
+        else if (nextA == 3) startAct3();
+        return;
+    }
+
+    actTick += 1;
+    if (act == 1)      tickAct1();
+    else if (act == 2) tickAct2();
+    else if (act == 3) tickAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, act,           201);
+    SetDeaths(P8, SetTo, obsA1Done,     202);
+    SetDeaths(P8, SetTo, a1Flight[0],   203);
+    SetDeaths(P8, SetTo, a1Flight[1],   204);
+    SetDeaths(P8, SetTo, a1Flight[2],   205);
+    SetDeaths(P8, SetTo, a1Flight[3],   206);
+    SetDeaths(P8, SetTo, obsA1OrderOk,  207);
+    SetDeaths(P8, SetTo, obsA2Done,     208);
+    SetDeaths(P8, SetTo, a2Flight[0],   209);
+    SetDeaths(P8, SetTo, a2Flight[1],   210);
+    SetDeaths(P8, SetTo, a2Flight[2],   211);
+    SetDeaths(P8, SetTo, a2Flight[3],   212);
+    SetDeaths(P8, SetTo, obsA2OrderOk,  213);
+    SetDeaths(P8, SetTo, obsA3SlowHits, 214);
+    SetDeaths(P8, SetTo, obsA3FastHits, 215);
+    SetDeaths(P8, SetTo, obsA3CurvedOk,   216);
+    SetDeaths(P8, SetTo, obsCleanOk,      217);
+    SetDeaths(P8, SetTo, obsA1L3VxWrites, 218);
+    SetDeaths(P8, SetTo, obsA1L3StepMax,  219);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printfAt(9, "\x03[ACT 1/3] Stock Iscript Paths \x04(0.5x / 1.0x / 1.5x / 2.0x)  |  Flight(f): \x07{} / {} / {} / {}",
+            a1Flight[0], a1Flight[1], a1Flight[2], a1Flight[3]);
+        hud.printAt(10, "\x07[J] 4-Path Race (0.5x-2x)   \x04[K] Arbitrary Speed (0.25x-2.5x)   \x04[L] 360-Deg Homing");
+    } else if (act == 2) {
+        hud.printfAt(9, "\x03[ACT 2/3] Flingy Mode Swap \x04(0.25x / 0.5x / 1.0x / 2.5x)  |  Flight(f): \x07{} / {} / {} / {}",
+            a2Flight[0], a2Flight[1], a2Flight[2], a2Flight[3]);
+        hud.printAt(10, "\x04[J] 4-Path Race (0.5x-2x)   \x07[K] Arbitrary Speed (0.25x-2.5x)   \x04[L] 360-Deg Homing");
+    } else {
+        hud.printfAt(9, "\x03[ACT 3/3] 360-Deg Homing \x04(0.4x Slow vs 2.5x Fast on moving targets)  |  Hits: \x07{} / {}",
+            obsA3SlowHits, obsA3FastHits);
+        hud.printAt(10, "\x04[J] 4-Path Race (0.5x-2x)   \x04[K] Arbitrary Speed (0.25x-2.5x)   \x07[L] 360-Deg Homing");
+    }
+    setcurpl(cp);
+}

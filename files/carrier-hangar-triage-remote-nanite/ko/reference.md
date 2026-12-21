@@ -174,7 +174,7 @@ orders.dat · 63
 
 ## Building - Addon Building Type
 
-`0x59CD6C` · 2B × 1700 · RW*
+`0x59CD6C` · 2B × 1700 · RW* · 건물 - 애드온 종류
 
 <a id="cunit-64"></a>
 
@@ -362,7 +362,7 @@ orders.dat · 63
 
 ## Building - Larva Spawn Timer
 
-`0x59CD72` · 1B × 1700 · RW*
+`0x59CD72` · 1B × 1700 · RW* · 건물 - 라바 생성 타이머
 
 <a id="dat-orders-23"></a>
 

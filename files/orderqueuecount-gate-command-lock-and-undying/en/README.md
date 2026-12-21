@@ -24,7 +24,7 @@ The acts play in order, and `[J]`, `[K]` and `[L]` replay each act.
 ### ① Order insertion gate — one count blocks every order
 → Concept card: [Current order](concepts/current-order.md)
 
-[Order Queue Count](reference.md#cunit-84) is the number of Shift-queued orders. When it is `8` or more, the engine's order insertion checks whether the current [Main Order ID](reference.md#cunit-4d) can be interrupted instead of taking the new order. Normal idle, move and attack orders return false there, so while the value is `8` or more, no new order gets in.
+[Order Queue Count](reference.md#cunit-84) counts Shift-queued orders whose [Orders.dat - Highlight Button](reference.md#eud-664ec0) is not `65535`. When it is `8` or more, the engine's order insertion checks whether the current [Main Order ID](reference.md#cunit-4d) can be interrupted instead of taking the new order. Normal idle, move and attack orders return false there, so while the value is `8` or more, no new order gets in.
 - Right-click move, stop, hold and attack-move are all ignored.
 - No global data is touched; only one byte of one unit is written. Other units and players are unaffected.
 
