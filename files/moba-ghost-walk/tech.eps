@@ -1,0 +1,75 @@
+// moba-ghost-walk 재사용 라이브러리
+// CUnit+0xDC 의 bit 23 하나만 다루며 전역 DAT 쓰기는 하지 않는다.
+// units.dat 특수 능력 플래그는 일꾼 판정에만 읽는다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+const UNITS_SPECIAL_FLAGS = 0x664080;
+
+const FLAG_GROUNDED_BLDG = 0x00000002;
+const FLAG_IN_AIR = 0x00000004;
+const FLAG_GHOST_WALK = 0x00800000;
+const FLAG_GHOST_WALK_MASK = 0xFF7FFFFF;
+const SPEC_WORKER = 0x00000008;
+
+// 유닛 표 안의 살아 있는 유닛이면 1
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) { return 0; }
+    if (u >= CUNIT_END) { return 0; }
+    if (bread(u + 0x4D) == 0) { return 0; }
+    if (dwread(u + 0x08) == 0) { return 0; }
+    if (dwread(u + 0x0C) == 0) { return 0; }
+    return 1;
+}
+
+// 일꾼 유닛이면 1
+function isWorkerUnit(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    var uid = wread(u + 0x64);
+    if (uid >= 228) { return 0; }
+    if ((dwread(UNITS_SPECIAL_FLAGS + uid * 4) & SPEC_WORKER) == 0) { return 0; }
+    return 1;
+}
+
+// 일꾼이 아니고 건물도 공중 유닛도 아닌 지상 유닛이면 1
+function isEligibleHero(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    if (isWorkerUnit(u) != 0) { return 0; }
+    if ((dwread(u + 0xDC) & (FLAG_GROUNDED_BLDG | FLAG_IN_AIR)) != 0) { return 0; }
+    return 1;
+}
+
+// 고스트 워크 비트가 켜져 있으면 1
+function isGhostWalk(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    if ((dwread(u + 0xDC) & FLAG_GHOST_WALK) == 0) { return 0; }
+    return 1;
+}
+
+// 켜기는 자격 있는 유닛에만, 끄기는 살아 있는 유닛 모두에 적용한다
+function setGhostWalk(u, enable) {
+    if (enable != 0) {
+        if (isEligibleHero(u) == 0) { return 0; }
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_GHOST_WALK);
+        return 1;
+    }
+    if (isAliveUnit(u) == 0) { return 0; }
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & FLAG_GHOST_WALK_MASK);
+    return 1;
+}
+
+function enableGhostWalk(u) {
+    return setGhostWalk(u, 1);
+}
+
+function disableGhostWalk(u) {
+    return setGhostWalk(u, 0);
+}
+
+function toggleGhostWalk(u) {
+    if (isGhostWalk(u) == 1) {
+        return setGhostWalk(u, 0);
+    }
+    return setGhostWalk(u, 1);
+}

@@ -1,0 +1,44 @@
+// darkswarm-gate-mobile-shield: 다크 스웜 전역 게이트 토글과 비중립 이동 파괴형 원거리 방어막 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 다크 스웜(202)을 이동 및 대공 격추 가능한 방어막으로 설정하고 전역 게이트를 켠다.
+    T.configureMobileSwarm(150, 900, 60, 100, 40, 1);
+    T.setDarkSwarmGate(1);
+
+    // 2) 아군 마린 화력조, 대공 레이스 편대, 적 질럿 3기와 P2 이동식 다크 스웜을 배치한다.
+    S.initStage();
+    const sw = S.spawnDemoSwarm();
+    T.makePermanentSwarm(sw, 150);
+    T.patrolSwarm(sw, S.PATROL_RIGHT_X, S.PATROL_Y);
+}
+
+function beforeTriggerExec() {
+    // [J] 전역 게이트 1칸(0x5873F0)을 즉시 켜고 끈다 (구름 그래픽은 유지된 채 원거리 면역만 전환).
+    if (S.pressedToggleGate() == 1) {
+        if (T.getDarkSwarmGate() != 0) T.setDarkSwarmGate(0);
+        else                           T.setDarkSwarmGate(1);
+    }
+
+    // [K] 아군 대공 레이스 편대를 어택땅 투입해 P2 이동식 다크 스웜을 자동 조준 격추한다.
+    if (S.pressedLaunchWraiths() == 1) {
+        S.launchWraiths();
+    }
+
+    // [L] 아레나를 초기화하고 이동식 다크 스웜을 재소환해 순찰을 재개한다.
+    if (S.pressedResetArena() == 1) {
+        T.setDarkSwarmGate(1);
+        S.resetArena();
+        const sw = S.spawnDemoSwarm();
+        T.makePermanentSwarm(sw, 150);
+        T.patrolSwarm(sw, S.PATROL_RIGHT_X, S.PATROL_Y);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

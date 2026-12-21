@@ -1,0 +1,8 @@
+[main]
+input: shared-nuclear-silo-base.scx
+output: shared-nuclear-silo.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

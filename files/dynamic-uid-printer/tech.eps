@@ -1,0 +1,153 @@
+// dynamic-uid-printer: 프린터 유닛 하나로 원하는 유닛을 찍어 내는 라이브러리
+// 생성·HUD는 다루지 않는다. 호출 쪽이 beginPrint → (다음 프레임) finishPrint 순서로 부른다.
+
+// 유닛 표·데이터 표 주소
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+const UNITS_FLINGY = 0x6644F8;
+const FLINGY_SPRITE = 0x6CA318;
+const SPRITES_IMAGE = 0x666160;
+const IMAGES_FULL_ISCRIPT = 0x66D4D8;
+const UNITS_FLAGS = 0x664080;
+
+// 프린터·오더 값
+const PRINTER_UID = 15;          // Terran Civilian
+const IMG_TWIN_BIRTH = 56;
+const ORDER_ZERG_BIRTH = 41;
+const ORDER_GUARD = 2;
+const FLAG_TWO_IN_ONE_EGG = 0x400;
+const UNSAFE_FLAGS_MASK = 0x00000811; // 건물 | 서브유닛 | 크리터·파워업
+
+// 상태
+var datReady = 0;
+var printerSprite = 0;
+var origSpriteImg = 0;
+var origFullIscript = 0;
+var printPending = 0;
+var activePrinter = 0;
+var activeUid = 0;
+var savedFlags = 0;
+var savedBtnSet = 0;
+var expectedNew = 0;
+
+// 살아 있는 유닛 칸인지
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 프린터 스프라이트의 이미지를 쌍둥이 부화로 바꾼다
+function initPrinterDat() {
+    const flingy = bread(UNITS_FLINGY + PRINTER_UID);
+    printerSprite = wread(FLINGY_SPRITE + flingy * 2);
+    if (datReady == 0) {
+        origSpriteImg = wread(SPRITES_IMAGE + printerSprite * 2);
+        origFullIscript = bread(IMAGES_FULL_ISCRIPT + IMG_TWIN_BIRTH);
+    }
+    wwrite(SPRITES_IMAGE + printerSprite * 2, IMG_TWIN_BIRTH);
+    bwrite(IMAGES_FULL_ISCRIPT + IMG_TWIN_BIRTH, 0);
+    datReady = 1;
+    return 1;
+}
+
+// 데이터 표를 원래대로
+function restorePrinterDat() {
+    if (datReady == 0) return 0;
+    wwrite(SPRITES_IMAGE + printerSprite * 2, origSpriteImg);
+    bwrite(IMAGES_FULL_ISCRIPT + IMG_TWIN_BIRTH, origFullIscript);
+    datReady = 0;
+    return 1;
+}
+
+// 찍어도 되는 유닛 번호인지
+function isPrintableUid(uid) {
+    if (uid >= 228) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & UNSAFE_FLAGS_MASK) > 0) return 0;
+    if (uid == 14 || uid == 33 || uid == 101 || uid == 104 || uid == 105) return 0;
+    if (uid >= 203) return 0;
+    return 1;
+}
+
+// 프린터가 찍을 준비가 됐는지
+function isPrinterReady(printer) {
+    if (datReady == 0) return 0;
+    if (isAliveUnit(printer) == 0) return 0;
+    if (wread(printer + 0x64) == PRINTER_UID) {
+        if (wread(SPRITES_IMAGE + printerSprite * 2) == IMG_TWIN_BIRTH) {
+            if (bread(IMAGES_FULL_ISCRIPT + IMG_TWIN_BIRTH) == 0) return 1;
+        }
+    }
+    return 0;
+}
+
+function isPrintPending() { return printPending; }
+function getPrinterSprite() { return printerSprite; }
+
+// 매트릭스 보호막 칸 쓰기 (0이면 해제)
+function setPrinterMatrix(printer, absorbHp, timer) {
+    if (isAliveUnit(printer) == 0) return 0;
+    if (absorbHp == 0 || timer == 0) {
+        wwrite(printer + 0x112, 0);
+        bwrite(printer + 0x114, 0);
+        return 1;
+    }
+    if (absorbHp > 255) absorbHp = 255;
+    if (timer > 255) timer = 255;
+    wwrite(printer + 0x112, absorbHp * 256);
+    bwrite(printer + 0x114, timer);
+    return 1;
+}
+
+function clearPrinterMatrix(printer) {
+    return setPrinterMatrix(printer, 0, 0);
+}
+
+// 매트릭스가 걸려 있는지
+function hasMatrixBuff(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x114) > 0 && wread(u + 0x112) > 0) return 1;
+    return 0;
+}
+
+// 찍기 시작: 프린터를 대상 유닛 번호의 부화 오더로 바꾼다
+function beginPrint(printer, uid) {
+    if (printPending == 1) return 0;
+    if (isPrinterReady(printer) == 0) return 0;
+    if (isPrintableUid(uid) == 0) return 0;
+    if (dwread(NEXT_UNIT) == 0) return 0;
+    activePrinter = printer;
+    activeUid = uid;
+    savedFlags = dwread(UNITS_FLAGS + uid * 4);
+    savedBtnSet = wread(printer + 0x94);
+    expectedNew = dwread(NEXT_UNIT);
+    dwwrite(UNITS_FLAGS + uid * 4, savedFlags | FLAG_TWO_IN_ONE_EGG);
+    wwrite(printer + 0x64, uid);
+    bwrite(printer + 0x4F, 4);
+    bwrite(printer + 0x4E, 0);
+    bwrite(printer + 0x4D, ORDER_ZERG_BIRTH);
+    printPending = 1;
+    return 1;
+}
+
+// 찍기 마무리: 플래그·프린터를 되돌리고 새 유닛을 돌려준다 (없으면 0)
+function finishPrint() {
+    if (printPending == 0) return 0;
+    dwwrite(UNITS_FLAGS + activeUid * 4, savedFlags);
+    if (isAliveUnit(activePrinter) == 1) {
+        wwrite(activePrinter + 0x64, PRINTER_UID);
+        wwrite(activePrinter + 0x94, savedBtnSet);
+        bwrite(activePrinter + 0x4E, 0);
+        bwrite(activePrinter + 0x4D, ORDER_GUARD);
+    }
+    printPending = 0;
+    const u = expectedNew;
+    if (isAliveUnit(u) == 0) return 0;
+    if (u == activePrinter) return 0;
+    if (wread(u + 0x64) == activeUid) return u;
+    return 0;
+}

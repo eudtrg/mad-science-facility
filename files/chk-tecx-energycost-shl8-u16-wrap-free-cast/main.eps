@@ -1,0 +1,28 @@
+// chk-tecx-energycost-shl8-u16-wrap-free-cast: 0-EUD CHK TECx u16 energyCost wrap demo
+// Stage choreography, English HUD, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+const EXP_STORM_RAW = 256;   // UI Energy: 256 -> runtime (256 & 0xFF) = 0
+const EXP_YAMATO_RAW = 281;  // UI Energy: 281 -> runtime (281 & 0xFF) = 25
+
+function onPluginStart() {
+    const contractOk = T.verifyTecxContract(EXP_STORM_RAW, EXP_YAMATO_RAW);
+    S.initStage(contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const contractOk = T.verifyTecxContract(EXP_STORM_RAW, EXP_YAMATO_RAW);
+    const stormRaw = T.readTechEnergyRaw(T.TECH_PSI_STORM);
+    const yamatoRaw = T.readTechEnergyRaw(T.TECH_YAMATO);
+    const stormEff = T.calcEffectiveEnergy(stormRaw);
+    const yamatoEff = T.calcEffectiveEnergy(yamatoRaw);
+    S.updateStage(contractOk, stormRaw, stormEff, yamatoRaw, yamatoEff);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,8 @@
+[main]
+input: beh8-miss-bypass-14pt-orbit-salvo-base.scx
+output: beh8-miss-bypass-14pt-orbit-salvo.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

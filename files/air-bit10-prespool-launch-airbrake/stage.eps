@@ -1,0 +1,356 @@
+// air-bit10-prespool-launch-airbrake: 3막 순차 시연, 샌드박스([J]/[K]/[L]), 영문 HUD, P8 관측
+import tech as T;
+
+const LOC_SRC, LOC_DST, LOC_CAM = $L("Location 1"), $L("Location 2"), $L("Location 3");
+const NEXT_UNIT, VK_ARRAY       = 0x628438, 0x596A18; // 1인 체험 키 배열 (stage.eps 전용)
+const KEY_J, KEY_K, KEY_L       = 0x4A, 0x4B, 0x4C;
+const UID_BC, UID_VALKYRIE, UID_ARBITER, UID_REVEALER = 12, 58, 71, 101;
+const CAM_X, CAM_Y, LANE_LEFT_X, LANE_RIGHT_X         = 1024, 960, 832, 1216;
+const A2_START_X, A2_DST_X                            = 768, 1280;
+
+const _keyPrev = EUDArray(4);
+const reqKind  = EUDArray(8);
+const reqPtr   = EUDArray(8);
+
+var reqHead, reqTail, curReqU = 0, 0, 0;
+var totalTick, act, actT = 0, 0, 0;
+var a1Done, a2Done, sandStep = 0, 0, 0;
+
+// Act 1 배우 및 관측
+var uVanValk, uVanArb, uPreValk, uPreArb = 0, 0, 0, 0;
+var a1PreX0, a1PreY0, a1VanX0, a1ArrivedTick, a1Leg2Tick, a1Leg2StartX = 832, 988, 832, 0, 0, 1216;
+var a1PreSpoolFlag, a1PreSpoolSpd, a1PreSpoolMoved, a1VanIdleSpd = 0, 0, 0, 0;
+var a1VanDist24, a1PreDist24, a1ArrivedFlag10, a1ArrivedSpd, a1Leg2Dist24 = 0, 0, 0, 0, 0;
+
+// Act 2 배우 및 관측
+var uA2Top, uA2Bot = 0, 0;
+var a2PreBrakeSpd, a2BrakeMinSpd, a2TopCruiseSpd, a2TopVsBotGap = 0, 9999, 0, 0;
+var a2BeforeStopFlag10, a2StopCleared10, a2AfterStopSpd, a2RearmedSpd = 0, 0, 9999, 0;
+
+// Act 3 샌드박스 배우 및 상태
+var uSandVanValk, uSandVanBC, uSandPreValk, uSandPreBC = 0, 0, 0, 0;
+var sandDir, sandResetDelay, sandArmDelay, a3SandboxReady = 0, 0, 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function boxLoc(loc, x, y, r) {
+    setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r);
+}
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function spawnAir(uid, x, y) {
+    var u = spawnPtr(uid, P1, x, y);
+    if (u != 0) { bwrite(u + 0x21, 64); bwrite(u + 0x23, 64); }
+    return u;
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function orderMove(u, uid, dstX, dstY) {
+    if (T.isAirPhysicsReady(u) == 0) return;
+    boxLoc(LOC_SRC, wread(u + 0x28), wread(u + 0x2A), 12);
+    boxLoc(LOC_DST, dstX, dstY, 8);
+    Order(uid, P1, LOC_SRC, Move, LOC_DST);
+}
+function issueStopOrder(u) {
+    if (T.isAirPhysicsReady(u) == 0) return;
+    bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, 1);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req, u) {
+    if (reqTail < 8) { reqKind[reqTail] = req; reqPtr[reqTail] = u; reqTail += 1; }
+}
+function clearArena() {
+    reqHead, reqTail = 0, 0;
+    sandResetDelay, sandArmDelay = 0, 0;
+    RemoveUnit(UID_VALKYRIE, P1); RemoveUnit(UID_ARBITER, P1); RemoveUnit(UID_BC, P1);
+    uVanValk, uVanArb, uPreValk, uPreArb = 0, 0, 0, 0;
+    uA2Top, uA2Bot = 0, 0;
+    uSandVanValk, uSandVanBC, uSandPreValk, uSandPreBC = 0, 0, 0, 0;
+}
+
+// --- 막별 무대 세팅 ---
+function setupAct1() {
+    clearArena();
+    act, actT, a1ArrivedTick, a1Leg2Tick, a1Done = 1, 0, 0, 0, 0;
+    a1PreSpoolFlag, a1PreSpoolSpd, a1PreSpoolMoved, a1VanIdleSpd = 0, 0, 0, 0;
+    a1VanDist24, a1PreDist24, a1ArrivedFlag10, a1ArrivedSpd, a1Leg2Dist24 = 0, 0, 0, 0, 0;
+
+    // 상단 레인(바닐라 대조군) vs 하단 레인(제자리 예열 로켓군)
+    uVanValk = spawnAir(UID_VALKYRIE, LANE_LEFT_X, 868);
+    uVanArb  = spawnAir(UID_ARBITER,  LANE_LEFT_X, 916);
+    uPreValk = spawnAir(UID_VALKYRIE, LANE_LEFT_X, 988);
+    uPreArb  = spawnAir(UID_ARBITER,  LANE_LEFT_X, 1036);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function setupAct2() {
+    clearArena();
+    act, actT, a2Done = 2, 0, 0;
+    a2PreBrakeSpd, a2BrakeMinSpd, a2TopCruiseSpd, a2TopVsBotGap = 0, 9999, 0, 0;
+    a2BeforeStopFlag10, a2StopCleared10, a2AfterStopSpd, a2RearmedSpd = 0, 0, 9999, 0;
+
+    // 상단(계속 로켓 직진) vs 하단(중간 지점 에어브레이크 역추진)
+    uA2Top = spawnAir(UID_VALKYRIE, A2_START_X, 912);
+    uA2Bot = spawnAir(UID_VALKYRIE, A2_START_X, 1004);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function spawnSandboxLanes() {
+    clearArena();
+    sandDir, sandStep, sandResetDelay, sandArmDelay = 0, 0, 0, 2;
+    uSandVanValk = spawnAir(UID_VALKYRIE, LANE_LEFT_X, 876);
+    uSandVanBC   = spawnAir(UID_BC,       LANE_LEFT_X, 928);
+    uSandPreValk = spawnAir(UID_VALKYRIE, LANE_LEFT_X, 992);
+    uSandPreBC   = spawnAir(UID_BC,       LANE_LEFT_X, 1044);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function enterSandbox() {
+    act, actT, a3SandboxReady = 3, 0, 0;
+    spawnSandboxLanes();
+}
+
+// --- Act 1: 90f 제자리 예열 -> 12타일 동시 발진 -> 도착 보존 -> 2차 왕복 사출 ---
+function tickAct1() {
+    if (actT == 2) {
+        if (uPreValk != 0) { a1PreX0 = wread(uPreValk + 0x28); a1PreY0 = wread(uPreValk + 0x2A); }
+        if (uVanValk != 0) a1VanX0 = wread(uVanValk + 0x28);
+        queueTech(1, uPreValk);
+        queueTech(1, uPreArb);
+    }
+    if (actT >= 3 && actT <= 89 && T.isAirPhysicsReady(uPreValk) != 0) {
+        var drift = absDiff(wread(uPreValk + 0x28), a1PreX0) + absDiff(wread(uPreValk + 0x2A), a1PreY0);
+        if (drift > a1PreSpoolMoved) a1PreSpoolMoved = drift;
+    }
+    if (actT == 89) {
+        a1PreSpoolFlag = T.isAirPrespooled(uPreValk);
+        a1PreSpoolSpd  = T.getAirSpeed(uPreValk);
+        a1VanIdleSpd   = T.getAirSpeed(uVanValk);
+    }
+    if (actT == 90) {
+        if (uVanValk != 0) a1VanX0 = wread(uVanValk + 0x28);
+        if (uPreValk != 0) a1PreX0 = wread(uPreValk + 0x28);
+        orderMove(uVanValk, UID_VALKYRIE, LANE_RIGHT_X, 868);
+        orderMove(uVanArb,  UID_ARBITER,  LANE_RIGHT_X, 916);
+        orderMove(uPreValk, UID_VALKYRIE, LANE_RIGHT_X, 988);
+        orderMove(uPreArb,  UID_ARBITER,  LANE_RIGHT_X, 1036);
+    }
+    if (actT == 114) {
+        if (uVanValk != 0) a1VanDist24 = absDiff(wread(uVanValk + 0x28), a1VanX0);
+        if (uPreValk != 0) a1PreDist24 = absDiff(wread(uPreValk + 0x28), a1PreX0);
+    }
+    if (actT >= 115 && a1ArrivedTick == 0 && T.isAirPhysicsReady(uPreValk) != 0) {
+        var px = wread(uPreValk + 0x28);
+        var moving = bread(uPreValk + 0x20) & 0x02;
+        var ord = bread(uPreValk + 0x4D);
+        if (px >= LANE_RIGHT_X - 28 && (moving == 0 || ord != 6)) a1ArrivedTick = actT;
+    }
+    if (a1ArrivedTick > 0 && actT == a1ArrivedTick + 4) {
+        a1ArrivedFlag10 = T.isAirPrespooled(uPreValk);
+        a1ArrivedSpd    = T.getAirSpeed(uPreValk);
+    }
+    if (a1Leg2Tick == 0 && ((a1ArrivedTick > 0 && actT >= a1ArrivedTick + 12 && actT >= 170) || actT == 184)) {
+        a1Leg2Tick = actT;
+        if (uPreValk != 0) a1Leg2StartX = wread(uPreValk + 0x28);
+        orderMove(uVanValk, UID_VALKYRIE, LANE_LEFT_X, 868);
+        orderMove(uVanArb,  UID_ARBITER,  LANE_LEFT_X, 916);
+        orderMove(uPreValk, UID_VALKYRIE, LANE_LEFT_X, 988);
+        orderMove(uPreArb,  UID_ARBITER,  LANE_LEFT_X, 1036);
+    }
+    if (a1Leg2Tick > 0 && actT == a1Leg2Tick + 24 && uPreValk != 0) {
+        a1Leg2Dist24 = absDiff(a1Leg2StartX, wread(uPreValk + 0x28));
+    }
+    if (a1Leg2Tick > 0 && actT >= a1Leg2Tick + 62) a1Done = 1;
+}
+
+// --- Act 2: 비행 중 에어브레이크(bit 6) 역추진 + Stop(Order 1) 소거 및 재무장 ---
+function tickAct2() {
+    if (actT == 2) {
+        queueTech(1, uA2Top);
+        queueTech(1, uA2Bot);
+    }
+    if (actT == 34) {
+        orderMove(uA2Top, UID_VALKYRIE, A2_DST_X, 912);
+        orderMove(uA2Bot, UID_VALKYRIE, A2_DST_X, 1004);
+    }
+    if (actT == 64) {
+        a2PreBrakeSpd = T.getAirSpeed(uA2Bot);
+        queueTech(2, uA2Bot);
+    }
+    if (actT >= 66 && actT <= 130) {
+        var bSpd = T.getAirSpeed(uA2Bot);
+        if (bSpd < a2BrakeMinSpd) a2BrakeMinSpd = bSpd;
+    }
+    if (actT >= 78 && actT <= 126) {
+        var tSpd = T.getAirSpeed(uA2Top);
+        if (tSpd > a2TopCruiseSpd) a2TopCruiseSpd = tSpd;
+    }
+    if (actT >= 66 && actT <= 126 && uA2Top != 0 && uA2Bot != 0) {
+        var tx = wread(uA2Top + 0x28);
+        var bx = wread(uA2Bot + 0x28);
+        var gap = (tx >= bx) ? (tx - bx) : 0;
+        if (gap > a2TopVsBotGap) a2TopVsBotGap = gap;
+    }
+    if (actT == 134 && uA2Top != 0) {
+        a2BeforeStopFlag10 = T.isAirPrespooled(uA2Top);
+        issueStopOrder(uA2Top);
+    }
+    if (actT == 146 && uA2Top != 0) {
+        var f = bread(uA2Top + 0x20);
+        if (a2BeforeStopFlag10 == 1 && (f & 0x10) == 0) a2StopCleared10 = 1;
+        a2AfterStopSpd = T.getAirSpeed(uA2Top);
+    }
+    if (actT == 148 && uA2Top != 0) queueTech(4, uA2Top);
+    if (actT == 164 && uA2Top != 0) a2RearmedSpd = T.getAirSpeed(uA2Top);
+    if (actT >= 168) a2Done = 1;
+}
+
+// --- Act 3: 인터랙티브 샌드박스 ([L] 재누름: 발진 -> 에어브레이크 -> 원복·리셋) ---
+function cycleSandboxAction() {
+    if (sandStep == 0) {
+        var dstX = (sandDir == 0) ? LANE_RIGHT_X : LANE_LEFT_X;
+        sandDir = 1 - sandDir;
+        orderMove(uSandVanValk, UID_VALKYRIE, dstX, 876);
+        orderMove(uSandVanBC,   UID_BC,       dstX, 928);
+        orderMove(uSandPreValk, UID_VALKYRIE, dstX, 992);
+        orderMove(uSandPreBC,   UID_BC,       dstX, 1044);
+        sandStep = 1;
+    } else if (sandStep == 1) {
+        queueTech(3, uSandPreValk);
+        queueTech(3, uSandPreBC);
+        sandStep = 2;
+    } else {
+        queueTech(6, 0);
+        sandResetDelay = 2;
+        sandStep = 0;
+    }
+}
+
+function tickSandbox() {
+    if (sandResetDelay > 0) {
+        sandResetDelay -= 1;
+        if (sandResetDelay == 0) spawnSandboxLanes();
+        return;
+    }
+    if (sandArmDelay > 0) {
+        sandArmDelay -= 1;
+        if (sandArmDelay == 0) { queueTech(1, uSandPreValk); queueTech(1, uSandPreBC); }
+    }
+    if (actT >= 18 && a3SandboxReady == 0) {
+        if (T.isAirPrespooled(uSandPreValk) != 0 && T.isAirPrespooled(uSandPreBC) != 0 && T.getAirSpeed(uSandPreBC) >= 200) {
+            a3SandboxReady = 1;
+        }
+    }
+}
+
+// --- main.eps 공개 인터페이스 ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    spawnPtr(UID_REVEALER, P1, 768, 860);  spawnPtr(UID_REVEALER, P1, 1280, 860);
+    spawnPtr(UID_REVEALER, P1, 768, 1060); spawnPtr(UID_REVEALER, P1, 1280, 1060);
+    act, actT = 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    totalTick += 1; actT += 1;
+}
+
+function updateStage() {
+    if (keyPressed(0, KEY_J) != 0) { setupAct1(); return; }
+    if (keyPressed(1, KEY_K) != 0) { setupAct2(); return; }
+    if (keyPressed(2, KEY_L) != 0) {
+        if (act == 3) {
+            if (sandResetDelay == 0) cycleSandboxAction();
+        } else {
+            enterSandbox();
+        }
+        return;
+    }
+    if (act == 0) { if (actT >= 1) setupAct1(); }
+    else if (act == 1) tickAct1();
+    else if (act == 2) tickAct2();
+    else tickSandbox();
+}
+
+function hasTechReq() { return (reqHead < reqTail) ? 1 : 0; }
+function takeTechReq() {
+    var r = reqKind[reqHead];
+    curReqU = reqPtr[reqHead];
+    reqHead += 1;
+    if (reqHead >= reqTail) { reqHead = 0; reqTail = 0; }
+    return r;
+}
+function reqTarget() { return curReqU; }
+
+function observe() {
+    SetDeaths(P8, SetTo, totalTick, 200);       SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, a1PreSpoolFlag, 202);  SetDeaths(P8, SetTo, a1PreSpoolSpd, 203);
+    SetDeaths(P8, SetTo, a1PreSpoolMoved, 204); SetDeaths(P8, SetTo, a1VanIdleSpd, 205);
+    SetDeaths(P8, SetTo, a1VanDist24, 206);     SetDeaths(P8, SetTo, a1PreDist24, 207);
+    SetDeaths(P8, SetTo, a1ArrivedFlag10, 208); SetDeaths(P8, SetTo, a1ArrivedSpd, 209);
+    SetDeaths(P8, SetTo, a1Leg2Dist24, 210);    SetDeaths(P8, SetTo, a2PreBrakeSpd, 211);
+    SetDeaths(P8, SetTo, a2BrakeMinSpd, 212);   SetDeaths(P8, SetTo, a2TopCruiseSpd, 213);
+    SetDeaths(P8, SetTo, a2TopVsBotGap, 214);   SetDeaths(P8, SetTo, a2StopCleared10, 215);
+    SetDeaths(P8, SetTo, a2AfterStopSpd, 216);  SetDeaths(P8, SetTo, a2RearmedSpd, 217);
+    SetDeaths(P8, SetTo, a3SandboxReady, 218);
+    SetDeaths(P8, SetTo, a1Done, 219);
+    SetDeaths(P8, SetTo, a2Done, 220);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act <= 1) {
+        var vanPct = T.getPrespoolPct(uVanValk);
+        var prePct = T.getPrespoolPct(uPreValk);
+        if (actT < 90) {
+            eprintf("\x03[Act 1/3] \x04Parked Pre-Spool   Vanilla RPM: {}%   \x07Armed RPM: {}% (0 px)", vanPct, prePct);
+        } else if (a1Leg2Tick == 0) {
+            var vDx = (uVanValk != 0) ? absDiff(wread(uVanValk + 0x28), a1VanX0) : 0;
+            var pDx = (uPreValk != 0) ? absDiff(wread(uPreValk + 0x28), a1PreX0) : 0;
+            eprintf("\x03[Act 1/3] \x04Rocket Launch Race   Vanilla: {} px   \x07Armed: {} px", vDx, pDx);
+        } else {
+            var rDx = (uPreValk != 0) ? absDiff(a1Leg2StartX, wread(uPreValk + 0x28)) : 0;
+            eprintf("\x03[Act 1/3] \x04Return Launch (Preserved)   \x07Armed RPM: {}%   Return: {} px", prePct, rDx);
+        }
+        printAt(10, "\x07[J] Act 1 Pre-Spool Launch   \x04[K] Act 2 Airbrake & Stop   \x04[L] Act 3 Sandbox");
+    } else if (act == 2) {
+        var topPct = T.getPrespoolPct(uA2Top);
+        var botPct = T.getPrespoolPct(uA2Bot);
+        if (actT < 64) {
+            eprintf("\x03[Act 2/3] \x04Dual Rocket Cruise   Top RPM: {}%   \x07Bottom RPM: {}%", topPct, botPct);
+        } else if (actT < 134) {
+            eprintf("\x03[Act 2/3] \x04Mid-Flight Airbrake   Top RPM: {}%   \x07Braking Bottom: {}%", topPct, botPct);
+        } else {
+            var armed = T.isAirPrespooled(uA2Top);
+            eprintf("\x03[Act 2/3] \x04Stop Clears Flag and Re-Arm   \x07Top RPM: {}%   Armed: {}", topPct, armed);
+        }
+        printAt(10, "\x04[J] Act 1 Pre-Spool Launch   \x07[K] Act 2 Airbrake & Stop   \x04[L] Act 3 Sandbox");
+    } else {
+        var sVanPct = T.getPrespoolPct(uSandVanValk);
+        var sPrePct = T.getPrespoolPct(uSandPreValk);
+        if (T.isAirbraking(uSandPreValk) != 0) {
+            eprintf("\x07[Act 3/3 - Airbrake] \x04Vanilla RPM: {}%   \x07Armed RPM: {}%   [L] Reset", sVanPct, sPrePct);
+        } else if (sandStep == 1) {
+            eprintf("\x07[Act 3/3 - Rocket Launch] \x04Vanilla RPM: {}%   \x07Armed RPM: {}%   [L] Airbrake", sVanPct, sPrePct);
+        } else {
+            eprintf("\x03[Act 3/3 - Sandbox Ready] \x04Vanilla RPM: {}%   \x07Armed RPM: {}%   [L] Launch Race", sVanPct, sPrePct);
+        }
+        printAt(10, "\x04[J] Act 1 Pre-Spool Launch   \x04[K] Act 2 Airbrake & Stop   \x07[L] Launch / Brake / Reset");
+    }
+    setcurpl(cp);
+}

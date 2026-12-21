@@ -1,0 +1,8 @@
+[main]
+input: selcircle-iscript-pulse-reticle-and-pool-guard-base.scx
+output: selcircle-iscript-pulse-reticle-and-pool-guard.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

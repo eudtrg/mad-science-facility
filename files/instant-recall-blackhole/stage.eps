@@ -1,0 +1,521 @@
+// instant-recall-blackhole: 무대 스폰, 연출, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT     = 0x628438;
+const VK_ARRAY      = 0x596A18; // 테스트 press F12 스트레스 점화 전용
+const KEY_STRESS    = 0x7B;
+const TECH_SC_AVAIL = 0x58CE24;
+const TECH_SC_RES   = 0x58CF44;
+
+const squadX    = 784;
+const squadY    = 960;
+const S1_CTRL_X = 884;
+const S1_CAST_X = 1200;
+const S1_CAST_Y = 968;
+
+const lingsX    = 688;
+const lingsY    = 832;
+
+var t = 0;
+
+// main.eps에서 참조하는 시전자 포인터
+const squad   = EUDArray(7);
+var ctrlMar   = 0;
+var marine    = 0;
+
+var overlord  = 0;
+const lings   = EUDArray(12);
+const lingPre = EUDArray(12);
+const lingHit = EUDArray(12);
+
+// 실시간 HUD 및 관측 카운터 (P8 200..210)
+var s1BeforeNear    = 0;
+var s1AfterNear     = 0;
+var s1ControlStay   = 0;
+var s1CasterPostOrd = 0;
+var s1NearLive      = 0;
+var s1CtrlLive      = 0;
+
+var s2W1Pulled      = 0;
+var s2W2Pulled      = 0;
+var s2LingsAlive    = 0;
+var s2LingsKilled   = 0;
+var s2SpawnedTotal  = 0;
+
+// 스트레스 검증 상태 (F12 -> Deaths P8 219 == 1 전용)
+var stressTick    = 0;
+var st1Caster     = 0;
+var st1Mask       = 0;
+
+var st2Phase      = 0;
+var st2Timer      = 0;
+var st2Stasis     = 0;
+var st2Arb        = 0;
+var st2Pylon      = 0;
+var st2Normal     = 0;
+var st2Invinc     = 0;
+var st2Burrow     = 0;
+var st2Caster     = 0;
+var st2Mask       = 0;
+
+var st3Phase      = 0;
+var st3Timer      = 0;
+var st3Target     = 0;
+var st3DeadKill   = 0;
+var st3DeadRem    = 0;
+var st3KillCallOk = 0;
+var st3RemCallOk  = 0;
+var st3CasterA    = 0;
+var st3CasterB    = 0;
+const st3Squad    = EUDArray(4);
+var st3Round      = 0;
+var st3Step       = 0;
+var st3RapidCalls = 0;
+var st3RapidMoved = 0;
+var st3Mask       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isUnitAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function holdUnit(u) {
+    if (isUnitAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function keepHpAtLeast(u, minHpPts) {
+    if (isUnitAlive(u) == 0) return;
+    const minRaw = minHpPts * 256;
+    if (dwread(u + 0x08) < minRaw) dwwrite(u + 0x08, minRaw);
+}
+
+function spawnNeutralProtossBeacon(x, y) {
+    boxLoc($L("Location 1"), x, y, 24);
+    CreateUnit(1, "Protoss Beacon", $L("Location 1"), P1);
+    GiveUnits(1, "Protoss Beacon", P1, $L("Location 1"), P12);
+    SetInvincibility(Enable, "Protoss Beacon", P12, $L("Location 1"));
+}
+
+function spawnNeutralZergBeacon(x, y) {
+    boxLoc($L("Location 1"), x, y, 24);
+    CreateUnit(1, "Zerg Beacon", $L("Location 1"), P1);
+    GiveUnits(1, "Zerg Beacon", P1, $L("Location 1"), P12);
+    SetInvincibility(Enable, "Zerg Beacon", P12, $L("Location 1"));
+}
+
+function spawnZerglingWave(baseIdx, cx, cy) {
+    lings[baseIdx + 0] = spawnPtr(37, P2, cx - 24, cy - 16);
+    lings[baseIdx + 1] = spawnPtr(37, P2, cx,      cy - 18);
+    lings[baseIdx + 2] = spawnPtr(37, P2, cx + 24, cy - 16);
+    lings[baseIdx + 3] = spawnPtr(37, P2, cx - 24, cy + 16);
+    lings[baseIdx + 4] = spawnPtr(37, P2, cx,      cy + 18);
+    lings[baseIdx + 5] = spawnPtr(37, P2, cx + 24, cy + 16);
+    for (var i = 0; i < 6; i++) holdUnit(lings[baseIdx + i]);
+    s2SpawnedTotal += 6;
+}
+
+function countNearRightSquad() {
+    var cnt = 0;
+    if (isUnitAlive(squad[0]) == 1 && wread(squad[0] + 0x28) >= 1050) {
+        const sub = dwread(squad[0] + 0x70);
+        if (sub != 0 && wread(sub + 0x28) == wread(squad[0] + 0x28) && wread(sub + 0x2A) == wread(squad[0] + 0x2A)) {
+            cnt += 1;
+        }
+    }
+    for (var i = 1; i < 7; i++) {
+        if (isUnitAlive(squad[i]) == 1 && wread(squad[i] + 0x28) >= 1050) cnt += 1;
+    }
+    return cnt;
+}
+
+function countLiveZerglings() {
+    var alive = 0;
+    for (var i = 0; i < 12; i++) {
+        if (lings[i] != 0) {
+            if (isUnitAlive(lings[i]) == 1) alive += 1;
+            else lings[i] = 0;
+        }
+    }
+    return alive;
+}
+
+function engageAmbushRight() {
+    var found = 0;
+    var zx = 1168;
+    var zy = 948;
+    for (var i = 0; i < 12; i++) {
+        if (lings[i] != 0 && isUnitAlive(lings[i]) == 1 && wread(lings[i] + 0x28) >= 940) {
+            zx = wread(lings[i] + 0x28);
+            zy = wread(lings[i] + 0x2A);
+            found = 1;
+            break;
+        }
+    }
+    if (found == 0) return;
+
+    var tx = 1176;
+    var ty = 956;
+    if (isUnitAlive(squad[0]) == 1 && wread(squad[0] + 0x28) >= 1000) {
+        tx = wread(squad[0] + 0x28);
+        ty = wread(squad[0] + 0x2A);
+    }
+    setloc($L("Location 1"), 940, 720, 1460, 1200);
+    boxLoc($L("Location 2"), tx, ty, 32);
+    Order("Zerg Zergling", P2, $L("Location 1"), Attack, $L("Location 2"));
+
+    setloc($L("Location 1"), 980, 720, 1460, 1200);
+    boxLoc($L("Location 2"), zx, zy, 32);
+    Order("Terran Marine",  P1, $L("Location 1"), Attack, $L("Location 2"));
+    Order("Terran Firebat", P1, $L("Location 1"), Attack, $L("Location 2"));
+    Order(5,                P1, $L("Location 1"), Attack, $L("Location 2"));
+}
+
+function clearDemoUnits() {
+    RemoveUnit(0, P1);
+    RemoveUnit(5, P1);
+    RemoveUnit(30, P1);
+    RemoveUnit(32, P1);
+    RemoveUnit(1, P1);
+    RemoveUnit(37, P1);
+    RemoveUnit(65, P1);
+    RemoveUnit(71, P1);
+    RemoveUnit(156, P1);
+    RemoveUnit(37, P2);
+    RemoveUnit(42, P2);
+    RemoveUnit("Protoss Beacon", P12);
+    RemoveUnit("Zerg Beacon", P12);
+}
+
+// --- main.eps에서 호출하는 무대 제어 API ---
+
+function initStage() {
+    boxLoc($L("Location 1"), 740, 920, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 960, 920, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1180, 920, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnNeutralProtossBeacon(squadX, squadY);
+
+    squad[0] = spawnPtr(5, P1, squadX, squadY);
+    if (squad[0] != 0 && wread(squad[0] + 0x64) == 6) squad[0] = dwread(squad[0] + 0x70);
+    squad[1] = spawnPtr(32, P1, squadX - 46, squadY - 34);
+    squad[2] = spawnPtr(0,  P1, squadX,      squadY - 44);
+    squad[3] = spawnPtr(32, P1, squadX + 46, squadY - 34);
+    squad[4] = spawnPtr(0,  P1, squadX - 46, squadY + 34);
+    squad[5] = spawnPtr(0,  P1, squadX,      squadY + 44);
+    squad[6] = spawnPtr(0,  P1, squadX + 46, squadY + 34);
+
+    ctrlMar = spawnPtr(0, P1, S1_CTRL_X, squadY);
+    marine  = spawnPtr(0, P1, S1_CAST_X, S1_CAST_Y);
+
+    boxLoc($L("Location 1"), 960, 928, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function nextTick() {
+    if (t >= 342) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function spawnOverlordAndLings() {
+    spawnNeutralZergBeacon(lingsX, lingsY);
+    spawnZerglingWave(0, lingsX, lingsY);
+
+    overlord = spawnPtr(42, P2, 1168, 948);
+    boxLoc($L("Location 1"), 1168, 948, 24);
+    SetInvincibility(Enable, 42, P2, $L("Location 1"));
+    holdUnit(overlord);
+}
+
+function spawnMoreLings() {
+    for (var i = 0; i < 6; i++) {
+        if (lings[i] != 0 && isUnitAlive(lings[i]) == 0) lings[i] = 0;
+    }
+    spawnZerglingWave(6, lingsX, lingsY);
+}
+
+function tickActors() {
+    if (t == 75) s1BeforeNear = countNearRightSquad();
+    if (t == 80 && isUnitAlive(marine) == 1) s1CasterPostOrd = bread(marine + 0x4D);
+    if (t == 90) {
+        s1AfterNear = countNearRightSquad();
+        if (isUnitAlive(ctrlMar) == 1 && wread(ctrlMar + 0x28) < 960) s1ControlStay = 1;
+    }
+
+    if (t == 171) {
+        for (var i = 0; i < 6; i++) {
+            if (lings[i] != 0 && isUnitAlive(lings[i]) == 1 && wread(lings[i] + 0x28) < 820) lingPre[i] = 1;
+        }
+    }
+    if (t >= 173 && t <= 176) {
+        var pulled = 0;
+        for (var i = 0; i < 6; i++) {
+            if (lingPre[i] == 1 && lings[i] != 0 && wread(lings[i] + 0x28) >= 980) lingHit[i] = 1;
+            if (lingHit[i] == 1) pulled += 1;
+        }
+        s2W1Pulled = pulled;
+        if (t == 175) { holdUnit(overlord); engageAmbushRight(); }
+    }
+    if (t == 190 || t == 204) engageAmbushRight();
+
+    if (t == 227) {
+        for (var i = 6; i < 12; i++) {
+            if (lings[i] != 0 && isUnitAlive(lings[i]) == 1 && wread(lings[i] + 0x28) < 820) lingPre[i] = 1;
+        }
+    }
+    if (t >= 229 && t <= 232) {
+        var pulled = 0;
+        for (var i = 6; i < 12; i++) {
+            if (lingPre[i] == 1 && lings[i] != 0 && wread(lings[i] + 0x28) >= 980) lingHit[i] = 1;
+            if (lingHit[i] == 1) pulled += 1;
+        }
+        s2W2Pulled = pulled;
+        if (t == 231) { holdUnit(overlord); engageAmbushRight(); }
+    }
+    if (t == 246 || t == 262 || t == 280 || t == 298) engageAmbushRight();
+
+    if (t >= 120) {
+        keepHpAtLeast(squad[0], 100);
+        keepHpAtLeast(marine, 30);
+        for (var i = 1; i < 7; i++) keepHpAtLeast(squad[i], 30);
+    }
+
+    s1NearLive = countNearRightSquad();
+    s1CtrlLive = (isUnitAlive(ctrlMar) == 1 && wread(ctrlMar + 0x28) < 960) ? 1 : 0;
+    if (t >= 120) {
+        s2LingsAlive = countLiveZerglings();
+        s2LingsKilled = s2SpawnedTotal - s2LingsAlive;
+    }
+    if (t >= 90) s1ControlStay = s1CtrlLive;
+}
+
+function tickStress() {
+    t += 1;
+    stressTick += 1;
+
+    // 스트레스 1: OOB/음수 언더플로 차단 + 맵 끝 (16, 16) 안전
+    if (stressTick == 1) {
+        clearDemoUnits();
+        st1Caster = spawnPtr(0, P1, 960, 960);
+    }
+    if (stressTick == 2) {
+        const rNeg  = T.tryInstantRecall(st1Caster, 65486, 880);
+        const rOobX = T.tryInstantRecall(st1Caster, 9000, 880);
+        const rOobY = T.tryInstantRecall(st1Caster, 880, 65500);
+        if (rNeg == 0 && rOobX == 0 && rOobY == 0 && bread(st1Caster + 0x4D) != 137) st1Mask |= 1;
+        if (T.tryInstantRecall(st1Caster, 2048, 0) == 0 && T.tryInstantRecall(st1Caster, 0, 2048) == 0) st1Mask |= 2;
+        if (T.tryInstantRecall(st1Caster, 16, 16) == 1) st1Mask |= 4;
+    }
+    if (stressTick == 6) {
+        if (T.canRecall(st1Caster) == 1 && bread(st1Caster + 0x4D) != 137) st1Mask |= 8;
+    }
+
+    // 스트레스 2: 제외 4종(건물/버로우/무적/스테이시스) 잔류 vs 일반 마린 리콜
+    if (stressTick == 10 && st2Phase == 0) {
+        RemoveUnit(0, P1);
+        bwrite(TECH_SC_AVAIL + 22, 1);
+        bwrite(TECH_SC_RES + 22, 1);
+        st2Stasis = spawnPtr(0, P1, 828, 988);
+        st2Arb    = spawnPtr(71, P1, 948, 988);
+        if (st2Arb != 0) wwrite(st2Arb + 0xA2, 200 * 256);
+        st2Phase = 1;
+        st2Timer = 0;
+    } else if (st2Phase == 1) {
+        st2Timer += 1;
+        if ((st2Timer == 2 || (st2Timer == 16 && bread(st2Arb + 0x4D) != 147)) && isUnitAlive(st2Arb) == 1) {
+            wwrite(st2Arb + 0x58, 828);
+            wwrite(st2Arb + 0x5A, 988);
+            dwwrite(st2Arb + 0x5C, 0);
+            bwrite(st2Arb + 0x4E, 0);
+            bwrite(st2Arb + 0x54, 0);
+            bwrite(st2Arb + 0x85, 0);
+            bwrite(st2Arb + 0x4D, 147);
+        }
+        if (st2Timer >= 3 && isUnitAlive(st2Stasis) == 1
+            && bread(st2Stasis + 0x119) > 0 && (dwread(st2Stasis + 0xDC) & 0x04000000) != 0) {
+            bwrite(TECH_SC_AVAIL + 22, 0);
+            bwrite(TECH_SC_RES + 22, 0);
+            RemoveUnit(71, P1);
+
+            st2Pylon  = spawnPtr(156, P1, 768, 992);
+            st2Normal = spawnPtr(0,   P1, 752, 920);
+            st2Invinc = spawnPtr(0,   P1, 792, 920);
+            boxLoc($L("Location 1"), 792, 920, 8);
+            SetInvincibility(Enable, 0, P1, $L("Location 1"));
+            st2Burrow = spawnPtr(37,  P1, 828, 932);
+            st2Caster = spawnPtr(0,   P1, 1200, 960);
+
+            st2Phase = 2;
+            st2Timer = 0;
+        }
+    } else if (st2Phase == 2) {
+        st2Timer += 1;
+        if (st2Timer == 1 && isUnitAlive(st2Burrow) == 1) {
+            bwrite(st2Burrow + 0x4E, 0);
+            bwrite(st2Burrow + 0x54, 0);
+            bwrite(st2Burrow + 0x85, 0);
+            bwrite(st2Burrow + 0x4D, 116);
+        }
+        if (st2Timer >= 2 && isUnitAlive(st2Burrow) == 1 && (dwread(st2Burrow + 0xDC) & 0x10) != 0) {
+            T.tryInstantRecall(st2Caster, squadX, squadY);
+            st2Phase = 3;
+            st2Timer = 0;
+        }
+    } else if (st2Phase == 3) {
+        st2Timer += 1;
+        if (st2Timer == 5) {
+            if (isUnitAlive(st2Normal) == 1 && wread(st2Normal + 0x28) >= 1050) st2Mask |= 1;
+            if (isUnitAlive(st2Pylon) == 1 && wread(st2Pylon + 0x28) < 900) st2Mask |= 2;
+            if (isUnitAlive(st2Burrow) == 1 && wread(st2Burrow + 0x28) < 900 && (dwread(st2Burrow + 0xDC) & 0x10) != 0) st2Mask |= 4;
+            if (isUnitAlive(st2Invinc) == 1 && wread(st2Invinc + 0x28) < 900 && (dwread(st2Invinc + 0xDC) & 0x04000000) != 0) st2Mask |= 8;
+            if (isUnitAlive(st2Stasis) == 1 && wread(st2Stasis + 0x28) < 900 && bread(st2Stasis + 0x119) > 0) st2Mask |= 16;
+            st2Phase = 4;
+            st3Phase = 1;
+            st3Timer = 0;
+        }
+    }
+
+    // 스트레스 3: 호출 직후 시전자 KillUnit/RemoveUnit 즉사 + 10회 연속 왕복 리콜
+    if (st3Phase == 1) {
+        st3Timer += 1;
+        if (st3Timer == 1) {
+            clearDemoUnits();
+            st3Target   = spawnPtr(0,  P1, squadX, squadY);
+            st3DeadKill = spawnPtr(32, P1, S1_CAST_X, squadY);
+        }
+        if (st3Timer == 2) {
+            st3KillCallOk = T.tryInstantRecall(st3DeadKill, squadX, squadY);
+            KillUnit(32, P1);
+        }
+        if (st3Timer == 6) {
+            if (st3KillCallOk == 1 && T.canRecall(st3DeadKill) == 0
+                && isUnitAlive(st3Target) == 1 && wread(st3Target + 0x28) < 900) {
+                st3Mask |= 1;
+            }
+            st3DeadRem = spawnPtr(1, P1, S1_CAST_X, squadY);
+        }
+        if (st3Timer == 7) {
+            st3RemCallOk = T.tryInstantRecall(st3DeadRem, squadX, squadY);
+            RemoveUnit(1, P1);
+        }
+        if (st3Timer == 11) {
+            if (st3RemCallOk == 1 && isUnitAlive(st3Target) == 1 && wread(st3Target + 0x28) < 900) st3Mask |= 2;
+            RemoveUnit(0, P1);
+
+            st3CasterA = spawnPtr(0, P1, squadX, squadY);
+            boxLoc($L("Location 1"), squadX, squadY, 12);
+            SetInvincibility(Enable, 0, P1, $L("Location 1"));
+
+            st3CasterB = spawnPtr(0, P1, S1_CAST_X, squadY);
+            boxLoc($L("Location 1"), S1_CAST_X, squadY, 12);
+            SetInvincibility(Enable, 0, P1, $L("Location 1"));
+
+            st3Squad[0] = spawnPtr(65, P1, squadX - 28, squadY - 20);
+            st3Squad[1] = spawnPtr(65, P1, squadX + 28, squadY - 20);
+            st3Squad[2] = spawnPtr(65, P1, squadX - 28, squadY + 20);
+            st3Squad[3] = spawnPtr(65, P1, squadX + 28, squadY + 20);
+
+            st3Phase = 2;
+            st3Round = 0;
+            st3Step  = 0;
+        }
+    } else if (st3Phase == 2) {
+        if (st3Round < 10) {
+            if (st3Step == 0) {
+                var rc = 0;
+                if ((st3Round & 1) == 0) {
+                    rc = T.tryInstantRecall(st3CasterB, wread(st3CasterA + 0x28), wread(st3CasterA + 0x2A));
+                } else {
+                    rc = T.tryInstantRecall(st3CasterA, wread(st3CasterB + 0x28), wread(st3CasterB + 0x2A));
+                }
+                if (rc == 1) st3RapidCalls += 1;
+                st3Step = 1;
+            } else if (st3Step == 1) {
+                st3Step = 2;
+            } else {
+                var okCnt = 0;
+                for (var i = 0; i < 4; i++) {
+                    if (isUnitAlive(st3Squad[i]) == 1) {
+                        const zx = wread(st3Squad[i] + 0x28);
+                        if ((st3Round & 1) == 0) {
+                            if (zx >= 1024) okCnt += 1;
+                        } else {
+                            if (zx < 960) okCnt += 1;
+                        }
+                    }
+                }
+                if (okCnt == 4) st3RapidMoved += 1;
+                st3Round += 1;
+                st3Step = 0;
+            }
+        } else {
+            if (st3RapidCalls == 10) st3Mask |= 4;
+            if (st3RapidMoved == 10) st3Mask |= 8;
+            st3Phase = 3;
+        }
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    tickActors();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, s1BeforeNear, 200);
+    SetDeaths(P8, SetTo, s1AfterNear, 201);
+    SetDeaths(P8, SetTo, s1ControlStay, 202);
+    SetDeaths(P8, SetTo, s1CasterPostOrd, 203);
+    SetDeaths(P8, SetTo, s2W1Pulled, 204);
+    SetDeaths(P8, SetTo, s2W2Pulled, 205);
+    SetDeaths(P8, SetTo, s2LingsAlive, 206);
+    SetDeaths(P8, SetTo, st1Mask, 207);
+    SetDeaths(P8, SetTo, st2Mask, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, st3Mask, 210);
+}
+
+function drawHud() {
+    if (t <= 336 && Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 77) {
+            eprintf("\x03[1/2] \x04Marine Recall  Recalled: {}/7", s1NearLive);
+        } else if (t < 120) {
+            eprintf("\x03[1/2] \x07Marine Instant Recall  \x07Recalled: {}/7", s1NearLive);
+        } else if (t < 173) {
+            eprintf("\x03[2/2] \x04Enemy Overlord Blackhole  Pulled: {}  Alive: {}", s2W1Pulled + s2W2Pulled, s2LingsAlive);
+        } else {
+            eprintf("\x03[2/2] \x07Enemy Overlord Blackhole  \x07Pulled: {}  \x04Alive: {}  \x07Killed: {}", s2W1Pulled + s2W2Pulled, s2LingsAlive, s2LingsKilled);
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

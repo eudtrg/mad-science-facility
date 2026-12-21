@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-164","table":"orders","index":164,"name":"Script (PSI Provider)","does":"전력 공급 유닛 목록에 자기를 넣고 자기 자리에 전력 범위 그림을 붙임","ends":"곧바로 units.dat 복귀 명령으로 넘어감","runs":"9프레임마다"}

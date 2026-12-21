@@ -1,0 +1,8 @@
+[main]
+input : ../map/base.scx
+output : ../map/built.scx
+
+[main.eps]
+
+[freeze]
+freeze : 0

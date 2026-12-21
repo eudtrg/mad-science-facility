@@ -1,0 +1,31 @@
+// self-hostility-civil-war-amnesty: 자기 동맹 대각선으로 진영 내전을 열고 0-루프 일괄 사면으로 끝내는 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 1) 내전 발동: 인간 슬롯만 허용하며 자기 동맹 대각선을 0으로 둔다
+    if (S.wantsEnableCivilWar()) T.enableCivilWar(P1);
+
+    // 2) 내전 유지: F11 동맹 패킷이 대각선을 1로 덮어도 매 프레임 0으로 재잠금한다
+    if (S.wantsClampCivilWar()) T.keepCivilWarClamp(P1);
+
+    // 3) 대조군: 대각선만 1로 복원하면 이미 락온된 유닛과 포탑이 잔류 사격을 계속한다
+    if (S.wantsNaiveRestore()) T.restoreSelfAllianceOnly(P1);
+
+    // 4) 0-루프 일괄 사면: 대각선 1 복원 뒤 표준 동맹 액션 1회 호출로 전군 락온을 해제한다
+    if (S.wantsAmnesty()) T.endCivilWarWithAmnesty(P1);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);  // 매 프레임 트리거 실행
+}

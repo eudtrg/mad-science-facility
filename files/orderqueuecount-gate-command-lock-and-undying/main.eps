@@ -1,0 +1,35 @@
+// orderqueuecount-gate-command-lock-and-undying:
+// CUnit+0x84(orderQueueCount) 1바이트 게이트로 명령 잠금, 0-HP 비무적 불사,
+// 무한 컨슘·브루들링 생존, 안전 해제 후 정상 처치를 수행한다.
+// 3막 연출, 샌드박스([J]/[K]/[L]), HUD, 관측은 stage.eps에 분리되어 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    const req = S.takeTechReq();
+    const target = S.reqTarget();
+    if (req == 1) {
+        T.lockOrderQueue(target);
+    } else if (req == 2) {
+        T.unlockOrderQueue(target);
+    } else if (req == 3) {
+        T.safeKillLocked(target, S.workLoc());
+    } else if (req == 4) {
+        T.toggleOrderQueueLock(target);
+    } else if (req == 5) {
+        T.unlockAllLocked();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

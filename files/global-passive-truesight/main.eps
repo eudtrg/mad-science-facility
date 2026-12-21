@@ -1,0 +1,496 @@
+// global-passive-truesight 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+
+const marine = EUDArray(4); // SW 2기 + NE 2기 무적 P1 마린 (로컬 시야 및 사격 연출)
+const target = EUDArray(4); // SW DT(0), SW 버로우 럴커(1), NE DT(2), NE 버로우 럴커(3)
+
+var t = 0;
+var tailOvie1 = 0;    // 1번째 활성 유닛 (P6 화면 밖 불멸 오버로드 -> 활성 꼬리 보강)
+var tailOvie2 = 0;    // 2번째 활성 유닛 (P6 화면 밖 불멸 오버로드 -> 활성 꼬리 영구 고정)
+var detector = 0;     // 중앙 (1024, 1024) P1 오버로드 1기 (전역 트루사이트 본체)
+var darkDT = 0;       // 중앙 (1024, 960) P2 은폐 다크템플러 (암흑 안개 0타일 공개 대조군)
+
+// 공개 시연 날것 관측값 (P8 200..210)
+var obsScene1Det = 99;
+var obsSpliceRet = 0;
+var obsScene2SwDet = 0;
+var obsScene2NeDet = 0;
+var obsDarkMaxDet = 0;
+var obsRestoreRet = 0;
+var obsOffDet = 99;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 기본 시연 이후 진입)
+var stressTick = 0;
+var stressMask = 0;
+var stressOk = 0;
+var sOvieA = 0;
+var s3Splice = 0;
+var s3Recycled = 0;
+var s3Dbg = 0;
+var sOvieG = 0;
+var sOvieB = 0;
+var s4Splice = 0;
+var s4ImmOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBurrowedLurker(owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, "Zerg Lurker", $L("Location 1"), owner, UnitProperty(burrowed = True));
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function holdPassiveTarget(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0) return;
+    bwrite(u + 0x4D, 23);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x55, 30);
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+}
+
+function litDetectedCount() {
+    var n = 0;
+    for (var k = 0; k < 4; k++) {
+        const u = target[k];
+        if (isAlive(u) == 1 && (dwread(u + 0xE4) & 1) != 0) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+function burrowedLurkerCount() {
+    var n = 0;
+    const u1 = target[1];
+    const u3 = target[3];
+    if (isAlive(u1) == 1 && (dwread(u1 + 0xDC) & 0x10) != 0) n += 1;
+    if (isAlive(u3) == 1 && (dwread(u3 + 0xDC) & 0x10) != 0) n += 1;
+    return n;
+}
+
+// 이중 연결 리스트 양방향 prev/next 대칭 및 무순환 검사
+function verifyListIntegrity(headAddr) {
+    const head = dwread(headAddr);
+    if (head == 0) return 0;
+    if (dwread(head + 0x00) != 0) return 0;
+    var prev = 0;
+    var cur = head;
+    var steps = 0;
+    while (cur != 0) {
+        if (steps >= T.MAX_UNIT_SCAN) return 0;
+        if (dwread(cur + 0x00) != prev) return 0;
+        const nxt = dwread(cur + 0x04);
+        if (nxt != 0 && dwread(nxt + 0x00) != cur) return 0;
+        prev = cur;
+        cur = nxt;
+        steps += 1;
+    }
+    return 1;
+}
+
+// 이중 연결 리스트 실제 꼬리(next == 0) 탐색
+function findListTail(headAddr) {
+    var cur = dwread(headAddr);
+    var steps = 0;
+    while (cur != 0 && steps < T.MAX_UNIT_SCAN) {
+        const nxt = dwread(cur + 0x04);
+        if (nxt == 0) return cur;
+        cur = nxt;
+        steps += 1;
+    }
+    return 0;
+}
+
+function onPluginStart() {
+    // 1) 비건물 디텍터(오버로드) 시야 255 적용 (8160px 탐지, >= 12 안개 0타일 공개)
+    T.applyTrueSightDat(T.DETECTOR_OVERLORD);
+
+    // 2) 화면 밖 P6 불멸 오버로드 2기 (1/2번째 활성 유닛 -> 실제 꼬리 노드가 항상 적합 디텍터로 고정, 시야 255라 안개 0타일)
+    tailOvie1 = spawnPtr(T.DETECTOR_OVERLORD, P6, 96, 160);
+    if (tailOvie1 != 0) {
+        dwwrite(tailOvie1 + 0xDC, dwread(tailOvie1 + 0xDC) | 0x04000000);
+        holdPassiveTarget(tailOvie1);
+    }
+    tailOvie2 = spawnPtr(T.DETECTOR_OVERLORD, P6, 160, 160);
+    if (tailOvie2 != 0) {
+        dwwrite(tailOvie2 + 0xDC, dwread(tailOvie2 + 0xDC) | 0x04000000);
+        holdPassiveTarget(tailOvie2);
+    }
+
+    // 3) P1 무적 마린 4기 (SW 좌/우, NE 좌/우)
+    marine[0] = spawnPtr(0, P1, 232, 1760);
+    marine[1] = spawnPtr(0, P1, 456, 1760);
+    marine[2] = spawnPtr(0, P1, 1576, 272);
+    marine[3] = spawnPtr(0, P1, 1800, 272);
+    const aimX = [320, 544, 1664, 1888];
+    const aimY = [1760, 1760, 272, 272];
+    for (var i = 0; i < 4; i++) {
+        const m = marine[i];
+        if (m != 0) {
+            dwwrite(m + 0xDC, dwread(m + 0xDC) | 0x04000000);
+            bwrite(m + 0x21, 64);
+            wwrite(m + 0x58, aimX[i]);
+            wwrite(m + 0x5A, aimY[i]);
+            bwrite(m + 0x4D, 107);
+            bwrite(m + 0x4E, 0);
+        }
+    }
+
+    // 4) 남서/북동 대각선 양 구석 P2 은폐 DT 및 버로우 럴커 4기 (Order 23 고정으로 반격/도주/언버로우 차단)
+    target[0] = spawnPtr(61, P2, 320, 1760);
+    target[1] = spawnBurrowedLurker(P2, 544, 1760);
+    target[2] = spawnPtr(61, P2, 1664, 272);
+    target[3] = spawnBurrowedLurker(P2, 1888, 272);
+    for (var k = 0; k < 4; k++) {
+        const u = target[k];
+        if (u != 0) {
+            if (k == 0 || k == 2) bwrite(u + 0x21, 192);
+            holdPassiveTarget(u);
+        }
+    }
+
+    // 5) 중앙 암흑 안개 대조군 P2 은폐 DT (오버로드 64px 북쪽 -> 안개 0타일 공개 증명)
+    darkDT = spawnPtr(61, P2, 1024, 960);
+    if (darkDT != 0) {
+        holdPassiveTarget(darkDT);
+    }
+
+    // 6) 중앙 (1024, 1024) P1 오버로드 1기 (양 구석과 879~1145px 이격 >> 352px 공간 검색 상한)
+    detector = spawnPtr(T.DETECTOR_OVERLORD, P1, 1024, 1024);
+    if (detector != 0) {
+        holdPassiveTarget(detector);
+    }
+
+    // 7) 화면 밖 P6 Map Revealer 앵커 2기 (P1과 시야 비공유, 리빌러 목록 머리/꼬리 고정)
+    spawnPtr(101, P6, 96, 96);
+    spawnPtr(101, P6, 160, 96);
+
+    // 시작 시점: 남서 구석
+    lookAt(384, 1776);
+}
+
+// 스트레스 검증: 시연 종료(t >= 358) 이후 테스트 입력으로 마린 이동 감지 시 Deaths P8 219 = 1 진입
+function tickStress() {
+    if (t >= 358 && Deaths(P8, Exactly, 0, 219) && isAlive(marine[0]) == 1) {
+        if (bread(marine[0] + 0x4D) == 6 && wread(marine[0] + 0x58) < 512 && wread(marine[0] + 0x5A) < 512) {
+            SetDeaths(P8, SetTo, 1, 219);
+            bwrite(marine[0] + 0x4D, 107);
+            bwrite(marine[0] + 0x4E, 0);
+            if (isAlive(marine[1]) == 1) {
+                bwrite(marine[1] + 0x4D, 107);
+                bwrite(marine[1] + 0x4E, 0);
+            }
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 1) 이중 호출 차단(splice 1->0, restore 1->0), 활성 꼬리 거부(0), 착지 건물 디텍터 거부(0)
+    if (stressTick == 2) {
+        const r1 = T.spliceToRevealer(detector);
+        const r2 = T.spliceToRevealer(detector);
+        const r3 = T.restoreFromRevealer(detector);
+        const r4 = T.restoreFromRevealer(detector);
+
+        const actualTail = findListTail(T.FIRST_ACTIVE_UNIT);
+        var tailOk = 0;
+        if (
+            actualTail != 0 &&
+            dwread(actualTail + 0x04) == 0 &&
+            T.isEligibleDetector(actualTail) == 1 &&
+            T.spliceToRevealer(actualTail) == 0
+        ) {
+            tailOk = 1;
+        }
+
+        boxLoc($L("Location 1"), 1024, 1536, 48);
+        const sTurret = dwread(NEXT_UNIT);
+        CreateUnit(1, 124, $L("Location 1"), P1);
+        var bldgReject = 0;
+        if (dwread(NEXT_UNIT) != sTurret && sTurret != 0) {
+            if (T.isEligibleDetector(sTurret) == 0 && T.spliceToRevealer(sTurret) == 0) {
+                bldgReject = 1;
+            }
+        }
+        RemoveUnit("Terran Missile Turret", P1);
+
+        if (
+            r1 == 1 && r2 == 0 && r3 == 1 && r4 == 0 &&
+            tailOk == 1 && bldgReject == 1 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            stressMask |= 1;
+        }
+    }
+
+    // 2) spliceToRevealer <-> restoreFromRevealer 5회 연속 왕복 + 양방향 링크 대칭/무순환 검증
+    if (stressTick == 4) {
+        var roundsOk = 1;
+        for (var i = 0; i < 5; i++) {
+            const sRet = T.spliceToRevealer(detector);
+            if (sRet != 1 || T.isInRevealerList(detector) != 1) roundsOk = 0;
+            if (verifyListIntegrity(T.FIRST_ACTIVE_UNIT) != 1 || verifyListIntegrity(T.FIRST_REVEALER) != 1) roundsOk = 0;
+
+            const uRet = T.restoreFromRevealer(detector);
+            if (uRet != 1 || T.isInRevealerList(detector) != 0 || dwread(T.FIRST_ACTIVE_UNIT) != detector) roundsOk = 0;
+            if (verifyListIntegrity(T.FIRST_ACTIVE_UNIT) != 1 || verifyListIntegrity(T.FIRST_REVEALER) != 1) roundsOk = 0;
+        }
+        if (roundsOk == 1) {
+            stressMask |= 2;
+        }
+    }
+
+    // 3a) 임시 오버로드 A 이식 중 KillUnit -> 2앵커 엄격 내부 삽입으로 엔진이 자동 무손상 분리 및 Order 0 완전 회수
+    if (stressTick == 8) {
+        sOvieA = spawnPtr(T.DETECTOR_OVERLORD, P1, 800, 800);
+        if (sOvieA != 0) {
+            s3Splice = T.spliceToRevealer(sOvieA);
+            if (s3Splice == 1) s3Dbg |= 1;
+        }
+    }
+    if (stressTick == 10 && sOvieA != 0) {
+        boxLoc($L("Location 2"), wread(sOvieA + 0x28), wread(sOvieA + 0x2A), 48);
+        KillUnitAt(1, "Zerg Overlord", $L("Location 2"), P1);
+    }
+    if (stressTick == 13 && sOvieA != 0) {
+        if (bread(sOvieA + 0x4D) == 0 && dwread(sOvieA + 0x0C) != 0) s3Dbg |= 2;
+        if (
+            T.isInRevealerList(sOvieA) == 0 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            s3Dbg |= 4;
+        }
+    }
+    if (stressTick >= 14 && stressTick <= 70 && s3Recycled == 0 && sOvieA != 0) {
+        if (
+            dwread(sOvieA + 0x0C) == 0 &&
+            T.isInRevealerList(sOvieA) == 0 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            s3Recycled = 1;
+            s3Dbg |= 8;
+        }
+    }
+
+    // 3b) 임시 오버로드 G 이식 후 실명(+0x123=1) 인가 -> guardRevealerDetector(G)==1 즉시 활성 목록 자동 복귀 검증
+    if (stressTick == 74) {
+        sOvieG = spawnPtr(T.DETECTOR_OVERLORD, P1, 800, 1400);
+        if (sOvieG != 0) {
+            if (T.spliceToRevealer(sOvieG) == 1) s3Dbg |= 16;
+        }
+    }
+    if (stressTick == 75 && sOvieG != 0) {
+        bwrite(sOvieG + 0x123, 1);
+        const gRet = T.guardRevealerDetector(sOvieG);
+        if (
+            gRet == 1 &&
+            T.isInRevealerList(sOvieG) == 0 &&
+            dwread(T.FIRST_ACTIVE_UNIT) == sOvieG &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            s3Dbg |= 32;
+        }
+        bwrite(sOvieG + 0x123, 0);
+        boxLoc($L("Location 2"), wread(sOvieG + 0x28), wread(sOvieG + 0x2A), 48);
+        RemoveUnitAt(1, "Zerg Overlord", $L("Location 2"), P1);
+    }
+    if (stressTick == 83 && sOvieG != 0) {
+        if (
+            dwread(sOvieG + 0x0C) == 0 &&
+            T.isInRevealerList(sOvieG) == 0 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            s3Dbg |= 64;
+        }
+        if (s3Dbg == 127) {
+            stressMask |= 4;
+        }
+    }
+
+    // 4) 임시 오버로드 B 이식 중 RemoveUnit -> 엄격 내부 삽입으로 무손상 + 뒤늦은 restoreFromRevealer 차단
+    if (stressTick == 86) {
+        sOvieB = spawnPtr(T.DETECTOR_OVERLORD, P1, 900, 800);
+        if (sOvieB != 0) {
+            holdPassiveTarget(sOvieB);
+            s4Splice = T.spliceToRevealer(sOvieB);
+        }
+    }
+    if (stressTick == 88 && sOvieB != 0) {
+        boxLoc($L("Location 2"), wread(sOvieB + 0x28), wread(sOvieB + 0x2A), 48);
+        RemoveUnitAt(1, "Zerg Overlord", $L("Location 2"), P1);
+        if (
+            T.isInRevealerList(sOvieB) == 0 &&
+            T.restoreFromRevealer(sOvieB) == 0 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            s4ImmOk = 1;
+        }
+    }
+    if (stressTick == 96) {
+        if (
+            s4Splice == 1 && s4ImmOk == 1 &&
+            dwread(sOvieB + 0x0C) == 0 &&
+            T.restoreFromRevealer(sOvieB) == 0 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            stressMask |= 8;
+        }
+    }
+
+    // 5) restoreTrueSightDat 원본 시야(9) 복원 및 이중 호출 차단 확인 + 완료 비트(32) 기록
+    if (stressTick == 100) {
+        const d1 = T.restoreTrueSightDat(T.DETECTOR_OVERLORD);
+        const d2 = T.restoreTrueSightDat(T.DETECTOR_OVERLORD);
+        if (
+            d1 == 1 && d2 == 0 &&
+            bread(T.UNITS_SIGHT + T.DETECTOR_OVERLORD) == 9 &&
+            verifyListIntegrity(T.FIRST_ACTIVE_UNIT) == 1 &&
+            verifyListIntegrity(T.FIRST_REVEALER) == 1
+        ) {
+            stressMask |= 16;
+        }
+        stressMask |= 32;
+        if (stressMask == 63) {
+            stressOk = 1;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, obsScene1Det, 200);
+    SetDeaths(P8, SetTo, obsSpliceRet, 201);
+    SetDeaths(P8, SetTo, obsScene2SwDet, 202);
+    SetDeaths(P8, SetTo, obsScene2NeDet, 203);
+    SetDeaths(P8, SetTo, obsDarkMaxDet, 204);
+    SetDeaths(P8, SetTo, obsRestoreRet, 205);
+    SetDeaths(P8, SetTo, obsOffDet, 206);
+    SetDeaths(P8, SetTo, t, 207);
+    SetDeaths(P8, SetTo, burrowedLurkerCount(), 208);
+    SetDeaths(P8, SetTo, stressMask, 209);
+    SetDeaths(P8, SetTo, stressOk, 210);
+    SetDeaths(P8, SetTo, s3Dbg, 211);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // 4기 표적 체력/실드 및 비무장 정지 상태 유지 (마린 사격 이펙트 지속 + 언버로우/도주 방지)
+    for (var k = 0; k < 4; k++) {
+        const u = target[k];
+        if (isAlive(u) == 1) {
+            if (k == 0 || k == 2) {
+                dwwrite(u + 0x08, 80 * 256);
+                dwwrite(u + 0x60, 40 * 256);
+            } else {
+                dwwrite(u + 0x08, 125 * 256);
+            }
+            if (bread(u + 0x4D) != 23) {
+                holdPassiveTarget(u);
+            } else {
+                bwrite(u + 0x55, 30);
+            }
+        }
+    }
+    if (isAlive(darkDT) == 1 && bread(darkDT + 0x4D) != 23) {
+        holdPassiveTarget(darkDT);
+    }
+
+    // 시야 255 활성 전 구간 중앙 암흑 안개 DT 탐지 누적 최대치 기록 (항상 0 유지)
+    var darkDet = 0;
+    if (isAlive(darkDT) == 1 && (dwread(darkDT + 0xE4) & 1) != 0) {
+        darkDet = 1;
+        if (bread(T.UNITS_SIGHT + T.DETECTOR_OVERLORD) >= 12 && obsDarkMaxDet == 0) {
+            obsDarkMaxDet = 1;
+        }
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        // 장면 1 마무리(t=96): 일반 활성 목록 11타일 상한 -> 탐지 0/4 관측
+        if (t == 96) {
+            obsScene1Det = litDetectedCount();
+        }
+
+        // 장면 2A(t=108, 4.5초): 리빌러 목록 이식 ON -> 31프레임 내 남서/북동 4기 전원 탐지 및 일제 사격
+        if (t == 108) {
+            obsSpliceRet = T.spliceToRevealer(detector);
+        }
+        if (t == 155) {
+            obsScene2SwDet = litDetectedCount();
+        }
+
+        // 장면 2B(t=195, 8.1초): 북동 반대 구석(>1000px)으로 카메라 전환 -> 동일 1기로 양 구석 사격 확인
+        if (t == 195) {
+            lookAt(1728, 288);
+        }
+        if (t == 240) {
+            obsScene2NeDet = litDetectedCount();
+        }
+
+        // 장면 2C(t=275, 11.5초): 남서 복귀 + 역스플라이싱 OFF -> 31프레임 내 재은폐 및 사격 중단
+        if (t == 275) {
+            lookAt(384, 1776);
+            obsRestoreRet = T.restoreFromRevealer(detector);
+        }
+        if (t == 336) {
+            obsOffDet = litDetectedCount();
+        }
+
+        // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+        if (t <= 354) {
+            const litDet = litDetectedCount();
+            const curSight = bread(T.UNITS_SIGHT + T.DETECTOR_OVERLORD);
+            const cp = getcurpl();
+            setcurpl(getuserplayerid());
+            if (t < 108) {
+                eprintf("\x03[ActiveList] \x04Sight: {}  |  Corner Detected: \x07{}/4  \x04|  Dark Center DT: \x07{}", curSight, litDet, darkDet);
+            } else if (t < 195) {
+                eprintf("\x03[Revealer SW] \x04Sight: {}  |  Corner Detected: \x07{}/4  \x04|  Dark Center DT: \x07{}", curSight, litDet, darkDet);
+            } else if (t < 275) {
+                eprintf("\x03[Revealer NE] \x04Sight: {}  |  Corner Detected: \x07{}/4  \x04|  Dark Center DT: \x07{}", curSight, litDet, darkDet);
+            } else {
+                eprintf("\x03[Restored OFF] \x04Sight: {}  |  Corner Detected: \x07{}/4  \x04|  Dark Center DT: \x07{}", curSight, litDet, darkDet);
+            }
+            setcurpl(cp);
+        }
+    }
+
+    tickStress();
+    observe();
+}

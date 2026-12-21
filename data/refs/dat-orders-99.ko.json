@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-99","table":"orders","index":99,"name":"Tank Mode","does":"시즈 모드 Siege Tank · Edmund Duke가 터렛을 돌리고 일어서는 동작을 한 뒤 Tank Mode 종류로 되돌아감. 터렛은 Nothing 3 (Unused)(24)를 받음","ends":"동작이 끝나면 다음 오더로 넘어감. 시즈 모드 종류가 아니면 바로 다음 오더로 넘어감","runs":"프레임마다"}

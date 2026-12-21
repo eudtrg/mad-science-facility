@@ -1,0 +1,8 @@
+[main]
+input: completed-bit0-human-2tier-aggro-taunt-base.scx
+output: completed-bit0-human-2tier-aggro-taunt.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

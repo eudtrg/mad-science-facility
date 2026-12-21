@@ -1,0 +1,301 @@
+// w109-native-32f-iframes: 무기 109 32프레임 네이티브 피격 무적시간과 고아 탄환 2프레임 광폭화 핵심 기법
+// 호출 순서:
+//   1) 초기화: initW109IframeOrbit(ORBIT_DAMAGE, ORBIT_SPLASH, ORBIT_TOP_SPEED, ORBIT_TURN_SPEED)
+//              setOrbitTrailVisual(IMG_FIRE_TRAIL) // 선택: 화염 잔상 교체
+//              equipW109(uid)
+//   2) 원복 시: restoreAll()
+
+const FLINGY_SPRITE   = 0x6CA318; // flingy.dat[0] 스프라이트 번호 (2B x 209)
+const FLINGY_TOPSPD   = 0x6C9EF8; // flingy.dat[1] 최대 속도 (4B x 209, px/f x 256)
+const FLINGY_ACCEL    = 0x6C9C78; // flingy.dat[2] 가속도 (2B x 209)
+const FLINGY_TURNSPD  = 0x6C9E20; // flingy.dat[4] 회전 속도 (1B x 209, >=2 필수)
+const FLINGY_MOVECTRL = 0x6C9858; // flingy.dat[6] 이동 방식 (1B x 209, 1=감속 없음)
+const SPRITES_IMG     = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517, 0..998)
+const IMAGES_FULL_ISC = 0x66D4D8; // images.dat[3] 전체 iscript 플래그 (1B x 999)
+
+const WEP_HITCOUNT    = 0x6564E0; // weapons.dat[17] 동시 공격 횟수 (1B x 130, 2=쌍발)
+const WEP_BEHAVIOR    = 0x656670; // weapons.dat[8] 탄환 행동 (1B x 130, 7=바운스 추적)
+const WEP_EXPLOSION   = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130, 2/3/5=스플래시)
+const WEP_INNER_SPL   = 0x656888; // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEP_ATKANGLE    = 0x656990; // weapons.dat[18] 허용 발사 각도 편차 (1B x 130)
+const WEP_MINRANGE    = 0x656A18; // weapons.dat[4] 최소 사거리 (4B x 130)
+const WEP_FLINGY      = 0x656CA8; // weapons.dat[1] 투사체 flingy 번호 (4B x 130)
+const WEP_DAMAGE      = 0x656EB0; // weapons.dat[14] 기본 피해량 (2B x 130)
+const WEP_COOLDOWN    = 0x656FB8; // weapons.dat[16] 재공격 대기 시간 (1B x 130)
+const WEP_MID_SPL     = 0x6570C8; // weapons.dat[12] 중간 스플래시 반경 (2B x 130)
+const WEP_DMGTYPE     = 0x657258; // weapons.dat[7] 피해 유형 (1B x 130, 3=일반 100%)
+const WEP_MAXRANGE    = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+const WEP_OUTER_SPL   = 0x657780; // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const WEP_LAUNCHSPIN  = 0x657888; // weapons.dat[19] 발사 각도 편차 (1B x 130, 64=+-90도)
+const WEP_TARGETFLAGS = 0x657998; // weapons.dat[3] 표적 허용 플래그 (2B x 130)
+
+const UNITS_AIR_WEP   = 0x6616E0; // units.dat[19] 공중 무기 (1B x 228)
+const UNITS_GND_WEP   = 0x6636B8; // units.dat[17] 지상 무기 (1B x 228)
+
+const WEP_LURKER       = 109;  // 32프레임 (공격자, 표적) 쌍별 중복 차단 링 버퍼 전용 무기
+const WEP_DRAGOON      = 66;   // 동일 제원 대조용 일반 무기 슬롯
+const FLINGY_W109      = 173;  // 비미사일 공전 슬롯 1 (호밍 조임 대역 밖)
+const FLINGY_CTRL      = 174;  // 비미사일 공전 슬롯 2 (대조 무기 전용)
+const SPRITE_ORBIT     = 510;  // 주 이미지 985 (2프레임 연속 스플래시 반복)
+const IMG_ORBIT_MAIN   = 985;  // 전체 iscript=0 유지 필수 (Anim 2/13 오동작 차단)
+const SPRITE_TRAIL     = 511;  // 지면 잔상 스프라이트 (원판 이미지 961)
+const IMG_FIRE_TRAIL   = 332;  // 화염 폭발 잔상 (Anim 0이 18프레임 후 end로 정상 종료)
+
+const ORBIT_TOP_SPEED  = 3072; // 12 px/프레임 (orbital-blade 검증 영구 공전 규격)
+const ORBIT_TURN_SPEED = 8;    // 유효 회전 4/256 -> 공전 반경 약 112 px, 주기 64프레임 (영구 무스냅 안정 궤도)
+const ORBIT_SPLASH     = 132;  // 공전 반경(112px)을 넉넉히 덮어 표적 중심부까지 매 2프레임 100% 타격 유지
+const ORBIT_DAMAGE     = 20;   // 타격당 기본 피해량
+const ORBIT_COOLDOWN   = 240;  // 단발 쌍링 소환용 대기 시간
+const ORBIT_MAX_RANGE  = 160;  // 중심 거리 128 px에서 영구 안정 원 궤도 진입
+
+// 원복용 백업 슬롯 (최대 flingy 2개, 무기 2개, 유닛 무기 4개)
+const MAX_BAK_F = 2;
+var bakFCount   = 0;
+const bakFId    = EUDArray(MAX_BAK_F);
+const bakFSpr   = EUDArray(MAX_BAK_F);
+const bakFSpd   = EUDArray(MAX_BAK_F);
+const bakFAcc   = EUDArray(MAX_BAK_F);
+const bakFTurn  = EUDArray(MAX_BAK_F);
+const bakFCtrl  = EUDArray(MAX_BAK_F);
+
+var imgSaved      = 0;
+var bakImgFullIsc = 0;
+var trailSaved    = 0;
+var bakTrailImg   = 0;
+
+const MAX_BAK_W   = 2;
+var bakWCount     = 0;
+const bakWId      = EUDArray(MAX_BAK_W);
+const bakWFlingy  = EUDArray(MAX_BAK_W);
+const bakWFlags   = EUDArray(MAX_BAK_W);
+const bakWMinRng  = EUDArray(MAX_BAK_W);
+const bakWMaxRng  = EUDArray(MAX_BAK_W);
+const bakWDmgType = EUDArray(MAX_BAK_W);
+const bakWBeh     = EUDArray(MAX_BAK_W);
+const bakWExp     = EUDArray(MAX_BAK_W);
+const bakWInner   = EUDArray(MAX_BAK_W);
+const bakWMid     = EUDArray(MAX_BAK_W);
+const bakWOuter   = EUDArray(MAX_BAK_W);
+const bakWDmg     = EUDArray(MAX_BAK_W);
+const bakWCd      = EUDArray(MAX_BAK_W);
+const bakWHit     = EUDArray(MAX_BAK_W);
+const bakWAngle   = EUDArray(MAX_BAK_W);
+const bakWSpin    = EUDArray(MAX_BAK_W);
+
+const MAX_BAK_U = 4;
+var bakUCount   = 0;
+const bakUId    = EUDArray(MAX_BAK_U);
+const bakUGnd   = EUDArray(MAX_BAK_U);
+const bakUAir   = EUDArray(MAX_BAK_U);
+
+// --- 내부 가드 ---
+// 호밍 조임 대역(141..171, 201..206) 밖의 유효 flingy만 허용
+function isNonMissileFlingy(fid) {
+    if (fid > 208) return 0;
+    if (fid >= 141 && fid <= 171) return 0;
+    if (fid >= 201 && fid <= 206) return 0;
+    return 1;
+}
+
+// W109 32프레임 링 버퍼 경로를 타는 안전 스플래시 폭발 분류(2, 3, 5)만 허용
+function isSafeSplashExplosion(exp) {
+    if (exp == 2 || exp == 3 || exp == 5) return 1;
+    return 0;
+}
+
+function backupFlingyOnce(fid) {
+    for (var i = 0; i < bakFCount; i++) {
+        if (bakFId[i] == fid) return;
+    }
+    if (bakFCount >= MAX_BAK_F) return;
+    const idx = bakFCount;
+    bakFId[idx]   = fid;
+    bakFSpr[idx]  = wread(FLINGY_SPRITE + fid * 2);
+    bakFSpd[idx]  = dwread(FLINGY_TOPSPD + fid * 4);
+    bakFAcc[idx]  = wread(FLINGY_ACCEL + fid * 2);
+    bakFTurn[idx] = bread(FLINGY_TURNSPD + fid);
+    bakFCtrl[idx] = bread(FLINGY_MOVECTRL + fid);
+    bakFCount += 1;
+}
+
+function backupWeaponOnce(wid) {
+    for (var i = 0; i < bakWCount; i++) {
+        if (bakWId[i] == wid) return;
+    }
+    if (bakWCount >= MAX_BAK_W) return;
+    const idx = bakWCount;
+    bakWId[idx]      = wid;
+    bakWFlingy[idx]  = dwread(WEP_FLINGY + wid * 4);
+    bakWFlags[idx]   = wread(WEP_TARGETFLAGS + wid * 2);
+    bakWMinRng[idx]  = dwread(WEP_MINRANGE + wid * 4);
+    bakWMaxRng[idx]  = dwread(WEP_MAXRANGE + wid * 4);
+    bakWDmgType[idx] = bread(WEP_DMGTYPE + wid);
+    bakWBeh[idx]     = bread(WEP_BEHAVIOR + wid);
+    bakWExp[idx]     = bread(WEP_EXPLOSION + wid);
+    bakWInner[idx]   = wread(WEP_INNER_SPL + wid * 2);
+    bakWMid[idx]     = wread(WEP_MID_SPL + wid * 2);
+    bakWOuter[idx]   = wread(WEP_OUTER_SPL + wid * 2);
+    bakWDmg[idx]     = wread(WEP_DAMAGE + wid * 2);
+    bakWCd[idx]      = bread(WEP_COOLDOWN + wid);
+    bakWHit[idx]     = bread(WEP_HITCOUNT + wid);
+    bakWAngle[idx]   = bread(WEP_ATKANGLE + wid);
+    bakWSpin[idx]    = bread(WEP_LAUNCHSPIN + wid);
+    bakWCount += 1;
+}
+
+// --- 1) 비미사일 공전 flingy 설정 ---
+// turnSpeed < 2 차단으로 근접 0 나눗셈 크래시와 회전 0 직선 이탈을 동시에 막는다.
+function initOrbitFlingy(fid, topSpeed, turnSpeed) {
+    if (isNonMissileFlingy(fid) == 0) return 0;
+    var ts = turnSpeed;
+    var spd = topSpeed;
+    if (ts < 2) { ts = 2; }
+    if (ts > 127) { ts = 127; }
+    if (spd < 256) { spd = 256; }
+
+    backupFlingyOnce(fid);
+    if (imgSaved == 0) {
+        bakImgFullIsc = bread(IMAGES_FULL_ISC + IMG_ORBIT_MAIN);
+        imgSaved = 1;
+    }
+
+    var acc = spd;
+    if (acc > 65535) { acc = 65535; }
+    bwrite(IMAGES_FULL_ISC + IMG_ORBIT_MAIN, 0);
+    wwrite(FLINGY_SPRITE + fid * 2, SPRITE_ORBIT);
+    dwwrite(FLINGY_TOPSPD + fid * 4, spd);
+    wwrite(FLINGY_ACCEL + fid * 2, acc);
+    bwrite(FLINGY_TURNSPD + fid, ts);
+    bwrite(FLINGY_MOVECTRL + fid, 1);
+    return 1;
+}
+
+// --- 2) 지면 잔상(sprite 511) 시각 교체 (Anim 0이 end로 끝나는 이미지만 사용) ---
+function setOrbitTrailVisual(imgId) {
+    if (imgId > 998) return 0;
+    if (trailSaved == 0) {
+        bakTrailImg = wread(SPRITES_IMG + SPRITE_TRAIL * 2);
+        trailSaved = 1;
+    }
+    wwrite(SPRITES_IMG + SPRITE_TRAIL * 2, imgId);
+    return 1;
+}
+
+// --- 3) 공전 쌍링 무기 공통 설정 (W109 및 대조 무기 동일 제원 적용) ---
+function configureOrbitWeapon(wid, fid, dmg, radius, expType, cooldown) {
+    if (wid >= 130) return 0;
+    if (isNonMissileFlingy(fid) == 0) return 0;
+    if (isSafeSplashExplosion(expType) == 0) return 0;
+
+    var rad = radius;
+    var cd = cooldown;
+    if (rad < 4) { rad = 4; }
+    if (cd < 1) { cd = 1; }
+    if (cd > 255) { cd = 255; }
+
+    backupWeaponOnce(wid);
+    dwwrite(WEP_FLINGY + wid * 4, fid);
+    wwrite(WEP_TARGETFLAGS + wid * 2, 3);
+    dwwrite(WEP_MINRANGE + wid * 4, 64);
+    dwwrite(WEP_MAXRANGE + wid * 4, ORBIT_MAX_RANGE);
+    bwrite(WEP_DMGTYPE + wid, 3);
+    bwrite(WEP_BEHAVIOR + wid, 7);
+    bwrite(WEP_EXPLOSION + wid, expType);
+    wwrite(WEP_INNER_SPL + wid * 2, rad);
+    wwrite(WEP_MID_SPL + wid * 2, rad);
+    wwrite(WEP_OUTER_SPL + wid * 2, rad);
+    wwrite(WEP_DAMAGE + wid * 2, dmg);
+    bwrite(WEP_COOLDOWN + wid, cd);
+    bwrite(WEP_HITCOUNT + wid, 2);
+    bwrite(WEP_ATKANGLE + wid, 128);
+    bwrite(WEP_LAUNCHSPIN + wid, 64);
+    return 1;
+}
+
+// W109 32프레임 네이티브 i-frame 공전 쌍링 일괄 설정
+function initW109IframeOrbit(dmg, radius, topSpeed, turnSpeed) {
+    if (initOrbitFlingy(FLINGY_W109, topSpeed, turnSpeed) == 0) return 0;
+    return configureOrbitWeapon(WEP_LURKER, FLINGY_W109, dmg, radius, 3, ORBIT_COOLDOWN);
+}
+
+// 대조용 일반 무기(W != 109)에 동일 공전 쌍링 제원 설정
+function initControlOrbit(wid, fid, dmg, radius, topSpeed, turnSpeed) {
+    if (wid == WEP_LURKER) return 0;
+    if (initOrbitFlingy(fid, topSpeed, turnSpeed) == 0) return 0;
+    return configureOrbitWeapon(wid, fid, dmg, radius, 3, ORBIT_COOLDOWN);
+}
+
+// 임의 유닛 종류에 W109 장착
+function equipW109(uid) {
+    if (uid >= 228) return 0;
+    var found = 0;
+    for (var i = 0; i < bakUCount; i++) {
+        if (bakUId[i] == uid) { found = 1; break; }
+    }
+    if (found == 0 && bakUCount < MAX_BAK_U) {
+        const idx = bakUCount;
+        bakUId[idx]  = uid;
+        bakUGnd[idx] = bread(UNITS_GND_WEP + uid);
+        bakUAir[idx] = bread(UNITS_AIR_WEP + uid);
+        bakUCount += 1;
+    }
+    bwrite(UNITS_GND_WEP + uid, WEP_LURKER);
+    bwrite(UNITS_AIR_WEP + uid, WEP_LURKER);
+    return 1;
+}
+
+// 핵심 안전 불변량 검사 (회전 속도 >= 2, 주 이미지 985 전체 iscript = 0)
+function checkGuards(fid) {
+    if (fid > 208) return 0;
+    if (bread(FLINGY_TURNSPD + fid) < 2) return 0;
+    if (bread(IMAGES_FULL_ISC + IMG_ORBIT_MAIN) != 0) return 0;
+    return 1;
+}
+
+// 전역 DAT 원복
+function restoreAll() {
+    for (var i = 0; i < bakWCount; i++) {
+        const wid = bakWId[i];
+        dwwrite(WEP_FLINGY + wid * 4, bakWFlingy[i]);
+        wwrite(WEP_TARGETFLAGS + wid * 2, bakWFlags[i]);
+        dwwrite(WEP_MINRANGE + wid * 4, bakWMinRng[i]);
+        dwwrite(WEP_MAXRANGE + wid * 4, bakWMaxRng[i]);
+        bwrite(WEP_DMGTYPE + wid, bakWDmgType[i]);
+        bwrite(WEP_BEHAVIOR + wid, bakWBeh[i]);
+        bwrite(WEP_EXPLOSION + wid, bakWExp[i]);
+        wwrite(WEP_INNER_SPL + wid * 2, bakWInner[i]);
+        wwrite(WEP_MID_SPL + wid * 2, bakWMid[i]);
+        wwrite(WEP_OUTER_SPL + wid * 2, bakWOuter[i]);
+        wwrite(WEP_DAMAGE + wid * 2, bakWDmg[i]);
+        bwrite(WEP_COOLDOWN + wid, bakWCd[i]);
+        bwrite(WEP_HITCOUNT + wid, bakWHit[i]);
+        bwrite(WEP_ATKANGLE + wid, bakWAngle[i]);
+        bwrite(WEP_LAUNCHSPIN + wid, bakWSpin[i]);
+    }
+    bakWCount = 0;
+
+    for (var i = 0; i < bakFCount; i++) {
+        const fid = bakFId[i];
+        wwrite(FLINGY_SPRITE + fid * 2, bakFSpr[i]);
+        dwwrite(FLINGY_TOPSPD + fid * 4, bakFSpd[i]);
+        wwrite(FLINGY_ACCEL + fid * 2, bakFAcc[i]);
+        bwrite(FLINGY_TURNSPD + fid, bakFTurn[i]);
+        bwrite(FLINGY_MOVECTRL + fid, bakFCtrl[i]);
+    }
+    bakFCount = 0;
+
+    if (imgSaved != 0) {
+        bwrite(IMAGES_FULL_ISC + IMG_ORBIT_MAIN, bakImgFullIsc);
+        imgSaved = 0;
+    }
+    if (trailSaved != 0) {
+        wwrite(SPRITES_IMG + SPRITE_TRAIL * 2, bakTrailImg);
+        trailSaved = 0;
+    }
+    for (var i = 0; i < bakUCount; i++) {
+        const uid = bakUId[i];
+        bwrite(UNITS_GND_WEP + uid, bakUGnd[i]);
+        bwrite(UNITS_AIR_WEP + uid, bakUAir[i]);
+    }
+    bakUCount = 0;
+}

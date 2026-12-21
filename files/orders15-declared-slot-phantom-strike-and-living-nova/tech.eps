@@ -1,0 +1,187 @@
+// orders15-declared-slot-phantom-strike-and-living-nova:
+// 원판 정상 선언 iscript 슬롯(0..27)만 orders.dat[15]에 기록해
+// Mode A(근접 공격 9타일 대공/다크스웜 관통 히트스캔)와
+// Mode B(인페스티드 테란 anim 13 비자폭 500 DMG 리빙 노바)를 구현하는 순수 기법 모듈
+
+const DAT_ORD_ANIM  = 0x664D40; // orders.dat[15] iscript 애니메이션 번호 (1B x 189)
+const DAT_ORD_TECH  = 0x664E00; // orders.dat[14] 기술 및 에너지 번호 (1B x 189)
+const TECH_SC_AVAIL = 0x58CE24; // SC 원판 기술 허용 표 (12 x 24B)
+const TECH_SC_RES   = 0x58CF44; // SC 원판 기술 연구 완료 표 (12 x 24B)
+
+const ORD_COUNT            = 189;
+const ANIM_DECLARED_MAX    = 27;  // 원판 정상 선언 슬롯 상한 (28 이상은 OOB 차단)
+const ANIM_GND_ATTK_RPT    = 5;   // GndAttkRpt (비공격 상태에서는 엔진이 anim 2로 자동 전환)
+const ANIM_SPECIAL_1       = 13;  // SpecialState1 (인페스티드 테란 비자폭 500 DMG 폭발 슬롯)
+const TECH_ENSNARE         = 17;  // 인스네어 기술 번호 (75 에너지)
+const TECH_NONE            = 44;  // 0-테크, 0-에너지
+
+const ORD_PHANTOM_KERRIGAN = 146; // Ensnare (케리건 원판 [E] 1B 패치 전용)
+const ORD_PHANTOM_ZEALOT   = 144; // Plague (무기 표적 미검사, 9타일 288px, 질럿 2연타 확장)
+const ORD_LIVING_NOVA      = 113; // Yamato (인페스티드 테란 비자폭 리빙 노바 전용)
+
+const UID_INF_TERRAN       = 50;
+const UID_KERRIGAN         = 51;
+const UID_ZEALOT           = 65;
+const NOVA_SAFE_DIST       = 60;  // 자폭 무기 바깥 폭발 반경(60px)
+
+var origSaved   = 0;
+var origAnim146 = 7;
+var origAnim144 = 7;
+var origTech144 = 15;
+var origAnim113 = 7;
+var origTech113 = 8;
+
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function chebyshevDist(u, target) {
+    var dx = absDiff(wread(u + 0x28), wread(target + 0x28));
+    var dy = absDiff(wread(u + 0x2A), wread(target + 0x2A));
+    return (dx >= dy) ? dx : dy;
+}
+
+// 가드 1: 정상 선언 슬롯(0..27) 전용 기록 (28 이상 및 OOB 오더 원천 차단)
+function setDeclaredOrderAnim(ord, anim) {
+    if (ord >= ORD_COUNT) return 0;
+    if (anim > ANIM_DECLARED_MAX) return 0;
+    bwrite(DAT_ORD_ANIM + ord, anim);
+    return 1;
+}
+
+// 전역 DAT 변경 전 원본 5바이트 1회 백업
+function saveOriginals() {
+    if (origSaved != 0) return;
+    origAnim146 = bread(DAT_ORD_ANIM + ORD_PHANTOM_KERRIGAN);
+    origAnim144 = bread(DAT_ORD_ANIM + ORD_PHANTOM_ZEALOT);
+    origTech144 = bread(DAT_ORD_TECH + ORD_PHANTOM_ZEALOT);
+    origAnim113 = bread(DAT_ORD_ANIM + ORD_LIVING_NOVA);
+    origTech113 = bread(DAT_ORD_TECH + ORD_LIVING_NOVA);
+    origSaved = 1;
+}
+
+// 플레이어별 인스네어 기술 해금 (케리건 원판 [E] 버튼 활성화)
+function unlockEnsnare(player) {
+    if (player >= 12) return 0;
+    bwrite(TECH_SC_AVAIL + player * 24 + TECH_ENSNARE, 1);
+    bwrite(TECH_SC_RES + player * 24 + TECH_ENSNARE, 1);
+    return 1;
+}
+
+// Mode A 핵심: 1바이트 패치만으로 케리건 원판 [E]를 9타일 즉발 히트스캔으로 전환
+function enablePhantomStrikeKerrigan() {
+    saveOriginals();
+    return setDeclaredOrderAnim(ORD_PHANTOM_KERRIGAN, ANIM_GND_ATTK_RPT);
+}
+
+// Mode A 확장: 0-에너지 9타일 공용 오더(Order 144)로 질럿 대공 2연타 지원
+function enablePhantomStrikeZealot() {
+    saveOriginals();
+    if (setDeclaredOrderAnim(ORD_PHANTOM_ZEALOT, ANIM_GND_ATTK_RPT) == 0) return 0;
+    bwrite(DAT_ORD_TECH + ORD_PHANTOM_ZEALOT, TECH_NONE);
+    return 1;
+}
+
+// Mode B 핵심: 선언 슬롯 anim 13 + 0-에너지 오더(Order 113)로 비자폭 500 DMG 노바 활성화
+function enableLivingNova() {
+    saveOriginals();
+    if (setDeclaredOrderAnim(ORD_LIVING_NOVA, ANIM_SPECIAL_1) == 0) return 0;
+    bwrite(DAT_ORD_TECH + ORD_LIVING_NOVA, TECH_NONE);
+    return 1;
+}
+
+function enableAll() {
+    saveOriginals();
+    enablePhantomStrikeKerrigan();
+    enablePhantomStrikeZealot();
+    enableLivingNova();
+}
+
+// 수정한 전역 DAT 5바이트를 원본으로 완전 복원
+function disableAll() {
+    if (origSaved == 0) return 0;
+    bwrite(DAT_ORD_ANIM + ORD_PHANTOM_KERRIGAN, origAnim146);
+    bwrite(DAT_ORD_ANIM + ORD_PHANTOM_ZEALOT, origAnim144);
+    bwrite(DAT_ORD_TECH + ORD_PHANTOM_ZEALOT, origTech144);
+    bwrite(DAT_ORD_ANIM + ORD_LIVING_NOVA, origAnim113);
+    bwrite(DAT_ORD_TECH + ORD_LIVING_NOVA, origTech113);
+    return 1;
+}
+
+// 가드 2: 비0 생존 적 표적 검증 (빈 땅 0피해 및 아군 팀킬 차단)
+function isEnemyTarget(u, target, friendlyMask) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (isAliveUnit(target) == 0) return 0;
+    if (u == target) return 0;
+    var owner = bread(target + 0x4C);
+    if (owner >= 12) return 0;
+    var bit = 1 << owner;
+    if ((friendlyMask & bit) != 0) return 0;
+    return 1;
+}
+
+// Mode A 오더 주입: 생존 적 표적 검증 후 지정 오더(146 또는 144) 발행
+function issuePhantomStrike(u, target, ord, friendlyMask) {
+    if (ord != ORD_PHANTOM_KERRIGAN && ord != ORD_PHANTOM_ZEALOT) return 0;
+    if (isEnemyTarget(u, target, friendlyMask) == 0) return 0;
+    var tx = wread(target + 0x28);
+    var ty = wread(target + 0x2A);
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+    return 1;
+}
+
+// 가드 3: Mode B 시전 가능 판정 (인페스티드 테란 전용 + 생존 적 표적 + 60px 근접 반경)
+function canCastLivingNova(u, target, friendlyMask) {
+    if (isEnemyTarget(u, target, friendlyMask) == 0) return 0;
+    if (wread(u + 0x64) != UID_INF_TERRAN) return 0;
+    if (chebyshevDist(u, target) > NOVA_SAFE_DIST) return 0;
+    return 1;
+}
+
+// Mode B 리빙 노바 시전: 가드 통과 후 Order 113 발행 (시전자 발밑 60px 폭발, 본인 무피해)
+function issueLivingNova(u, target, friendlyMask) {
+    if (canCastLivingNova(u, target, friendlyMask) == 0) return 0;
+    var mv = bread(u + 0x20);
+    bwrite(u + 0x20, mv & 0xF7);
+    var sig = bread(u + 0x4F);
+    bwrite(u + 0x4F, sig & 0xFC);
+    var tx = wread(target + 0x28);
+    var ty = wread(target + 0x2A);
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_LIVING_NOVA);
+    return 1;
+}
+
+// Mode B 폭발 완료 후 잠금 해제: anim 13은 sigorder 1만 보내므로 비트 3 해제 및 완료 신호(2) 전달
+function finishLivingNova(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) != ORD_LIVING_NOVA) return 0;
+    if (bread(u + 0x4E) != 2) return 0;
+    var sig = bread(u + 0x4F);
+    if ((sig & 1) == 0) return 0;
+    var mv = bread(u + 0x20);
+    bwrite(u + 0x20, mv & 0xF7);
+    bwrite(u + 0x4F, (sig & 0xFE) | 2);
+    return 1;
+}

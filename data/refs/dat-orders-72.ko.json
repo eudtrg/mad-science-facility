@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-72","table":"orders","index":72,"name":"Lift Off (Building)","does":"떠오를 수 있는 건물이 이륙을 시작함. 이어진 애드온은 떼어 냄(애드온은 Nothing 2 (Normal)(23)을 받음)","ends":"이륙을 시작하면 Is Lifting Off(74)로 바로 바뀜. 앉아 있지 않거나 떠오를 수 없는 건물이면 다음 오더로 넘어감","runs":"프레임마다"}

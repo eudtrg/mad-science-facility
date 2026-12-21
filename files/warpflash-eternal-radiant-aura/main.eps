@@ -1,0 +1,61 @@
+// 워프 섬광(draw_mode 17) 영구 순백 발광 오라 및 동작 반응형 팬텀 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+
+    // 중앙 열(사슬 A): 0틱 브래킷으로 그림자에 영구 순백 발광 각인 (이후 트리거 개입 0회)
+    if (T.beginAuraSpawn(26, 0) != 0)  { S.spawnAuraGuardian(); T.endAuraSpawn(26); }
+    if (T.beginAuraSpawn(127, 1) != 0) { S.spawnAuraTemplar();  T.endAuraSpawn(127); }
+    if (T.beginAuraSpawn(51, 1) != 0)  { S.spawnAuraUltra();    T.endAuraSpawn(51); }
+
+    // 우측 열(사슬 B): 0틱 브래킷으로 본체에 동작 반응형 섬광 팬텀 각인
+    if (T.beginPhantomSpawn(151) != 0) { S.spawnPhantoms(); T.endPhantomSpawn(151); }
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 사슬 B 유지: 36틱 동안 방향 섹터가 불변이면 48틱 자폭 직전 재점화
+    if (t > 0) {
+        for (var i = 0; i < 2; i++) {
+            const u = S.phantoms[i];
+            if (T.canPulsePhantom(u) != 0) {
+                if (S.phanRealign[i] != 0) {
+                    T.realignMovingPhantom(u);
+                    S.phanRealign[i] = 0;
+                }
+
+                const sec = T.getDirSector(u);
+                if (sec != S.phanLastSec[i]) {
+                    S.phanLastSec[i] = sec;
+                    S.phanStale[i] = 0;
+                } else {
+                    S.phanStale[i] += 1;
+                    if (S.phanStale[i] >= 36) {
+                        const rc = T.pulsePhantomFlash(u);
+                        if (rc == 2) S.phanRealign[i] = 1;
+                        if (rc != 0) S.phanStale[i] = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    // 1막(이동): 우측 팬텀 사각 순찰(선회마다 순백 섬광, 200px 직진 구간은 1섹터 펄스 후 복귀)
+    if (t == 4)   S.orderPatrol(0);
+    if (t == 36)  S.orderPatrol(1);
+    if (t == 88)  S.orderPatrol(2);
+    if (t == 121) S.orderPatrol(3);
+
+    // 2막(정지): 투명 페이드 후 36틱마다 제자리 미세 회전으로 순백 섬광 재점화 반복
+    if (t == 144) S.stopPhantoms();
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,34 @@
+// flagship-outhangar-armada-relay:
+// 기함 캐리어 1기 지목으로 24기 공중 함대 0-APM 3연쇄 일점사, 미연구 야마토와 스톰 합동 발사,
+// 중간 노드 격추와 기함 폭사 무크래시 생존을 순차 시연하는 3막 흐름
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initRelayDefaults();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 매 프레임 사망 팔로워 자동 언링크 및 기함 폭사 시 선두 자폭 타이머 해제
+    T.pruneArmadaChain();
+
+    S.updateStage();
+
+    // 기함 일제 발령 요청이 있으면 Order 53으로 바깥 격납고 사슬 전원 1틱 중계
+    var tgt = S.pendingAttackTarget();
+    if (tgt != 0) {
+        const autoChain = S.pendingAutoChain();
+        const ok = T.issueArmadaAttack(tgt, autoChain);
+        S.onAttackIssued(ok);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,51 @@
+// moving-warp-prism: 파일런 없이 셔틀로 이동형 프로토스 동력장 전개, 전력 갱신, 누수 없는 회수 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initPsiHelpers(
+        S.LOC_WORK, S.ANCHOR_X, S.ANCHOR_Y,
+        S.SAC_X, S.SAC_Y,
+        S.FORGE_X, S.FORGE_Y, T.FORGE_UID, P5, P6
+    );
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    var t = S.nextTick();
+
+    // 구석 P5 앵커 파일런 배치로 파일런 리스트 머리 자리 확보
+    if (t == 2) S.setAnchor(T.spawnPsiAnchor(S.LOC_WORK, S.ANCHOR_X, S.ANCHOR_Y, P5));
+
+    // 직전 틱 prev==0(머리 자리) 지연 분리 완료
+    if (T.tickPendingUndeploy() == 1) S.recordHeadGuard();
+
+    // 시연 단계 진행 및 동력장 전개·앵커 재고정·안전 회수 실행
+    var act = S.stepStage();
+    if (act == 1) {
+        T.deployPsiField(S.prism);
+    } else if (act == 2) {
+        S.setAnchor(T.reAnchorConfiguredHead());
+        S.recordSprite(1, T.readPsiSprite(S.prism));
+    } else if (act == 3) {
+        T.safeUndeployPsi(S.prism);
+    } else if (act == 4) {
+        T.deployPsiField(S.prism);
+    } else if (act == 5) {
+        S.setAnchor(T.reAnchorConfiguredHead());
+        S.recordSprite(2, T.readPsiSprite(S.prism));
+    } else if (act == 6) {
+        T.safeUndeployPsi(S.prism);
+        S.sendPrismHome();
+    }
+
+    S.drawHud();
+
+    // 실전 사망 가드: 리스트에 연결된 셔틀 사망 시 즉시(또는 1틱 뒤) 분리·반납·전력 갱신
+    if (T.guardPsiDeath(S.prism) == 2) S.recordNormalGuard();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    S.publishStatus();
+}

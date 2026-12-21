@@ -1,0 +1,29 @@
+// spawn-subunit-flag-unselectable-nocollide:
+// 생성 순간에만 units.dat[22] 보조유닛 비트(0x10)를 켰다 즉시 복원해
+// 위치 검색 목록 등록(클릭·드래그·유닛 충돌)에서 제외하고,
+// 부대지정 1번 표(0x57FE90) 태그 기록으로 숫자 키 원격 조종을 구현한다.
+// 무대 배치, 순차 3막 연출, 샌드박스, 체험 키, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOriginals();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    var req = S.pendingTechReq();
+    if (req == 1) {
+        T.restoreOriginals();
+        S.onTechReqApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

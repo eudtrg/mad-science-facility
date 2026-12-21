@@ -1,0 +1,8 @@
+[main]
+input: orders8-native-modeswitch-shift-queue-base.scx
+output: orders8-native-modeswitch-shift-queue.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

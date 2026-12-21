@@ -1,0 +1,49 @@
+// 런타임 변수 uid 동적 유닛 프린터 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initPrinterDat();
+    S.initStage();
+    T.setPrinterMatrix(S.getPrinter(), 250, 168);
+}
+
+function beforeTriggerExec() {
+    // 이전 프레임에 요청한 인쇄를 마무리하고 프린터·플래그 복원
+    const newU = T.finishPrint();
+    if (newU != 0) {
+        S.onPrinted(newU);
+    }
+
+    // [J] 다음 유닛 번호를 런타임 변수 uid로 인쇄
+    if (S.pressedPrint() == 1 && T.isPrintPending() == 0) {
+        const uid = S.peekNextUid();
+        if (T.beginPrint(S.getPrinter(), uid) == 1) {
+            S.onPrintStarted();
+        }
+    }
+
+    // [K] 프린터 디펜시브 매트릭스 버프 복제 전환
+    if (S.pressedToggleBuff() == 1) {
+        const wantBuff = S.toggleMatrixMode();
+        if (wantBuff == 1) {
+            T.setPrinterMatrix(S.getPrinter(), 250, 168);
+        } else {
+            T.clearPrinterMatrix(S.getPrinter());
+        }
+    }
+
+    // [L] 처음으로 리셋
+    if (S.pressedReset() == 1) {
+        T.finishPrint();
+        S.resetStage();
+        T.setPrinterMatrix(S.getPrinter(), 250, 168);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

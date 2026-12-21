@@ -1,0 +1,8 @@
+[main]
+input: floating-turret-frame-oob-invis-base.scx
+output: floating-turret-frame-oob-invis.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

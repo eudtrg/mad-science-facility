@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-660fc8","name":"Units.dat - Movement Flags","ko":"이동 플래그","address":"0x660FC8","size":1,"count":228,"perm":"RW","writeNote":"","summary":"","behavior":["저그 유닛이 알에서 나올 때의 위치 보정이 이 값을 본다. 0xC1이면 Y 좌표를 7 줄이고, 아니면 유닛 상태 비트 0x4가 켜져 있을 때 42를 줄인다."],"caveats":[],"uses":[],"related":[]}

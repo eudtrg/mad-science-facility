@@ -1,0 +1,8 @@
+[main]
+input: instant-recall-blackhole-base.scx
+output: instant-recall-blackhole.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

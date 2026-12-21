@@ -1,0 +1,109 @@
+// cross-chasm-satellite-addon-dock: 5-address coupled cross-chasm Satellite Factory addon technique
+// Pure reusable engine setup and inspection guards (zero stage, HUD, input, or stress code).
+
+const UID_CC                  = 106;        // Terran Command Center (parent dock)
+const UID_FACTORY             = 113;        // Terran Factory (remote cross-chasm addon)
+
+const BTN_CC_SLOT4            = 0x517F88;   // Command Center button array entry #4 (pos 7)
+const CUR_BTNSET              = 0x68C14C;   // Active Command Card buttonset cache (2B)
+const BTN_REQ_SINGLE_UNITREQ  = 0x00428960; // Single-selection UnitReq validator
+const BTN_ACT_BUILD_ADDON     = 0x00423D10; // Native Build Addon dual-footprint ghost action
+const STR_BUILD_FACTORY_ENA   = 654;        // Enabled label ("Build Factory", hotkey F)
+const STR_BUILD_FACTORY_DIS   = 712;        // Disabled label
+
+const UNITS_FLAGS             = 0x664080;   // units.dat[22] unit flags (4B x 228)
+const UNITS_ADDONPOS          = 0x6626E0;   // units.dat[37] addon XY offset (4B x 96, base uid 106)
+const UNITS_DIMS              = 0x6617C8;   // units.dat[38] collision box [left,up,right,down] (8B x 228)
+const UNIT_REQ_START          = 0x514178;   // unit_req_table bytecode buffer start
+const UNIT_REQ_END            = 0x5145AE;   // unit_req_table safe scan limit
+
+const FACTORY_FLAGS_SATELLITE = 0xC4000003; // Building | Addon, FlyingBuilding cleared
+const CHASM_ADDON_OFFSET_XY   = 0x000000A0; // (+160, 0) = 4-tile CC + 1-tile chasm
+const BRIDGE_LEFT_PX          = 65;         // 1px spatial bridge across 1-tile chasm into land scan
+
+// 4-point CUnit liveness guard before dereferencing building/addon pointers.
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 1) Expose native "Build Factory" addon button at Command Center slot 4 (pos 7, hotkey F).
+function patchCommandCardButton() {
+    dwwrite(BTN_CC_SLOT4 + 0,  7 + UID_FACTORY * 65536);
+    dwwrite(BTN_CC_SLOT4 + 4,  BTN_REQ_SINGLE_UNITREQ);
+    dwwrite(BTN_CC_SLOT4 + 8,  BTN_ACT_BUILD_ADDON);
+    dwwrite(BTN_CC_SLOT4 + 12, UID_FACTORY + UID_FACTORY * 65536);
+    dwwrite(BTN_CC_SLOT4 + 16, STR_BUILD_FACTORY_ENA + STR_BUILD_FACTORY_DIS * 65536);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// 2) Dynamically locate Factory (0x0071) in unit_req_table and retarget to Command Center + HasNoAddon.
+// Vanilla 6-word entry: [0x0071, 0xFF02, 0x0007, 0xFF0B, 0x006F, 0xFFFF]
+// Patched 6-word entry: [0x0071, 0xFF02, 0x006A, 0xFF0C, 0xFF07, 0xFFFF]
+function patchFactoryUnitReq() {
+    var p = UNIT_REQ_START;
+    while (p <= UNIT_REQ_END) {
+        if (wread(p) == UID_FACTORY && wread(p + 2) == 0xFF02) {
+            const w2 = wread(p + 4);
+            const w3 = wread(p + 6);
+            const w4 = wread(p + 8);
+            const w5 = wread(p + 10);
+            if (w2 == 0x0007 && w3 == 0xFF0B && w4 == 0x006F && w5 == 0xFFFF) {
+                wwrite(p + 4, UID_CC);  // Parent resolver & CurrentUnitIs = Command Center (106)
+                wwrite(p + 6, 0xFF0C);  // CurrentUnitHasNoAddon (CUnit+0xC0 == 0)
+                wwrite(p + 8, 0xFF07);  // Not training, researching, or upgrading
+                return 1;
+            }
+            if (w2 == UID_CC && w3 == 0xFF0C && w4 == 0xFF07 && w5 == 0xFFFF) {
+                return 1;
+            }
+        }
+        p += 2;
+    }
+    return 0;
+}
+
+// 3) Configure Factory left collision extent (call only when zero live Factory instances exist).
+function setSatelliteBridgeLeft(leftPx) {
+    if (leftPx == 0 || leftPx > 128) return 0;
+    wwrite(UNITS_DIMS + UID_FACTORY * 8, leftPx);
+    return 1;
+}
+
+// Apply all 5 coupled engine writes at map start before any Factory instance is created.
+function initCrossChasmSatelliteFactory() {
+    patchCommandCardButton();
+    dwwrite(UNITS_FLAGS + UID_FACTORY * 4, FACTORY_FLAGS_SATELLITE);
+    dwwrite(UNITS_ADDONPOS + (UID_FACTORY - UID_CC) * 4, CHASM_ADDON_OFFSET_XY);
+    const reqOk = patchFactoryUnitReq();
+    setSatelliteBridgeLeft(BRIDGE_LEFT_PX);
+    return reqOk;
+}
+
+// Read currently docked addon pointer (CUnit+0xC0) from a parent Command Center.
+function getDockedAddon(cc) {
+    if (isUnitAlive(cc) == 0) return 0;
+    return dwread(cc + 0xC0);
+}
+
+// Read currently constructing child unit pointer (CUnit+0xEC) from a parent Command Center.
+function getConstructingAddon(cc) {
+    if (isUnitAlive(cc) == 0) return 0;
+    return dwread(cc + 0xEC);
+}
+
+// Return 1 when unit is alive and completed (status flag bit 0 set).
+function isAddonCompleted(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 1) != 0) return 1;
+    return 0;
+}
+
+// Return owning player slot (0..11), or 99 if unit pointer is invalid or dead.
+function getUnitOwner(u) {
+    if (isUnitAlive(u) == 0) return 99;
+    return bread(u + 0x4C);
+}

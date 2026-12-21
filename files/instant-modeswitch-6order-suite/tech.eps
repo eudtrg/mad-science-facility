@@ -1,0 +1,96 @@
+// instant-modeswitch-6order-suite: 전역 DAT 0B, 0배열 무상태 6오더 즉발 전환 디스패처
+// 대상: 시즈(98/99), 버로우(116/118), 테란 건물 이륙/착륙(72->74/71)
+
+const UNITS_DAT_SA    = 0x664080;   // units.dat[22] SpecialAbilityFlags (읽기 전용)
+const FLAG_BURROWABLE = 0x00100000; // bit 20 (Organic 0x10000과 구분)
+
+var enableAirBuildings      = 1; // 1: 건물 이착륙(72/71) 포함, 0: 탱크/저그 4종만
+var enableUnburrowAnimGuard = 1; // 1: 드론(41) 언버로우 흙더미 동결 차단(+0x55=10)
+
+function setAirBuildingsEnabled(en) {
+    enableAirBuildings = (en != 0) ? 1 : 0;
+}
+
+function isAirBuildingsEnabled() {
+    return enableAirBuildings;
+}
+
+function setUnburrowAnimGuard(en) {
+    enableUnburrowAnimGuard = (en != 0) ? 1 : 0;
+}
+
+function isLiftableBuilding(uid) {
+    if (uid == 106 || uid == 111 || uid == 113 || uid == 114 || uid == 116 || uid == 130) {
+        return 1;
+    }
+    return 0;
+}
+
+function snapStop(u) {
+    var pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF9);
+    bwrite(u + 0x97, 6);
+}
+
+function instantSwitchTick(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return;
+    var fl = dwread(u + 0xDC);
+    if ((fl & 0x461) != 0x001) return;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return;
+    var ord = bread(u + 0x4D);
+    var st  = bread(u + 0x4E);
+    var uid = wread(u + 0x64);
+    var tur = 0;
+    if (ord == 98) {
+        tur = dwread(u + 0x70);
+        if (tur == 0) return;
+        if (st <= 2 && (uid == 5 || uid == 23)) {
+            snapStop(u);
+            bwrite(u + 0x21, 96); bwrite(u + 0x23, 96);
+            bwrite(tur + 0x20, bread(tur + 0x20) & 0xFD);
+            dwwrite(tur + 0xDC, dwread(tur + 0xDC) & 0xFFFFDFFF);
+            bwrite(tur + 0x21, 96); bwrite(tur + 0x23, 96);
+            if (st == 2) dwwrite(tur + 0x1C, dwread(tur + 0x28));
+        } else if (st == 3 && (uid == 30 || uid == 25)) {
+            dwwrite(tur + 0xDC, dwread(tur + 0xDC) & 0xFFFFDFFF);
+            bwrite(tur + 0x54, 0);
+            bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+        }
+    } else if (ord == 99 && (uid == 30 || uid == 25)) {
+        tur = dwread(u + 0x70);
+        if (tur == 0) return;
+        bwrite(u + 0x4E, 3);
+        bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+    } else if ((ord == 116 || ord == 118) && uid < 228 && uid != 13) {
+        var sa = dwread(UNITS_DAT_SA + uid * 4);
+        if ((sa & FLAG_BURROWABLE) != 0) {
+            if (ord == 116 && (fl & 0x10) == 0) {
+                snapStop(u);
+                dwwrite(u + 0xDC, (fl & 0xFFFFDFFF) | 0x1000);
+                bwrite(u + 0x4E, 2); bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+                bwrite(u + 0x85, 0);
+                if (uid == 103 && bread(u + 0x55) < 21) bwrite(u + 0x55, 21);
+            } else if (ord == 118) {
+                bwrite(u + 0x85, 0);
+                if (st == 1 || st == 2) bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+                if (enableUnburrowAnimGuard != 0 && uid == 41 && bread(u + 0x55) < 10) bwrite(u + 0x55, 10);
+            }
+        }
+    } else if (enableAirBuildings != 0 && (ord == 72 || ord == 74) && isLiftableBuilding(uid) != 0) {
+        if (ord == 72 && ((fl & 2) == 0 || bread(u + 0xA6) != 23 || wread(u + 0x98) != 228)) return;
+        snapStop(u);
+        dwwrite(u + 0x34, 0x100);
+        bwrite(u + 0x4E, 3); bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+        bwrite(u + 0x85, 0);
+    } else if (enableAirBuildings != 0 && ord == 71 && st == 2 && (fl & 2) == 0 && isLiftableBuilding(uid) != 0) {
+        snapStop(u);
+        bwrite(u + 0x4E, 3); bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    }
+}

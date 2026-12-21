@@ -1,0 +1,8 @@
+[main]
+input: images2-bit20-clickthrough-and-weakpoint-hitbox-base.scx
+output: images2-bit20-clickthrough-and-weakpoint-hitbox.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

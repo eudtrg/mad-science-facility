@@ -1,0 +1,933 @@
+// cimage-tmprm-clickable-flicker 시연 무대: 3막 배치, 셔틀 순찰, 동기 선택 감시, 키 입력, 추가 점검, HUD
+// 점멸 생성 브래킷은 main.eps가 tech.eps로 실행하고, 여기서는 요청을 내고 생성 결과와 DAT 원복을 확인한다.
+// 장면 분기는 동기 상태 변수와 P1 동기 선택 배열로만 움직인다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438;     // 다음 생성이 쓸 CUnit 칸 (생성된 유닛 포인터 확인용 읽기)
+const USED_UNITS = 0x6283F0;    // 사용 중인 CUnit 칸 수
+const VK_ARRAY = 0x596A18;      // 로컬 키 상태 (1인 체험 키 감지 전용)
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;        // F12
+
+// P1 동기 선택 12칸 (모든 클라이언트가 같은 값, 0번 칸만 읽는다)
+const syncSel = EUDArray.cast(EPD(0x6284E8));
+
+const UID_MARINE = 0;
+const UID_SHUTTLE = 69;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+const UID_GATEWAY = 160;
+const UID_P_BEACON = 196;
+
+const IMG_SHUTTLE = 118;
+const IMG_GATEWAY = 171;
+const IMG_PYLON = 189;
+const IMG_BEACON = 358;
+
+// 원판 iscript 번호 (브래킷 뒤 원복 확인용)
+const ISC_SHUTTLE = 157;
+const ISC_GATEWAY = 173;
+const ISC_PYLON = 181;
+const ISC_BEACON = 212;
+
+const ORDER_MOVE = 6;
+
+// 카메라 (화면 좌표 = 월드 좌표 - (704, 800))
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+const L_WORK = $L("Location 1");
+const L_LEFT = $L("Location 2");
+const L_RIGHT = $L("Location 3");
+const L_DEST = $L("Location 4");
+
+// 1막 셔틀 왕복 구간
+const A1_SH_Y = 1024;
+const A1_VAN_X0 = 784;
+const A1_VAN_X1 = 960;
+const A1_GL_X0 = 1088;
+const A1_GL_X1 = 1264;
+
+const SETTLE_TICKS = 3;     // 지운 건물이 자리를 비울 때까지
+const MOVE_DELAY = 16;      // 생성 뒤 셔틀 첫 이동까지
+const PATROL_GAP = 8;       // 셔틀 재명령 최소 간격
+const KILL_DELAY = 24;      // 클릭과 드래그 확인 뒤 게이트웨이 처치까지
+
+const ST_SETTLE = 8;
+const ST_MOVE_LIMIT = 120;
+const ST_DEATH_LIMIT = 30;
+const ST_LIMIT = 900;
+
+// 생성할 유닛 종류
+const KIND_PYLON = 1;
+const KIND_GATEWAY = 2;
+const KIND_SHUTTLE = 3;
+const KIND_BEACON = 4;
+
+// 브래킷 결과를 받을 자리
+const TAG_A1_GATE = 1;
+const TAG_A1_PYLON = 2;
+const TAG_A1_SHUTTLE = 3;
+const TAG_A2_PYLON = 4;
+const TAG_A2_GATE = 5;
+const TAG_A2_BEACON = 6;
+const TAG_A3_GATE = 7;
+const TAG_A3_SHUTTLE = 8;
+
+var t = 0;
+var phase = 0;
+var subStep = 0;
+var subTimer = 0;
+var datRestoreOk = 1;
+
+// main.eps가 같은 프레임에 실행할 브래킷 요청 (최대 4건)
+const reqKind = EUDArray(4);
+const reqScript = EUDArray(4);
+const reqX = EUDArray(4);
+const reqY = EUDArray(4);
+const reqTag = EUDArray(4);
+var reqCount = 0;
+var reqHead = 0;
+var curKind = 0;
+var curScript = 0;
+var curX = 0;
+var curY = 0;
+var curTag = 0;
+var curImg = 0;
+var curPtr = 0;
+
+// 셔틀 순찰 (0 = 왼쪽, 1 = 오른쪽)
+const patrolDir = EUDArray(2);
+const patrolTick = EUDArray(2);
+
+// 1막
+var a1VanPylon = 0;
+var a1VanGate = 0;
+var a1VanShuttle = 0;
+var a1GlitchGate = 0;
+var a1GlitchPylon = 0;
+var a1GlitchShuttle = 0;
+var a1SpawnTick = 0;
+var act1Ready = 0;
+var act1GlitchDist = 0;
+var act1GlitchAlive = 0;
+var act1VanillaDist = 0;
+
+// 2막
+var a2Pylon = 0;
+var a2Gate = 0;
+var a2Beacon = 0;
+var act2ScriptId = 109;
+var act2Ready = 0;
+var act2SpawnTick = 0;
+var act2SurviveTicks = 0;
+var act2TrigWrites = 0;
+
+// 3막
+var act3Anchor = 0;
+var act3Gate = 0;
+var act3Shuttle = 0;
+var act3Ready = 0;
+var act3SpawnTick = 0;
+var act3GateAlive = 0;
+var act3ShuttleAlive = 0;
+var act3AnchorSel = 0;
+var act3ClickOk = 0;
+var act3DragOk = 0;
+var act3OffWindow = 0;
+var act3KillDelay = 0;
+var act3KillStarted = 0;
+var act3KillTick = 0;
+var act3UsedBeforeKill = 0;
+var act3CleanDeathOk = 0;
+var act3DeathGap = 0;
+
+// 키 표시
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stWait = 0;
+var stOk = 0;
+var stBaseUsed = 0;
+var stIdx = 0;
+var stPtrA = 0;
+var stPtrB = 0;
+var stKillTick = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stressScriptCnt = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// 시작점에서 지금 위치까지 가로세로 이동 거리 합 (죽었으면 0)
+function travelOf(u, x0, y0) {
+    if (isAlive(u) == 0) return 0;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    var dx = 0;
+    var dy = 0;
+    if (x >= x0) dx = x - x0;
+    else dx = x0 - x;
+    if (y >= y0) dy = y - y0;
+    else dy = y0 - y;
+    return dx + dy;
+}
+
+function imgOfKind(kind) {
+    if (kind == KIND_PYLON) return IMG_PYLON;
+    if (kind == KIND_GATEWAY) return IMG_GATEWAY;
+    if (kind == KIND_SHUTTLE) return IMG_SHUTTLE;
+    if (kind == KIND_BEACON) return IMG_BEACON;
+    return T.IMAGE_COUNT;
+}
+
+function vanillaIscript(img) {
+    if (img == IMG_PYLON) return ISC_PYLON;
+    if (img == IMG_GATEWAY) return ISC_GATEWAY;
+    if (img == IMG_SHUTTLE) return ISC_SHUTTLE;
+    if (img == IMG_BEACON) return ISC_BEACON;
+    return 0xFFFFFFFF;
+}
+
+function vanillaFull(img) {
+    if (img == IMG_BEACON) return 0;
+    return 1;
+}
+
+// 두 DAT 칸이 원판 값으로 돌아와 있으면 1
+function restoredOk(img) {
+    if (T.datIscript[img] != vanillaIscript(img)) return 0;
+    if (bread(T.IMAGES_FULL_ISCRIPT + img) != vanillaFull(img)) return 0;
+    return 1;
+}
+
+// P1 유닛 1기를 (x, y)에 만들고 그 CUnit 주소를 돌려준다 (유닛 종류는 상수 분기, 실패하면 0)
+function spawnKind(kind, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    var before = dwread(NEXT_UNIT);
+    if (kind == KIND_PYLON) {
+        CreateUnit(1, UID_PYLON, L_WORK, P1);
+    } else if (kind == KIND_GATEWAY) {
+        CreateUnit(1, UID_GATEWAY, L_WORK, P1);
+    } else if (kind == KIND_SHUTTLE) {
+        CreateUnit(1, UID_SHUTTLE, L_WORK, P1);
+    } else if (kind == KIND_BEACON) {
+        CreateUnit(1, UID_P_BEACON, L_WORK, P1);
+    }
+    if (before == 0 || dwread(NEXT_UNIT) == before) return 0;
+    if (dwread(before + 0x0C) == 0) return 0;
+    return before;
+}
+
+// --- main.eps와 주고받는 브래킷 요청 ---
+
+function queueBracket(kind, script, x, y, tag) {
+    if (reqCount >= 4) return;
+    reqKind[reqCount] = kind;
+    reqScript[reqCount] = script;
+    reqX[reqCount] = x;
+    reqY[reqCount] = y;
+    reqTag[reqCount] = tag;
+    reqCount += 1;
+}
+
+function pollBracketRequest() {
+    if (reqHead >= reqCount) {
+        reqHead = 0;
+        reqCount = 0;
+        return 0;
+    }
+    curKind = reqKind[reqHead];
+    curScript = reqScript[reqHead];
+    curX = reqX[reqHead];
+    curY = reqY[reqHead];
+    curTag = reqTag[reqHead];
+    curImg = imgOfKind(curKind);
+    curPtr = 0;
+    reqHead += 1;
+    return 1;
+}
+
+function getReqImg() {
+    return curImg;
+}
+
+function getReqScript() {
+    return curScript;
+}
+
+// 브래킷 안에서 부른다: 바뀐 DAT로 유닛 1기만 만든다
+function createBracketUnit() {
+    curPtr = spawnKind(curKind, curX, curY);
+}
+
+// 브래킷 직후: 두 DAT 칸 원복을 확인하고 만든 유닛을 장면 자리에 넣는다
+function onBracketDone() {
+    if (restoredOk(curImg) == 0) datRestoreOk = 0;
+    if (curTag == TAG_A1_GATE) {
+        a1GlitchGate = curPtr;
+    } else if (curTag == TAG_A1_PYLON) {
+        a1GlitchPylon = curPtr;
+    } else if (curTag == TAG_A1_SHUTTLE) {
+        a1GlitchShuttle = curPtr;
+    } else if (curTag == TAG_A2_PYLON) {
+        a2Pylon = curPtr;
+    } else if (curTag == TAG_A2_GATE) {
+        a2Gate = curPtr;
+    } else if (curTag == TAG_A2_BEACON) {
+        a2Beacon = curPtr;
+    } else if (curTag == TAG_A3_GATE) {
+        act3Gate = curPtr;
+    } else if (curTag == TAG_A3_SHUTTLE) {
+        act3Shuttle = curPtr;
+    }
+}
+
+// --- 장면 공통 ---
+
+// 경기장 P1 유닛만 지운다 (화면 밖 앵커와 시야는 남긴다)
+function clearArena() {
+    RemoveUnit(UID_SHUTTLE, P1);
+    RemoveUnit(UID_GATEWAY, P1);
+    RemoveUnit(UID_PYLON, P1);
+    RemoveUnit(UID_P_BEACON, P1);
+    reqCount = 0;
+    reqHead = 0;
+}
+
+function beginAct(n) {
+    clearArena();
+    phase = n;
+    subStep = 0;
+    subTimer = 0;
+    patrolDir[0] = 0;
+    patrolDir[1] = 0;
+    patrolTick[0] = 0;
+    patrolTick[1] = 0;
+    centerCam();
+}
+
+// 셔틀 u를 (x, y)로 이동시킨다. 슬롯마다 다른 로케이션으로 그 1기만 잡는다
+function orderShuttle(slot, u, x, y) {
+    if (isAlive(u) == 0) return;
+    setloc(L_DEST, x, y, x, y);
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    if (slot == 0) {
+        boxLoc(L_LEFT, ux, uy, 12);
+        Order(UID_SHUTTLE, P1, L_LEFT, Move, L_DEST);
+    } else {
+        boxLoc(L_RIGHT, ux, uy, 12);
+        Order(UID_SHUTTLE, P1, L_RIGHT, Move, L_DEST);
+    }
+    patrolTick[slot] = t;
+}
+
+// 끝에 닿거나 멈추면 반대쪽 끝으로 다시 보낸다
+function patrolShuttle(slot, u, x0, x1, y) {
+    if (isAlive(u) == 0) return;
+    var lastTick = patrolTick[slot];
+    if (t - lastTick < PATROL_GAP) return;
+    var x = wread(u + 0x28);
+    var idle = 0;
+    if (bread(u + 0x4D) != ORDER_MOVE) idle = 1;
+    if (patrolDir[slot] == 0) {
+        if (x + 4 >= x1 || idle == 1) {
+            patrolDir[slot] = 1;
+            orderShuttle(slot, u, x0, y);
+        }
+    } else {
+        if (x <= x0 + 4 || idle == 1) {
+            patrolDir[slot] = 0;
+            orderShuttle(slot, u, x1, y);
+        }
+    }
+}
+
+// --- 1막: 왼쪽 바닐라 대 오른쪽 Script 103 글리치와 전체 스크립트 사용 0 이동 ---
+
+function startAct1() {
+    beginAct(1);
+    a1VanPylon = 0;
+    a1VanGate = 0;
+    a1VanShuttle = 0;
+    a1GlitchGate = 0;
+    a1GlitchPylon = 0;
+    a1GlitchShuttle = 0;
+    a1SpawnTick = 0;
+    act1Ready = 0;
+    act1GlitchDist = 0;
+    act1GlitchAlive = 0;
+    act1VanillaDist = 0;
+}
+
+function tickAct1() {
+    if (subStep == 0) {
+        subTimer += 1;
+        if (subTimer < SETTLE_TICKS) return;
+        // 왼쪽 대조군은 브래킷 없이 만든다 (파일런이 게이트웨이에 동력을 준다)
+        a1VanPylon = spawnKind(KIND_PYLON, 800, 960);
+        a1VanGate = spawnKind(KIND_GATEWAY, 928, 944);
+        a1VanShuttle = spawnKind(KIND_SHUTTLE, A1_VAN_X0, A1_SH_Y);
+        // 오른쪽은 같은 프레임 main.eps 브래킷에서 Script 103으로 만든다
+        queueBracket(KIND_GATEWAY, T.SCRIPT_GLITCH_43T, 1120, 944, TAG_A1_GATE);
+        queueBracket(KIND_PYLON, T.SCRIPT_GLITCH_43T, 1248, 960, TAG_A1_PYLON);
+        queueBracket(KIND_SHUTTLE, T.SCRIPT_GLITCH_43T, A1_GL_X0, A1_SH_Y, TAG_A1_SHUTTLE);
+        a1SpawnTick = t;
+        subStep = 1;
+        return;
+    }
+    if (subStep == 1) {
+        if (a1VanPylon != 0 && a1VanGate != 0 && a1VanShuttle != 0 && a1GlitchGate != 0 && a1GlitchPylon != 0 && a1GlitchShuttle != 0) act1Ready = 1;
+        subStep = 2;
+    } else if (subStep == 2) {
+        if (t - a1SpawnTick >= MOVE_DELAY) {
+            orderShuttle(0, a1VanShuttle, A1_VAN_X1, A1_SH_Y);
+            orderShuttle(1, a1GlitchShuttle, A1_GL_X1, A1_SH_Y);
+            subStep = 3;
+        }
+    } else if (subStep == 3) {
+        patrolShuttle(0, a1VanShuttle, A1_VAN_X0, A1_VAN_X1, A1_SH_Y);
+        patrolShuttle(1, a1GlitchShuttle, A1_GL_X0, A1_GL_X1, A1_SH_Y);
+    }
+    act1GlitchAlive = isAlive(a1GlitchShuttle);
+    var dv = travelOf(a1VanShuttle, A1_VAN_X0, A1_SH_Y);
+    if (dv > act1VanillaDist) act1VanillaDist = dv;
+    var dg = travelOf(a1GlitchShuttle, A1_GL_X0, A1_SH_Y);
+    if (dg > act1GlitchDist) act1GlitchDist = dg;
+}
+
+// --- 2막: Script 109 경보 비콘 3기 (다시 누르면 103과 바꿔 비교) ---
+
+function startAct2(script) {
+    beginAct(2);
+    act2ScriptId = script;
+    a2Pylon = 0;
+    a2Gate = 0;
+    a2Beacon = 0;
+    act2Ready = 0;
+    act2SpawnTick = 0;
+    act2SurviveTicks = 0;
+    act2TrigWrites = 0;
+}
+
+function tickAct2() {
+    if (subStep == 0) {
+        subTimer += 1;
+        if (subTimer < SETTLE_TICKS) return;
+        // 3기를 같은 프레임 브래킷으로 만들어 점멸 위상을 맞춘다
+        queueBracket(KIND_PYLON, act2ScriptId, 864, 960, TAG_A2_PYLON);
+        queueBracket(KIND_GATEWAY, act2ScriptId, 1024, 944, TAG_A2_GATE);
+        queueBracket(KIND_BEACON, act2ScriptId, 1168, 960, TAG_A2_BEACON);
+        act2SpawnTick = t;
+        subStep = 1;
+    } else if (subStep == 1) {
+        if (a2Pylon != 0 && a2Gate != 0 && a2Beacon != 0) act2Ready = 1;
+        // 이 막은 생성 뒤 점멸을 위해 아무 칸도 쓰지 않는다
+        act2TrigWrites = 0;
+        subStep = 2;
+    } else if (subStep == 2) {
+        if (isAlive(a2Pylon) == 1 && isAlive(a2Gate) == 1 && isAlive(a2Beacon) == 1) act2SurviveTicks += 1;
+    }
+}
+
+// --- 3막: Script 109 숨김 틱 단일 클릭, 드래그 박스 선택, 처치 뒤 깨끗한 제거 ---
+
+function startAct3() {
+    beginAct(3);
+    act3Anchor = 0;
+    act3Gate = 0;
+    act3Shuttle = 0;
+    act3Ready = 0;
+    act3SpawnTick = 0;
+    act3GateAlive = 0;
+    act3ShuttleAlive = 0;
+    act3AnchorSel = 0;
+    act3ClickOk = 0;
+    act3DragOk = 0;
+    act3OffWindow = 0;
+    act3KillDelay = 0;
+    act3KillStarted = 0;
+    act3KillTick = 0;
+    act3UsedBeforeKill = 0;
+    act3CleanDeathOk = 0;
+    act3DeathGap = 0;
+}
+
+// P1 동기 선택 0번 칸으로 앵커, 게이트웨이, 셔틀 선택을 본다
+function watchSelection() {
+    act3GateAlive = isAlive(act3Gate);
+    act3ShuttleAlive = isAlive(act3Shuttle);
+    var sel = syncSel[0];
+    if (act3Anchor != 0 && sel == act3Anchor) {
+        act3AnchorSel = 1;
+    } else {
+        act3AnchorSel = 0;
+    }
+    if (act3Gate != 0 && sel == act3Gate && act3GateAlive == 1) act3ClickOk = 1;
+    if (act3Shuttle != 0 && sel == act3Shuttle && act3ShuttleAlive == 1) act3DragOk = 1;
+}
+
+function tickAct3() {
+    if (subStep == 0) {
+        subTimer += 1;
+        if (subTimer < SETTLE_TICKS) return;
+        // 왼쪽 앵커는 바닐라 파일런: 가운데 게이트웨이에 동력을 주고 선택을 바꿀 때 누른다
+        act3Anchor = spawnKind(KIND_PYLON, 832, 960);
+        // 게이트웨이와 셔틀은 같은 프레임 Script 109 브래킷으로 만들어 위상을 맞춘다
+        queueBracket(KIND_GATEWAY, T.SCRIPT_BEACON_10T, 1024, 944, TAG_A3_GATE);
+        queueBracket(KIND_SHUTTLE, T.SCRIPT_BEACON_10T, 1184, 960, TAG_A3_SHUTTLE);
+        act3SpawnTick = t;
+        subStep = 1;
+        return;
+    }
+    if (subStep == 1) {
+        if (act3Anchor != 0 && act3Gate != 0 && act3Shuttle != 0) act3Ready = 1;
+        subStep = 2;
+    }
+    if (act3Ready == 0) return;
+    watchSelection();
+
+    // 숨김 틱 앞쪽 2틱(5, 6)에만 1: 남은 숨김 3~5틱 안에 클릭과 드래그가 끝난다
+    var p10 = (t - act3SpawnTick) % 10;
+    if (act3KillStarted == 0 && (p10 == 5 || p10 == 6)) {
+        act3OffWindow = 1;
+    } else {
+        act3OffWindow = 0;
+    }
+
+    if (act3KillStarted == 0) {
+        if (act3ClickOk == 1 && act3DragOk == 1) {
+            act3KillDelay += 1;
+            if (act3KillDelay >= KILL_DELAY) {
+                act3UsedBeforeKill = dwread(USED_UNITS);
+                boxLoc(L_WORK, 1024, 944, 32);
+                KillUnitAt(1, UID_GATEWAY, L_WORK, P1);
+                act3KillStarted = 1;
+                act3KillTick = t;
+            }
+        }
+    } else if (act3CleanDeathOk == 0) {
+        // 사망 애니메이션이 끝나 스프라이트와 CUnit 칸이 모두 돌아왔는지
+        if (dwread(act3Gate + 0x0C) == 0 && dwread(USED_UNITS) + 1 == act3UsedBeforeKill) {
+            act3DeathGap = t - act3KillTick;
+            act3CleanDeathOk = 1;
+        }
+    }
+}
+
+// --- 추가 점검 (F12) ---
+
+function scriptAt(i) {
+    if (i == 0) return T.SCRIPT_GLITCH_43T;
+    if (i == 1) return T.SCRIPT_BEACON_10T;
+    if (i == 2) return T.SCRIPT_BEACON_115;
+    if (i == 3) return T.SCRIPT_BEACON_127;
+    return T.SCRIPT_BEACON_130;
+}
+
+function nextStressStage(n) {
+    stStage = n;
+    stStep = 0;
+    stWait = 0;
+    stTimer = 0;
+}
+
+// 비트 0 (마스크 1): 브래킷 안에 쓰인 값, 원복 값, 원복 직후 일반 생성
+function stressRestore() {
+    if (stStep == 0) {
+        var ok = 1;
+        if (T.beginBlinkBracket(IMG_PYLON, T.SCRIPT_BEACON_10T) != 1) ok = 0;
+        if (T.datIscript[IMG_PYLON] != T.SCRIPT_BEACON_10T) ok = 0;
+        if (bread(T.IMAGES_FULL_ISCRIPT + IMG_PYLON) != 0) ok = 0;
+        stPtrA = spawnKind(KIND_PYLON, 864, 960);
+        if (T.endBlinkBracket() != 1) ok = 0;
+        if (restoredOk(IMG_PYLON) == 0) {
+            ok = 0;
+            datRestoreOk = 0;
+        }
+        stPtrB = spawnKind(KIND_PYLON, 1184, 960);
+        if (stPtrA == 0 || stPtrB == 0) ok = 0;
+        stOk = ok;
+        stWait = 0;
+        stStep = 1;
+    } else if (stStep == 1) {
+        stWait += 1;
+        if (stWait < 4) return;
+        if (isAlive(stPtrA) == 0 || isAlive(stPtrB) == 0) stOk = 0;
+        RemoveUnit(UID_PYLON, P1);
+        stStep = 2;
+    } else if (stStep == 2) {
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        if (stOk == 1) stressMask = stressMask | 1;
+        nextStressStage(2);
+    }
+}
+
+// 비트 1 (마스크 2): 5종 점멸 스크립트마다 셔틀 생성, 이동, 처치, 칸 반납
+function finishScriptRound() {
+    stIdx += 1;
+    stStep = 0;
+    if (stIdx >= 5) {
+        if (stressScriptCnt == 5) stressMask = stressMask | 2;
+        nextStressStage(3);
+    }
+}
+
+function stressScripts() {
+    if (stStep == 0) {
+        // 지난 회차 셔틀이 칸을 돌려줄 때까지
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        stOk = 1;
+        stPtrA = 0;
+        if (T.beginBlinkBracket(IMG_SHUTTLE, scriptAt(stIdx)) == 1) {
+            stPtrA = spawnKind(KIND_SHUTTLE, 1088, 960);
+            T.endBlinkBracket();
+        }
+        if (stPtrA == 0) stOk = 0;
+        if (dwread(USED_UNITS) != stBaseUsed + 1) stOk = 0;
+        if (restoredOk(IMG_SHUTTLE) == 0) {
+            stOk = 0;
+            datRestoreOk = 0;
+        }
+        stWait = 0;
+        stStep = 1;
+    } else if (stStep == 1) {
+        orderShuttle(1, stPtrA, 1200, 960);
+        stStep = 2;
+    } else if (stStep == 2) {
+        // 이동 중에도 스프라이트와 오더가 살아 있고 48px 이상 움직이는지
+        stWait += 1;
+        if (isAlive(stPtrA) == 0) {
+            stOk = 0;
+            stStep = 3;
+        } else if (travelOf(stPtrA, 1088, 960) >= 48) {
+            stStep = 3;
+        } else if (stWait > ST_MOVE_LIMIT) {
+            stOk = 0;
+            stStep = 3;
+        }
+    } else if (stStep == 3) {
+        if (isAlive(stPtrA) == 1) {
+            boxLoc(L_WORK, wread(stPtrA + 0x28), wread(stPtrA + 0x2A), 16);
+            KillUnitAt(1, UID_SHUTTLE, L_WORK, P1);
+        }
+        stKillTick = t;
+        stStep = 4;
+    } else if (stStep == 4) {
+        if (stPtrA == 0 || (dwread(stPtrA + 0x0C) == 0 && dwread(USED_UNITS) == stBaseUsed)) {
+            if (stOk == 1) stressScriptCnt += 1;
+            finishScriptRound();
+        } else if (t - stKillTick > ST_DEATH_LIMIT) {
+            RemoveUnit(UID_SHUTTLE, P1);
+            finishScriptRound();
+        }
+    }
+}
+
+// 비트 2 (마스크 4): 범위 밖, 재진입, 빈 상태 끝내기가 거절되고 DAT가 그대로인지
+function stressGuards() {
+    var ok = 1;
+    if (T.beginBlinkBracket(IMG_PYLON, 411) != 0) ok = 0;
+    if (T.beginBlinkBracket(IMG_PYLON, 999) != 0) ok = 0;
+    if (T.beginBlinkBracket(999, T.SCRIPT_GLITCH_43T) != 0) ok = 0;
+    if (T.beginBlinkBracket(IMG_PYLON, T.SCRIPT_BEACON_10T) != 1) ok = 0;
+    if (T.beginBlinkBracket(IMG_GATEWAY, T.SCRIPT_BEACON_10T) != 0) ok = 0;
+    if (T.endBlinkBracket() != 1) ok = 0;
+    if (T.endBlinkBracket() != 0) ok = 0;
+    if (restoredOk(IMG_PYLON) == 0 || restoredOk(IMG_GATEWAY) == 0) {
+        ok = 0;
+        datRestoreOk = 0;
+    }
+    if (T.isRotatingImage(IMG_SHUTTLE) != 1 || T.isRotatingImage(IMG_PYLON) != 0) ok = 0;
+    if (T.isRotatingImage(999) != 0) ok = 0;
+    if (ok == 1) stressMask = stressMask | 4;
+}
+
+function tickStress() {
+    stTimer += 1;
+    if (stStage == 0) {
+        stWait += 1;
+        if (stWait < ST_SETTLE) return;
+        stBaseUsed = dwread(USED_UNITS);
+        nextStressStage(1);
+    } else if (stStage == 1) {
+        stressRestore();
+    } else if (stStage == 2) {
+        stressScripts();
+    } else if (stStage == 3) {
+        stressGuards();
+        stressDone = 1;
+        nextStressStage(4);
+    }
+    if (stStage >= 1 && stStage <= 2 && stTimer > ST_LIMIT) {
+        // 한 단계가 끝나지 않으면 경기장을 비우고 남은 비트 없이 끝낸다
+        clearArena();
+        stressDone = 1;
+        nextStressStage(4);
+    }
+}
+
+// --- 키 입력 ---
+
+// 누른 순간 1프레임만 1 (slot 0..7)
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressOn = 1;
+        phase = 0;
+        clearArena();
+        nextStressStage(0);
+        stOk = 0;
+        stBaseUsed = 0;
+        stIdx = 0;
+        stPtrA = 0;
+        stPtrB = 0;
+        stressMask = 0;
+        stressDone = 0;
+        stressScriptCnt = 0;
+    }
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, KEY_J);
+    var kK = keyPressed(1, KEY_K);
+    var kL = keyPressed(2, KEY_L);
+    if (kJ == 1) {
+        stopStress();
+        startAct1();
+    } else if (kK == 1) {
+        if (phase == 2 && stressOn == 0 && act2Ready == 1) {
+            if (act2ScriptId == T.SCRIPT_BEACON_10T) {
+                startAct2(T.SCRIPT_GLITCH_43T);
+            } else {
+                startAct2(T.SCRIPT_BEACON_10T);
+            }
+        } else {
+            stopStress();
+            startAct2(T.SCRIPT_BEACON_10T);
+        }
+    } else if (kL == 1) {
+        stopStress();
+        startAct3();
+    }
+}
+
+// --- 무대 ---
+
+function initStage() {
+    // 패배 방지용 화면 밖 무적 앵커 (건물이 타일에 맞춰 밀려도 잡히게 넓은 상자로 무적을 건다)
+    boxLoc(L_WORK, 480, 384, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 480, 384, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    boxLoc(L_WORK, 544, 384, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    boxLoc(L_WORK, 544, 384, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // base.scx에 미리 놓인 경기장 유닛(P12 비콘, P1 마린)을 지운다
+    RemoveUnit("(any unit)", P12);
+    RemoveUnit(UID_MARINE, P1);
+
+    // 경기장 시야 (건물 자리와 겹치지 않게 경기장 아래쪽에 둔다)
+    boxLoc(L_WORK, 1024, 1104, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+
+    // P1과 P2 서로 동맹
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    startAct1();
+    keyFlashSlot = 0;
+    keyFlashTick = 18;
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, datRestoreOk, 202);
+    SetDeaths(P8, SetTo, act1Ready, 203);
+    SetDeaths(P8, SetTo, act1GlitchDist, 204);
+    SetDeaths(P8, SetTo, act1GlitchAlive, 205);
+    SetDeaths(P8, SetTo, act1VanillaDist, 206);
+    SetDeaths(P8, SetTo, act2Ready, 207);
+    SetDeaths(P8, SetTo, act2SurviveTicks, 208);
+    SetDeaths(P8, SetTo, act3ClickOk, 209);
+    SetDeaths(P8, SetTo, act3DragOk, 210);
+    SetDeaths(P8, SetTo, act3CleanDeathOk, 211);
+    SetDeaths(P8, SetTo, act3DeathGap, 212);
+    SetDeaths(P8, SetTo, act3AnchorSel, 213);
+    SetDeaths(P8, SetTo, act3OffWindow, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressScriptCnt, 217);
+    SetDeaths(P8, SetTo, act3Ready, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+function stepFrame() {
+    t += 1;
+    tickKeyFlash();
+    pollKeys();
+    pollStressKey();
+    if (stressOn == 1) {
+        tickStress();
+    } else if (phase == 1) {
+        tickAct1();
+    } else if (phase == 2) {
+        tickAct2();
+    } else if (phase == 3) {
+        tickAct3();
+    }
+}
+
+// --- HUD ---
+
+function drawKeyHint() {
+    if (keyFlashTick > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Glitch Move   \x04[K] Alarm Beacon   [L] OFF-Tick Select");
+    } else if (keyFlashTick > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Glitch Move   \x07[K] Alarm Beacon   \x04[L] OFF-Tick Select");
+    } else if (keyFlashTick > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Glitch Move   [K] Alarm Beacon   \x07[L] OFF-Tick Select");
+    } else {
+        printAt(10, "\x04[J] Glitch Move   [K] Alarm Beacon   [L] OFF-Tick Select");
+    }
+}
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Hologram Glitch] \x04Left:\x07Vanilla  \x04Right:\x07Auto Glitch + Safe Move");
+    if (act1Ready == 0) {
+        printAt(9, "\x04Spawning");
+    } else if (act1GlitchAlive == 1) {
+        printAt(9, "\x04Vanilla Travel:\x07{}px  \x04Glitch Travel:\x07{}px  \x04Glitch Shuttle:\x07Alive", act1VanillaDist, act1GlitchDist);
+    } else {
+        printAt(9, "\x04Vanilla Travel:\x07{}px  \x04Glitch Travel:\x07{}px  \x04Glitch Shuttle:\x07Lost", act1VanillaDist, act1GlitchDist);
+    }
+}
+
+function drawAct2() {
+    var el = t - act2SpawnTick;
+    if (act2ScriptId == T.SCRIPT_BEACON_10T) {
+        printAt(8, "\x03[2/3 Alarm Beacon] \x04Pattern:\x075t ON / 5t OFF  \x04Trig Writes:\x07{}", act2TrigWrites);
+        if (act2Ready == 0) {
+            printAt(9, "\x04Spawning");
+        } else if (T.isAlarmOffPhase(el) == 1) {
+            printAt(9, "\x04Phase:\x07OFF  \x04Tick:\x07{}/10  \x04[K] Again:\x07Compare 43t Glitch", el % 10);
+        } else {
+            printAt(9, "\x04Phase:\x07ON   \x04Tick:\x07{}/10  \x04[K] Again:\x07Compare 43t Glitch", el % 10);
+        }
+    } else {
+        printAt(8, "\x03[2/3 Alarm Beacon] \x04Pattern:\x0743t Glitch  \x04Trig Writes:\x07{}", act2TrigWrites);
+        if (act2Ready == 0) {
+            printAt(9, "\x04Spawning");
+        } else {
+            printAt(9, "\x04Tick:\x07{}/43  \x04[K] Again:\x07Compare 5t Alarm", el % 43);
+        }
+    }
+}
+
+function drawAct3() {
+    if (act3ClickOk == 1 && act3DragOk == 1) {
+        if (act3CleanDeathOk == 1) {
+            printAt(8, "\x03[3/3 Invisible Select] \x04Click:\x07OK  \x04Drag:\x07OK  \x04Clean Death:\x07OK");
+        } else {
+            printAt(8, "\x03[3/3 Invisible Select] \x04Click:\x07OK  \x04Drag:\x07OK  \x04Clean Death:\x07WAIT");
+        }
+    } else if (act3ClickOk == 1) {
+        printAt(8, "\x03[3/3 Invisible Select] \x04Click:\x07OK  \x04Drag:\x07WAIT  \x04Clean Death:\x07WAIT");
+    } else if (act3DragOk == 1) {
+        printAt(8, "\x03[3/3 Invisible Select] \x04Click:\x07WAIT  \x04Drag:\x07OK  \x04Clean Death:\x07WAIT");
+    } else {
+        printAt(8, "\x03[3/3 Invisible Select] \x04Click:\x07WAIT  \x04Drag:\x07WAIT  \x04Clean Death:\x07WAIT");
+    }
+    if (act3Ready == 0) {
+        printAt(9, "\x04Spawning");
+    } else if (act3CleanDeathOk == 1) {
+        printAt(9, "\x04Gateway Removed:\x07{} frames  \x04Shuttle:\x07Still blinking, try it", act3DeathGap);
+    } else if (act3KillStarted == 1) {
+        printAt(9, "\x04Gateway:\x07Killed, waiting for removal");
+    } else if (T.isAlarmOffPhase(t - act3SpawnTick) == 1) {
+        printAt(9, "\x04Phase:\x07OFF (hidden)  \x04Try:\x07Click Gateway, Drag over Shuttle");
+    } else {
+        printAt(9, "\x04Phase:\x07ON  \x04Try:\x07Click Gateway, Drag over Shuttle");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

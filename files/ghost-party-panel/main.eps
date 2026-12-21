@@ -1,0 +1,340 @@
+// ghost-party-panel 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const SEL_P1    = 0x6284E8; // P1 동기 공유 선택 배열 (12 x 4B)
+
+var t = 0;
+var scene = 1;
+var ghostOn = 0;
+var restoreDone = 0;
+
+var origDispMar = 0;
+var origDispFbt = 0;
+var origDispGho = 0;
+var origDispMed = 0;
+var origDispUlt = 0;
+var origChkMar  = 0;
+var origChkUlt  = 0;
+
+var uMar = 0;
+var uFbt = 0;
+var uGho = 0;
+var uMed = 0;
+var uUlt = 0;
+
+var seenParty1   = 0;
+var ultraGhostAt = 0;
+var ghostClickAt = 0;
+var restoreAt    = 0;
+var deathFlushed = 0;
+
+// 날것 관측 수치 (Deaths P8 200..209에 기록, 합격 판정은 테스트 담당)
+var obsBaseline      = 0; // P8 200: 1막 바닐라 4기 파티 -> 적 울트라 클릭 대조 완료
+var obsUltraGhost    = 0; // P8 201: 2막 Ghost ON(+0x08 무동작, +0x04 보존) -> 적 울트라 클릭
+var obsHpLive        = 0; // P8 202: 적 울트라 선택 중 파이어뱃/고스트 실시간 체력 하락 적용
+var obsIconClick     = 0; // P8 203: 하단 파티바 고스트 아이콘 원클릭 -> 아군 고스트 전환
+var obsRestored      = 0; // P8 204: display_fn 원복(+0x04 불변) 뒤 적 울트라 단독창 복귀
+var obsStressDeath   = 0; // P8 205: 스트레스 파이어뱃 즉사 선제 플러시 -> 회수 후 옛 아이콘 클릭 생존
+var obsStressRecover = 0; // P8 206: 복원 후 마린 피격(25/40) 정상 상태창 복구 확인
+
+var stressStep = 0;
+var stressWait = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function backupStatusFns() {
+    origDispMar = tech.getStatusDisplayFn(0);
+    origDispFbt = tech.getStatusDisplayFn(32);
+    origDispGho = tech.getStatusDisplayFn(1);
+    origDispMed = tech.getStatusDisplayFn(34);
+    origDispUlt = tech.getStatusDisplayFn(39);
+    origChkMar  = dwread(tech.UNIT_INFO + 0 * 12 + 4);
+    origChkUlt  = dwread(tech.UNIT_INFO + 39 * 12 + 4);
+}
+
+function enableGhostAll() {
+    tech.enableGhostPartyPanel(0);
+    tech.enableGhostPartyPanel(32);
+    tech.enableGhostPartyPanel(1);
+    tech.enableGhostPartyPanel(34);
+    tech.enableGhostPartyPanel(39);
+    ghostOn = 1;
+}
+
+function restoreAll() {
+    tech.restoreStatusDisplay(0, origDispMar);
+    tech.restoreStatusDisplay(32, origDispFbt);
+    tech.restoreStatusDisplay(1, origDispGho);
+    tech.restoreStatusDisplay(34, origDispMed);
+    tech.restoreStatusDisplay(39, origDispUlt);
+    tech.requestStatusRefresh();
+    ghostOn = 0;
+}
+
+function flushAll() {
+    tech.flushGhostPartyOnDeath(0, origDispMar);
+    tech.flushGhostPartyOnDeath(32, origDispFbt);
+    tech.flushGhostPartyOnDeath(1, origDispGho);
+    tech.flushGhostPartyOnDeath(34, origDispMed);
+    tech.flushGhostPartyOnDeath(39, origDispUlt);
+    ghostOn = 0;
+}
+
+function isDisplayFnNoopAll() {
+    if (tech.getStatusDisplayFn(0)  != tech.FN_STATUS_NOOP) return 0;
+    if (tech.getStatusDisplayFn(32) != tech.FN_STATUS_NOOP) return 0;
+    if (tech.getStatusDisplayFn(1)  != tech.FN_STATUS_NOOP) return 0;
+    if (tech.getStatusDisplayFn(34) != tech.FN_STATUS_NOOP) return 0;
+    if (tech.getStatusDisplayFn(39) != tech.FN_STATUS_NOOP) return 0;
+    if (dwread(tech.UNIT_INFO + 0 * 12 + 4)  != origChkMar) return 0;
+    if (dwread(tech.UNIT_INFO + 39 * 12 + 4) != origChkUlt) return 0;
+    return 1;
+}
+
+function isDisplayFnRestoredAll() {
+    if (tech.getStatusDisplayFn(0)  != origDispMar) return 0;
+    if (tech.getStatusDisplayFn(32) != origDispFbt) return 0;
+    if (tech.getStatusDisplayFn(1)  != origDispGho) return 0;
+    if (tech.getStatusDisplayFn(34) != origDispMed) return 0;
+    if (tech.getStatusDisplayFn(39) != origDispUlt) return 0;
+    if (dwread(tech.UNIT_INFO + 0 * 12 + 4)  != origChkMar) return 0;
+    if (dwread(tech.UNIT_INFO + 39 * 12 + 4) != origChkUlt) return 0;
+    return 1;
+}
+
+function hasMinimapMoveOrder(u) {
+    if (tech.isPartyUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function stopAllies() {
+    if (tech.isPartyUnitAlive(uMar) == 1) {
+        bwrite(uMar + 0x54, 0); bwrite(uMar + 0x85, 0);
+        bwrite(uMar + 0x4E, 0); bwrite(uMar + 0x4D, 107);
+    }
+    if (tech.isPartyUnitAlive(uFbt) == 1) {
+        bwrite(uFbt + 0x54, 0); bwrite(uFbt + 0x85, 0);
+        bwrite(uFbt + 0x4E, 0); bwrite(uFbt + 0x4D, 107);
+    }
+    if (tech.isPartyUnitAlive(uGho) == 1) {
+        bwrite(uGho + 0x54, 0); bwrite(uGho + 0x85, 0);
+        bwrite(uGho + 0x4E, 0); bwrite(uGho + 0x4D, 107);
+    }
+    if (tech.isPartyUnitAlive(uMed) == 1) {
+        bwrite(uMed + 0x54, 0); bwrite(uMed + 0x85, 0);
+        bwrite(uMed + 0x4E, 0); bwrite(uMed + 0x4D, 107);
+    }
+}
+
+// 매 프레임 파티원 생존 감시: 1기라도 사망하면 즉시 죽은 슬롯 위젯을 선제 숨김
+function guardPartyAlive() {
+    if (ghostOn == 0) return;
+    if (tech.isPartyUnitAlive(uMar) == 0 || tech.isPartyUnitAlive(uFbt) == 0
+        || tech.isPartyUnitAlive(uGho) == 0 || tech.isPartyUnitAlive(uMed) == 0) {
+        flushAll();
+        deathFlushed = 1;
+    }
+}
+
+function onPluginStart() {
+    // 좌측 P1 아군 4기 파티 (마린, 파이어뱃, 고스트, 메딕)
+    uMar = spawnPtr(0,  P1, 784, 980);
+    uFbt = spawnPtr(32, P1, 848, 980);
+    uGho = spawnPtr(1,  P1, 912, 980);
+    uMed = spawnPtr(34, P1, 976, 980);
+
+    // 우측 P2 적 울트라리스크 및 전장 시야 리빌러
+    uUlt = spawnPtr(39, P2, 1248, 960);
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 시점 중앙 고정
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 시연 종료(t >= 370) 이후 테스트 미니맵 좌상단 우클릭으로만 진입
+function tickStress(selCnt, sel0) {
+    if (t >= 370 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(uMar) == 1 || hasMinimapMoveOrder(uFbt) == 1
+            || hasMinimapMoveOrder(uGho) == 1 || hasMinimapMoveOrder(uMed) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+            stopAllies();
+            enableGhostAll();
+            deathFlushed = 0;
+            stressStep = 1;
+            stressWait = 0;
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    if (stressStep == 1) {
+        // 적 울트라 단독 선택 + 4기 파티바 유지 상태에서 파이어뱃 즉사
+        if (ghostOn == 1 && selCnt == 1 && sel0 == uUlt) {
+            stressWait += 1;
+            if (stressWait >= 6) {
+                KillUnit("Terran Firebat", P1);
+                boxLoc($L("Location 1"), 784, 980, 8);
+                MoveUnit(1, "Terran Marine", P1, $L("Anywhere"), $L("Location 1"));
+                stressStep = 2;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 2) {
+        // 사망 감지 선제 플러시 및 스프라이트 회수(+0x0C == 0) 완료 대기
+        if (deathFlushed == 1 && uFbt != 0 && dwread(uFbt + 0x0C) == 0) {
+            stressWait += 1;
+            if (stressWait >= 4) {
+                stressStep = 3;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 3) {
+        // 테스트이 옛 파이어뱃 아이콘 위치 클릭 후 생존 마린 재선택 시 무크래시 통과
+        if (selCnt == 1 && sel0 == uMar && uFbt != 0 && dwread(uFbt + 0x0C) == 0) {
+            obsStressDeath = 1;
+            restoreAll();
+            if (tech.isPartyUnitAlive(uMar) == 1) {
+                dwwrite(uMar + 0x08, 25 * 256); // 복원 뒤 마린 피격(25/40)
+            }
+            stressStep = 4;
+            stressWait = 0;
+        }
+    } else if (stressStep == 4) {
+        stressWait += 1;
+        if (stressWait >= 12 && tech.isPartyUnitAlive(uMar) == 1 && dwread(uMar + 0x08) == 25 * 256) {
+            if (tech.getStatusDisplayFn(0) == origDispMar && selCnt == 1 && sel0 == uMar) {
+                obsStressRecover = 1;
+                stressStep = 5;
+            }
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, obsBaseline,      200);
+    SetDeaths(P8, SetTo, obsUltraGhost,    201);
+    SetDeaths(P8, SetTo, obsHpLive,        202);
+    SetDeaths(P8, SetTo, obsIconClick,     203);
+    SetDeaths(P8, SetTo, obsRestored,      204);
+    SetDeaths(P8, SetTo, obsStressDeath,   205);
+    SetDeaths(P8, SetTo, obsStressRecover, 206);
+    SetDeaths(P8, SetTo, t,                207);
+    SetDeaths(P8, SetTo, ghostOn,          208);
+    SetDeaths(P8, SetTo, stressStep,       209);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    if (t == 1) {
+        backupStatusFns();
+        if (tech.isPartyUnitAlive(uUlt) == 1) {
+            bwrite(uUlt + 0x4D, 107);
+        }
+    }
+
+    // 메딕 자동 치유 차단 및 적 울트라리스크 제자리 고정
+    if (tech.isPartyUnitAlive(uMed) == 1) {
+        wwrite(uMed + 0xA2, 0);
+    }
+    if (tech.isPartyUnitAlive(uUlt) == 1 && bread(uUlt + 0x4D) != 107) {
+        bwrite(uUlt + 0x4D, 107);
+    }
+
+    // 동기 공유 선택 배열(0x6284E8)로 현재 선택 수와 대표 유닛 관측
+    var selCnt = 0;
+    for (var i = 0; i < 12; i++) {
+        if (dwread(SEL_P1 + i * 4) != 0) selCnt += 1;
+    }
+    const sel0 = dwread(SEL_P1);
+
+    // 공개 2장면 시연 상태 머신
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (scene == 1) {
+            if (selCnt == 4) seenParty1 = 1;
+            if (seenParty1 == 1 && selCnt == 1 && sel0 == uUlt) {
+                obsBaseline = 1;
+            }
+            if (obsBaseline == 1 && selCnt == 4) {
+                scene = 2;
+                enableGhostAll();
+            }
+        } else if (scene == 2) {
+            if (ghostOn == 1 && obsUltraGhost == 0 && selCnt == 1 && sel0 == uUlt) {
+                if (isDisplayFnNoopAll() == 1) {
+                    obsUltraGhost = 1;
+                    ultraGhostAt = t;
+                }
+            }
+            if (obsUltraGhost == 1 && obsHpLive == 0 && t >= ultraGhostAt + 22) {
+                if (tech.isPartyUnitAlive(uFbt) == 1) dwwrite(uFbt + 0x08, 10 * 256); // 10/50 (빨강)
+                if (tech.isPartyUnitAlive(uGho) == 1) dwwrite(uGho + 0x08, 22 * 256); // 22/45 (노랑)
+                obsHpLive = 1;
+            }
+            if (obsHpLive == 1 && obsIconClick == 0 && selCnt == 1 && sel0 == uGho) {
+                obsIconClick = 1;
+                ghostClickAt = t;
+            }
+            if (ghostOn == 1 && restoreDone == 0) {
+                if ((obsIconClick == 1 && t >= ghostClickAt + 48)
+                    || (obsUltraGhost == 1 && t >= ultraGhostAt + 135)) {
+                    restoreAll();
+                    restoreDone = 1;
+                    restoreAt = t;
+                }
+            }
+            if (restoreDone == 1 && obsRestored == 0 && t >= restoreAt + 4) {
+                if (isDisplayFnRestoredAll() == 1 && selCnt == 1 && sel0 == uUlt) {
+                    obsRestored = 1;
+                }
+            }
+        }
+    }
+
+    tickStress(selCnt, sel0);
+    guardPartyAlive();
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 360) {
+        const fbtHp = (uFbt != 0) ? dwread(uFbt + 0x08) / 256 : 0;
+        const ghoHp = (uGho != 0) ? dwread(uGho + 0x08) / 256 : 0;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (scene == 1) {
+            if (selCnt == 1 && sel0 == uUlt) {
+                eprintf("\x03[1/2] \x04Vanilla: Enemy Click Clears Party Bar  \x07Selected: Enemy Ultra");
+            } else {
+                eprintf("\x03[1/2] \x04Vanilla: 4-Unit Party Bar  \x07Party: {}/4", selCnt);
+            }
+        } else if (restoreDone == 0) {
+            if (selCnt == 1 && sel0 == uGho && obsHpLive == 1) {
+                eprintf("\x03[2/2] \x04Ghost Party Panel Active  \x07Icon Click -> Ally Ghost  \x03Fbt {}/50  Gho {}/45", fbtHp, ghoHp);
+            } else if (selCnt == 1 && sel0 == uUlt) {
+                eprintf("\x03[2/2] \x04Ghost Party Panel Active  \x07Selected: Enemy Ultra  \x03Fbt {}/50  Gho {}/45", fbtHp, ghoHp);
+            } else {
+                eprintf("\x03[2/2] \x04Ghost Party Panel Active  \x07Party Locked  \x03Fbt {}/50  Gho {}/45", fbtHp, ghoHp);
+            }
+        } else {
+            eprintf("\x03[2/2] \x04Status Display Restored  \x07Normal Single Panel  \x03Fbt {}/50  Gho {}/45", fbtHp, ghoHp);
+        }
+        setcurpl(cp);
+    }
+
+    observe();
+}

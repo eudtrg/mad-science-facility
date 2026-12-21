@@ -1,0 +1,544 @@
+// astar-blind-door-wall: 상하단 2레인 미로 대조 무대, [J]/[K]/[L] 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, spawnNeutral, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용)
+const KEY_J      = 0x4A;     // [J] 하단 문 205 개폐 토글
+const KEY_K      = 0x4B;     // [K] 파괴형 바리케이드 모드
+const KEY_L      = 0x4C;     // [L] 상하단 경주 리셋
+const KEY_STRESS = 0x7B;     // [F12] 스트레스 진입 (Deaths P8 219 = 1)
+
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 6);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 중립(P12) 무적 벽 건물 생성: P1로 먼저 생성 후 무적 설정 및 P12 이관
+function spawnNeutral(uid, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    SetInvincibility(Enable, uid, P1, $L("Location 1"));
+    GiveUnits(1, uid, P1, $L("Location 1"), P12);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 상하단 2레인 미로 구도 (640x480 기준 CenterView(1024, 988) -> x=[704..1344], y=[797..1177]) ---
+// 상단 대조군: (1024, 864) 미사일 터렛(124) 관문, 북쪽 y=816 열린 우회 통로
+// 중앙 구분벽: y=928 아머리(123) 3채 (x=912, 1008, 1104)로 상하 레인 완전 분리
+// 하단 문 장벽: y=[951..1055] 통로를 문(205) 2채((1008,976), (1008,1030))로 밀봉, 남쪽 아머리 (1008,1088) 아래 y=1122 열린 우회 통로
+const CAM_X     = 1024;
+const CAM_Y     = 988;
+const START_X   = 830;
+const GOAL_X    = 1220;
+const GOAL_TH   = 1140;
+
+const UID_MARINE = 0;
+const UID_ARMORY = 123;
+const UID_TURRET = 124;
+const UID_DOOR   = 205;
+
+const WALL_X       = 1008;
+const TURRET_X     = 1024;
+const TURRET_Y     = 864;
+const DIV_Y        = 928;
+const DOOR_TOP_Y   = 976;
+const DOOR_BOT_Y   = 1030;
+const BOT_WALL_Y   = 1088;
+
+const SQUAD_N      = 5;
+const topMarine    = EUDArray(5);
+const botMarine    = EUDArray(5);
+const doorPtr      = EUDArray(2);
+const doorAlive    = EUDArray(2);
+
+var divCenter    = 0;
+var botLowerWall = 0;
+
+var t                  = 0;
+var mode               = 0; // 0=무적 문 대조 경주, 1=[K] 파괴형 바리케이드
+var doorOpen           = 0; // 0=폐쇄(고체), 1=개방(통과)
+var doorSpawnCount     = 0;
+var destructibleKilled = 0;
+var botClosedMaxGoal   = 0;
+
+// 스트레스 상태 (Deaths P8 219 == 1 전용)
+var stTick      = 0;
+var stPhase     = 0;
+var stStep      = 0;
+var stWait      = 0;
+var stGuardMask    = 0;
+var stToggleOk     = 0;
+var stDone         = 0;
+var stDoor         = 0;
+var stDoorSpawned  = 0;
+
+function topSpawnX(i) {
+    if (i < 2) return START_X - 16;
+    return START_X + 6;
+}
+
+function topSpawnY(i) {
+    if (i == 0) return 852;
+    if (i == 1) return 874;
+    if (i == 2) return 846;
+    if (i == 3) return 866;
+    return 886;
+}
+
+function botLaneY(i) {
+    return 964 + i * 20; // 964, 984, 1004, 1024, 1044 (5기 일렬 정렬)
+}
+
+function orderMarineMove(u, gx, gy) {
+    if (isAlive(u) == 0) return;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), ux, uy, 2);
+    boxLoc($L("Location 2"), gx, gy, 8);
+    Order(UID_MARINE, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function orderMarineAttack(u, gx, gy) {
+    if (isAlive(u) == 0) return;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), ux, uy, 2);
+    boxLoc($L("Location 2"), gx, gy, 8);
+    Order(UID_MARINE, P1, $L("Location 1"), Attack, $L("Location 2"));
+}
+
+// 인접 벽 기둥과 선행 문에 일시적으로 충돌 무시를 켜서 문 205 2채를 밀림 없이 정밀 겹침 배치한다.
+function spawnBottomDoors() {
+    RemoveUnit(UID_DOOR, P2);
+    doorPtr[0] = 0;
+    doorPtr[1] = 0;
+    doorAlive[0] = 0;
+    doorAlive[1] = 0;
+
+    if (isAlive(divCenter) == 1) {
+        dwwrite(divCenter + 0xDC, dwread(divCenter + 0xDC) | 0x200000);
+    }
+    if (isAlive(botLowerWall) == 1) {
+        dwwrite(botLowerWall + 0xDC, dwread(botLowerWall + 0xDC) | 0x200000);
+    }
+
+    doorPtr[0] = T.spawnDoor($L("Location 1"), WALL_X, DOOR_TOP_Y, P2);
+    if (doorPtr[0] != 0) {
+        doorSpawnCount += 1;
+        doorAlive[0] = 1;
+        T.setDoorOpen(doorPtr[0], 1);
+    }
+
+    doorPtr[1] = T.spawnDoor($L("Location 1"), WALL_X, DOOR_BOT_Y, P2);
+    if (doorPtr[1] != 0) {
+        doorSpawnCount += 1;
+        doorAlive[1] = 1;
+    }
+
+    if (isAlive(divCenter) == 1) {
+        dwwrite(divCenter + 0xDC, dwread(divCenter + 0xDC) & 0xFFDFFFFF);
+    }
+    if (isAlive(botLowerWall) == 1) {
+        dwwrite(botLowerWall + 0xDC, dwread(botLowerWall + 0xDC) & 0xFFDFFFFF);
+    }
+
+    T.setDoorOpen(doorPtr[0], 0);
+    T.setDoorOpen(doorPtr[1], 0);
+    doorOpen = 0;
+}
+
+function clearMarines() {
+    RemoveUnit(UID_MARINE, P1);
+    for (var i = 0; i < SQUAD_N; i++) {
+        topMarine[i] = 0;
+        botMarine[i] = 0;
+    }
+}
+
+function spawnTopSquad() {
+    for (var i = 0; i < SQUAD_N; i++) {
+        const sx = topSpawnX(i);
+        const sy = topSpawnY(i);
+        const u = spawnPtr(UID_MARINE, P1, sx, sy);
+        topMarine[i] = u;
+        orderMarineMove(u, GOAL_X, 864);
+    }
+}
+
+function spawnBottomSquad(useAttackMove) {
+    for (var i = 0; i < SQUAD_N; i++) {
+        const sy = botLaneY(i);
+        const u = spawnPtr(UID_MARINE, P1, START_X, sy);
+        botMarine[i] = u;
+        if (useAttackMove != 0) {
+            orderMarineAttack(u, GOAL_X, sy);
+        } else {
+            orderMarineMove(u, GOAL_X, sy);
+        }
+    }
+}
+
+function buildArenaWalls() {
+    // 상단 대조군: 일반 미사일 터렛(124) 관문 (북쪽 y=816 우회로 개방)
+    spawnNeutral(UID_TURRET, TURRET_X, TURRET_Y);
+
+    // 중앙 구분벽: 아머리(123) 3채 수평 밀착 (hgap=0)
+    spawnNeutral(UID_ARMORY, WALL_X - 96, DIV_Y);
+    divCenter = spawnNeutral(UID_ARMORY, WALL_X, DIV_Y);
+    spawnNeutral(UID_ARMORY, WALL_X + 96, DIV_Y);
+
+    // 하단 통로 남쪽 기둥: 아머리(123) (아래 y=1122 우회로 개방)
+    botLowerWall = spawnNeutral(UID_ARMORY, WALL_X, BOT_WALL_Y);
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+    RemoveUnit("(any unit)", P12);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 864,  988, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 988, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 988, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    buildArenaWalls();
+    mode = 0;
+    botClosedMaxGoal = 0;
+    destructibleKilled = 0;
+    spawnBottomDoors();
+    spawnTopSquad();
+    spawnBottomSquad(0);
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function getDoor(idx) {
+    if (idx < 2) return doorPtr[idx];
+    return 0;
+}
+
+function nextDoorToggleState() {
+    if (doorOpen == 0) return 1;
+    return 0;
+}
+
+function onDoorToggled(newOpen) {
+    doorOpen = newOpen;
+    if (doorOpen == 1) {
+        // 재탐색 한계로 정지한 하단 마린까지 즉시 동쪽 목표로 재출발시킨다.
+        for (var i = 0; i < SQUAD_N; i++) {
+            orderMarineMove(botMarine[i], GOAL_X, botLaneY(i));
+        }
+    }
+}
+
+function startDestructibleDemo() {
+    mode = 1;
+    destructibleKilled = 0;
+    clearMarines();
+    spawnBottomDoors();
+    spawnTopSquad();
+    spawnBottomSquad(1);
+}
+
+function resetRace() {
+    mode = 0;
+    botClosedMaxGoal = 0;
+    destructibleKilled = 0;
+    clearMarines();
+    spawnBottomDoors();
+    spawnTopSquad();
+    spawnBottomSquad(0);
+}
+
+function pressedToggleDoor() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedDestructibleMode() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedResetRace() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// --- 관측 집계 ---
+
+function countTopArrived() {
+    var cnt = 0;
+    for (var i = 0; i < SQUAD_N; i++) {
+        const u = topMarine[i];
+        if (isAlive(u) == 1 && wread(u + 0x28) >= GOAL_TH) cnt += 1;
+    }
+    return cnt;
+}
+
+function countBotArrived() {
+    var cnt = 0;
+    for (var i = 0; i < SQUAD_N; i++) {
+        const u = botMarine[i];
+        if (isAlive(u) == 1 && wread(u + 0x28) >= GOAL_TH) cnt += 1;
+    }
+    return cnt;
+}
+
+function countBotTrapped() {
+    var cnt = 0;
+    for (var i = 0; i < SQUAD_N; i++) {
+        const u = botMarine[i];
+        if (isAlive(u) == 1) {
+            const x = wread(u + 0x28);
+            const y = wread(u + 0x2A);
+            if (x >= 910 && x <= 1030 && y >= 945 && y <= 1065) {
+                cnt += 1;
+            }
+        }
+    }
+    return cnt;
+}
+
+// --- 스트레스 검증 (Deaths P8 219 == 1 전용) ---
+
+function tickStress() {
+    stTick += 1;
+
+    // 1단계: 가드 검증 (hp=0 최소 256 클램프, units.dat[53] 비트 0x2, 크기 분류 3, 충돌 크기 클램프, 잘못된 포인터/소유자 차단)
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            clearMarines();
+            RemoveUnit(UID_DOOR, P2);
+            doorPtr[0] = 0;
+            doorPtr[1] = 0;
+        } else if (stTick == 3) {
+            T.initDoorWall(1, 28, 30, 0);
+            if (dwread(0x662350 + UID_DOOR * 4) >= 256
+                && (wread(0x661518 + UID_DOOR * 2) & 2) != 0
+                && bread(0x662180 + UID_DOOR) == 3
+                && dwread(0x664080 + UID_DOOR * 4) == 0) {
+                stGuardMask |= 1;
+            }
+
+            T.initDoorWall(0, 2, 200, 120);
+            if (wread(0x6617C8 + UID_DOOR * 8 + 0) == 8
+                && wread(0x6617C8 + UID_DOOR * 8 + 2) == 64
+                && dwread(0x664080 + UID_DOOR * 4) == 0x20000000) {
+                stGuardMask |= 2;
+            }
+
+            const badOwner = 11;
+            if (T.setDoorOpen(0, 1) == 0 && T.spawnDoor($L("Location 1"), WALL_X, 1004, badOwner) == 0) {
+                stGuardMask |= 4;
+            }
+
+            T.initDoorWall(0, 28, 30, 120);
+            stDoor = T.spawnDoor($L("Location 1"), WALL_X, 1004, P2);
+            stPhase = 1;
+            stStep = 0;
+            stToggleOk = 0;
+        }
+        return;
+    }
+
+    // 2단계: 문 205 개방/폐쇄 20회 고속 반복 전환 검증
+    if (stPhase == 1) {
+        if (stStep < 20) {
+            const want = (stStep + 1) & 1;
+            T.setDoorOpen(stDoor, want);
+            if (T.isDoorOpen(stDoor) == want) {
+                stToggleOk += 1;
+            }
+            stStep += 1;
+        } else {
+            RemoveUnit(UID_DOOR, P2);
+            stDoor = 0;
+            stPhase = 2;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 3단계: 파괴형 문 205 생성 및 실교전 파괴 생존 검증
+    if (stPhase == 2) {
+        if (stWait == 0) {
+            T.initDoorWall(1, 28, 30, 30);
+            stDoor = T.spawnDoor($L("Location 1"), WALL_X, 1004, P2);
+            stDoorSpawned = 0;
+            if (stDoor != 0) stDoorSpawned = 1;
+            for (var i = 0; i < 3; i++) {
+                const m = spawnPtr(UID_MARINE, P1, 900, 984 + i * 20);
+                orderMarineAttack(m, GOAL_X, 1004);
+            }
+            stWait = 1;
+            return;
+        }
+        stWait += 1;
+        if (stDoorSpawned == 1 && isAlive(stDoor) == 0 && stWait >= 4) {
+            stGuardMask |= 8;
+            T.initDoorWall(0, 28, 30, 120);
+            stDone = 1;
+            stPhase = 3;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    // 0프레임 초기 명령 누락 방지 보험 (이미 이동 중이면 건드리지 않음)
+    if (t == 2 && mode == 0 && doorOpen == 0) {
+        for (var i = 0; i < SQUAD_N; i++) {
+            if (isAlive(topMarine[i]) == 1 && bread(topMarine[i] + 0x4D) != 6) {
+                orderMarineMove(topMarine[i], GOAL_X, 864);
+            }
+            if (isAlive(botMarine[i]) == 1 && bread(botMarine[i] + 0x4D) != 6) {
+                orderMarineMove(botMarine[i], GOAL_X, botLaneY(i));
+            }
+        }
+    }
+
+    if (mode == 0 && doorOpen == 0) {
+        const closedArr = countBotArrived();
+        if (closedArr > botClosedMaxGoal) botClosedMaxGoal = closedArr;
+    }
+
+    if (mode == 1) {
+        for (var i = 0; i < 2; i++) {
+            if (doorAlive[i] == 1 && isAlive(doorPtr[i]) == 0) {
+                doorAlive[i] = 0;
+                destructibleKilled += 1;
+            }
+        }
+    }
+}
+
+function observe() {
+    const topArr = countTopArrived();
+    const botArr = countBotArrived();
+    var botTrap = 0;
+    var botOpenArr = 0;
+    var botDestArr = 0;
+    if (mode == 0 && doorOpen == 0) {
+        botTrap = countBotTrapped();
+    } else if (mode == 0 && doorOpen == 1) {
+        botOpenArr = botArr;
+    } else if (mode == 1) {
+        botDestArr = botArr;
+    }
+
+    SetDeaths(P8, SetTo, t,                  200);
+    SetDeaths(P8, SetTo, topArr,             201);
+    SetDeaths(P8, SetTo, botClosedMaxGoal,   202);
+    SetDeaths(P8, SetTo, botTrap,            203);
+    SetDeaths(P8, SetTo, botOpenArr,         204);
+    SetDeaths(P8, SetTo, destructibleKilled, 205);
+    SetDeaths(P8, SetTo, doorSpawnCount,     206);
+    SetDeaths(P8, SetTo, mode,               207);
+    SetDeaths(P8, SetTo, doorOpen,           208);
+    SetDeaths(P8, SetTo, botDestArr,         209);
+    SetDeaths(P8, SetTo, stGuardMask,        213);
+    SetDeaths(P8, SetTo, stToggleOk,         214);
+    SetDeaths(P8, SetTo, stDone,             215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const topArr = countTopArrived();
+        const botArr = countBotArrived();
+        const botTrap = countBotTrapped();
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (mode == 1) {
+            eprintf("\x03Destructible Door   \x04Doors Broken \x07{}/2   \x04|   \x04Bottom Goal \x07{}/5", destructibleKilled, botArr);
+        } else if (doorOpen == 1) {
+            eprintf("\x03Top Turret \x04Goal {}/5   |   \x07Bottom Door OPEN \x04Goal \x07{}/5", topArr, botArr);
+        } else {
+            eprintf("\x03Top Turret \x04Goal {}/5   |   \x06Bottom Door CLOSED \x04Trapped \x07{}/5  \x04Goal {}/5", topArr, botTrap, botClosedMaxGoal);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Open/Close Door\x04   [K] Destructible Wall   [L] Reset Race");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Open/Close Door   \x07[K] Destructible Wall\x04   [L] Reset Race");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Open/Close Door   [K] Destructible Wall   \x07[L] Reset Race");
+        else                        printAt(10, "\x04[J] Open/Close Door   [K] Destructible Wall   [L] Reset Race");
+        setcurpl(cp);
+    }
+    observe();
+}

@@ -1,0 +1,1034 @@
+// aiscript-areatown-human-shield-recall: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+const LOC_AI  = $L("Location 3");
+
+const NEXT_UNIT  = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK   = 0x51CE98;
+const VK_ARRAY   = 0x596A18;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const ST_INVINCIBLE = 0x04000000;
+
+// 무대 구도 (64x64 Badlands: 메인 잔디 tx=19..34, 물 해자 tx=35..43 ty=23..33, 고립 섬 tx=38..40 ty=27..29)
+const CAM_X = 1024;
+const CAM_Y = 912;
+
+const BAT_X = 912;
+const BAT_Y = 896;
+
+const PROBE_WATCH_X = 704;
+const PROBE_WATCH_Y = 816;
+
+const ISLAND_X = 1264;
+const ISLAND_Y = 912;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 무대 전역 상태 ----
+var t       = 0;
+var act     = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT    = 0;
+var replay  = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- 전역 DAT 0B 무변조 감시 ----
+var datFastBase = 0;
+var datFullBase = 0;
+var datTouched  = 0;
+
+// ---- 320프레임+ AI 미흡수 장기 감시 프로브 (광물 패치 736,784 바로 옆) ----
+var watchProbe          = 0;
+var watchProbeX0        = 0;
+var watchProbeY0        = 0;
+var watchProbeAge       = 0;
+var watchProbeMoved     = 0;
+var watchProbeHarvested = 0;
+
+// ---- 막 1: 배터리 1기 3x2 부착 -> 사방 부상 5기 자동 귀환 및 128px 분대 집결 ----
+var a1Step             = 0;
+var a1AttachT          = 0;
+var a1EndHold          = 0;
+var a1WantAttach       = 0;
+var a1WantEnable       = 0;
+var a1Bat              = 0;
+var a1U0               = 0;
+var a1U1               = 0;
+var a1U2               = 0;
+var a1U3               = 0;
+var a1U4               = 0;
+var act1RechargedCount = 0;
+var act1Order67Seen    = 0;
+
+// ---- 막 2: OFF(23) 수동 이동 보존 대조 -> ON(156) 자동 귀환 ----
+var a2Step         = 0;
+var a2AttachT      = 0;
+var a2OffStartT    = 0;
+var a2OnStartT     = 0;
+var a2EndHold      = 0;
+var a2WantAttach   = 0;
+var a2WantOff      = 0;
+var a2WantOn       = 0;
+var a2Bat          = 0;
+var a2D0           = 0;
+var a2D1           = 0;
+var a2Hijacked     = 0;
+var act2OffHoldOk  = 0;
+var act2OnRecallOk = 0;
+
+// ---- 막 3: 3A 3종 안전 회수 + 3B 프로브 320f+ 미흡수 + 3C 고립 섬 교착과 해소 ----
+var a3Step              = 0;
+var a3SubT              = 0;
+var a3EndHold           = 0;
+var a3WantAttachCleanup = 0;
+var a3WantEnableCleanup = 0;
+var a3WantAttachHol     = 0;
+var a3WantEnableHol     = 0;
+var a3BatKill           = 0;
+var a3BatRem            = 0;
+var a3BatGive           = 0;
+var a3BatHol            = 0;
+var a3Zealot            = 0;
+var a3IsoProbe          = 0;
+var a3HolStallOk        = 0;
+var act3SafeCleanup3    = 0;
+var act3ProbeUntouched  = 0;
+var act3HolResolved     = 0;
+
+// ---- 샌드박스 배터리 ----
+var sbBat        = 0;
+var sbNeedEnable = 0;
+var sbT          = 0;
+
+// ---- [F12] 스트레스 상태 (1인 전용, Deaths P8 219 == 1) ----
+var stressMask = 0;
+var stressDone = 0;
+var stressActs = 0;
+
+var b0Done     = 0;
+var stBit0Ok   = 0;
+
+var b1Phase    = 0;
+var b1T        = 0;
+var stHolBat   = 0;
+var stHolZea   = 0;
+var stHolIso   = 0;
+var stHolStall = 0;
+var stBit1Ok   = 0;
+
+var b2Phase    = 0;
+var b2T        = 0;
+var b2Idx      = 0;
+var stClnBat   = 0;
+var stClnDone  = 0;
+var stBit2Ok   = 0;
+
+var b3Phase    = 0;
+var b3Age      = 0;
+var stProbe    = 0;
+var stProbeX0  = 0;
+var stProbeY0  = 0;
+var stProbeBad = 0;
+var stBit3Ok   = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function setUnitShields(u, shields) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x60, shields * 256);
+}
+
+function setBatteryEnergy(u, energy) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0xA2, energy * 256);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- 전역 DAT 0B 무변조 체크섬 ----
+function datSumFast() {
+    var s = 0;
+    s += dwread(T.DAT_UNIT_FLAGS + T.UID_PROBE * 4) + dwread(T.DAT_UNIT_FLAGS + T.UID_ZEALOT * 4);
+    s += dwread(T.DAT_UNIT_FLAGS + T.UID_DRAGOON * 4) + dwread(T.DAT_UNIT_FLAGS + T.UID_ARBITER * 4);
+    s += dwread(T.DAT_UNIT_FLAGS + T.UID_BATTERY * 4) + dwread(T.DAT_UNIT_FLAGS + T.UID_PYLON * 4);
+    s += dwread(T.DAT_UNIT_DIMS + T.UID_BATTERY * 4) + dwread(T.DAT_UNIT_DIMS + T.UID_PYLON * 4);
+    s += bread(T.DAT_UNIT_GROUP + T.UID_BATTERY) * 19 + bread(T.DAT_UNIT_GROUP + T.UID_PROBE) * 29;
+    return s;
+}
+
+function datSumFull() {
+    var s = 0;
+    for (var i = 0; i < 228; i++) {
+        s += dwread(T.DAT_UNIT_FLAGS + i * 4);
+        s += dwread(T.DAT_UNIT_DIMS + i * 4);
+        s += bread(T.DAT_UNIT_GROUP + i) * (i + 1);
+    }
+    return s;
+}
+
+function checkDatClean() {
+    if (t <= 2) return 0;
+    if (datTouched == 1) return 0;
+    if (datSumFast() != datFastBase) return 0;
+    return 1;
+}
+
+function pb3fAndDatOk() {
+    if (T.isPb3fHeaderIntact() == 1 && checkDatClean() == 1) return 1;
+    return 0;
+}
+
+// ---- 장기 AI 미흡수 감시 프로브 ----
+function ensureWatchProbe() {
+    if (T.isAliveUnit(watchProbe) == 1) return;
+    watchProbe = spawnPtr(T.UID_PROBE, P1, PROBE_WATCH_X, PROBE_WATCH_Y);
+    if (watchProbe != 0) {
+        makeInvincible(watchProbe);
+        setUnitShields(watchProbe, 20);
+        watchProbeX0 = wread(watchProbe + 0x28);
+        watchProbeY0 = wread(watchProbe + 0x2A);
+        watchProbeAge = 0;
+        watchProbeMoved = 0;
+        watchProbeHarvested = 0;
+    }
+}
+
+function tickWatchProbe() {
+    if (T.isAliveUnit(watchProbe) == 0) return;
+    watchProbeAge += 1;
+    const ord = bread(watchProbe + 0x4D);
+    if (ord == T.ORDER_HARVEST_MIN || ord == T.ORDER_MOVE_MINERAL) {
+        watchProbeHarvested = 1;
+    }
+    if (ord != T.ORDER_GUARD && ord != T.ORDER_PLAYER_GUARD && ord != T.ORDER_NOTHING) {
+        watchProbeHarvested = 1;
+    }
+    if (wread(watchProbe + 0x28) != watchProbeX0 || wread(watchProbe + 0x2A) != watchProbeY0) {
+        watchProbeMoved = 1;
+    }
+    if (watchProbeAge >= 320 && watchProbeMoved == 0 && watchProbeHarvested == 0) {
+        act3ProbeUntouched = 1;
+    }
+}
+
+// ---- 무대 정리 (파일론, 광물 패치, 리빌러, 관찰 프로브 보존) ----
+function clearArenaUnits() {
+    setloc(LOC_SRC, 576, 672, 1376, 1216);
+    RemoveUnitAt(All, T.UID_ZEALOT, LOC_SRC, P1);
+    RemoveUnitAt(All, T.UID_DRAGOON, LOC_SRC, P1);
+    RemoveUnitAt(All, T.UID_ARBITER, LOC_SRC, P1);
+    RemoveUnitAt(All, T.UID_BATTERY, LOC_SRC, P1);
+    RemoveUnitAt(All, T.UID_BATTERY, LOC_SRC, P2);
+    // 고립 섬 프로브만 정리 (좌상단 관찰 프로브 736,832 보존)
+    setloc(LOC_SRC, 1184, 832, 1344, 992);
+    RemoveUnitAt(All, T.UID_PROBE, LOC_SRC, P1);
+}
+
+function actsPassed() {
+    if (act1RechargedCount < 4 || act1Order67Seen != 1) return 0;
+    if (act2OffHoldOk != 1 || act2OnRecallOk != 1) return 0;
+    if (act3SafeCleanup3 != 3 || act3ProbeUntouched != 1 || act3HolResolved != 1) return 0;
+    if (pb3fAndDatOk() != 1) return 0;
+    return 1;
+}
+
+function enterSandbox() {
+    clearArenaUnits();
+    act = 4;
+    actT = 0;
+    sbBat = spawnBldgPtr(T.UID_BATTERY, P1, BAT_X, BAT_Y);
+    setBatteryEnergy(sbBat, 200);
+    if (T.boxBattery3x2(LOC_AI, sbBat) == 1) {
+        T.attachBatteryAreatown(LOC_AI);
+    }
+    sbNeedEnable = 1;
+    sbT = 0;
+
+    const z1 = spawnPtr(T.UID_ZEALOT, P1, 704, 880);
+    const z2 = spawnPtr(T.UID_ZEALOT, P1, 704, 944);
+    const d1 = spawnPtr(T.UID_DRAGOON, P1, 1024, 1056);
+    setUnitShields(z1, 20);
+    setUnitShields(z2, 20);
+    setUnitShields(d1, 25);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function tickSandbox() {
+    if (sbNeedEnable == 1) {
+        sbT += 1;
+        if (sbT >= 3) {
+            T.setBatteryRecallEnabled(sbBat, 1);
+            sbNeedEnable = 0;
+        }
+    }
+}
+
+function startAct(n) {
+    clearArenaUnits();
+    act = n;
+    actT = 0;
+    sbNeedEnable = 0;
+    if (n == 1) {
+        a1Step = 0;
+        a1AttachT = 0;
+        a1EndHold = 0;
+        a1WantAttach = 0;
+        a1WantEnable = 0;
+        a1Bat = 0;
+        a1U0 = 0;
+        a1U1 = 0;
+        a1U2 = 0;
+        a1U3 = 0;
+        a1U4 = 0;
+        if (replay == 1) {
+            act1RechargedCount = 0;
+            act1Order67Seen = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2AttachT = 0;
+        a2OffStartT = 0;
+        a2OnStartT = 0;
+        a2EndHold = 0;
+        a2WantAttach = 0;
+        a2WantOff = 0;
+        a2WantOn = 0;
+        a2Bat = 0;
+        a2D0 = 0;
+        a2D1 = 0;
+        a2Hijacked = 0;
+        if (replay == 1) {
+            act2OffHoldOk = 0;
+            act2OnRecallOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3SubT = 0;
+        a3EndHold = 0;
+        a3WantAttachCleanup = 0;
+        a3WantEnableCleanup = 0;
+        a3WantAttachHol = 0;
+        a3WantEnableHol = 0;
+        a3BatKill = 0;
+        a3BatRem = 0;
+        a3BatGive = 0;
+        a3BatHol = 0;
+        a3Zealot = 0;
+        a3IsoProbe = 0;
+        a3HolStallOk = 0;
+        if (replay == 1) {
+            act3SafeCleanup3 = 0;
+            act3HolResolved = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(cp0);
+
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 북서쪽 무적 앵커 (패배 방지 + P1 충분한 보급)
+    makeInvincible(spawnBldgPtr(T.UID_PYLON, P1, 96, 96));
+    makeInvincible(spawnBldgPtr(T.UID_PYLON, P1, 160, 96));
+    makeInvincible(spawnBldgPtr(T.UID_PYLON, P1, 224, 96));
+    makeInvincible(spawnBldgPtr(T.UID_PYLON, P1, 288, 96));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 96, 192));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P3, 192, 192));
+
+    // 아레나 전력 공급 무적 파일론 2기 (배터리 3x2 바깥 128px 거리, 전력 100% 공급)
+    makeInvincible(spawnBldgPtr(T.UID_PYLON, P1, 928, 768));
+    makeInvincible(spawnBldgPtr(T.UID_PYLON, P1, 928, 1024));
+
+    // 상시 시야 리빌러
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P1, ISLAND_X, ISLAND_Y);
+    spawnPtr(UID_REVEALER, P2, ISLAND_X, ISLAND_Y);
+
+    // 320프레임+ AI 미흡수 장기 감시 프로브 (광물 736,784 바로 남쪽, 3x2 밖)
+    ensureWatchProbe();
+
+    datFastBase = datSumFast();
+    datFullBase = datSumFull();
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 막 0: 시작 ----
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1: 배터리 1기 3x2 외과 실행 -> 사방 부상 5기 자동 귀환과 128px 분대 집결 ----
+function runAct1() {
+    if (a1Step == 0) {
+        ensureWatchProbe();
+        a1Bat = spawnBldgPtr(T.UID_BATTERY, P1, BAT_X, BAT_Y);
+        setBatteryEnergy(a1Bat, 200);
+
+        // 좌서 분대 3기 (~225..257px 거리, 상호 <= 72px -> 1차 오더 67로 128px 동시 집결)
+        a1U0 = spawnPtr(T.UID_ZEALOT, P1, 688, 848);
+        a1U1 = spawnPtr(T.UID_ZEALOT, P1, 688, 912);
+        a1U2 = spawnPtr(T.UID_DRAGOON, P1, 656, 880);
+        // 남동 분대 2기 (~231..238px 거리, 상호 <= 72px -> 2차 오더 67로 128px 동시 집결)
+        a1U3 = spawnPtr(T.UID_DRAGOON, P1, 992, 1120);
+        a1U4 = spawnPtr(T.UID_ARBITER, P1, 1040, 1088);
+
+        setUnitShields(a1U0, 20);
+        setUnitShields(a1U1, 20);
+        setUnitShields(a1U2, 30);
+        setUnitShields(a1U3, 30);
+        setUnitShields(a1U4, 35);
+
+        a1WantAttach = 1;
+        a1Step = 1;
+    } else if (a1Step == 2) {
+        if (actT >= a1AttachT + 3) {
+            a1WantEnable = 1;
+        }
+    } else if (a1Step == 3) {
+        if (T.isAliveUnit(a1Bat) == 1) {
+            const bOrd = bread(a1Bat + 0x4D);
+            const bSec = bread(a1Bat + 0xA6);
+            if (bOrd == T.ORDER_RECHARGE_AREA || bOrd == T.ORDER_RECHARGE_UNIT || bSec == T.ORDER_BATTERY_SEC) {
+                act1Order67Seen = 1;
+            }
+            if (actT == a1AttachT + 6 && bOrd == T.ORDER_NOTHING) {
+                T.setBatteryRecallEnabled(a1Bat, 1);
+            }
+        }
+        var done = 0;
+        if (T.isAliveUnit(a1U0) == 1 && dwread(a1U0 + 0x60) > 42 * 256) done += 1;
+        if (T.isAliveUnit(a1U1) == 1 && dwread(a1U1 + 0x60) > 42 * 256) done += 1;
+        if (T.isAliveUnit(a1U2) == 1 && dwread(a1U2 + 0x60) > 42 * 256) done += 1;
+        if (T.isAliveUnit(a1U3) == 1 && dwread(a1U3 + 0x60) > 42 * 256) done += 1;
+        if (T.isAliveUnit(a1U4) == 1 && dwread(a1U4 + 0x60) > 42 * 256) done += 1;
+        if (done > act1RechargedCount) act1RechargedCount = done;
+
+        if (act1RechargedCount >= 5 && act1Order67Seen == 1) {
+            a1EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a1EndHold >= 24) startAct(2);
+        } else if (isMulti != 0 && replay == 0 && actT >= 260) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2: OFF(23) 수동 이동 보존 대조 -> ON(156) 전환 즉시 자동 귀환 ----
+function runAct2() {
+    if (a2Step == 0) {
+        a2Bat = spawnBldgPtr(T.UID_BATTERY, P1, BAT_X, BAT_Y);
+        setBatteryEnergy(a2Bat, 200);
+        a2D0 = spawnPtr(T.UID_DRAGOON, P1, 800, 912);
+        a2D1 = spawnPtr(T.UID_DRAGOON, P1, 800, 960);
+        setUnitShields(a2D0, 20);
+        setUnitShields(a2D1, 20);
+        a2Hijacked = 0;
+        a2WantAttach = 1;
+        a2Step = 1;
+    } else if (a2Step == 2) {
+        if (actT >= a2AttachT + 3) {
+            a2WantOff = 1;
+        }
+    } else if (a2Step == 3) {
+        if (T.isAliveUnit(a2D0) == 1) {
+            const o0 = bread(a2D0 + 0x4D);
+            if (o0 == T.ORDER_FOLLOW || o0 == T.ORDER_RECHARGE_UNIT) a2Hijacked = 1;
+        }
+        if (T.isAliveUnit(a2D1) == 1) {
+            const o1 = bread(a2D1 + 0x4D);
+            if (o1 == T.ORDER_FOLLOW || o1 == T.ORDER_RECHARGE_UNIT) a2Hijacked = 1;
+        }
+        if (actT >= a2OffStartT + 72) {
+            if (
+                a2Hijacked == 0 &&
+                T.isAliveUnit(a2D0) == 1 && T.isAliveUnit(a2D1) == 1 &&
+                wread(a2D0 + 0x28) <= 720 && wread(a2D1 + 0x28) <= 720 &&
+                dwread(a2D0 + 0x60) <= 35 * 256 && dwread(a2D1 + 0x60) <= 35 * 256
+            ) {
+                act2OffHoldOk = 1;
+            }
+            a2WantOn = 1;
+            a2Step = 4;
+        }
+    } else if (a2Step == 5) {
+        if (actT == a2OnStartT + 3 && T.isAliveUnit(a2Bat) == 1 && bread(a2Bat + 0x4D) == T.ORDER_NOTHING) {
+            T.setBatteryRecallEnabled(a2Bat, 1);
+        }
+        if (
+            T.isAliveUnit(a2D0) == 1 && T.isAliveUnit(a2D1) == 1 &&
+            dwread(a2D0 + 0x60) > 45 * 256 && dwread(a2D1 + 0x60) > 45 * 256
+        ) {
+            act2OnRecallOk = 1;
+            a2EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a2EndHold >= 24) startAct(3);
+        } else if (isMulti != 0 && replay == 0 && actT >= 260) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3: 3A 3종 안전 회수 + 3B 프로브 미흡수 + 3C 고립 섬 교착과 해소 ----
+function runAct3() {
+    a3SubT += 1;
+    if (a3Step == 0) {
+        // 3A: 배터리 3기 배치 (128px 간격 -> 각 3x2 로케이션 완전 비중첩, 파일론 전력권 내부)
+        a3BatKill = spawnBldgPtr(T.UID_BATTERY, P1, 784, BAT_Y);
+        a3BatRem  = spawnBldgPtr(T.UID_BATTERY, P1, 912, BAT_Y);
+        a3BatGive = spawnBldgPtr(T.UID_BATTERY, P1, 1040, BAT_Y);
+        setBatteryEnergy(a3BatKill, 200);
+        setBatteryEnergy(a3BatRem, 200);
+        setBatteryEnergy(a3BatGive, 200);
+        a3WantAttachCleanup = 1;
+        a3SubT = 0;
+        a3Step = 1;
+    } else if (a3Step == 2) {
+        if (a3SubT >= 3) {
+            a3WantEnableCleanup = 1;
+        }
+    } else if (a3Step == 3) {
+        if (a3SubT == 6) {
+            // 1) KillUnit 안전 회수
+            if (T.isAliveUnit(a3BatKill) == 1) {
+                boxLoc(LOC_SRC, wread(a3BatKill + 0x28), wread(a3BatKill + 0x2A), 24);
+                KillUnitAt(1, T.UID_BATTERY, LOC_SRC, P1);
+            }
+        } else if (a3SubT == 10) {
+            if (T.isAliveUnit(a3BatKill) == 0 && act3SafeCleanup3 < 1) act3SafeCleanup3 = 1;
+            // 2) RemoveUnit 안전 회수
+            if (T.isAliveUnit(a3BatRem) == 1) {
+                boxLoc(LOC_SRC, wread(a3BatRem + 0x28), wread(a3BatRem + 0x2A), 24);
+                RemoveUnitAt(1, T.UID_BATTERY, LOC_SRC, P1);
+            }
+        } else if (a3SubT == 14) {
+            if (T.isAliveUnit(a3BatRem) == 0 && act3SafeCleanup3 < 2) act3SafeCleanup3 = 2;
+            // 3) GiveUnits(P1 -> P2 -> P1) 안전 회수
+            if (T.isAliveUnit(a3BatGive) == 1) {
+                boxLoc(LOC_SRC, wread(a3BatGive + 0x28), wread(a3BatGive + 0x2A), 24);
+                GiveUnits(1, T.UID_BATTERY, P1, LOC_SRC, P2);
+            }
+        } else if (a3SubT == 18) {
+            if (T.isAliveUnit(a3BatGive) == 1) {
+                boxLoc(LOC_SRC, wread(a3BatGive + 0x28), wread(a3BatGive + 0x2A), 24);
+                GiveUnits(1, T.UID_BATTERY, P2, LOC_SRC, P1);
+            }
+        } else if (a3SubT == 22) {
+            if (T.isAliveUnit(a3BatGive) == 1) {
+                boxLoc(LOC_SRC, wread(a3BatGive + 0x28), wread(a3BatGive + 0x2A), 24);
+                RemoveUnitAt(1, T.UID_BATTERY, LOC_SRC, P1);
+            }
+            act3SafeCleanup3 = 3;
+            a3SubT = 0;
+            a3Step = 5;
+        }
+    } else if (a3Step == 5) {
+        // 3C: 물 건너 고립 섬 shields=19 프로브 헤드오브라인 교착 대조
+        // 먼저 육지 부상 질럿 생성 -> 나중에 고립 섬 프로브 생성 (플레이어 유닛 리스트 LIFO 선두 배치)
+        a3BatHol = spawnBldgPtr(T.UID_BATTERY, P1, BAT_X, BAT_Y);
+        setBatteryEnergy(a3BatHol, 200);
+        a3Zealot = spawnPtr(T.UID_ZEALOT, P1, 768, 928);
+        setUnitShields(a3Zealot, 15);
+        a3IsoProbe = spawnPtr(T.UID_PROBE, P1, ISLAND_X, ISLAND_Y);
+        setUnitShields(a3IsoProbe, 19);
+        a3HolStallOk = 0;
+        a3WantAttachHol = 1;
+        a3SubT = 0;
+        a3Step = 6;
+    } else if (a3Step == 7) {
+        if (a3SubT >= 3) {
+            a3WantEnableHol = 1;
+        }
+    } else if (a3Step == 8) {
+        // 교착 구간(84틱, 약 2주기): 자연 재생으로 19->20 완충되지 않도록 19 유지하며 육지 질럿 미충전 관측
+        if (T.isAliveUnit(a3IsoProbe) == 1 && dwread(a3IsoProbe + 0x60) > 19 * 256) {
+            dwwrite(a3IsoProbe + 0x60, 19 * 256);
+        }
+        if (a3SubT == 4 && T.isAliveUnit(a3BatHol) == 1 && bread(a3BatHol + 0x4D) == T.ORDER_NOTHING) {
+            T.setBatteryRecallEnabled(a3BatHol, 1);
+        }
+        if (a3SubT >= 84) {
+            if (T.isAliveUnit(a3Zealot) == 1 && dwread(a3Zealot + 0x60) <= 30 * 256) {
+                a3HolStallOk = 1;
+            }
+            // 교착 해소: 고립 프로브 실드를 최대치(20/20)로 완충 -> 다음 45틱 주기 내 육지 질럿 자동 귀환
+            setUnitShields(a3IsoProbe, 20);
+            a3SubT = 0;
+            a3Step = 9;
+        }
+    } else if (a3Step == 9) {
+        if (a3HolStallOk == 1 && T.isAliveUnit(a3Zealot) == 1 && dwread(a3Zealot + 0x60) > 42 * 256) {
+            act3HolResolved = 1;
+            a3EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a3EndHold >= 24 && act3ProbeUntouched == 1) {
+                enterSandbox();
+            }
+        } else if (isMulti != 0 && replay == 0 && a3SubT >= 130 && (act3ProbeUntouched == 1 || actT >= 360)) {
+            enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 (Deaths P8 219 == 1, 1인 전용) ----
+function stressSetup() {
+    clearArenaUnits();
+    if (T.isAliveUnit(watchProbe) == 1) {
+        boxLoc(LOC_SRC, PROBE_WATCH_X, PROBE_WATCH_Y, 48);
+        RemoveUnitAt(All, T.UID_PROBE, LOC_SRC, P1);
+        watchProbe = 0;
+    }
+
+    b0Done = 0;
+    stBit0Ok = 0;
+
+    b1Phase = 1;
+    b1T = 0;
+    stHolBat = 0;
+    stHolZea = 0;
+    stHolIso = 0;
+    stHolStall = 0;
+    stBit1Ok = 0;
+
+    b2Phase = 1;
+    b2T = 0;
+    b2Idx = 0;
+    stClnBat = 0;
+    stClnDone = 0;
+    stBit2Ok = 0;
+
+    b3Phase = 1;
+    b3Age = 0;
+    stProbe = 0;
+    stProbeX0 = 0;
+    stProbeY0 = 0;
+    stProbeBad = 0;
+    stBit3Ok = 0;
+}
+
+// Bit 0 (1): "PB3F" 4B 원복 무결성 + units.dat 228종 0B 무변조 + player>=8 / uid!=172 가드 거부 + 3막 통과
+function tickStressBit0() {
+    if (b0Done == 1) return;
+    var ok = 1;
+    if (T.isPb3fHeaderIntact() != 1) ok = 0;
+    if (checkDatClean() != 1 || datSumFull() != datFullBase) ok = 0;
+    boxLoc(LOC_AI, BAT_X, BAT_Y, 44);
+    if (T.attachBatteryAreatownFor(8, LOC_AI) != 0) ok = 0;
+    if (T.attachBatteryAreatownFor(11, LOC_AI) != 0) ok = 0;
+    if (T.isPb3fHeaderIntact() != 1) ok = 0;
+    if (stressActs != 1) ok = 0;
+    stBit0Ok = ok;
+    b0Done = 1;
+}
+
+// Bit 1 (2): Bit 2(5기 회수) 완료 후 단독 실행 - 고립 섬 shields=19 프로브 교착 -> Order 23 토글 + 실드 완충 해소 -> 육지 질럿 충전
+function tickStressBit1() {
+    if (b2Phase < 5) return;
+    b1T += 1;
+    if (b1Phase == 1) {
+        stHolBat = spawnBldgPtr(T.UID_BATTERY, P1, BAT_X, BAT_Y);
+        setBatteryEnergy(stHolBat, 200);
+        stHolZea = spawnPtr(T.UID_ZEALOT, P1, 768, 928);
+        setUnitShields(stHolZea, 15);
+        stHolIso = spawnPtr(T.UID_PROBE, P1, ISLAND_X, ISLAND_Y);
+        setUnitShields(stHolIso, 19);
+        if (T.boxBattery3x2(LOC_AI, stHolBat) == 1) {
+            T.attachBatteryAreatown(LOC_AI);
+        }
+        b1T = 0;
+        b1Phase = 2;
+    } else if (b1Phase == 2) {
+        if (b1T >= 3) {
+            T.setBatteryRecallEnabled(stHolBat, 1);
+            b1T = 0;
+            b1Phase = 3;
+        }
+    } else if (b1Phase == 3) {
+        if (T.isAliveUnit(stHolIso) == 1 && dwread(stHolIso + 0x60) > 19 * 256) {
+            dwwrite(stHolIso + 0x60, 19 * 256);
+        }
+        if (b1T == 4 && T.isAliveUnit(stHolBat) == 1 && bread(stHolBat + 0x4D) == T.ORDER_NOTHING) {
+            T.setBatteryRecallEnabled(stHolBat, 1);
+        }
+        if (b1T >= 84) {
+            if (T.isAliveUnit(stHolZea) == 1 && dwread(stHolZea + 0x60) <= 30 * 256) {
+                stHolStall = 1;
+            }
+            T.setBatteryRecallEnabled(stHolBat, 0);
+            setUnitShields(stHolIso, 20);
+            b1T = 0;
+            b1Phase = 4;
+        }
+    } else if (b1Phase == 4) {
+        if (b1T >= 4) {
+            T.setBatteryRecallEnabled(stHolBat, 1);
+            b1T = 0;
+            b1Phase = 5;
+        }
+    } else if (b1Phase == 5) {
+        if (stHolStall == 1 && T.isAliveUnit(stHolZea) == 1 && dwread(stHolZea + 0x60) > 42 * 256) {
+            stBit1Ok = 1;
+            b1Phase = 6;
+        } else if (b1T >= 120) {
+            b1Phase = 6;
+        }
+    }
+}
+
+// Bit 2 (4): 배터리 5기 연속 생성 -> 04 24 부착 -> Kill/Remove/GiveUnits(P1->P2->P1) 교차 회수 0% 크래시
+function tickStressBit2() {
+    b2T += 1;
+    if (b2Phase == 1) {
+        if (b2Idx >= 5) {
+            if (stClnDone == 5) stBit2Ok = 1;
+            b2Phase = 5;
+            return;
+        }
+        // 폭발 잔해와 겹치지 않도록 좌표를 교대(912 / 1040)하여 5기 연속 생성
+        const sx = (b2Idx % 2 == 0) ? 912 : 1040;
+        stClnBat = spawnBldgPtr(T.UID_BATTERY, P1, sx, BAT_Y);
+        setBatteryEnergy(stClnBat, 200);
+        if (T.boxBattery3x2(LOC_AI, stClnBat) == 1) {
+            T.attachBatteryAreatown(LOC_AI);
+        }
+        b2T = 0;
+        b2Phase = 2;
+    } else if (b2Phase == 2) {
+        if (b2T >= 3) {
+            T.setBatteryRecallEnabled(stClnBat, 1);
+            b2T = 0;
+            b2Phase = 3;
+        }
+    } else if (b2Phase == 3) {
+        if (b2T == 4 && T.isAliveUnit(stClnBat) == 1) {
+            boxLoc(LOC_SRC, wread(stClnBat + 0x28), wread(stClnBat + 0x2A), 24);
+            const mode = b2Idx % 3;
+            if (mode == 0) {
+                KillUnitAt(1, T.UID_BATTERY, LOC_SRC, P1);
+                b2Phase = 4;
+                b2T = 0;
+            } else if (mode == 1) {
+                RemoveUnitAt(1, T.UID_BATTERY, LOC_SRC, P1);
+                b2Phase = 4;
+                b2T = 0;
+            } else {
+                GiveUnits(1, T.UID_BATTERY, P1, LOC_SRC, P2);
+            }
+        } else if (b2T == 7 && T.isAliveUnit(stClnBat) == 1) {
+            boxLoc(LOC_SRC, wread(stClnBat + 0x28), wread(stClnBat + 0x2A), 24);
+            GiveUnits(1, T.UID_BATTERY, P2, LOC_SRC, P1);
+        } else if (b2T == 10 && T.isAliveUnit(stClnBat) == 1) {
+            boxLoc(LOC_SRC, wread(stClnBat + 0x28), wread(stClnBat + 0x2A), 24);
+            RemoveUnitAt(1, T.UID_BATTERY, LOC_SRC, P1);
+            b2Phase = 4;
+            b2T = 0;
+        }
+    } else if (b2Phase == 4) {
+        if (b2T >= 4) {
+            if (T.isAliveUnit(stClnBat) == 0) stClnDone += 1;
+            b2Idx += 1;
+            b2Phase = 1;
+            b2T = 0;
+        }
+    }
+}
+
+// Bit 3 (8): 신규 프로브 320f+ AI 미흡수 유지 (order != 81 && order != 85, 0px 이동)
+function tickStressBit3() {
+    if (b3Phase == 1) {
+        stProbe = spawnPtr(T.UID_PROBE, P1, PROBE_WATCH_X, PROBE_WATCH_Y);
+        if (stProbe != 0) {
+            makeInvincible(stProbe);
+            setUnitShields(stProbe, 20);
+            stProbeX0 = wread(stProbe + 0x28);
+            stProbeY0 = wread(stProbe + 0x2A);
+            // uid != 172 가드도 동시 검증
+            if (T.setBatteryRecallEnabled(stProbe, 1) != 0) stProbeBad = 1;
+        } else {
+            stProbeBad = 1;
+        }
+        b3Age = 0;
+        b3Phase = 2;
+    } else if (b3Phase == 2) {
+        b3Age += 1;
+        if (T.isAliveUnit(stProbe) == 0) {
+            stProbeBad = 1;
+        } else {
+            const ord = bread(stProbe + 0x4D);
+            if (ord == T.ORDER_HARVEST_MIN || ord == T.ORDER_MOVE_MINERAL) stProbeBad = 1;
+            if (ord != T.ORDER_GUARD && ord != T.ORDER_PLAYER_GUARD && ord != T.ORDER_NOTHING) stProbeBad = 1;
+            if (wread(stProbe + 0x28) != stProbeX0 || wread(stProbe + 0x2A) != stProbeY0) stProbeBad = 1;
+        }
+        if (b3Age >= 320) {
+            if (stProbeBad == 0) stBit3Ok = 1;
+            b3Phase = 3;
+        }
+    }
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stBit0Ok == 1 && T.isPb3fHeaderIntact() == 1 && checkDatClean() == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1) m = m | 8;
+    stressMask = m;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    if (stressT == 1) {
+        stressActs = actsPassed();
+        stressSetup();
+    }
+    tickStressBit0();
+    tickStressBit1();
+    tickStressBit2();
+    tickStressBit3();
+    if (b0Done == 1 && b1Phase == 6 && b2Phase == 5 && b3Phase == 3) {
+        finalizeStress();
+    } else if (stressT >= 380) {
+        finalizeStress();
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function aiLoc() { return LOC_AI; }
+
+function wantsAct1Attach() { return a1WantAttach; }
+function act1Battery()     { return a1Bat; }
+function onAct1Attached() {
+    a1WantAttach = 0;
+    a1AttachT = actT;
+    a1Step = 2;
+}
+function wantsAct1Enable() { return a1WantEnable; }
+function onAct1Enabled() {
+    a1WantEnable = 0;
+    a1Step = 3;
+}
+
+function wantsAct2Attach() { return a2WantAttach; }
+function act2Battery()     { return a2Bat; }
+function onAct2Attached() {
+    a2WantAttach = 0;
+    a2AttachT = actT;
+    a2Step = 2;
+}
+function wantsAct2Off() { return a2WantOff; }
+function onAct2OffApplied() {
+    a2WantOff = 0;
+    a2OffStartT = actT;
+    // 부상 드라군 2기에 좌측 원거리(640, 928) 수동 이동 명령 발령
+    boxLoc(LOC_SRC, 800, 936, 64);
+    boxLoc(LOC_DST, 640, 928, 32);
+    Order(T.UID_DRAGOON, P1, LOC_SRC, Move, LOC_DST);
+    a2Step = 3;
+}
+function wantsAct2On() { return a2WantOn; }
+function onAct2OnApplied() {
+    a2WantOn = 0;
+    a2OnStartT = actT;
+    a2Step = 5;
+}
+
+function wantsAct3AttachCleanup() { return a3WantAttachCleanup; }
+function act3BatKill() { return a3BatKill; }
+function act3BatRem()  { return a3BatRem; }
+function act3BatGive() { return a3BatGive; }
+function onAct3CleanupAttached() {
+    a3WantAttachCleanup = 0;
+    a3SubT = 0;
+    a3Step = 2;
+}
+function wantsAct3EnableCleanup() { return a3WantEnableCleanup; }
+function onAct3CleanupEnabled() {
+    a3WantEnableCleanup = 0;
+    a3SubT = 0;
+    a3Step = 3;
+}
+function wantsAct3AttachHol() { return a3WantAttachHol; }
+function act3BatHol() { return a3BatHol; }
+function onAct3HolAttached() {
+    a3WantAttachHol = 0;
+    a3SubT = 0;
+    a3Step = 7;
+}
+function wantsAct3EnableHol() { return a3WantEnableHol; }
+function onAct3HolEnabled() {
+    a3WantEnableHol = 0;
+    a3SubT = 0;
+    a3Step = 8;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (t > 2 && datSumFast() != datFastBase) datTouched = 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    tickWatchProbe();
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else tickSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1RechargedCount, 202);
+    SetDeaths(P8, SetTo, act1Order67Seen, 203);
+    SetDeaths(P8, SetTo, act2OffHoldOk, 204);
+    SetDeaths(P8, SetTo, act2OnRecallOk, 205);
+    SetDeaths(P8, SetTo, act3SafeCleanup3, 206);
+    SetDeaths(P8, SetTo, act3ProbeUntouched, 207);
+    SetDeaths(P8, SetTo, act3HolResolved, 208);
+    SetDeaths(P8, SetTo, pb3fAndDatOk(), 209);
+    var allDone = 0;
+    if (((isMulti != 0 && act >= 4) || (isMulti == 0 && act >= 3)) && actsPassed() == 1) allDone = 1;
+    SetDeaths(P8, SetTo, allDone, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allDone == 1) && syncRng == 0) syncRng = dwread(0x51CA14);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Header integrity, island stall, 5-battery cleanup, probe guard  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Running automated edge-case and 320-tick probe isolation verification");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing human Protoss Shield Battery auto-recall");
+        printAt(9, "\x04Surgical 3x2 battery activation keeps nearby workers untouched");
+        printAt(10, "\x07[J] Squad Recall   \x04[K] ON/OFF Toggle   [L] Cleanup & Island Guard");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Auto Shield Recall  \x07Recharged:{}/5  RecallActive:{}", act1RechargedCount, act1Order67Seen);
+        printAt(9, "\x04Damaged Protoss squad rallies in 128px groups and recharges shields");
+        printAt(10, "\x07[J] Squad Recall   \x04[K] ON/OFF Toggle   [L] Cleanup & Island Guard");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Recall Toggle  \x07OFF Hold:{}  ON Recall:{}", act2OffHoldOk, act2OnRecallOk);
+        printAt(9, "\x04Order 23 preserves manual move; switching to 156 recalls immediately");
+        printAt(10, "\x04[J] Squad Recall   \x07[K] ON/OFF Toggle   \x04[L] Cleanup & Island Guard");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Safety & Guards  \x07Cleanup:{}/3  ProbeFree:{}  IslandFix:{}", act3SafeCleanup3, act3ProbeUntouched, act3HolResolved);
+        printAt(9, "\x04Kill/Remove/Give safe; island probe stall clears once shield fills");
+        printAt(10, "\x04[J] Squad Recall   [K] ON/OFF Toggle   \x07[L] Cleanup & Island Guard");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Battery recalls wounded units automatically while watch probe stays idle");
+        printAt(10, "\x07[J] Squad Recall   \x04[K] ON/OFF Toggle   [L] Cleanup & Island Guard");
+    }
+    setcurpl(cp);
+}

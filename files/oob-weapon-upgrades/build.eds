@@ -1,0 +1,8 @@
+[main]
+input: oob-weapon-upgrades-base.scx
+output: oob-weapon-upgrades.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,107 @@
+// mstate-3-turret-root-blackout: 단일 바이트 CUnit+0x97과 0x51CE98 동기 안개 플러시 기반 0타일 완전 실명 포탑 속박 라이브러리
+// units.dat를 단 1바이트도 고치지 않고, CUnit+0xDC 비트 25도 건드리지 않는다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const FOG_TICK = 0x51CE98;           // 안개 재계산 카운트다운 (동기 구간에 1 기록 시 다음 프레임 즉시 재계산)
+
+const MSTATE_RESET = 0;              // 정상 이동 상태 재분류 및 시야 복원
+const MSTATE_TURRET_ROOT = 3;        // 0타일 완전 실명, 0px 영구 속박, 360도 회전 사격, 원본 반경 트루사이트 유지
+const MSTATE_STATIONARY_BLIND = 4;   // 지상 건물 및 시즈 모드 전차용 0타일 실명, 속박, 회전
+const MSTATE_FULL_FREEZE = 6;        // 0타일 완전 실명, 0px 영구 속박, 회전 완전 동결
+
+const ORDER_LAND = 71;
+const ORDER_LIFT = 72;
+const ORDER_SIEGE_MODE = 98;
+const ORDER_TANK_MODE = 99;
+const ORDER_BURROW = 116;
+const ORDER_UNBURROW = 118;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 반드시 전 피어 동기 구간에서만 호출한다 (다음 프레임 앞단에서 안개를 즉시 재계산한다)
+function flushFogNow() {
+    dwwrite(FOG_TICK, 1);
+}
+
+// 이동 유닛(마린, 탱크 모드, 사이언스 베슬)에 0타일 실명 + 0px 속박 + 360도 회전 사격 적용
+function applyTurretBlackout(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x97, MSTATE_TURRET_ROOT);
+    return 1;
+}
+
+// 지상 건물 및 시즈 모드 전차 본체에 0타일 실명 + 속박 적용
+function applyStationaryBlackout(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x97, MSTATE_STATIONARY_BLIND);
+    return 1;
+}
+
+// 0타일 실명 + 0px 속박 + 회전 완전 동결 (보조 포탑이 있으면 함께 동결하며 CUnit+0xDC 비트 25는 건드리지 않는다)
+function applyFullFreezeBlackout(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x97, MSTATE_FULL_FREEZE);
+    const sub = dwread(u + 0x70);
+    if (isAliveUnit(sub) == 1) {
+        bwrite(sub + 0x97, MSTATE_FULL_FREEZE);
+    }
+    return 1;
+}
+
+// 1프레임 즉시 시야, 이동, 회전 완전 복원 (보조 포탑 포함)
+function restoreMovementAndVision(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x97, MSTATE_RESET);
+    const sub = dwread(u + 0x70);
+    if (isAliveUnit(sub) == 1) {
+        bwrite(sub + 0x97, MSTATE_RESET);
+    }
+    flushFogNow();
+    return 1;
+}
+
+// 시즈 변신, 잠복, 이착륙 등 이동 상태 초기화 오더 진행 여부 확인
+function isResetTransitionOrder(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == ORDER_SIEGE_MODE || ord == ORDER_TANK_MODE) return 1;
+    if (ord == ORDER_BURROW || ord == ORDER_UNBURROW) return 1;
+    if (ord == ORDER_LAND || ord == ORDER_LIFT) return 1;
+    return 0;
+}
+
+// 시즈 변신, 잠복, 이착륙, 탑승/하차, MoveUnit 직후 엔진이 CUnit+0x97을 0으로 초기화한 경우 재무장 + 안개 플러시
+function rearmMovementBlackout(u, targetMode) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (targetMode != MSTATE_TURRET_ROOT && targetMode != MSTATE_STATIONARY_BLIND && targetMode != MSTATE_FULL_FREEZE) {
+        return 0;
+    }
+    if (isResetTransitionOrder(u) == 1) return 0;
+
+    var changed = 0;
+    if (bread(u + 0x97) != targetMode) {
+        bwrite(u + 0x97, targetMode);
+        changed = 1;
+    }
+    if (targetMode == MSTATE_FULL_FREEZE) {
+        const sub = dwread(u + 0x70);
+        if (isAliveUnit(sub) == 1 && bread(sub + 0x97) != MSTATE_FULL_FREEZE) {
+            bwrite(sub + 0x97, MSTATE_FULL_FREEZE);
+            changed = 1;
+        }
+    }
+    if (changed == 1) {
+        flushFogNow();
+    }
+    return changed;
+}

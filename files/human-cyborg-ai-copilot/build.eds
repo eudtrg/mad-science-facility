@@ -1,0 +1,8 @@
+[main]
+input: human-cyborg-ai-copilot-base.scx
+output: human-cyborg-ai-copilot.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

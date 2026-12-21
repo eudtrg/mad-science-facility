@@ -1,0 +1,281 @@
+// jump-shadow: 3막 시연 무대, 포물선 이동, HUD, P8 관측, 내부 체공 즉사 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT   = 0x628438;
+const UID_ULTRA   = 39;
+const UID_DRAGOON = 66;
+const UID_REAVER  = 83;
+const UID_HYDRA   = 38;
+
+const squad    = EUDArray(4);
+const foes     = EUDArray(3);
+const squadUid = [UID_ULTRA, UID_DRAGOON, UID_REAVER, UID_HYDRA];
+const baseX2   = [832, 944, 1056, 1168];
+
+var t           = 0;
+var lUltra      = 0;
+var lDrag       = 0;
+var rUltra      = 0;
+var rDrag       = 0;
+var curLift     = 0;
+var shadowBaseY = 1040;
+var s2Cleared   = 0;
+var stressDone  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) != u) return u;
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, uid, P1, $L("Location 1"), owner);
+    return u;
+}
+
+function movePtr(u, uid, tx, ty) {
+    if (u == 0 || bread(u + 0x4D) == 0) return;
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), cx, cy, 18);
+    boxLoc($L("Location 2"), tx, ty, 8);
+    MoveUnit(1, uid, P1, $L("Location 1"), $L("Location 2"));
+}
+
+function countEnemyMarines() {
+    var cnt = 0;
+    for (var i = 0; i < 3; i++) {
+        if (foes[i] != 0 && bread(foes[i] + 0x4D) != 0 && dwread(foes[i] + 0x08) > 0) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function getSquadUid(i) {
+    return squadUid[i];
+}
+
+function getSquadUnit(i) {
+    return squad[i];
+}
+
+function initStage() {
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    boxLoc($L("Location 1"), 864, 1008, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1008, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 1008, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // [1/3] 동일 유닛 2쌍 1:1 비교: 좌측(일반 MoveUnit) vs 우측(Order 72 그림자 Y 고정 3D 점프)
+    lUltra = spawnUnit(UID_ULTRA,   P1, 784,  1040);
+    lDrag  = spawnUnit(UID_DRAGOON, P1, 888,  1040);
+    rUltra = spawnUnit(UID_ULTRA,   P1, 1072, 1040);
+    rDrag  = spawnUnit(UID_DRAGOON, P1, 1176, 1040);
+
+    // 카메라 중심을 Y=1008로 내려 최하단 출발/착지선(Y=1048)과의 차이를 dy=+40(<+60)으로 유지
+    boxLoc($L("Location 1"), 1024, 1008, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function nextTick() {
+    t += 1;
+    // 1막 이륙 각인 직후 상태(Order 74 + 건물 이륙 비트)는 복구 호출 직전에 관측
+    if (t == 23) {
+        if (rUltra != 0 && rDrag != 0
+            && bread(rUltra + 0x4D) == 74 && bread(rDrag + 0x4D) == 74
+            && (dwread(rUltra + 0xDC) & T.FLAG_LIFTED_BUILDING) != 0) {
+            SetDeaths(P8, SetTo, 1, 200);
+        }
+    }
+    return t;
+}
+
+function drawHud() {
+    if (t <= 446) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 158) {
+            eprintf("\x03[1/3] \x04Left: Plain Move  |  Right: Grounded Shadow Jump  \x07Height: {} px  \x03Shadow Y: {}", curLift, shadowBaseY);
+        } else if (t < 310) {
+            var leftEnemies = countEnemyMarines();
+            eprintf("\x03[2/3] \x04Wall Leap & High-Ground Landing  \x07Height: {} px  \x03Shadow Y: {}  Foes: {}", curLift, shadowBaseY, leftEnemies);
+        } else {
+            eprintf("\x03[3/3] \x04High-to-Low Diagonal Leap  \x07Height: {} px  \x03Shadow Y: {}", curLift, shadowBaseY);
+        }
+        setcurpl(cp);
+    }
+}
+
+function tickStress() {
+    // 공개 시연(444프레임) 종료 뒤 스트레스 검증: 도약 체공 중 즉사 시 크래시 없이 이미지·유닛 정리
+    if (t == 454) {
+        for (var i = 0; i < 4; i++) {
+            T.setLiftDatFlag(squadUid[i], 1);
+            if (squad[i] != 0) dwwrite(squad[i] + 0xDC, dwread(squad[i] + 0xDC) & 0xFBFFFFFF);
+            T.beginJumpStamp(squad[i]);
+        }
+    }
+    if (t == 455) {
+        for (var i = 0; i < 4; i++) {
+            T.setLiftDatFlag(squadUid[i], 0);
+            T.finishJumpStamp(squad[i]);
+        }
+    }
+    if (t == 459) {
+        for (var i = 0; i < 4; i++) movePtr(squad[i], squadUid[i], baseX2[i] + 64, 936);
+    }
+    if (t == 462) {
+        boxLoc($L("Location 1"), 1032, 960, 320);
+        KillUnitAt(All, "(men)", $L("Location 1"), P1);
+    }
+    if (t == 492 && stressDone == 0) {
+        stressDone = 1;
+        SetDeaths(P8, SetTo, 1, 205);
+    }
+}
+
+function updateStage() {
+    // [1/3] 좌우 대조 포물선 활공 및 착지 보정 (t=22..156)
+    if (t == 22) {
+        shadowBaseY = 1040;
+    }
+    if (t >= 26 && t <= 122 && (t % 2 == 0)) {
+        var k1 = (t - 26) / 2;                   // 0..48 (정점 k1=24, t=74)
+        var dx1 = (k1 * 48) / 48;                // 0..+48px 수평 활공
+        var arc1 = (k1 * (48 - k1) * 140) / 576; // 최대 140px 포물선
+        curLift = arc1;
+        movePtr(lUltra, UID_ULTRA,   784  + dx1, 1040 - arc1);
+        movePtr(lDrag,  UID_DRAGOON, 888  + dx1, 1040 - arc1);
+        movePtr(rUltra, UID_ULTRA,   1072 + dx1, 1040 - arc1);
+        movePtr(rDrag,  UID_DRAGOON, 1176 + dx1, 1040 - arc1);
+    }
+    if (t == 124) {
+        curLift = 0;
+    }
+    if (t == 127) {
+        movePtr(rUltra, UID_ULTRA,   1120, 1042);
+        movePtr(rDrag,  UID_DRAGOON, 1224, 1042);
+    }
+    if (t == 129) {
+        movePtr(rUltra, UID_ULTRA,   1120, 1040);
+        movePtr(rDrag,  UID_DRAGOON, 1224, 1040);
+        if (bread(rUltra + 0x4D) != 70 && bread(rDrag + 0x4D) != 70 && wread(rUltra + 0x2A) >= 1032) {
+            SetDeaths(P8, SetTo, 1, 201);
+        }
+    }
+
+    // [2/3] 적 보급고 방어선 배치, 포물선 돌파, 착지 보정 및 후방 기습 (t=158..308)
+    if (t == 158) {
+        RemoveUnit("Zerg Ultralisk", P1);
+        RemoveUnit("Protoss Dragoon", P1);
+        curLift = 0;
+        shadowBaseY = 1048;
+
+        for (var b = 0; b < 4; b++) {
+            var dep = spawnUnit(109, P2, 856 + b * 112, 972);
+            if (dep != 0) dwwrite(dep + 0xDC, dwread(dep + 0xDC) | 0x04000000);
+        }
+        foes[0] = spawnUnit(0, P2, baseX2[0] + 40, 892);
+        foes[1] = spawnUnit(0, P2, baseX2[1] + 40, 892);
+        foes[2] = spawnUnit(0, P2, baseX2[3] + 40, 892);
+        for (var m = 0; m < 3; m++) {
+            if (foes[m] != 0) dwwrite(foes[m] + 0x08, 4 * 256);
+        }
+        for (var i = 0; i < 4; i++) {
+            squad[i] = spawnUnit(squadUid[i], P1, baseX2[i], 1048);
+            if (squad[i] != 0) dwwrite(squad[i] + 0xDC, dwread(squad[i] + 0xDC) | 0x04000000);
+        }
+    }
+    if (t >= 172 && t <= 244 && (t % 2 == 0)) {
+        var k2 = (t - 172) / 2;                 // 0..36 (정점 k2=18, t=208)
+        var baseY2 = 1048 - (k2 * 152) / 36;    // 1048 -> 896
+        var arc2 = (k2 * (36 - k2) * 90) / 324; // 추가 포물선 고도 0..90..0
+        curLift = (1048 - baseY2) + arc2;
+        for (var i = 0; i < 4; i++) {
+            bwrite(squad[i] + 0x55, 30);        // 공중 체공 중 사격 멈칫 방지
+            movePtr(squad[i], squadUid[i], baseX2[i], baseY2 - arc2);
+        }
+    }
+    if (t == 246) {
+        curLift = 0;
+        shadowBaseY = 896;
+    }
+    if (t == 249) {
+        for (var i = 0; i < 4; i++) movePtr(squad[i], squadUid[i], baseX2[i], 898);
+    }
+    if (t == 251) {
+        var landOk2 = 1;
+        for (var i = 0; i < 4; i++) {
+            movePtr(squad[i], squadUid[i], baseX2[i], 896);
+            bwrite(squad[i] + 0x55, 0);
+            if (bread(squad[i] + 0x4D) == 70 || wread(squad[i] + 0x2A) > 916) landOk2 = 0;
+        }
+        if (landOk2 == 1) SetDeaths(P8, SetTo, 1, 202);
+    }
+    if (t >= 253 && t <= 308 && s2Cleared == 0) {
+        if (foes[0] != 0 && bread(foes[0] + 0x4D) != 0 && bread(squad[0] + 0x4D) != 10) {
+            dwwrite(squad[0] + 0x5C, foes[0]); bwrite(squad[0] + 0x4E, 0); bwrite(squad[0] + 0x85, 0); bwrite(squad[0] + 0x4D, 10);
+        }
+        if (foes[1] != 0 && bread(foes[1] + 0x4D) != 0 && bread(squad[1] + 0x4D) != 10) {
+            dwwrite(squad[1] + 0x5C, foes[1]); bwrite(squad[1] + 0x4E, 0); bwrite(squad[1] + 0x85, 0); bwrite(squad[1] + 0x4D, 10);
+        }
+        if (foes[2] != 0 && bread(foes[2] + 0x4D) != 0 && bread(squad[3] + 0x4D) != 10) {
+            dwwrite(squad[3] + 0x5C, foes[2]); bwrite(squad[3] + 0x4E, 0); bwrite(squad[3] + 0x85, 0); bwrite(squad[3] + 0x4D, 10);
+        }
+        if (countEnemyMarines() == 0) {
+            s2Cleared = 1;
+            SetDeaths(P8, SetTo, 1, 203);
+        }
+    }
+
+    // [3/3] 상단 고지(Y=896)에서 바리케이드를 넘어 우하단 저지(Y=1048, +64px)로 귀환 도약 (t=310..444)
+    if (t == 310) {
+        RemoveUnit("Terran Marine", P2);
+        for (var i = 0; i < 4; i++) {
+            movePtr(squad[i], squadUid[i], baseX2[i], 896);
+            bwrite(squad[i] + 0x4D, 3);
+        }
+        shadowBaseY = 896;
+    }
+    if (t >= 318 && t <= 394 && (t % 2 == 0)) {
+        var k3 = (t - 318) / 2;                  // 0..38 (정점 k3=19, t=356)
+        var dx3 = (k3 * 64) / 38;                // 0..+64px 우측 활강
+        var baseY3 = 896 + (k3 * 152) / 38;      // 896 -> 1048
+        var arc3 = (k3 * (38 - k3) * 104) / 361; // 위로 솟는 포물선 고도
+        curLift = arc3;
+        for (var i = 0; i < 4; i++) {
+            movePtr(squad[i], squadUid[i], baseX2[i] + dx3, baseY3 - arc3);
+        }
+    }
+    if (t == 396) {
+        curLift = 0;
+        shadowBaseY = 1048;
+    }
+    if (t == 399) {
+        for (var i = 0; i < 4; i++) movePtr(squad[i], squadUid[i], baseX2[i] + 64, 1050);
+    }
+    if (t == 402) {
+        var landOk3 = 1;
+        for (var i = 0; i < 4; i++) {
+            movePtr(squad[i], squadUid[i], baseX2[i] + 64, 1048);
+            if (bread(squad[i] + 0x4D) == 70 || wread(squad[i] + 0x2A) < 1030 || wread(squad[i] + 0x28) < baseX2[i] + 48) {
+                landOk3 = 0;
+            }
+        }
+        if (landOk3 == 1) SetDeaths(P8, SetTo, 1, 204);
+    }
+
+    drawHud();
+    tickStress();
+}

@@ -1,0 +1,45 @@
+// cross-iscript-ring-burst: Order 181 + anim 186 0-CUnit 9발 폭발 링 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initRingBurstDat();
+    S.initStage();
+    T.setRingSkin(S.getSkinImg());
+}
+
+function beforeTriggerExec() {
+    // 진행 중인 링 폭발 발동 확인 및 9발 종료 후 자동 대기 복귀
+    const ev = T.stepRingBurst();
+    if (ev == 1) {
+        S.onBurstDispatched();
+    } else if (ev == 2) {
+        S.onBurstRecovered();
+    }
+
+    // [J] 오른쪽 마린에서 0-CUnit 9발 원형 폭발 링(anim 186) 발사
+    if (S.pressedFire() == 1) {
+        if (T.triggerRingBurst(S.getBurstMarine(), S.getSkinImg()) == 1) {
+            S.onBurstRequested();
+        }
+    }
+
+    // [K] sprites.dat[0][380] 실시간 스킨 교체 (Yamato 544 -> Recall 391 -> Scanner 546)
+    if (S.pressedSwapSkin() == 1) {
+        T.setRingSkin(S.cycleSkin());
+    }
+
+    // [L] 기본 야마토 스킨 및 마린 대기 상태 리셋
+    if (S.pressedReset() == 1) {
+        T.cancelAndReset(S.getBurstMarine());
+        S.resetStage();
+        T.setRingSkin(S.getSkinImg());
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

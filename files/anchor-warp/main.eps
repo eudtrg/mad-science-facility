@@ -1,0 +1,39 @@
+// 선택과 로케이션 없는 적·건물 앵커 워프 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 적 건물 앵커 동시 워프, [K] 이동 적 유닛 앵커 순차 워프, [L] 리셋
+    if (S.pressedBuildingScene() == 1) S.startScene(1);
+    if (S.pressedMovingScene() == 1) S.startScene(2);
+    if (S.pressedReset() == 1) S.resetStage();
+
+    // 장면 1: 지상 건물 앵커로 4기를 같은 프레임에 일제 워프
+    if (S.readyBuildingBurst() == 1) {
+        const depot = S.getDepot();
+        T.anchorWarp(S.getTank(), depot);
+        T.anchorWarp(S.getUltra(), depot);
+        T.anchorWarp(S.getMarine1(), depot);
+        T.anchorWarp(S.getMarine2(), depot);
+    }
+
+    // 장면 2: 비건물 이동 앵커는 15프레임 간격이 비면 한 기씩 워프
+    const mobUnit = S.peekMovingUnit();
+    const dragoon = S.getDragoon();
+    if (mobUnit != 0 && T.canAnchorWarp(mobUnit, dragoon) == 1) {
+        if (T.anchorWarp(mobUnit, dragoon) == 1) {
+            S.commitMovingWarp();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

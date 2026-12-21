@@ -1,0 +1,228 @@
+// orbital-blade: 비미사일 flingy + behavior=7 + launchSpin 영구 공전 화염 쌍링 핵심 기법
+// 호출 순서:
+//   1) 사격 전: initOrbitalFlingy(FLINGY_ORBIT, ORBIT_TOP_SPEED, ORBIT_TURN_SPEED)
+//               setOrbitalTrailVisual(IMG_FIRE_TRAIL) // 선택: 화염 폭발 잔상 교체
+//               enableOrbitalWeapon(w, FLINGY_ORBIT, 15, 36, 240)
+//   2) 원복 시: disableOrbitalWeapon(), restoreOrbitalFlingy(), restoreOrbitalTrailVisual()
+const FLINGY_SPRITE   = 0x6CA318; // flingy.dat[0] 스프라이트 번호 (2B x 209)
+const FLINGY_TOPSPD   = 0x6C9EF8; // flingy.dat[1] 최대 속도 (4B x 209, px/f x 256)
+const FLINGY_ACCEL    = 0x6C9C78; // flingy.dat[2] 가속도 (2B x 209)
+const FLINGY_TURNSPD  = 0x6C9E20; // flingy.dat[4] 회전 속도 (1B x 209, >=2 필수)
+const FLINGY_MOVECTRL = 0x6C9858; // flingy.dat[6] 이동 방식 (1B x 209, 1=감속 없음)
+const SPRITES_IMG     = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517, 0..998)
+const IMAGES_FULL_ISC = 0x66D4D8; // images.dat[3] 전체 iscript 플래그 (1B x 999)
+
+const WEP_FLINGY      = 0x656CA8; // weapons.dat[1] flingy 번호 (4B x 130)
+const WEP_TARGETFLAGS = 0x657998; // weapons.dat[3] 표적 플래그 (2B x 130)
+const WEP_MINRANGE    = 0x656A18; // weapons.dat[4] 최소 사거리 (4B x 130)
+const WEP_MAXRANGE    = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+const WEP_BEHAVIOR    = 0x656670; // weapons.dat[8] 탄환 행동 (1B x 130, 7=바운스 추적)
+const WEP_EXPLOSION   = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130, 3=적 스플래시)
+const WEP_INNER_SPL   = 0x656888; // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEP_MID_SPL     = 0x6570C8; // weapons.dat[12] 중간 스플래시 반경 (2B x 130)
+const WEP_OUTER_SPL   = 0x657780; // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const WEP_DAMAGE      = 0x656EB0; // weapons.dat[14] 기본 피해 (2B x 130)
+const WEP_COOLDOWN    = 0x656FB8; // weapons.dat[16] 재공격 대기 (1B x 130)
+const WEP_HITCOUNT    = 0x6564E0; // weapons.dat[17] 공격 횟수 (1B x 130, 2=쌍발)
+const WEP_LAUNCHSPIN  = 0x657888; // weapons.dat[19] 발사 각도 편차 (1B x 130, 64=+-90도)
+
+const FLINGY_ORBIT     = 173;  // 비미사일 슬롯 (원판 205번 문 장식; 미사용 대안 106, 87)
+const SPRITE_ORBIT     = 510;  // 주 이미지 985 (2프레임 지면 잔상 + 스플래시 반복)
+const IMG_ORBIT_MAIN   = 985;  // 전체 iscript=0 (Anim 2/13 무시)
+const SPRITE_TRAIL     = 511;  // 지면 잔상 스프라이트 (원판 이미지 961)
+const IMG_FIRE_TRAIL   = 332;  // 화염 폭발 잔상 (18프레임 후 자동 소멸)
+const ORBIT_TOP_SPEED  = 3072; // 12 px/프레임
+const ORBIT_TURN_SPEED = 8;    // 공전 반경 약 122 px (유효 회전 4/256, 주기 64프레임)
+
+// 원복용 백업 슬롯
+var savedFid = 0xFFFF;
+var bakFlingySprite = 0;
+var bakFlingyTopSpd = 0;
+var bakFlingyAccel = 0;
+var bakFlingyTurnSpd = 0;
+var bakFlingyMoveCtrl = 0;
+var bakImgFullIsc = 0;
+
+var trailSaved = 0;
+var bakTrailImg = 0;
+
+var savedWid = 0xFFFF;
+var bakWepFlingy = 0;
+var bakWepFlags = 0;
+var bakWepMinRng = 0;
+var bakWepMaxRng = 0;
+var bakWepBeh = 0;
+var bakWepExp = 0;
+var bakWepInner = 0;
+var bakWepMid = 0;
+var bakWepOuter = 0;
+var bakWepDmg = 0;
+var bakWepCd = 0;
+var bakWepHit = 0;
+var bakWepSpin = 0;
+
+// --- 내부 가드 ---
+// 호밍 조임 대역(141..171, 201..206) 밖의 유효 flingy만 허용
+function isNonMissileFlingy(fid) {
+    if (fid > 208) return 0;
+    if (fid >= 141 && fid <= 171) return 0;
+    if (fid >= 201 && fid <= 206) return 0;
+    return 1;
+}
+
+// 폭발 분류 크래시 번호(19, 20, 23, 25 이상) 차단
+function isSafeExplosion(exp) {
+    if (exp > 24 || exp == 19 || exp == 20 || exp == 23) return 0;
+    return 1;
+}
+
+// --- 1) 비미사일 공전 flingy 설정 및 원복 ---
+function restoreOrbitalFlingy() {
+    if (savedFid == 0xFFFF) return;
+    wwrite(FLINGY_SPRITE + savedFid * 2, bakFlingySprite);
+    dwwrite(FLINGY_TOPSPD + savedFid * 4, bakFlingyTopSpd);
+    wwrite(FLINGY_ACCEL + savedFid * 2, bakFlingyAccel);
+    bwrite(FLINGY_TURNSPD + savedFid, bakFlingyTurnSpd);
+    bwrite(FLINGY_MOVECTRL + savedFid, bakFlingyMoveCtrl);
+    bwrite(IMAGES_FULL_ISC + IMG_ORBIT_MAIN, bakImgFullIsc);
+    savedFid = 0xFFFF;
+}
+
+// 공전 반경 근사식: R ~= topSpeed / (2 * pi * (turnSpeed >> 1))
+function initOrbitalFlingy(fid, topSpeed, turnSpeed) {
+    if (isNonMissileFlingy(fid) == 0) return 0;
+    var ts = turnSpeed;
+    var spd = topSpeed;
+    if (ts < 2) { ts = 2; }
+    if (ts > 127) { ts = 127; }
+    if (spd < 256) { spd = 256; }
+
+    if (savedFid != 0xFFFF && savedFid != fid) {
+        restoreOrbitalFlingy();
+    }
+    if (savedFid == 0xFFFF) {
+        bakFlingySprite = wread(FLINGY_SPRITE + fid * 2);
+        bakFlingyTopSpd = dwread(FLINGY_TOPSPD + fid * 4);
+        bakFlingyAccel = wread(FLINGY_ACCEL + fid * 2);
+        bakFlingyTurnSpd = bread(FLINGY_TURNSPD + fid);
+        bakFlingyMoveCtrl = bread(FLINGY_MOVECTRL + fid);
+        bakImgFullIsc = bread(IMAGES_FULL_ISC + IMG_ORBIT_MAIN);
+        savedFid = fid;
+    }
+
+    var acc = spd;
+    if (acc > 65535) { acc = 65535; }
+    bwrite(IMAGES_FULL_ISC + IMG_ORBIT_MAIN, 0);
+    wwrite(FLINGY_SPRITE + fid * 2, SPRITE_ORBIT);
+    dwwrite(FLINGY_TOPSPD + fid * 4, spd);
+    wwrite(FLINGY_ACCEL + fid * 2, acc);
+    bwrite(FLINGY_TURNSPD + fid, ts);
+    bwrite(FLINGY_MOVECTRL + fid, 1);
+    return 1;
+}
+
+// --- 2) 지면 잔상(sprite 511) 화염 연출 교체 및 원복 (선택) ---
+// 주의: 지면 잔상 이미지로 교체 시 반드시 Anim 0이 end로 끝나는 이미지를 사용
+function setOrbitalTrailVisual(imgId) {
+    if (imgId > 998) return 0;
+    if (trailSaved == 0) {
+        bakTrailImg = wread(SPRITES_IMG + SPRITE_TRAIL * 2);
+        trailSaved = 1;
+    }
+    wwrite(SPRITES_IMG + SPRITE_TRAIL * 2, imgId);
+    return 1;
+}
+
+function restoreOrbitalTrailVisual() {
+    if (trailSaved == 0) return;
+    wwrite(SPRITES_IMG + SPRITE_TRAIL * 2, bakTrailImg);
+    trailSaved = 0;
+}
+
+// --- 3) 무기 공전 쌍링 패치 및 원복 ---
+function disableOrbitalWeapon() {
+    if (savedWid == 0xFFFF) return;
+    dwwrite(WEP_FLINGY + savedWid * 4, bakWepFlingy);
+    wwrite(WEP_TARGETFLAGS + savedWid * 2, bakWepFlags);
+    dwwrite(WEP_MINRANGE + savedWid * 4, bakWepMinRng);
+    dwwrite(WEP_MAXRANGE + savedWid * 4, bakWepMaxRng);
+    bwrite(WEP_BEHAVIOR + savedWid, bakWepBeh);
+    bwrite(WEP_EXPLOSION + savedWid, bakWepExp);
+    wwrite(WEP_INNER_SPL + savedWid * 2, bakWepInner);
+    wwrite(WEP_MID_SPL + savedWid * 2, bakWepMid);
+    wwrite(WEP_OUTER_SPL + savedWid * 2, bakWepOuter);
+    wwrite(WEP_DAMAGE + savedWid * 2, bakWepDmg);
+    bwrite(WEP_COOLDOWN + savedWid, bakWepCd);
+    bwrite(WEP_HITCOUNT + savedWid, bakWepHit);
+    bwrite(WEP_LAUNCHSPIN + savedWid, bakWepSpin);
+    savedWid = 0xFFFF;
+}
+
+// w != 109 필수 (109번 무기는 러커 1회 피격 제한 경로를 탐)
+function enableOrbitalWeapon(w, fid, dmg, outerSplash, cooldown) {
+    if (w >= 130 || w == 109) return 0;
+    if (isNonMissileFlingy(fid) == 0) return 0;
+    var spl = outerSplash;
+    var cd = cooldown;
+    if (spl < 4) { spl = 4; }
+    if (cd < 1) { cd = 1; }
+    if (cd > 255) { cd = 255; }
+
+    if (savedWid != 0xFFFF && savedWid != w) {
+        disableOrbitalWeapon();
+    }
+    if (savedWid == 0xFFFF) {
+        bakWepFlingy = dwread(WEP_FLINGY + w * 4);
+        bakWepFlags = wread(WEP_TARGETFLAGS + w * 2);
+        bakWepMinRng = dwread(WEP_MINRANGE + w * 4);
+        bakWepMaxRng = dwread(WEP_MAXRANGE + w * 4);
+        bakWepBeh = bread(WEP_BEHAVIOR + w);
+        bakWepExp = bread(WEP_EXPLOSION + w);
+        bakWepInner = wread(WEP_INNER_SPL + w * 2);
+        bakWepMid = wread(WEP_MID_SPL + w * 2);
+        bakWepOuter = wread(WEP_OUTER_SPL + w * 2);
+        bakWepDmg = wread(WEP_DAMAGE + w * 2);
+        bakWepCd = bread(WEP_COOLDOWN + w);
+        bakWepHit = bread(WEP_HITCOUNT + w);
+        bakWepSpin = bread(WEP_LAUNCHSPIN + w);
+        savedWid = w;
+    }
+
+    var inner = 4;
+    var mid = 4;
+    if (spl > 8) { inner = spl - 8; }
+    if (spl > 4) { mid = spl - 4; }
+
+    dwwrite(WEP_FLINGY + w * 4, fid);
+    wwrite(WEP_TARGETFLAGS + w * 2, 3);
+    dwwrite(WEP_MINRANGE + w * 4, 64);
+    dwwrite(WEP_MAXRANGE + w * 4, 160);
+    bwrite(WEP_BEHAVIOR + w, 7);
+    bwrite(WEP_EXPLOSION + w, 3);
+    wwrite(WEP_INNER_SPL + w * 2, inner);
+    wwrite(WEP_MID_SPL + w * 2, mid);
+    wwrite(WEP_OUTER_SPL + w * 2, spl);
+    wwrite(WEP_DAMAGE + w * 2, dmg);
+    bwrite(WEP_COOLDOWN + w, cd);
+    bwrite(WEP_HITCOUNT + w, 2);
+    bwrite(WEP_LAUNCHSPIN + w, 64);
+    return 1;
+}
+
+// 사거리 보정(공전 반경 R에 맞춰 발사 거리를 조절할 때 사용)
+function setOrbitalWeaponRange(w, minRange, maxRange) {
+    if (w >= 130 || w == 109) return 0;
+    var mx = maxRange;
+    if (mx < minRange) { mx = minRange; }
+    dwwrite(WEP_MINRANGE + w * 4, minRange);
+    dwwrite(WEP_MAXRANGE + w * 4, mx);
+    return 1;
+}
+
+// 폭발 분류 변경(2=전체 스플래시, 3=적 스플래시 등 안전 분기만 허용)
+function setOrbitalWeaponExplosion(w, exp) {
+    if (w >= 130 || w == 109) return 0;
+    if (isSafeExplosion(exp) == 0) return 0;
+    bwrite(WEP_EXPLOSION + w, exp);
+    return 1;
+}

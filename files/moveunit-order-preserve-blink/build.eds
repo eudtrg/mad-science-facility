@@ -1,0 +1,8 @@
+[main]
+input: moveunit-order-preserve-blink-base.scx
+output: moveunit-order-preserve-blink.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

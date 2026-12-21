@@ -1,0 +1,57 @@
+// Entry point for trigger-opened tile ghost placement and 0-ESC force-cancel.
+import tech as T;
+import stage as S;
+
+const TARGET_P = 0;
+
+function onPluginStart() {
+    // Capture vanilla tables and spawn stage before arming templates and trampolines.
+    S.initStage();
+    T.initTrampoline(T.HERO_UID);
+    T.configureTemplate(TARGET_P, T.TPL_UNIT, 64, 64);
+    T.configureTemplate(TARGET_P, T.TPL_BLDG, 96, 64);
+}
+
+function beforeTriggerExec() {
+    // Poll local trampoline restore and ghost open/close transitions.
+    const ev = T.pollTrampoline(TARGET_P);
+    if (ev == T.EVT_OPENED) {
+        S.onGhostOpened();
+    }
+    if (ev == T.EVT_FORCE_CLOSED) {
+        S.onGhostForceClosed();
+    }
+
+    const hero = S.getHero();
+    if (hero != 0) {
+        // Keep unit/order requirement offsets protected against lazy init.
+        T.keepTemplateReqs(T.TPL_UNIT);
+        T.keepTemplateReqs(T.TPL_BLDG);
+
+        // Open or force-cancel placement ghost as requested by the active scene.
+        if (S.wantsOpenReaver() == 1) {
+            T.requestGhostPlacement(TARGET_P, T.HERO_UID, T.ARR_PLC1);
+        }
+        if (S.wantsOpenBunker() == 1) {
+            T.requestGhostPlacement(TARGET_P, T.HERO_UID, T.ARR_PLC2);
+        }
+        if (S.wantsForceCancel() == 1) {
+            T.armForceCancel(TARGET_P);
+        }
+
+        // Intercept synced 0x0C build order on tick 1 before any hero walk or building spawn.
+        if (T.interceptPlacement(hero, T.TPL_UNIT) == 1) {
+            S.onPlacementIntercepted(T.TPL_UNIT, T.getLastSnapX(), T.getLastSnapY(), T.getLastCapOrd());
+        }
+        if (T.interceptPlacement(hero, T.TPL_BLDG) == 1) {
+            S.onPlacementIntercepted(T.TPL_BLDG, T.getLastSnapX(), T.getLastSnapY(), T.getLastCapOrd());
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

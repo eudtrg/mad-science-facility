@@ -1,0 +1,123 @@
+// wireframe-inventory-8: 일반 지상 영웅 하단 8칸 가변 크기(2x2, 1x2, 1x1) 컬러 와이어프레임 클릭 인벤토리 기법 모음
+// 기법별 함수군으로 분리되어 있어 필요한 기능만 골라 호출할 수 있다.
+//   1) 수송 상태창 & 용량/패드 DAT 설정: enableHeroTransportUi, configureZeroSpacePad, setItemSlotSize, refreshStatusPanel
+//   2) 대리 유닛 적재 & 패드 소속 무장:  boardItemToHero, isBoardedOn, linkItemToPad, armInventorySlots
+//   3) 0쿨다운 동기 클릭 감지 & 재무장:  pollAndRearmSlot
+//   4) 와이어프레임 실시간 색상 갱신:    setSlotHp, setSlotHpAndRefresh
+
+const UNIT_SPACE_PROV     = 0x660988;   // units.dat[48] space_provided (1B x 228)
+const UNIT_SPACE_REQ      = 0x664410;   // units.dat[47] space_required (1B x 228)
+const UNIT_INFO           = 0x5193A0;   // 상태창 함수 표 (228 x 12B)
+const STAT_REFR           = 0x59723C;   // 상태창 강제 갱신 플래그 (1B)
+
+const FN_TRANS_CHK        = 0x00424F10; // 수송 상태창 검사 함수
+const FN_TRANS_DSP        = 0x00427C90; // 수송 8칸 와이어프레임 표시 함수
+
+const ORD_NOTHING         = 23;         // 재무장용 정지 오더
+const ORD_ENTER_TRANSPORT = 92;         // EnterTransport (초기 영웅 적재용)
+const STATUS_IN_TRANSPORT = 0x40;       // CUnit+0xDC 탑승 중 숨김 비트
+
+// --- 1) 수송 상태창 연결 및 용량·패드 DAT 설정 ---
+
+// 영웅 유닛 종류에 수송 용량(최대 8칸)과 수송 상태창 검사·표시 함수를 연결
+function enableHeroTransportUi(heroUid, slotCap) {
+    if (heroUid >= 228 || slotCap > 8) return 0;
+    bwrite(UNIT_SPACE_PROV + heroUid, slotCap);
+    dwwrite(UNIT_INFO + heroUid * 12 + 4, FN_TRANS_CHK);
+    dwwrite(UNIT_INFO + heroUid * 12 + 8, FN_TRANS_DSP);
+    return 1;
+}
+
+// 필수 가드: 구석 지상 건물 패드의 space_provided를 0으로 설정해 하차 슬롯 탐색 OOB 차단
+function configureZeroSpacePad(padUid) {
+    if (padUid >= 228) return 0;
+    bwrite(UNIT_SPACE_PROV + padUid, 0);
+    return 1;
+}
+
+// 대리 아이템 유닛의 와이어프레임 칸 크기 지정 (4=2x2, 2=1x2, 1=1x1)
+function setItemSlotSize(itemUid, cells) {
+    if (itemUid >= 228) return 0;
+    bwrite(UNIT_SPACE_REQ + itemUid, cells);
+    return 1;
+}
+
+// 상태창 와이어프레임 패널 즉시 재갱신
+function refreshStatusPanel() {
+    bwrite(STAT_REFR, 1);
+}
+
+// --- 2) 대리 유닛 강제 적재 및 패드 소속 전환 무장 ---
+
+// 대리 유닛을 Order 92(EnterTransport)로 영웅 본체(+0xB0 슬롯)에 적재
+function boardItemToHero(itemPtr, heroPtr) {
+    if (itemPtr == 0 || heroPtr == 0) return 0;
+    if (bread(heroPtr + 0x4D) == 0) return 0;
+    dwwrite(itemPtr + 0x5C, heroPtr);
+    dwwrite(itemPtr + 0x58, dwread(heroPtr + 0x28));
+    bwrite(itemPtr + 0x4E, 1);
+    bwrite(itemPtr + 0x4D, ORD_ENTER_TRANSPORT);
+    bwrite(itemPtr + 0x85, 0);
+    return 1;
+}
+
+// 대리 유닛이 지정 호스트(영웅 또는 패드)에 소속(+0x80)되어 있는지 확인
+function isBoardedOn(itemPtr, hostPtr) {
+    if (itemPtr == 0 || hostPtr == 0) return 0;
+    if (dwread(itemPtr + 0x80) == hostPtr) return 1;
+    return 0;
+}
+
+// 단일 대리 유닛의 소속(+0x80)을 구석 지상 건물 패드로 전환
+function linkItemToPad(itemPtr, padPtr) {
+    if (itemPtr == 0 || padPtr == 0) return 0;
+    dwwrite(itemPtr + 0x80, padPtr);
+    return 1;
+}
+
+// 대리 유닛 배열(itemsArr, 길이 count)이 전원 영웅 탑승 완료되면 일괄 패드로 소속 전환 후 상태창 갱신 (완료 시 1)
+function armInventorySlots(itemsArr, count, heroPtr, padPtr) {
+    if (count == 0 || heroPtr == 0 || padPtr == 0) return 0;
+    const items = EUDArray.cast(itemsArr);
+    var cnt = 0;
+    for (var k = 0; k < count; k++) {
+        var u = items[k];
+        if (u != 0 && dwread(u + 0x80) == heroPtr) cnt += 1;
+    }
+    if (cnt != count) return 0;
+    for (var k = 0; k < count; k++) {
+        dwwrite(items[k] + 0x80, padPtr);
+    }
+    refreshStatusPanel();
+    return 1;
+}
+
+// --- 3) 0쿨다운 동기 클릭 감지 및 즉시 재무장 ---
+
+// 영웅 생존 가드 포함: 슬롯 좌클릭으로 u+0x80 == 0이 되면 즉시 패드 소속·탑승 비트·오더를 재무장하고 1 반환
+function pollAndRearmSlot(heroPtr, padPtr, itemPtr, itemEpd) {
+    if (heroPtr == 0 || padPtr == 0 || itemPtr == 0) return 0;
+    if (bread(heroPtr + 0x4D) == 0) return 0;
+    if (dwread(itemPtr + 0x80) != 0) return 0;
+
+    dwwrite(itemPtr + 0x80, padPtr);
+    SetMemoryXEPD(itemEpd + 0xDC / 4, SetTo, STATUS_IN_TRANSPORT, STATUS_IN_TRANSPORT);
+    bwrite(itemPtr + 0x4D, ORD_NOTHING);
+    bwrite(itemPtr + 0x4E, 0);
+    return 1;
+}
+
+// --- 4) 와이어프레임 실시간 색상(체력 게이지) 제어 ---
+
+// 대리 유닛 체력(hp 단위, 내부 x256) 변경으로 와이어프레임 3색(초록/노랑/빨강) 전환
+function setSlotHp(itemPtr, hp) {
+    if (itemPtr == 0 || bread(itemPtr + 0x4D) == 0) return 0;
+    dwwrite(itemPtr + 0x08, hp * 256);
+    return 1;
+}
+
+function setSlotHpAndRefresh(itemPtr, hp) {
+    if (setSlotHp(itemPtr, hp) == 0) return 0;
+    refreshStatusPanel();
+    return 1;
+}

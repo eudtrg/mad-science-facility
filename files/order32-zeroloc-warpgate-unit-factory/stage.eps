@@ -1,0 +1,1100 @@
+// order32-zeroloc-warpgate-unit-factory:
+// 무대 배치, 3막 연출, 샌드박스, 키 입력, 상단 HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT     = 0x628438;
+const SHARED_VIS    = 0x57F1EC;
+const FOG_TICK      = 0x51CE98;
+const VK_ARRAY      = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE      = 0;
+const UID_ZERGLING    = 37;
+const UID_CORSAIR     = 60;
+const UID_DT          = 61;
+const UID_DARCHON     = 63;
+const UID_PROBE       = 64;
+const UID_ZEALOT      = 65;
+const UID_DRAGOON     = 66;
+const UID_HT          = 67;
+const UID_ARCHON      = 68;
+const UID_SHUTTLE     = 69;
+const UID_ARBITER     = 71;
+const UID_CARRIER     = 72;
+const UID_INTERCEPTOR = 73;
+const UID_ZERATUL     = 75;
+const UID_TAS_ZERATUL = 76;
+const UID_TASSADAR    = 79;
+const UID_REAVER      = 83;
+const UID_SCARAB      = 85;
+const UID_RASZAGAL    = 98;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_PYLON       = 156;
+const UID_ASSIMILATOR = 157;
+
+const ST_INVINCIBLE = 0x04000000;
+const ORD_MOVE      = 6;
+const ORD_ATKMOVE   = 14;
+const ORD_HOLD      = 107;
+
+// 64x64 Badlands 평지 카메라 기준 (CenterView(1024, 960) -> (1024, 960) = 화면 320, 191)
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const _keyPrev  = EUDArray(4);
+const a1Units   = EUDArray(3);
+const a1Enemies = EUDArray(3);
+const a2Units   = EUDArray(3);
+const stH2Units = EUDArray(10);
+const stH2Uids  = EUDArray(10);
+const stH2Xs    = EUDArray(10);
+const stH2Ys    = EUDArray(10);
+const stH2Cas   = EUDArray(10);
+const sbQueueUid = EUDArray(4);
+const sbQueueDx  = EUDArray(4);
+const sbQueueDy  = EUDArray(4);
+
+// ---- 전역 무대 상태 ----
+var t       = 0;
+var act     = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT    = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- main.eps 기법 요청 슬롯 ----
+var reqCaster = 0;
+var reqUid    = 0;
+var reqX      = 0;
+var reqY      = 0;
+var reqClamp  = 0;
+
+// ---- 무변조 및 회수 불변식 ----
+var initDatHash = 0;
+var casterDirty = 0;
+
+// ---- 막 1 상태 및 관측 ----
+var a1Step        = 0;
+var a1WaitT       = 0;
+var a1Shuttle     = 0;
+var a1LaunchIdx   = 0;
+var a1FullStatOk  = 0;
+var act1WarpCount = 0;
+var act1CombatOk  = 0;
+
+// ---- 막 2 상태 및 관측 ----
+var a2Step        = 0;
+var a2WaitT       = 0;
+var a2Shuttle     = 0;
+var a2LaunchIdx   = 0;
+var a2MinBefore   = 0;
+var a2GasBefore   = 0;
+var a2PsiBefore   = 0;
+var act2SpecialOk = 0;
+
+// ---- 막 3 상태 및 관측 ----
+var a3Step               = 0;
+var a3WaitT              = 0;
+var a3Shuttle            = 0;
+var a3CancelUnit         = 0;
+var a3MinDuring          = 0;
+var a3GasDuring          = 0;
+var a3CancelRetries      = 0;
+var a3HitUnit            = 0;
+var a3SawHitOrd48        = 0;
+var a3HitEverComp        = 0;
+var act3CancelReady      = 0;
+var act3CancelRefundOk   = 0;
+var act3RefundMin        = 0;
+var act3RefundGas        = 0;
+var act3HitDestroySafeOk = 0;
+var allActsComplete      = 0;
+
+// ---- 샌드박스 상태 ----
+var sbShuttle   = 0;
+var sbQueueLen  = 0;
+var sbQueueIdx  = 0;
+var sbQueueWait = 0;
+var sbLastAction = 0; // 1 J, 2 K, 3 L
+
+// ---- [F12] 추가 점검 상태 (Bit 0..3) ----
+var stressMask       = 0;
+var stressDone       = 0;
+var stPhase          = 0;
+var stWaitT          = 0;
+var stBit0Ok         = 0;
+var stBit1Ok         = 0;
+var stBit2Ok         = 0;
+var stBit3Ok         = 0;
+var h0ApiDatOk       = 0;
+var h1TileContrastOk = 0;
+var h2TenUnitsFullOk = 0;
+var h3CasterAndHitOk = 0;
+
+var stShuttleA  = 0;
+var stShuttleB  = 0;
+var stH1Marine  = 0;
+var stH1X       = 0;
+var stH1Y       = 0;
+var stH1CarRej  = 0;
+var stH1ZeaUnit = 0;
+var stH1ZeaPass = 0;
+
+var stH2Idx     = 0;
+var stH2Min0    = 0;
+var stH2Gas0    = 0;
+var stH2Psi0    = 0;
+
+var stB3Unit    = 0;
+var stB3CasOk   = 0;
+var stB3Saw48   = 0;
+var stB3Comp    = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 12);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function issueOrderPos(u, ord, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    return (bread(0x57EEE8 + player * 36) == 2) ? 1 : 0;
+}
+
+// 전역 DAT 0B 무변조 검사용 읽기 전용 해시
+function calcDatHash() {
+    var h = 0x13572468;
+    h += dwread(T.DAT_HP + UID_ZEALOT * 4);
+    h += dwread(T.DAT_HP + UID_DRAGOON * 4);
+    h += dwread(T.DAT_HP + UID_CARRIER * 4);
+    h += dwread(T.DAT_HP + UID_RASZAGAL * 4);
+    h += wread(T.DAT_SHIELD + UID_ZEALOT * 2);
+    h += wread(T.DAT_SHIELD + UID_RASZAGAL * 2);
+    h += wread(T.DAT_MIN_COST + UID_ZEALOT * 2);
+    h += wread(T.DAT_MIN_COST + UID_CARRIER * 2);
+    h += wread(T.DAT_GAS_COST + UID_DRAGOON * 2);
+    h += bread(T.DAT_SUP_REQ + UID_CARRIER);
+    h += bread(T.DAT_HUMAN_IDLE + UID_SHUTTLE);
+    h += dwread(0x664080 + UID_ZEALOT * 4);
+    h += dwread(0x664080 + UID_RASZAGAL * 4);
+    h += dwread(0x662860 + UID_ZEALOT * 4);
+    h += dwread(0x662860 + UID_CARRIER * 4);
+    h += bread(0x664D40 + 32) + bread(0x664D40 + 48);
+    h += dwread(0x66EC48 + 210 * 4) + dwread(0x66EC48 + 211 * 4);
+    return h;
+}
+
+function checkInvariants() {
+    if (isHumanSlot(P1) == 0) return 0;
+    if (calcDatHash() != initDatHash) return 0;
+    if (casterDirty != 0) return 0;
+    var co = T.getLastCasterOrder();
+    if (co == 31 || co == 32) return 0;
+    return 1;
+}
+
+function queueWarp(caster, uid, tx, ty, clamp) {
+    reqCaster = caster;
+    reqUid = uid;
+    reqX = tx;
+    reqY = ty;
+    reqClamp = clamp;
+}
+
+function clearStageUnits() {
+    T.resetWarpSlots();
+    reqCaster = 0;
+    reqUid = 0;
+    reqX = 0;
+    reqY = 0;
+    reqClamp = 0;
+
+    RemoveUnit(UID_SHUTTLE, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_HT, P1);
+    RemoveUnit(UID_CORSAIR, P1);
+    RemoveUnit(UID_ARBITER, P1);
+    RemoveUnit(UID_CARRIER, P1);
+    RemoveUnit(UID_TASSADAR, P1);
+    RemoveUnit(UID_REAVER, P1);
+    RemoveUnit(UID_RASZAGAL, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P3);
+
+    for (var i = 0; i < 3; i++) {
+        a1Units[i] = 0;
+        a1Enemies[i] = 0;
+        a2Units[i] = 0;
+    }
+    for (var k = 0; k < 10; k++) stH2Units[k] = 0;
+    a1Shuttle = 0;
+    a2Shuttle = 0;
+    a3Shuttle = 0;
+    a3CancelUnit = 0;
+    a3HitUnit = 0;
+    sbShuttle = 0;
+    stShuttleA = 0;
+    stShuttleB = 0;
+    stH1Marine = 0;
+    stH1ZeaUnit = 0;
+    stB3Unit = 0;
+    act3CancelReady = 0;
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    clearStageUnits();
+    SetResources(P1, SetTo, 9999, OreAndGas);
+    sbShuttle = spawnPtr(UID_SHUTTLE, P1, 960, CAM_Y);
+    spawnPtr(UID_MARINE, P3, 1248, CAM_Y - 40);
+    spawnPtr(UID_MARINE, P3, 1248, CAM_Y);
+    spawnPtr(UID_MARINE, P3, 1248, CAM_Y + 40);
+    sbQueueLen = 0;
+    sbQueueIdx = 0;
+    sbQueueWait = 0;
+    sbLastAction = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    clearStageUnits();
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P3, SetTo, 0, OreAndGas);
+
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1LaunchIdx = 0;
+        a1FullStatOk = 0;
+        act1WarpCount = 0;
+        act1CombatOk = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2LaunchIdx = 0;
+        act2SpecialOk = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3WaitT = 0;
+        a3CancelRetries = 0;
+        a3SawHitOrd48 = 0;
+        a3HitEverComp = 0;
+        act3CancelReady = 0;
+        act3CancelRefundOk = 0;
+        act3RefundMin = 0;
+        act3RefundGas = 0;
+        act3HitDestroySafeOk = 0;
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    initDatHash = calcDatHash();
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P3, SetTo, 0, OreAndGas);
+
+    // 북동쪽 원거리 승패 방지 무적 건물 및 프로토스 보급(+80) 확보용 무적 파일런 10기
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P1, 1600, 128));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 1728, 128));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P3, 1856, 128));
+
+    for (var p = 0; p < 5; p++) {
+        makeInvincible(spawnBldgPtr(UID_PYLON, P1, 1408 + p * 96, 224));
+        makeInvincible(spawnBldgPtr(UID_PYLON, P1, 1408 + p * 96, 320));
+    }
+
+    // 무대 전역 탐사 완료 및 P1/P2 공용 시야 확보 (Order 32 타일 탐사 조건 충족)
+    spawnPtr(UID_REVEALER, P1, 800, 864);
+    spawnPtr(UID_REVEALER, P1, 1024, 864);
+    spawnPtr(UID_REVEALER, P1, 1248, 864);
+    spawnPtr(UID_REVEALER, P1, 800, 1056);
+    spawnPtr(UID_REVEALER, P1, 1024, 1056);
+    spawnPtr(UID_REVEALER, P1, 1248, 1056);
+
+    spawnPtr(UID_REVEALER, P2, 800, 864);
+    spawnPtr(UID_REVEALER, P2, 1024, 864);
+    spawnPtr(UID_REVEALER, P2, 1248, 864);
+    spawnPtr(UID_REVEALER, P2, 800, 1056);
+    spawnPtr(UID_REVEALER, P2, 1024, 1056);
+    spawnPtr(UID_REVEALER, P2, 1248, 1056);
+
+    // H2 스트레스 대표 10종 배치표 (라이브 셔틀 좌표 기준 상대 오프셋, 음수는 1000+abs 인코딩, 전원 <=54px 및 2x2 무충돌)
+    stH2Uids[0] = UID_DRAGOON;  stH2Xs[0] = 1048; stH2Ys[0] = 1024; stH2Cas[0] = 0;
+    stH2Uids[1] = UID_PROBE;    stH2Xs[1] = 0;    stH2Ys[1] = 1048; stH2Cas[1] = 0;
+    stH2Uids[2] = UID_ZEALOT;   stH2Xs[2] = 48;   stH2Ys[2] = 1024; stH2Cas[2] = 0;
+    stH2Uids[3] = UID_CARRIER;  stH2Xs[3] = 0;    stH2Ys[3] = 48;   stH2Cas[3] = 0;
+    stH2Uids[4] = UID_CORSAIR;  stH2Xs[4] = 48;   stH2Ys[4] = 24;   stH2Cas[4] = 0;
+    stH2Uids[5] = UID_REAVER;   stH2Xs[5] = 48;   stH2Ys[5] = 1024; stH2Cas[5] = 1;
+    stH2Uids[6] = UID_HT;       stH2Xs[6] = 1048; stH2Ys[6] = 1024; stH2Cas[6] = 1;
+    stH2Uids[7] = UID_TASSADAR; stH2Xs[7] = 1048; stH2Ys[7] = 24;   stH2Cas[7] = 1;
+    stH2Uids[8] = UID_ARBITER;  stH2Xs[8] = 0;    stH2Ys[8] = 1048; stH2Cas[8] = 1;
+    stH2Uids[9] = UID_RASZAGAL; stH2Xs[9] = 0;    stH2Ys[9] = 48;   stH2Cas[9] = 1;
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function runSetup() {
+    if (actT >= 6) startAct(1);
+}
+
+// ---- 막 1 ([J]): 셔틀 현장 차원 워프인(질럿 2 + 드라군 1) -> 동쪽 적 교전 격파 ----
+function runAct1() {
+    if (a1Step == 0) {
+        a1Shuttle = spawnPtr(UID_SHUTTLE, P1, 880, CAM_Y);
+        issueOrderPos(a1Shuttle, ORD_MOVE, 960, CAM_Y);
+        for (var i = 0; i < 3; i++) {
+            var e = spawnPtr(UID_MARINE, P3, 1216, 920 + i * 40);
+            if (e != 0) {
+                dwwrite(e + 0x08, 30 * 256);
+                bwrite(e + 0x4D, ORD_HOLD);
+            }
+            a1Enemies[i] = e;
+        }
+        a1WaitT = 0;
+        a1Step = 1;
+        return;
+    }
+    if (a1Step == 1) {
+        a1WaitT += 1;
+        var sx = wread(a1Shuttle + 0x28);
+        if (sx >= 948 || a1WaitT >= 24) {
+            a1LaunchIdx = 0;
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+    if (a1Step == 2) {
+        if (a1WaitT == 0) {
+            var ux = wread(a1Shuttle + 0x28);
+            var uy = wread(a1Shuttle + 0x2A);
+            if (a1LaunchIdx == 0) queueWarp(a1Shuttle, UID_DRAGOON, ux + 56, uy, 0);
+            else if (a1LaunchIdx == 1) queueWarp(a1Shuttle, UID_ZEALOT, ux + 44, uy - 32, 0);
+            else if (a1LaunchIdx == 2) queueWarp(a1Shuttle, UID_ZEALOT, ux + 44, uy + 32, 0);
+        } else if (a1WaitT == 1) {
+            a1Units[a1LaunchIdx] = T.getLastSpawnedUnit();
+            var co = bread(a1Shuttle + 0x4D);
+            if (co == 31 || co == 32) casterDirty = 1;
+        } else if (a1WaitT == 4) {
+            a1LaunchIdx += 1;
+            a1WaitT = 0;
+            if (a1LaunchIdx >= 3) {
+                a1Step = 3;
+            }
+            return;
+        }
+        a1WaitT += 1;
+        return;
+    }
+    if (a1Step == 3) {
+        a1WaitT += 1;
+        var ready = 0;
+        var fullOk = 0;
+        for (var i = 0; i < 3; i++) {
+            var u = a1Units[i];
+            if (T.isAliveUnit(u) == 1 && (dwread(u + 0xDC) & 1) != 0) {
+                ready += 1;
+                if (T.isUnitFullStats(u) == 1) fullOk += 1;
+            }
+        }
+        if (ready > act1WarpCount) act1WarpCount = ready;
+        if (ready == 3 || a1WaitT >= 96) {
+            if (fullOk == 3) a1FullStatOk = 1;
+            for (var j = 0; j < 3; j++) {
+                issueOrderPos(a1Units[j], ORD_ATKMOVE, 1216, CAM_Y);
+            }
+            a1WaitT = 0;
+            a1Step = 4;
+        }
+        return;
+    }
+    if (a1Step == 4) {
+        a1WaitT += 1;
+        var deadE = 0;
+        for (var i = 0; i < 3; i++) {
+            if (T.isAliveUnit(a1Enemies[i]) == 0) deadE += 1;
+        }
+        if (deadE >= 3 || a1WaitT >= 220) {
+            if (deadE >= 3 && act1WarpCount == 3 && a1FullStatOk == 1) act1CombatOk = 1;
+            a1WaitT = 0;
+            a1Step = 5;
+        }
+        return;
+    }
+    if (a1Step == 5) {
+        a1WaitT += 1;
+        if (isMulti != 0 && a1WaitT >= 24) startAct(2);
+    }
+}
+
+// ---- 막 2 ([K]): 영웅 라자갈(98) + 커세어(60) + 캐리어(72) 연속 현장 워프인 ----
+function runAct2() {
+    if (a2Step == 0) {
+        a2Shuttle = spawnPtr(UID_SHUTTLE, P1, 976, CAM_Y);
+        a2LaunchIdx = 0;
+        a2WaitT = 0;
+        a2Step = 1;
+        return;
+    }
+    if (a2Step == 1) {
+        if (a2WaitT == 0) {
+            if (a2LaunchIdx == 0) {
+                a2MinBefore = dwread(T.PLR_MINERALS);
+                a2GasBefore = dwread(T.PLR_GAS);
+                a2PsiBefore = dwread(T.PLR_PSI_USED);
+                queueWarp(a2Shuttle, UID_RASZAGAL, 1024, 928, 0);
+            }
+            else if (a2LaunchIdx == 1) queueWarp(a2Shuttle, UID_CORSAIR, 1024, 992, 0);
+            else if (a2LaunchIdx == 2) queueWarp(a2Shuttle, UID_CARRIER, 976, 1024, 0);
+        } else if (a2WaitT == 1) {
+            a2Units[a2LaunchIdx] = T.getLastSpawnedUnit();
+            var co = bread(a2Shuttle + 0x4D);
+            if (co == 31 || co == 32) casterDirty = 1;
+        } else if (a2WaitT == 4) {
+            a2LaunchIdx += 1;
+            a2WaitT = 0;
+            if (a2LaunchIdx >= 3) {
+                a2Step = 2;
+            }
+            return;
+        }
+        a2WaitT += 1;
+        return;
+    }
+    if (a2Step == 2) {
+        a2WaitT += 1;
+        var fullCnt = 0;
+        for (var i = 0; i < 3; i++) {
+            if (T.isUnitFullStats(a2Units[i]) == 1) fullCnt += 1;
+        }
+        if (fullCnt == 3 || a2WaitT >= 96) {
+            var curM = dwread(T.PLR_MINERALS);
+            var curG = dwread(T.PLR_GAS);
+            var curP = dwread(T.PLR_PSI_USED);
+            var costOk = 0;
+            if (a2MinBefore >= curM && a2GasBefore >= curG && curP >= a2PsiBefore) {
+                if (a2MinBefore - curM == 650 && a2GasBefore - curG == 450 && curP - a2PsiBefore == 16) {
+                    costOk = 1;
+                }
+            }
+            if (fullCnt == 3 && costOk == 1) act2SpecialOk = 1;
+            a2WaitT = 0;
+            a2Step = 3;
+        }
+        return;
+    }
+    if (a2Step == 3) {
+        a2WaitT += 1;
+        if (isMulti != 0 && a2WaitT >= 32) startAct(3);
+    }
+}
+
+// ---- 막 3 ([L]): 워프 중 클릭+ESC 취소 환불 & 피격 파괴 안전성 -> 샌드박스 개방 ----
+function runAct3() {
+    if (a3Step == 0) {
+        a3Shuttle = spawnPtr(UID_SHUTTLE, P1, 968, CAM_Y);
+        makeInvincible(a3Shuttle);
+        lookAt(CAM_X, CAM_Y);
+        a3WaitT = 0;
+        a3Step = 1;
+        return;
+    }
+    // 3A: 화면 정중앙 (1024, 960 -> 화면 320, 191)에 드라군(66) 워프인 시작 후 클릭+ESC 대기
+    if (a3Step == 1) {
+        if (a3WaitT == 0) {
+            queueWarp(a3Shuttle, UID_DRAGOON, CAM_X, CAM_Y, 0);
+        } else if (a3WaitT == 1) {
+            a3CancelUnit = T.getLastSpawnedUnit();
+        } else if (a3WaitT == 2) {
+            if (T.isAliveUnit(a3CancelUnit) == 1 && bread(a3CancelUnit + 0x4D) == T.ORDER_WARP_IN) {
+                a3MinDuring = dwread(T.PLR_MINERALS);
+                a3GasDuring = dwread(T.PLR_GAS);
+                act3CancelReady = 1;
+                a3WaitT = 0;
+                a3Step = 2;
+                return;
+            }
+        }
+        a3WaitT += 1;
+        if (a3WaitT >= 12) {
+            a3WaitT = 0;
+            a3Step = 3;
+        }
+        return;
+    }
+    if (a3Step == 2) {
+        a3WaitT += 1;
+        if (T.isAliveUnit(a3CancelUnit) == 0) {
+            var curM = dwread(T.PLR_MINERALS);
+            var curG = dwread(T.PLR_GAS);
+            if (curM > a3MinDuring) act3RefundMin = curM - a3MinDuring;
+            if (curG > a3GasDuring) act3RefundGas = curG - a3GasDuring;
+            if (act3RefundMin >= 93 && act3RefundGas >= 37) act3CancelRefundOk = 1;
+            act3CancelReady = 0;
+            a3WaitT = 0;
+            a3Step = 3;
+            return;
+        }
+        // 수동 실행에서 취소 없이 완공된 경우 1회 재시도 후 다음 단계 진행
+        if ((dwread(a3CancelUnit + 0xDC) & 1) != 0 || a3WaitT >= 84) {
+            act3CancelReady = 0;
+            RemoveUnit(UID_DRAGOON, P1);
+            if (a3CancelRetries < 1) {
+                a3CancelRetries += 1;
+                a3WaitT = 0;
+                a3Step = 1;
+            } else {
+                a3WaitT = 0;
+                a3Step = 3;
+            }
+        }
+        return;
+    }
+    // 3B: 워프 중인 질럿(65)을 동쪽 P3 마린 6기가 집중 사격해 완공(68f) 전 파괴해도 크래시 0 검증
+    if (a3Step == 3) {
+        a3WaitT += 1;
+        if (a3WaitT == 14) {
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y - 40);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y - 14);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y + 14);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y + 40);
+            spawnPtr(UID_MARINE, P3, 1116, CAM_Y - 24);
+            spawnPtr(UID_MARINE, P3, 1116, CAM_Y + 24);
+            queueWarp(a3Shuttle, UID_ZEALOT, CAM_X, CAM_Y, 0);
+        } else if (a3WaitT == 15) {
+            a3HitUnit = T.getLastSpawnedUnit();
+        } else if (a3WaitT == 16) {
+            if (T.isAliveUnit(a3HitUnit) == 1 && bread(a3HitUnit + 0x4D) == T.ORDER_WARP_IN) {
+                a3SawHitOrd48 = 1;
+                boxLoc(LOC_SRC, 1100, CAM_Y, 80);
+                boxLoc(LOC_DST, CAM_X, CAM_Y, 48);
+                Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+            }
+            a3WaitT = 0;
+            a3Step = 4;
+            return;
+        }
+        return;
+    }
+    if (a3Step == 4) {
+        a3WaitT += 1;
+        if (T.isAliveUnit(a3HitUnit) == 1) {
+            if (bread(a3HitUnit + 0x4D) == T.ORDER_WARP_IN) a3SawHitOrd48 = 1;
+            if ((dwread(a3HitUnit + 0xDC) & 1) != 0) a3HitEverComp = 1;
+        } else {
+            if (a3SawHitOrd48 == 1 && a3HitEverComp == 0) {
+                a3WaitT = 0;
+                a3Step = 5;
+                return;
+            }
+        }
+        if (a3WaitT >= 96) {
+            a3WaitT = 0;
+            a3Step = 5;
+        }
+        return;
+    }
+    if (a3Step == 5) {
+        a3WaitT += 1;
+        if (a3WaitT == 24) {
+            if (a3SawHitOrd48 == 1 && a3HitEverComp == 0 && T.isAliveUnit(a3HitUnit) == 0) {
+                act3HitDestroySafeOk = 1;
+            }
+            allActsComplete = 1;
+            if (syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+            if (isMulti != 0) enterSandbox();
+        }
+    }
+}
+
+// ---- 샌드박스 유저 인터액티브 [J]/[K]/[L] (1인 전용 게이트) ----
+function runSandbox() {
+    if (T.isAliveUnit(sbShuttle) == 0) {
+        sbShuttle = spawnPtr(UID_SHUTTLE, P1, 960, CAM_Y);
+    }
+    if (dwread(T.PLR_MINERALS) < 2000 || dwread(T.PLR_GAS) < 2000) {
+        SetResources(P1, SetTo, 9999, OreAndGas);
+    }
+
+    if (sbQueueIdx < sbQueueLen) {
+        if (sbQueueWait == 0) {
+            var sx = wread(sbShuttle + 0x28);
+            var sy = wread(sbShuttle + 0x2A);
+            var tx = sx + sbQueueDx[sbQueueIdx];
+            var ty = sy + sbQueueDy[sbQueueIdx];
+            // 음수 오프셋 인코딩 (1000 기준)
+            if (sbQueueDx[sbQueueIdx] >= 1000) {
+                var ndx = sbQueueDx[sbQueueIdx] - 1000;
+                tx = (sx > ndx) ? (sx - ndx) : 32;
+            }
+            if (sbQueueDy[sbQueueIdx] >= 1000) {
+                var ndy = sbQueueDy[sbQueueIdx] - 1000;
+                ty = (sy > ndy) ? (sy - ndy) : 32;
+            }
+            queueWarp(sbShuttle, sbQueueUid[sbQueueIdx], tx, ty, 1);
+            sbQueueIdx += 1;
+            sbQueueWait = 4;
+        } else {
+            sbQueueWait -= 1;
+        }
+        return;
+    }
+
+    if (isMulti != 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        sbQueueUid[0] = UID_ZEALOT;  sbQueueDx[0] = 44; sbQueueDy[0] = 1028;
+        sbQueueUid[1] = UID_DRAGOON; sbQueueDx[1] = 44; sbQueueDy[1] = 28;
+        sbQueueLen = 2; sbQueueIdx = 0; sbQueueWait = 0; sbLastAction = 1;
+    } else if (keyPressed(1, KEY_K) == 1) {
+        sbQueueUid[0] = UID_RASZAGAL; sbQueueDx[0] = 44; sbQueueDy[0] = 1028;
+        sbQueueUid[1] = UID_CORSAIR;  sbQueueDx[1] = 44; sbQueueDy[1] = 28;
+        sbQueueUid[2] = UID_CARRIER;  sbQueueDx[2] = 0;  sbQueueDy[2] = 56;
+        sbQueueLen = 3; sbQueueIdx = 0; sbQueueWait = 0; sbLastAction = 2;
+    } else if (keyPressed(2, KEY_L) == 1) {
+        sbQueueUid[0] = UID_DRAGOON; sbQueueDx[0] = 56; sbQueueDy[0] = 0;
+        sbQueueLen = 1; sbQueueIdx = 0; sbQueueWait = 0; sbLastAction = 3;
+    }
+}
+
+// ---- [F12] 추가 점검 (Bit 0..3) ----
+function finalizeStress() {
+    stressMask = stBit0Ok | (stBit1Ok * 2) | (stBit2Ok * 4) | (stBit3Ok * 8);
+    if (stressMask == 15 && checkInvariants() == 1) {
+        stressDone = 1;
+    } else {
+        stressDone = 2;
+    }
+    enterSandbox();
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+
+    // Bit 0: 3막 완료 + 블랙리스트 8종/비프로토스 거부 + 21종 화이트리스트 + dist>70 엄격 거부 + DAT 0B 해시
+    if (stPhase == 0) {
+        clearStageUnits();
+        SetResources(P1, SetTo, 5000, OreAndGas);
+        var ok0 = 1;
+        if (allActsComplete != 1 || checkInvariants() != 1) ok0 = 0;
+
+        stShuttleA = spawnPtr(UID_SHUTTLE, P1, 976, CAM_Y);
+        // 화이트리스트 21종 확인
+        var wlCnt = 0;
+        for (var u = 0; u < 228; u++) {
+            if (T.isValidWarpProtossUid(u) == 1) wlCnt += 1;
+        }
+        if (wlCnt != 21) ok0 = 0;
+        if (T.isZeroLoopTileUid(UID_ZEALOT) != 1 || T.isZeroLoopTileUid(UID_CARRIER) != 0) ok0 = 0;
+
+        // 블랙리스트 8종 + 비프로토스 + 범위초과 거부 확인
+        if (T.beginWarpUnit(stShuttleA, UID_DT, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_DARCHON, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_ARCHON, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_INTERCEPTOR, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_ZERATUL, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_TAS_ZERATUL, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_SCARAB, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_ASSIMILATOR, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_MARINE, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, UID_ZERGLING, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        if (T.beginWarpUnit(stShuttleA, 228, 1024, CAM_Y, 0) != 0) ok0 = 0;
+        // dist > 70px (120px) 엄격 모드 거부 확인
+        if (T.beginWarpUnit(stShuttleA, UID_ZEALOT, 1096, CAM_Y, 0) != 0) ok0 = 0;
+
+        if (ok0 == 1) {
+            h0ApiDatOk = 1;
+            stBit0Ok = 1;
+        }
+
+        // Bit 1 (H1): 지상 마린 점유 타일 정중앙 위 Carrier(72) 거절 vs Zealot(65) 통과 대조 준비
+        stH1Marine = spawnPtr(UID_MARINE, P1, CAM_X, CAM_Y);
+        if (stH1Marine != 0) {
+            bwrite(stH1Marine + 0x4D, ORD_HOLD);
+            stH1X = wread(stH1Marine + 0x28);
+            stH1Y = wread(stH1Marine + 0x2A);
+        } else {
+            stH1X = CAM_X;
+            stH1Y = CAM_Y;
+        }
+        stH1CarRej = 0;
+        stH1ZeaPass = 0;
+        stWaitT = 0;
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1A: 점유 타일 위 Carrier(72, 2x2) -> U+0x5C == 0 거절 및 자원 0차감 확인
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            T.beginWarpUnit(stShuttleA, UID_CARRIER, stH1X, stH1Y, 0);
+        } else if (stWaitT == 3) {
+            var vCar = T.getLastSpawnedUnit();
+            var co = bread(stShuttleA + 0x4D);
+            if (vCar == 0 && T.getLastFailReason() == 1 && dwread(T.PLR_MINERALS) == 5000 && dwread(T.PLR_GAS) == 5000 && co != 31 && co != 32) {
+                stH1CarRej = 1;
+            }
+            stWaitT = 0;
+            stPhase = 11;
+        }
+        return;
+    }
+
+    // Bit 1B: 동일 점유 타일 위 Zealot(65, <32px 0-루프) -> V != 0 통과 및 Order 48 진입 확인
+    if (stPhase == 11) {
+        stWaitT += 1;
+        if (stWaitT == 1) {
+            T.beginWarpUnit(stShuttleA, UID_ZEALOT, stH1X, stH1Y, 0);
+        } else if (stWaitT == 2) {
+            stH1ZeaUnit = T.getLastSpawnedUnit();
+        } else if (stWaitT == 3) {
+            if (stH1ZeaUnit != 0 && T.isAliveUnit(stH1ZeaUnit) == 1 && bread(stH1ZeaUnit + 0x4D) == T.ORDER_WARP_IN && dwread(T.PLR_MINERALS) == 4900) {
+                stH1ZeaPass = 1;
+            }
+            if (stH1CarRej == 1 && stH1ZeaPass == 1) {
+                h1TileContrastOk = 1;
+                stBit1Ok = 1;
+            }
+            // Bit 2 (H2): 대표 10종 연속 워프인 100% HP/Shield + 비용/보급 정합 준비
+            clearStageUnits();
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stShuttleA = spawnPtr(UID_SHUTTLE, P1, 864, CAM_Y);
+            stShuttleB = spawnPtr(UID_SHUTTLE, P1, 1152, CAM_Y);
+            stH2Idx = 0;
+            stWaitT = 0;
+            stPhase = 19;
+        }
+        return;
+    }
+
+    // RemoveUnit(Order 0) 보급 정산 완료(2틱) 뒤 기준 자원·보급 래치
+    if (stPhase == 19) {
+        stWaitT += 1;
+        if (stWaitT >= 3) {
+            stH2Min0 = dwread(T.PLR_MINERALS);
+            stH2Gas0 = dwread(T.PLR_GAS);
+            stH2Psi0 = dwread(T.PLR_PSI_USED);
+            stWaitT = 0;
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Bit 2: 대표 10종 4틱 간격 연속 발사 (셔틀 현재 좌표 기준 상대 오프셋)
+    if (stPhase == 20) {
+        if (stWaitT == 0) {
+            var cas = (stH2Cas[stH2Idx] == 0) ? stShuttleA : stShuttleB;
+            var cx = wread(cas + 0x28);
+            var cy = wread(cas + 0x2A);
+            var dx = stH2Xs[stH2Idx];
+            var dy = stH2Ys[stH2Idx];
+            var tx = (dx >= 1000) ? (cx - (dx - 1000)) : (cx + dx);
+            var ty = (dy >= 1000) ? (cy - (dy - 1000)) : (cy + dy);
+            T.beginWarpUnit(cas, stH2Uids[stH2Idx], tx, ty, 0);
+        } else if (stWaitT == 1) {
+            stH2Units[stH2Idx] = T.getLastSpawnedUnit();
+            var cas2 = (stH2Cas[stH2Idx] == 0) ? stShuttleA : stShuttleB;
+            var co2 = bread(cas2 + 0x4D);
+            if (co2 == 31 || co2 == 32) casterDirty = 1;
+        } else if (stWaitT == 4) {
+            stH2Idx += 1;
+            stWaitT = 0;
+            if (stH2Idx >= 10) {
+                stPhase = 21;
+            }
+            return;
+        }
+        stWaitT += 1;
+        return;
+    }
+
+    // Bit 2 완공 대조: 10/10 100% HP/Shield + 광물 1375 / 가스 1400 / 보급 46 정합
+    if (stPhase == 21) {
+        stWaitT += 1;
+        var fullCnt = 0;
+        for (var i = 0; i < 10; i++) {
+            if (T.isUnitFullStats(stH2Units[i]) == 1) fullCnt += 1;
+        }
+        if (fullCnt == 10 || stWaitT >= 96) {
+            var curM = dwread(T.PLR_MINERALS);
+            var curG = dwread(T.PLR_GAS);
+            var curP = dwread(T.PLR_PSI_USED);
+            var costOk = 0;
+            if (stH2Min0 >= curM && stH2Gas0 >= curG && curP >= stH2Psi0) {
+                if (stH2Min0 - curM == 1375 && stH2Gas0 - curG == 1400 && curP - stH2Psi0 == 46) {
+                    costOk = 1;
+                }
+            }
+            if (fullCnt == 10 && costOk == 1) {
+                h2TenUnitsFullOk = 1;
+                stBit2Ok = 1;
+            }
+
+            // Bit 3: 시전자 1틱 회수 + Order 48 피격 파괴 0-크래시 + 동기 난수 무오염 준비
+            clearStageUnits();
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stShuttleA = spawnPtr(UID_SHUTTLE, P1, 968, CAM_Y);
+            makeInvincible(stShuttleA);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y - 40);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y - 14);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y + 14);
+            spawnPtr(UID_MARINE, P3, 1088, CAM_Y + 40);
+            spawnPtr(UID_MARINE, P3, 1116, CAM_Y - 24);
+            spawnPtr(UID_MARINE, P3, 1116, CAM_Y + 24);
+            stB3CasOk = 0;
+            stB3Saw48 = 0;
+            stB3Comp = 0;
+            stWaitT = 0;
+            stPhase = 30;
+        }
+        return;
+    }
+
+    if (stPhase == 30) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            T.beginWarpUnit(stShuttleA, UID_ZEALOT, CAM_X, CAM_Y, 0);
+        } else if (stWaitT == 3) {
+            stB3Unit = T.getLastSpawnedUnit();
+            var co = bread(stShuttleA + 0x4D);
+            if (co != 31 && co != 32 && co != 0) stB3CasOk = 1;
+        } else if (stWaitT == 4) {
+            if (T.isAliveUnit(stB3Unit) == 1 && bread(stB3Unit + 0x4D) == T.ORDER_WARP_IN) {
+                stB3Saw48 = 1;
+                boxLoc(LOC_SRC, 1100, CAM_Y, 80);
+                boxLoc(LOC_DST, CAM_X, CAM_Y, 48);
+                Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+            }
+            stWaitT = 0;
+            stPhase = 31;
+        }
+        return;
+    }
+    if (stPhase == 31) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stB3Unit) == 1) {
+            if (bread(stB3Unit + 0x4D) == T.ORDER_WARP_IN) stB3Saw48 = 1;
+            if ((dwread(stB3Unit + 0xDC) & 1) != 0) stB3Comp = 1;
+        } else {
+            stWaitT = 0;
+            stPhase = 32;
+            return;
+        }
+        if (stWaitT >= 96) {
+            stWaitT = 0;
+            stPhase = 32;
+        }
+        return;
+    }
+    if (stPhase == 32) {
+        stWaitT += 1;
+        if (stWaitT >= 24) {
+            if (stB3CasOk == 1 && stB3Saw48 == 1 && stB3Comp == 0 && T.isAliveUnit(stB3Unit) == 0 && dwread(SYNC_RNG_ADDR) != 0 && calcDatHash() == initDatHash) {
+                h3CasterAndHitOk = 1;
+                stBit3Ok = 1;
+            }
+            finalizeStress();
+            stPhase = 40;
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingWarpCaster() { return reqCaster; }
+function pendingWarpUid()    { return reqUid; }
+function pendingWarpX()      { return reqX; }
+function pendingWarpY()      { return reqY; }
+function pendingWarpClamp()  { return reqClamp; }
+function onWarpQueued(ok) {
+    reqCaster = 0;
+    reqUid = 0;
+    reqX = 0;
+    reqY = 0;
+    reqClamp = 0;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+// ---- [J]/[K]/[L] 막 전환 키 (1인 전용 게이트, Act 1..3) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return 0;
+    if (act == 0 || act >= 4) return 0;
+    if (keyPressed(0, KEY_J) == 1) {
+        startAct(1);
+        return 1;
+    } else if (keyPressed(1, KEY_K) == 1) {
+        startAct(2);
+        return 1;
+    } else if (keyPressed(2, KEY_L) == 1) {
+        startAct(3);
+        return 1;
+    }
+    return 0;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (pollReplayKeys() != 0) return;
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else runSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1WarpCount, 202);
+    SetDeaths(P8, SetTo, act1CombatOk, 203);
+    SetDeaths(P8, SetTo, act2SpecialOk, 204);
+    SetDeaths(P8, SetTo, act3CancelReady, 205);
+    SetDeaths(P8, SetTo, act3CancelRefundOk, 206);
+    SetDeaths(P8, SetTo, act3RefundMin, 207);
+    SetDeaths(P8, SetTo, act3HitDestroySafeOk, 208);
+    SetDeaths(P8, SetTo, checkInvariants(), 209);
+    SetDeaths(P8, SetTo, h0ApiDatOk, 210);
+    SetDeaths(P8, SetTo, h1TileContrastOk, 211);
+    SetDeaths(P8, SetTo, h2TenUnitsFullOk, 212);
+    SetDeaths(P8, SetTo, h3CasterAndHitOk, 213);
+    SetDeaths(P8, SetTo, act3RefundGas, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+// 상단 3줄 HUD (printAt 0..2 전용, 중앙 무대 유닛과 비겹침)
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(0, "\x03[Check] \x04Whitelist, occupied tile contrast, 10-unit full warp, hit destroy  \x07Mask: {}", stressMask);
+        printAt(1, "\x04Verifying Zealot pass vs Carrier reject on occupied tile and caster recovery");
+        printAt(2, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(0, "\x03[Setup] \x04Preparing zero-location shuttle field warp-in");
+        printAt(1, "\x04Warping 21 Protoss combat units and heroes directly near a Shuttle");
+        printAt(2, "\x07[J] Zealot & Dragoon   \x04[K] Raszagal, Corsair, Carrier   [L] Cancel Refund");
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Shuttle Field Warp-In  \x07Warped:{}/3  Combat:{}", act1WarpCount, act1CombatOk);
+        printAt(1, "\x04Shuttle warps 2 Zealots and 1 Dragoon with hologram and flash, then engages");
+        printAt(2, "\x07[J] Zealot & Dragoon   \x04[K] Raszagal, Corsair, Carrier   [L] Cancel Refund");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Hero & Air Field Warp-In  \x07FullStats:{}", act2SpecialOk);
+        printAt(1, "\x04Same Shuttle warps campaign hero Raszagal, Corsair, and Carrier to full health");
+        printAt(2, "\x04[J] Zealot & Dragoon   \x07[K] Raszagal, Corsair, Carrier   \x04[L] Cancel Refund");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Cancel Refund & Hit Safety  \x07Refund:{}m/{}g  HitSafe:{}", act3RefundMin, act3RefundGas, act3HitDestroySafeOk);
+        printAt(1, "\x04Click warping Dragoon and press ESC to refund, then test enemy fire mid-warp");
+        printAt(2, "\x04[J] Zealot & Dragoon   [K] Raszagal, Corsair, Carrier   \x07[L] Cancel Refund");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04Move Shuttle anywhere and press J, K, or L to warp in place  \x07Total:{}", T.getTotalWarpStarted());
+        printAt(1, "\x07[J] Zealot + Dragoon   [K] Raszagal + Corsair + Carrier   [L] Dragoon (ESC to cancel)");
+        printAt(2, "\x04All warps use native Order 32 hologram and flash with full shield and health");
+    }
+    setcurpl(cp);
+}

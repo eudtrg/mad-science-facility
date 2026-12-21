@@ -1,0 +1,162 @@
+// terrain-video: MASK 65536B와 맵 폭 스트라이드 전환 기반 지형 타일 영상 재생 라이브러리
+// 빌드 플러그인이 64프레임(20x12 타일)을 맵 밖 MTXM(WIDE=1280, HIGH=51, ROW=7)에 배치하고
+// MASK 65536바이트를 0으로 채운 상태를 전제로 한다.
+
+const MAP_SIZE    = 0x57F1D4; // 하위 2B 맵 폭(스트라이드), 상위 2B 맵 높이
+const SCREEN_TILE = 0x57F1D0; // 하위 2B 화면 타일 X, 상위 2B 화면 타일 Y
+const SCREEN_X    = 0x62848C; // 로컬 화면 좌상단 픽셀 X
+const SCREEN_Y    = 0x6284A8; // 로컬 화면 좌상단 픽셀 Y
+const FOG_TIMER   = 0x51CE98; // 시야 안개 재칠 카운터
+const FOG_HOLD    = 100000;   // 안개 재칠 억제 유지값
+const FRAME_COLS  = 20;       // 4:3 화면 가로 타일 수 (640px)
+const FRAME_ROWS  = 12;       // 4:3 화면 세로 타일 수 (384px)
+const MAX_TILES   = 65536;    // CHK MTXM / MASK 타일 상한 (256x256)
+
+const MODE_OFF     = 0;
+const MODE_PLAY    = 1;
+const MODE_PAUSE   = 2;
+const MODE_REVERSE = 3;
+
+var origW = 0;
+var origH = 0;
+var videoW = 0;
+var videoH = 0;
+var startRow = 0;
+var frameCount = 0;
+var stepPeriod = 1;
+var active = 0;
+var playMode = 0;
+var curFrame = 0;
+var tickAccum = 0;
+var initialized = 0;
+
+// 영상 스트라이드·경계 조건을 검증한 뒤 저장한다. 실패하면 기존 상태를 보존하고 0을 반환한다.
+function initVideo(mapW, mapH, frames, row, vHigh, stepTicks) {
+    if (mapW == 0 || mapH == 0 || mapW > 256 || mapH > 256) return 0;
+    if (frames == 0 || stepTicks == 0 || vHigh == 0) return 0;
+    if (vHigh > MAX_TILES || frames > MAX_TILES / FRAME_COLS) return 0;
+    const vWide = frames * FRAME_COLS;
+    const mapArea = mapW * mapH;
+    if (vWide * vHigh > MAX_TILES || vHigh < row + FRAME_ROWS) return 0;
+    if (vWide * row < mapArea || (vHigh - 1) * mapW + vWide - 1 >= mapArea) return 0;
+    if (mapH >= 13 && (mapH - 13) * vWide + mapW + 8 > MAX_TILES) return 0;
+    origW = mapW;
+    origH = mapH;
+    videoW = vWide;
+    videoH = vHigh;
+    startRow = row;
+    frameCount = frames;
+    stepPeriod = stepTicks;
+    active = 0;
+    playMode = MODE_OFF;
+    curFrame = 0;
+    tickAccum = 0;
+    initialized = 1;
+    return 1;
+}
+
+function holdFogVision() { dwwrite(FOG_TIMER, FOG_HOLD); }
+
+// 현재 재생 상태에 맞춰 맵 폭·높이와 화면 타일 오프셋을 반영한다.
+function applyVideoFrame() {
+    if (initialized == 0) return 0;
+    dwwrite(FOG_TIMER, FOG_HOLD);
+    if (active == 1) {
+        dwwrite(MAP_SIZE, videoW + videoH * 65536);
+        dwwrite(SCREEN_TILE, curFrame * FRAME_COLS + startRow * 65536);
+    } else {
+        dwwrite(MAP_SIZE, origW + origH * 65536);
+        const tx = dwread(SCREEN_X) / 32;
+        const ty = dwread(SCREEN_Y) / 32;
+        dwwrite(SCREEN_TILE, tx + ty * 65536);
+    }
+    return 1;
+}
+
+function seekFrame(frameIdx) {
+    if (initialized == 0 || frameIdx >= frameCount) return 0;
+    curFrame = frameIdx;
+    active = 1;
+    if (playMode == MODE_OFF) playMode = MODE_PAUSE;
+    return applyVideoFrame();
+}
+
+function stepForward() {
+    if (initialized == 0) return 0;
+    curFrame += 1;
+    if (curFrame >= frameCount) curFrame = 0;
+    active = 1;
+    return applyVideoFrame();
+}
+
+function stepBackward() {
+    if (initialized == 0) return 0;
+    if (curFrame == 0) curFrame = frameCount - 1;
+    else curFrame -= 1;
+    active = 1;
+    return applyVideoFrame();
+}
+
+function startPlay() {
+    if (initialized == 0) return 0;
+    active = 1;
+    playMode = MODE_PLAY;
+    tickAccum = 0;
+    return applyVideoFrame();
+}
+
+function startReverse() {
+    if (initialized == 0) return 0;
+    active = 1;
+    playMode = MODE_REVERSE;
+    tickAccum = 0;
+    return applyVideoFrame();
+}
+
+function togglePause() {
+    if (initialized == 0) return 0;
+    if (active == 0 || playMode == MODE_PAUSE) {
+        active = 1;
+        playMode = MODE_PLAY;
+        tickAccum = 0;
+    } else {
+        playMode = MODE_PAUSE;
+    }
+    return applyVideoFrame();
+}
+
+function restoreOriginalTerrain() {
+    if (initialized == 0) return 0;
+    active = 0;
+    playMode = MODE_OFF;
+    curFrame = 0;
+    tickAccum = 0;
+    return applyVideoFrame();
+}
+
+function tickPlayback() {
+    if (initialized == 0) return 0;
+    if (active == 1 && (playMode == MODE_PLAY || playMode == MODE_REVERSE)) {
+        tickAccum += 1;
+        if (tickAccum >= stepPeriod) {
+            tickAccum = 0;
+            if (playMode == MODE_PLAY) {
+                curFrame += 1;
+                if (curFrame >= frameCount) curFrame = 0;
+            } else {
+                if (curFrame == 0) curFrame = frameCount - 1;
+                else curFrame -= 1;
+            }
+        }
+    }
+    applyVideoFrame();
+    return curFrame;
+}
+
+function getFrame() { return curFrame; }
+function getMode() { return playMode; }
+function isVideoActive() { return active; }
+function getFrameCount() { return frameCount; }
+function getVideoMapSize() { return videoW + videoH * 65536; }
+function getOrigMapSize() { return origW + origH * 65536; }
+function getStartRow() { return startRow; }

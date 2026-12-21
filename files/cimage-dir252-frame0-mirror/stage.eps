@@ -1,0 +1,1077 @@
+// cimage-dir252-frame0-mirror 시연 무대: 경기장 배치, J K L 장면, 키 입력, 추가 점검(F12), HUD, P8 관측
+// 반전 핵심 동작(표지 브래킷, 방향 커밋, 다음 프레임 복원)은 main.eps가 tech.eps로 실행하고,
+// 여기서는 대상 건물 묶음과 요청을 정하고 결과를 확인한다. 장면 분기는 동기 상태 변수로만 움직인다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438;      // 다음 CreateUnit이 쓸 CUnit 칸
+const SEL_P1 = 0x6284E8;         // P1 동기 선택 첫 칸
+const COMPLETED_P1 = 0x584DE4;   // 완성 유닛 수 [유닛 x 48 + 플레이어 x 4]
+const DEATHS_TABLE = 0x58A364;   // 데스 수 [유닛 x 48 + 플레이어 x 4]
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+const VK_ARRAY = 0x596A18;       // 로컬 키 상태 (1인 체험 키 감지 전용)
+
+const CUNIT_STRIDE = 336;
+const QUEUE_EMPTY = 228;
+
+const UID_MARINE = 0;
+const UID_ZERGLING = 37;
+const UID_ZEALOT = 65;
+const UID_REVEALER = 101;
+const UID_CC = 106;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+const UID_NEXUS = 154;
+const UID_PYLON = 156;
+const UID_GATEWAY = 160;
+const UID_CANNON = 162;
+
+// 본체 이미지와 그림자 이미지 번호
+const IMG_CC = 275;
+const IMG_CC_SHADOW = 277;
+const IMG_BARRACKS = 266;
+const IMG_BARRACKS_SHADOW = 267;
+const IMG_NEXUS = 179;
+const IMG_NEXUS_SHADOW = 182;
+const IMG_GATEWAY = 171;
+const IMG_GATEWAY_SHADOW = 173;
+const IMG_CANNON = 183;
+const IMG_CANNON_SHADOW = 184;
+const IMG_PYLON = 189;
+const IMG_PYLON_SHADOW = 191;
+const IMG_SUNKEN = 76;
+const IMG_SUNKEN_SHADOW = 77;
+
+const L_WORK = $L("Location 1");
+const CAM_X = 992;
+const CAM_Y = 976;
+
+const DIR_OOB = 0xC0;            // 흔히 쓰는 큰 방향값 (포톤 캐논 4프레임 밖으로 나간다)
+const MOVE_STATE_LUMP = 2;       // 정지 건물 휴면 상태
+
+// main.eps가 받는 요청
+const REQ_NONE = 0;
+const REQ_SPAWN_SET = 1;
+const REQ_COMMIT_SET = 2;
+const REQ_FINISH_SET = 3;
+
+// 반전 작업 단계 (커밋 -> 다음 프레임 복원 -> 휴면 상태 안착 확인)
+const JOB_IDLE = 0;
+const JOB_COMMIT_SENT = 1;
+const JOB_FINISH_NEXT = 2;
+const JOB_FINISH_SENT = 3;
+const JOB_SETTLE = 4;
+const JOB_TIMEOUT = 30;
+
+const ACT3_FAST_TIME = 16;
+const STRESS_FAST_TIME = 8;
+const STRESS_LIMIT = 240;
+const STRESS_FLIPS = 10;
+const STRESS_END = 99;
+
+// [09 01 tag_lo tag_hi] 배럭 선택 + [1F uid_lo uid_hi] 훈련
+const PKT_TRAIN = Db(b"\x09\x01\x00\x00\x1F\x00\x00");
+
+// 건물 묶음
+const batchUid = EUDArray(8);
+const batchX = EUDArray(8);
+const batchY = EUDArray(8);
+const batchMainImg = EUDArray(8);
+const batchShadowImg = EUDArray(8);
+const batchUnit = EUDArray(8);
+var batchCount = 0;
+var batchDir = 0;
+
+// 요청과 반전 작업
+var pendingReq = 0;
+var jobStep = 0;
+var jobTimer = 0;
+var jobResult = 0;      // 1 = 휴면 상태 안착, 2 = 시간 초과
+
+// 장면 진행
+var t = 0;
+var phase = 0;
+var subStep = 0;
+
+// 1막
+var act1Dir = 0;
+var act1StateOk = 0;
+var act1FlipCnt = 0;
+
+// 2막
+var leftCannon = 0;
+var rightCannon = 0;
+var act2Tick = 0;
+var act2LeftCommitted = 0;
+var act2RightSettled = 0;
+var act2Ready = 0;
+var act2LingsSpawned = 0;
+var act2DeathBase = 0;
+var act2Kills = 0;
+var act2LeftOob = 0;
+var act2RightClean = 0;
+var act2ClickMask = 0;
+var act2LeftSelected = 0;
+
+// 3막
+var act3Barracks = 0;
+var act3Gateway = 0;
+var act3SelMask = 0;
+var baseMarines = 0;
+var baseZealots = 0;
+var act3Marines = 0;
+var act3Zealots = 0;
+
+// 키 표시
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stWait = 0;
+var stU0 = 0;
+var stU1 = 0;
+var stLingR = 0;
+var stTarget = 0;
+var stBaseMarines = 0;
+var stressMask = 0;
+var stFlipCount = 0;
+var stressDone = 0;
+var stHazardMask = 0;
+var stTrainOk = 0;
+var datCleanOk = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u < T.CUNIT_BASE || u > T.CUNIT_LAST) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// P1 건물 1채 생성 (유닛 종류는 상수 분기로 넘긴다)
+function createP1Building(uid) {
+    if (uid == UID_CC) {
+        CreateUnit(1, UID_CC, L_WORK, P1);
+    } else if (uid == UID_BARRACKS) {
+        CreateUnit(1, UID_BARRACKS, L_WORK, P1);
+    } else if (uid == UID_NEXUS) {
+        CreateUnit(1, UID_NEXUS, L_WORK, P1);
+    } else if (uid == UID_GATEWAY) {
+        CreateUnit(1, UID_GATEWAY, L_WORK, P1);
+    } else if (uid == UID_CANNON) {
+        CreateUnit(1, UID_CANNON, L_WORK, P1);
+    } else if (uid == UID_PYLON) {
+        CreateUnit(1, UID_PYLON, L_WORK, P1);
+    }
+}
+
+function protectP1Building(uid) {
+    if (uid == UID_CC) {
+        SetInvincibility(Enable, UID_CC, P1, L_WORK);
+    } else if (uid == UID_BARRACKS) {
+        SetInvincibility(Enable, UID_BARRACKS, P1, L_WORK);
+    } else if (uid == UID_NEXUS) {
+        SetInvincibility(Enable, UID_NEXUS, P1, L_WORK);
+    } else if (uid == UID_GATEWAY) {
+        SetInvincibility(Enable, UID_GATEWAY, P1, L_WORK);
+    } else if (uid == UID_CANNON) {
+        SetInvincibility(Enable, UID_CANNON, P1, L_WORK);
+    } else if (uid == UID_PYLON) {
+        SetInvincibility(Enable, UID_PYLON, P1, L_WORK);
+    }
+}
+
+// 건물을 만들고 무적을 건 뒤 CUnit 주소를 돌려준다 (실패하면 0)
+function spawnP1Building(uid, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    var before = dwread(NEXT_UNIT);
+    createP1Building(uid);
+    var u = 0;
+    if (before != 0 && dwread(NEXT_UNIT) != before) {
+        if (wread(before + 0x64) == uid) u = before;
+    }
+    boxLoc(L_WORK, x, y, 64);
+    protectP1Building(uid);
+    return u;
+}
+
+function spawnP2Ling(x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    var before = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_ZERGLING, L_WORK, P2);
+    var u = 0;
+    if (before != 0 && dwread(NEXT_UNIT) != before) u = before;
+    return u;
+}
+
+// 시연에 쓰는 건물 이미지 14개의 회전 그래픽 표지가 원판 값 0이면 1
+function imagesTurnsClean() {
+    if (bread(T.IMAGES_TURNS + IMG_CC) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_CC_SHADOW) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_BARRACKS) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_BARRACKS_SHADOW) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_NEXUS) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_NEXUS_SHADOW) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_GATEWAY) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_GATEWAY_SHADOW) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_CANNON) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_CANNON_SHADOW) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_PYLON) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_PYLON_SHADOW) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_SUNKEN) != 0) return 0;
+    if (bread(T.IMAGES_TURNS + IMG_SUNKEN_SHADOW) != 0) return 0;
+    return 1;
+}
+
+// --- 건물 묶음 (main.eps가 읽는다) ---
+
+function clearBatch() {
+    batchCount = 0;
+}
+
+function addBatch(uid, x, y, mImg, sImg) {
+    if (batchCount >= 8) return;
+    batchUid[batchCount] = uid;
+    batchX[batchCount] = x;
+    batchY[batchCount] = y;
+    batchMainImg[batchCount] = mImg;
+    batchShadowImg[batchCount] = sImg;
+    batchUnit[batchCount] = 0;
+    batchCount += 1;
+}
+
+// 이미 만든 건물 1채만 반전 대상으로 둔다
+function setSingleBatch(u) {
+    batchUnit[0] = u;
+    batchCount = 1;
+}
+
+function getBatchCount() {
+    return batchCount;
+}
+
+function getMainImage(i) {
+    return batchMainImg[i];
+}
+
+function getShadowImage(i) {
+    return batchShadowImg[i];
+}
+
+function getBatchUnit(i) {
+    return batchUnit[i];
+}
+
+function getTargetDir() {
+    return batchDir;
+}
+
+function spawnBatchUnit(i) {
+    batchUnit[i] = spawnP1Building(batchUid[i], batchX[i], batchY[i]);
+}
+
+// 묶음 전체가 방향 dir, 휴면 상태 2에 안착했으면 1
+function batchSettled(dir) {
+    if (batchCount == 0) return 0;
+    for (var i = 0; i < batchCount; i++) {
+        var u = batchUnit[i];
+        if (isAlive(u) == 0) return 0;
+        if (bread(u + 0x21) != dir) return 0;
+        if (bread(u + 0x97) != MOVE_STATE_LUMP) return 0;
+    }
+    return 1;
+}
+
+// --- 경기장 정리 ---
+
+// 경기장 상자 안의 시연 유닛만 지운다 (화면 밖 앵커와 시야 유닛은 남긴다)
+function clearArena() {
+    setloc(L_WORK, 680, 720, 1320, 1140);
+    RemoveUnitAt(All, UID_CC, L_WORK, P1);
+    RemoveUnitAt(All, UID_BARRACKS, L_WORK, P1);
+    RemoveUnitAt(All, UID_NEXUS, L_WORK, P1);
+    RemoveUnitAt(All, UID_GATEWAY, L_WORK, P1);
+    RemoveUnitAt(All, UID_CANNON, L_WORK, P1);
+    RemoveUnitAt(All, UID_PYLON, L_WORK, P1);
+    RemoveUnitAt(All, UID_MARINE, L_WORK, P1);
+    RemoveUnitAt(All, UID_ZEALOT, L_WORK, P1);
+    RemoveUnitAt(All, UID_ZERGLING, L_WORK, P1);
+    RemoveUnitAt(All, UID_CC, L_WORK, P2);
+    RemoveUnitAt(All, UID_BARRACKS, L_WORK, P2);
+    RemoveUnitAt(All, UID_NEXUS, L_WORK, P2);
+    RemoveUnitAt(All, UID_GATEWAY, L_WORK, P2);
+    RemoveUnitAt(All, UID_CANNON, L_WORK, P2);
+    RemoveUnitAt(All, UID_PYLON, L_WORK, P2);
+    RemoveUnitAt(All, UID_MARINE, L_WORK, P2);
+    RemoveUnitAt(All, UID_ZEALOT, L_WORK, P2);
+    RemoveUnitAt(All, UID_ZERGLING, L_WORK, P2);
+    pendingReq = REQ_NONE;
+    jobStep = JOB_IDLE;
+    jobResult = 0;
+    batchCount = 0;
+    leftCannon = 0;
+    rightCannon = 0;
+    act3Barracks = 0;
+    act3Gateway = 0;
+}
+
+// --- main.eps와 주고받는 요청 ---
+
+function sendRequest(req) {
+    pendingReq = req;
+}
+
+function pollAction() {
+    var req = pendingReq;
+    pendingReq = REQ_NONE;
+    return req;
+}
+
+function isBusy() {
+    if (pendingReq != REQ_NONE) return 1;
+    if (jobStep != JOB_IDLE) return 1;
+    return 0;
+}
+
+// 묶음 전체를 dir로 커밋하고, 다음 프레임 복원, 그다음 프레임부터 안착을 확인한다
+function startMirrorJob(dir) {
+    batchDir = dir;
+    pendingReq = REQ_COMMIT_SET;
+    jobStep = JOB_COMMIT_SENT;
+    jobTimer = 0;
+    jobResult = 0;
+}
+
+function onBatchCommitted() {
+    if (jobStep == JOB_COMMIT_SENT) jobStep = JOB_FINISH_NEXT;
+}
+
+function onBatchFinished() {
+    if (jobStep == JOB_FINISH_SENT) {
+        jobStep = JOB_SETTLE;
+        jobTimer = 0;
+    }
+}
+
+function tickJob() {
+    if (jobStep == JOB_FINISH_NEXT) {
+        pendingReq = REQ_FINISH_SET;
+        jobStep = JOB_FINISH_SENT;
+    } else if (jobStep == JOB_SETTLE) {
+        jobTimer += 1;
+        if (batchSettled(batchDir) == 1) {
+            jobStep = JOB_IDLE;
+            jobResult = 1;
+        } else if (jobTimer > JOB_TIMEOUT) {
+            jobStep = JOB_IDLE;
+            jobResult = 2;
+        }
+    }
+}
+
+function beginAct(n) {
+    clearArena();
+    phase = n;
+    subStep = 0;
+    centerCam();
+}
+
+// --- 1막: 건물 5채 실시간 좌우 반전 ---
+
+function startAct1() {
+    beginAct(1);
+    act1Dir = T.DIR_NORMAL;
+    act1StateOk = 0;
+    act1FlipCnt = 0;
+    addBatch(UID_CC, 832, 848, IMG_CC, IMG_CC_SHADOW);
+    addBatch(UID_BARRACKS, 1152, 848, IMG_BARRACKS, IMG_BARRACKS_SHADOW);
+    addBatch(UID_NEXUS, 832, 976, IMG_NEXUS, IMG_NEXUS_SHADOW);
+    addBatch(UID_GATEWAY, 1152, 976, IMG_GATEWAY, IMG_GATEWAY_SHADOW);
+    addBatch(UID_PYLON, 992, 928, IMG_PYLON, IMG_PYLON_SHADOW);
+}
+
+function toggleAct1() {
+    if (subStep != 4) return;
+    if (isBusy() == 1) return;
+    if (act1Dir == T.DIR_NORMAL) {
+        act1Dir = T.DIR_MIRROR;
+    } else {
+        act1Dir = T.DIR_NORMAL;
+    }
+    startMirrorJob(act1Dir);
+    subStep = 5;
+}
+
+function tickAct1() {
+    if (subStep == 0) {
+        // 정리한 다음 프레임에 5채를 만든다
+        sendRequest(REQ_SPAWN_SET);
+        subStep = 1;
+    } else if (subStep == 2) {
+        // 만든 직후 방향 0으로 한 번 맞춰 시작 상태를 고정한다
+        startMirrorJob(T.DIR_NORMAL);
+        subStep = 3;
+    } else if (subStep == 3) {
+        if (jobResult != 0) {
+            jobResult = 0;
+            subStep = 4;
+        }
+    } else if (subStep == 5) {
+        if (jobResult != 0) {
+            if (jobResult == 1) act1FlipCnt += 1;
+            jobResult = 0;
+            subStep = 4;
+        }
+    }
+    act1StateOk = 0;
+    if (subStep == 4) {
+        if (batchSettled(act1Dir) == 1) act1StateOk = 1;
+    }
+}
+
+// --- 2막: 큰 방향값 캐논 대 0xFC 캐논 ---
+
+function startAct2() {
+    beginAct(2);
+    act2Tick = 0;
+    act2LeftCommitted = 0;
+    act2RightSettled = 0;
+    act2Ready = 0;
+    act2LingsSpawned = 0;
+    act2DeathBase = 0;
+    act2Kills = 0;
+    act2LeftOob = 0;
+    act2RightClean = 0;
+    act2ClickMask = 2;
+    act2LeftSelected = 0;
+    addBatch(UID_CANNON, 832, 928, IMG_CANNON, IMG_CANNON_SHADOW);
+    addBatch(UID_CANNON, 1152, 928, IMG_CANNON, IMG_CANNON_SHADOW);
+    addBatch(UID_PYLON, 992, 928, IMG_PYLON, IMG_PYLON_SHADOW);
+}
+
+function zerglingDeathsP2() {
+    return dwread(DEATHS_TABLE + UID_ZERGLING * 48 + 4);
+}
+
+// 오른쪽 캐논 앞 96px에 P2 저글링 2기 (왼쪽 캐논과는 사거리 밖)
+function spawnAct2Lings() {
+    act2DeathBase = zerglingDeathsP2();
+    boxLoc(L_WORK, 1152, 1024, 8);
+    CreateUnit(2, UID_ZERGLING, L_WORK, P2);
+    act2LingsSpawned = 1;
+}
+
+function watchAct2() {
+    var sel = dwread(SEL_P1);
+    if (rightCannon != 0 && sel == rightCannon) act2ClickMask = act2ClickMask | 1;
+    if (leftCannon != 0 && sel == leftCannon) {
+        act2LeftSelected = 1;
+        act2ClickMask = act2ClickMask & 1;
+    }
+    act2LeftOob = 0;
+    if (isAlive(leftCannon) == 1 && act2LeftSelected == 0) {
+        if (bread(leftCannon + 0x21) == DIR_OOB && bread(leftCannon + 0x97) == MOVE_STATE_LUMP) act2LeftOob = 1;
+    }
+    act2RightClean = 0;
+    if (isAlive(rightCannon) == 1) {
+        if (bread(rightCannon + 0x21) == T.DIR_MIRROR && bread(rightCannon + 0x4B) == T.DIR_MIRROR) {
+            if (bread(rightCannon + 0x97) == MOVE_STATE_LUMP) act2RightClean = 1;
+        }
+    }
+    if (act2LingsSpawned == 1) {
+        var d = zerglingDeathsP2();
+        var k = 0;
+        if (d > act2DeathBase) k = d - act2DeathBase;
+        if (k > 2) k = 2;
+        act2Kills = k;
+    }
+}
+
+function tickAct2() {
+    if (subStep == 0) {
+        sendRequest(REQ_SPAWN_SET);
+        subStep = 1;
+        return;
+    }
+    if (subStep < 2) return;
+    act2Tick += 1;
+    if (act2Tick == 10) {
+        // 오른쪽: tech.eps 가드를 거치는 정식 커밋 (묶음을 오른쪽 캐논 1채로 바꾼다)
+        setSingleBatch(rightCannon);
+        startMirrorJob(T.DIR_MIRROR);
+        // 왼쪽: 흔히 쓰는 큰 방향값을 가드 없이 직접 써서 GRP 프레임 밖으로 보낸다
+        if (isAlive(leftCannon) == 1) {
+            bwrite(leftCannon + 0x21, DIR_OOB);
+            bwrite(leftCannon + 0x97, T.MOVE_STATE_COMMIT);
+            act2LeftCommitted = 1;
+        }
+    } else if (act2Tick == 11) {
+        if (act2LeftCommitted == 1 && isAlive(leftCannon) == 1) {
+            if (bread(leftCannon + 0x97) == T.MOVE_STATE_COMMIT) bwrite(leftCannon + 0x97, T.MOVE_STATE_RESTORE);
+        }
+    }
+    if (jobResult != 0) {
+        if (jobResult == 1) act2RightSettled = 1;
+        jobResult = 0;
+    }
+    if (act2Ready == 0 && act2Tick >= 15 && act2RightSettled == 1) {
+        if (isAlive(leftCannon) == 1 && isAlive(rightCannon) == 1) {
+            if (bread(leftCannon + 0x97) == MOVE_STATE_LUMP && bread(rightCannon + 0x97) == MOVE_STATE_LUMP) act2Ready = 1;
+        }
+    }
+    if (act2LingsSpawned == 0 && act2Ready == 1 && act2Tick >= 20) spawnAct2Lings();
+    watchAct2();
+}
+
+// --- 3막: 반전된 배럭과 게이트웨이 선택과 실제 생산 ---
+
+function startAct3() {
+    beginAct(3);
+    act3SelMask = 0;
+    act3Marines = 0;
+    act3Zealots = 0;
+    addBatch(UID_BARRACKS, 864, 912, IMG_BARRACKS, IMG_BARRACKS_SHADOW);
+    addBatch(UID_GATEWAY, 1120, 912, IMG_GATEWAY, IMG_GATEWAY_SHADOW);
+    addBatch(UID_PYLON, 992, 928, IMG_PYLON, IMG_PYLON_SHADOW);
+}
+
+// 건물 안에서 생산 중인 유닛(+0xEC)의 남은 시간을 cap 프레임으로 줄인다 (DAT 무수정, 시연 길이 맞춤)
+function speedProduction(u, cap) {
+    if (isAlive(u) == 0) return;
+    if (wread(u + 0x98 + (bread(u + 0xA4) % 5) * 2) == QUEUE_EMPTY) return;
+    var child = dwread(u + 0xEC);
+    if (child < T.CUNIT_BASE || child > T.CUNIT_LAST) return;
+    if (wread(child + 0xAC) > cap) wwrite(child + 0xAC, cap);
+}
+
+function watchAct3() {
+    speedProduction(act3Barracks, ACT3_FAST_TIME);
+    speedProduction(act3Gateway, ACT3_FAST_TIME);
+    var sel = dwread(SEL_P1);
+    if (act3Barracks != 0 && sel == act3Barracks) {
+        if (bread(act3Barracks + 0x21) == T.DIR_MIRROR && bread(act3Barracks + 0x97) == MOVE_STATE_LUMP) {
+            act3SelMask = act3SelMask | 1;
+        }
+    }
+    if (act3Gateway != 0 && sel == act3Gateway) {
+        if (bread(act3Gateway + 0x21) == T.DIR_MIRROR && bread(act3Gateway + 0x97) == MOVE_STATE_LUMP) {
+            act3SelMask = act3SelMask | 2;
+        }
+    }
+    var m = dwread(COMPLETED_P1 + UID_MARINE * 48);
+    if (m < baseMarines) baseMarines = m;
+    act3Marines = m - baseMarines;
+    var z = dwread(COMPLETED_P1 + UID_ZEALOT * 48);
+    if (z < baseZealots) baseZealots = z;
+    act3Zealots = z - baseZealots;
+}
+
+function tickAct3() {
+    if (subStep == 0) {
+        sendRequest(REQ_SPAWN_SET);
+        subStep = 1;
+        return;
+    }
+    if (subStep < 2) return;
+    if (subStep == 2) {
+        // 만든 다음 프레임 3채를 0xFC로 커밋한다
+        startMirrorJob(T.DIR_MIRROR);
+        subStep = 3;
+    } else if (subStep == 3) {
+        if (jobResult != 0) {
+            jobResult = 0;
+            subStep = 4;
+        }
+    }
+    watchAct3();
+}
+
+// --- main.eps가 생성 직후 부른다 ---
+
+function onBatchSpawned() {
+    if (phase == 2) {
+        leftCannon = batchUnit[0];
+        rightCannon = batchUnit[1];
+    } else if (phase == 3) {
+        act3Barracks = batchUnit[0];
+        act3Gateway = batchUnit[1];
+        baseMarines = dwread(COMPLETED_P1 + UID_MARINE * 48);
+        baseZealots = dwread(COMPLETED_P1 + UID_ZEALOT * 48);
+    }
+    subStep = 2;
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStressStage(n) {
+    stStage = n;
+    stStep = 0;
+    stTimer = 0;
+    stWait = 0;
+}
+
+function spawnBracketed(uid, x, y, mImg, sImg) {
+    T.beginTurnsBracket(mImg, sImg);
+    var u = spawnP1Building(uid, x, y);
+    T.endTurnsBracket(mImg, sImg);
+    return u;
+}
+
+function encodeUnitTag(u) {
+    return ((u - T.CUNIT_BASE) / CUNIT_STRIDE + 1) + (bread(u + 0xA5) & 0x1F) * 2048;
+}
+
+// 로컬 클라이언트가 배럭 선택 + 훈련 명령을 보낸다 (추가 점검 전용)
+function sendTrain(u, uid) {
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 10) return 0;
+    var tag = encodeUnitTag(u);
+    bwrite(PKT_TRAIN + 2, tag & 0xFF);
+    bwrite(PKT_TRAIN + 3, (tag / 256) & 0xFF);
+    bwrite(PKT_TRAIN + 5, uid & 0xFF);
+    bwrite(PKT_TRAIN + 6, 0);
+    QueueGameCommand(PKT_TRAIN, 7);
+    return 1;
+}
+
+// 1단계: 범위 밖 인자 가드와 이미지 표지 원판 값
+function stressGuards() {
+    var ok = 1;
+    if (T.beginTurnsBracket(999, 0) != 0) ok = 0;
+    if (T.beginTurnsBracket(IMG_BARRACKS, 999) != 0) ok = 0;
+    if (T.commitBuildingMirror(0, T.DIR_MIRROR) != 0) ok = 0;
+    if (T.finishBuildingMirror(0) != 0) ok = 0;
+    if (T.isLandedBuilding(0) != 0) ok = 0;
+    if (imagesTurnsClean() != 1) ok = 0;
+    if (ok == 1) stressMask = stressMask | 1;
+}
+
+function sanitizeOk() {
+    if (T.sanitizeMirrorDir(0x00) != 0x00) return 0;
+    if (T.sanitizeMirrorDir(0xFC) != 0xFC) return 0;
+    if (T.sanitizeMirrorDir(0xFD) != 0xFD) return 0;
+    if (T.sanitizeMirrorDir(0xFE) != 0xFE) return 0;
+    if (T.sanitizeMirrorDir(0xFF) != 0xFF) return 0;
+    if (T.sanitizeMirrorDir(0x01) != 0xFFFF) return 0;
+    if (T.sanitizeMirrorDir(0x04) != 0xFFFF) return 0;
+    if (T.sanitizeMirrorDir(0x40) != 0xFFFF) return 0;
+    if (T.sanitizeMirrorDir(0x80) != 0xFFFF) return 0;
+    if (T.sanitizeMirrorDir(0xC0) != 0xFFFF) return 0;
+    if (T.sanitizeMirrorDir(0xFB) != 0xFFFF) return 0;
+    if (T.sanitizeMirrorDir(0x100) != 0xFFFF) return 0;
+    return 1;
+}
+
+// 2단계: 배럭 1채 브래킷 생성, 방향 가드와 거부된 커밋의 무변경
+function stressSanitize() {
+    if (stStep == 0) {
+        stU0 = spawnBracketed(UID_BARRACKS, 992, 912, IMG_BARRACKS, IMG_BARRACKS_SHADOW);
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (T.isLandedBuilding(stU0) == 0) return;
+        var ok = sanitizeOk();
+        var d21 = bread(stU0 + 0x21);
+        var d97 = bread(stU0 + 0x97);
+        if (T.commitBuildingMirror(stU0, 0x40) != 0) ok = 0;
+        if (T.commitBuildingMirror(stU0, DIR_OOB) != 0) ok = 0;
+        if (bread(stU0 + 0x21) != d21) ok = 0;
+        if (bread(stU0 + 0x97) != d97) ok = 0;
+        if (ok == 1) stressMask = stressMask | 2;
+        nextStressStage(3);
+    }
+}
+
+// 3단계: 같은 배럭 0x00 <-> 0xFC 10회 연속 (커밋 -> 다음 프레임 복원 -> 휴면 상태 확인)
+function stressFlips() {
+    if (stStep == 0) {
+        stFlipCount = 0;
+        stTarget = T.DIR_MIRROR;
+        stStep = 1;
+    }
+    if (stStep == 1) {
+        if (T.commitBuildingMirror(stU0, stTarget) == 1) stStep = 2;
+    } else if (stStep == 2) {
+        if (T.finishBuildingMirror(stU0) == 1) {
+            stStep = 3;
+            stWait = 0;
+        }
+    } else if (stStep == 3) {
+        stWait += 1;
+        if (bread(stU0 + 0x21) == stTarget && bread(stU0 + 0x97) == MOVE_STATE_LUMP) {
+            stFlipCount += 1;
+            if (stTarget == T.DIR_MIRROR) {
+                stTarget = T.DIR_NORMAL;
+            } else {
+                stTarget = T.DIR_MIRROR;
+            }
+            if (stFlipCount >= STRESS_FLIPS) {
+                stressMask = stressMask | 4;
+                clearArena();
+                nextStressStage(4);
+            } else {
+                stStep = 1;
+            }
+        }
+    }
+}
+
+// 4단계: 회전 속도 0 포톤 캐논, 왼쪽 이동 상태 5 유지 대 오른쪽 1프레임 복원, 각자 앞 저글링 사격
+function stressCannonHazard() {
+    if (stStep == 0) {
+        stU0 = spawnBracketed(UID_CANNON, 832, 928, IMG_CANNON, IMG_CANNON_SHADOW);
+        stU1 = spawnBracketed(UID_CANNON, 1152, 928, IMG_CANNON, IMG_CANNON_SHADOW);
+        spawnP1Building(UID_PYLON, 992, 928);
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (T.isLandedBuilding(stU0) == 1 && T.isLandedBuilding(stU1) == 1) {
+            T.commitBuildingMirror(stU0, T.DIR_MIRROR);
+            T.commitBuildingMirror(stU1, T.DIR_MIRROR);
+            stStep = 2;
+        }
+    } else if (stStep == 2) {
+        T.finishBuildingMirror(stU1);
+        stStep = 3;
+        stWait = 0;
+    } else if (stStep == 3) {
+        stWait += 1;
+        if (stWait >= 2 && bread(stU1 + 0x97) == MOVE_STATE_LUMP && bread(stU0 + 0x97) == T.MOVE_STATE_COMMIT) {
+            spawnP2Ling(832, 1024);
+            stLingR = spawnP2Ling(1152, 1024);
+            stStep = 4;
+        }
+    } else if (stStep == 4) {
+        // 오른쪽 저글링이 쓰러진 뒤 두 캐논의 방향, 목표 각, 이동 상태를 비교한다
+        if (isAlive(stLingR) == 1) return;
+        var leftOk = 0;
+        if (bread(stU0 + 0x97) == T.MOVE_STATE_COMMIT && bread(stU0 + 0x21) == T.DIR_MIRROR) {
+            if (bread(stU0 + 0x4B) != T.DIR_MIRROR) leftOk = 1;
+        }
+        var rightOk = 0;
+        if (bread(stU1 + 0x97) == MOVE_STATE_LUMP && bread(stU1 + 0x21) == T.DIR_MIRROR) {
+            if (bread(stU1 + 0x4B) == T.DIR_MIRROR) rightOk = 1;
+        }
+        if (leftOk == 1 && rightOk == 1) {
+            stHazardMask = stHazardMask | 1;
+            stressMask = stressMask | 8;
+            clearArena();
+            nextStressStage(5);
+        }
+    }
+}
+
+// 5단계: 회전 속도 27 배럭 2채, 목표 좌표를 오른쪽 96px로 어긋나게 했을 때 왼쪽(미복원)만 방향이 돈다
+function stressTurnHazard() {
+    if (stStep == 0) {
+        stU0 = spawnBracketed(UID_BARRACKS, 832, 912, IMG_BARRACKS, IMG_BARRACKS_SHADOW);
+        stU1 = spawnBracketed(UID_BARRACKS, 1152, 912, IMG_BARRACKS, IMG_BARRACKS_SHADOW);
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (T.isLandedBuilding(stU0) == 1 && T.isLandedBuilding(stU1) == 1) {
+            T.commitBuildingMirror(stU0, T.DIR_MIRROR);
+            T.commitBuildingMirror(stU1, T.DIR_MIRROR);
+            stStep = 2;
+        }
+    } else if (stStep == 2) {
+        T.finishBuildingMirror(stU1);
+        stStep = 3;
+        stWait = 0;
+    } else if (stStep == 3) {
+        stWait += 1;
+        if (stWait >= 2 && bread(stU1 + 0x97) == MOVE_STATE_LUMP) {
+            wwrite(stU0 + 0x1C, wread(stU0 + 0x28) + 96);
+            wwrite(stU1 + 0x1C, wread(stU1 + 0x28) + 96);
+            stWait = 0;
+            stStep = 4;
+        }
+    } else if (stStep == 4) {
+        stWait += 1;
+        if (stWait < 3) return;
+        var leftDir = bread(stU0 + 0x21);
+        var leftOk = 0;
+        if (leftDir >= 4 && leftDir <= 251) leftOk = 1;
+        var rightOk = 0;
+        if (bread(stU1 + 0x21) == T.DIR_MIRROR && bread(stU1 + 0x97) == MOVE_STATE_LUMP) rightOk = 1;
+        if (leftOk == 1 && rightOk == 1) {
+            stHazardMask = stHazardMask | 2;
+            stressMask = stressMask | 16;
+            nextStressStage(6);
+        }
+    }
+}
+
+// 6단계: 반전 복원된 오른쪽 배럭에 실제 훈련 명령, 마린 완성 뒤에도 반전 유지
+function stressTrain() {
+    if (stStep == 0) {
+        if (bread(stU1 + 0x21) != T.DIR_MIRROR) return;
+        if (bread(stU1 + 0x97) != MOVE_STATE_LUMP) return;
+        stBaseMarines = dwread(COMPLETED_P1 + UID_MARINE * 48);
+        if (sendTrain(stU1, UID_MARINE) == 1) stStep = 1;
+    } else if (stStep == 1) {
+        speedProduction(stU1, STRESS_FAST_TIME);
+        if (dwread(COMPLETED_P1 + UID_MARINE * 48) > stBaseMarines) {
+            if (bread(stU1 + 0x21) == T.DIR_MIRROR && bread(stU1 + 0x97) == MOVE_STATE_LUMP) {
+                stTrainOk = 1;
+                stressMask = stressMask | 32;
+            }
+            stressDone = 1;
+            nextStressStage(STRESS_END);
+        }
+    }
+}
+
+function tickStress() {
+    stTimer += 1;
+    if (stStage == 0) {
+        nextStressStage(1);
+    } else if (stStage == 1) {
+        stressGuards();
+        nextStressStage(2);
+    } else if (stStage == 2) {
+        stressSanitize();
+    } else if (stStage == 3) {
+        stressFlips();
+    } else if (stStage == 4) {
+        stressCannonHazard();
+    } else if (stStage == 5) {
+        stressTurnHazard();
+    } else if (stStage == 6) {
+        stressTrain();
+    }
+    if (stStage >= 2 && stStage <= 6 && stTimer > STRESS_LIMIT) {
+        // 한 단계가 끝나지 않으면 경기장을 비우고 그 단계 비트 없이 끝낸다
+        clearArena();
+        stressDone = 1;
+        nextStressStage(STRESS_END);
+    }
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) res = 1;
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollStressKey() {
+    var f12 = keyPressed(3, 0x7B);
+    if (f12 == 0 || t < 5) return;
+    SetDeaths(P8, SetTo, 1, 219);
+    stressOn = 1;
+    clearArena();
+    phase = 0;
+    subStep = 0;
+    stU0 = 0;
+    stU1 = 0;
+    stLingR = 0;
+    stressMask = 0;
+    stFlipCount = 0;
+    stressDone = 0;
+    stHazardMask = 0;
+    stTrainOk = 0;
+    nextStressStage(0);
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, 0x4A);
+    var kK = keyPressed(1, 0x4B);
+    var kL = keyPressed(2, 0x4C);
+    if (t < 5) return;
+    if (kJ == 1) {
+        if (phase == 1 && stressOn == 0) {
+            toggleAct1();
+        } else {
+            stopStress();
+            startAct1();
+        }
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        startAct2();
+        flashKey(1);
+    } else if (kL == 1) {
+        stopStress();
+        startAct3();
+        flashKey(2);
+    }
+}
+
+// --- 프레임 진행 ---
+
+function stepFrame() {
+    t += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    tickJob();
+    if (stressOn == 1) {
+        tickStress();
+    } else if (t == 4 && phase == 0) {
+        startAct1();
+        flashKey(0);
+    } else if (phase == 1) {
+        tickAct1();
+    } else if (phase == 2) {
+        tickAct2();
+    } else if (phase == 3) {
+        tickAct3();
+    }
+    pollKeys();
+    pollStressKey();
+}
+
+// --- 무대 ---
+
+function initStage() {
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    // 기본 맵에 놓인 중립 비콘과 마린을 지운다
+    RemoveUnit("(any unit)", P12);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+
+    // 화면 밖 무적 앵커 (패배 방지와 보급)
+    boxLoc(L_WORK, 192, 160, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 320, 160, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 448, 160, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P1);
+    boxLoc(L_WORK, 544, 160, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P1);
+    boxLoc(L_WORK, 192, 288, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    setloc(L_WORK, 96, 96, 640, 352);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    SetInvincibility(Enable, UID_PYLON, P1, L_WORK);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // 경기장 시야
+    boxLoc(L_WORK, CAM_X, CAM_Y, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+
+    // P1과 P2는 서로 적
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    SetDeaths(P8, SetTo, 0, 219);
+    centerCam();
+}
+
+// --- 관측과 HUD ---
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    datCleanOk = imagesTurnsClean();
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, act1Dir, 202);
+    SetDeaths(P8, SetTo, act1StateOk, 203);
+    SetDeaths(P8, SetTo, act1FlipCnt, 204);
+    SetDeaths(P8, SetTo, act2Ready, 205);
+    SetDeaths(P8, SetTo, act2LeftOob, 206);
+    SetDeaths(P8, SetTo, act2Kills, 207);
+    SetDeaths(P8, SetTo, act2RightClean, 208);
+    SetDeaths(P8, SetTo, act2ClickMask, 209);
+    SetDeaths(P8, SetTo, act3SelMask, 210);
+    SetDeaths(P8, SetTo, act3Marines, 211);
+    SetDeaths(P8, SetTo, act3Zealots, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stFlipCount, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stHazardMask, 216);
+    SetDeaths(P8, SetTo, stTrainOk, 217);
+    SetDeaths(P8, SetTo, datCleanOk, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Mirror Toggle   \x04[K] Cannon A/B   [L] Mirrored Production");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Mirror Toggle   \x07[K] Cannon A/B   \x04[L] Mirrored Production");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Mirror Toggle   [K] Cannon A/B   \x07[L] Mirrored Production");
+    } else {
+        printAt(10, "\x04[J] Mirror Toggle   [K] Cannon A/B   [L] Mirrored Production");
+    }
+}
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Building Mirror] \x04Command Center, Barracks, Nexus, Gateway, Pylon");
+    if (subStep < 4) {
+        printAt(9, "\x04Placing buildings   \x07Shadow flag on for one trigger only");
+    } else if (act1Dir == T.DIR_NORMAL) {
+        printAt(9, "\x04Facing \x07Normal 0   \x04Flips \x07{}   \x04Press [J] to mirror", act1FlipCnt);
+    } else {
+        printAt(9, "\x04Facing \x07Mirrored 252   \x04Flips \x07{}   \x04Shadow and click box follow", act1FlipCnt);
+    }
+}
+
+function drawAct2() {
+    printAt(8, "\x03[2/3 Cannon A/B] \x04Left: facing 192   Right: facing 252");
+    if (act2Ready == 0) {
+        printAt(9, "\x04Committing facing on both cannons");
+    } else if (act2LingsSpawned == 0) {
+        printAt(9, "\x04Left \x07Hidden, no click   \x04Right \x07Mirrored   \x04Zerglings incoming");
+    } else {
+        printAt(9, "\x04Left \x07Hidden, no click   \x04Right \x07Mirrored, firing   \x04Kills \x07{}/2", act2Kills);
+    }
+}
+
+function drawAct3() {
+    printAt(8, "\x03[3/3 Mirrored Production] \x04Barracks and Gateway facing 252");
+    printAt(9, "\x04Click a building, then \x07[M] \x04Marine \x07{}   [Z] \x04Zealot \x07{}", act3Marines, act3Zealots);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

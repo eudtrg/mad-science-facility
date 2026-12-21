@@ -1,0 +1,645 @@
+// modular-damage-factor 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+const NEXT_UNIT      = 0x628438;
+const WEP_MIN_RANGE  = 0x656A18;
+const WEP_MAX_RANGE  = 0x657470;
+const WEP_INNER_SPL  = 0x656888;
+const WEP_MID_SPL    = 0x6570C8;
+const WEP_OUTER_SPL  = 0x657780;
+const UNITS_MAX_SHD  = 0x660E00;
+const UNITS_AIR_WEAP = 0x6616E0;
+const UNITS_SIZE     = 0x662180;
+const UNITS_MAX_HP   = 0x662350;
+const UNITS_GND_WEAP = 0x6636B8;
+const UNITS_ARMOR    = 0x65FEC8;
+
+const GUARD_REC1_ADDR = 0x515BAC; // DamageFactor 레코드 번호 칸(idx=9) 무손상 확인용
+const GUARD_OOB_ADDR  = 0x515BE8; // DamageFactor(0x515B88..0x515BE7) 직후 인접 영역 확인용
+
+const WEP_SIEGE = 27;
+
+const UID_MARINE    = 0;
+const UID_GHOST     = 1;
+const UID_VULTURE   = 2;
+const UID_GUIMONTAG = 10;
+const UID_KERRIGAN  = 16;
+const UID_RAYNOR_V  = 19;
+const UID_SIEGE     = 30;
+const UID_FIREBAT   = 32;
+const UID_PROBE     = 64;
+const UID_ZEALOT    = 65;
+const UID_DURAN     = 99;
+const UID_STUKOV    = 100;
+
+var t = 0;
+
+// [1/2] 시즈 포격 좌우 대조 포인터 (좌: 원판 Large, 우: 소수부 도넛 Medium)
+var tankL = 0;
+var tankR = 0;
+const s1LCore = EUDArray(4);
+const s1LOut  = EUDArray(5);
+const s1RCore = EUDArray(4);
+const s1ROut  = EUDArray(5);
+
+// [2/2] 마린 4행 좌우 대조 포인터 (좌: 방어 임계, 우: 홀짝 패리티)
+const s2LeftUids  = [UID_VULTURE, UID_RAYNOR_V, UID_FIREBAT, UID_GUIMONTAG];
+const s2RightUids = [UID_GHOST, UID_KERRIGAN, UID_DURAN, UID_STUKOV];
+const s2LM = EUDArray(4);
+const s2LT = EUDArray(4);
+const s2RM = EUDArray(4);
+const s2RT = EUDArray(4);
+
+// 공개 구간 날것 관측값 (P8 200..205, 210)
+var s1LeftCoreAlive  = 0;
+var s1LeftOuterAlive = 0;
+var s1RightCoreAlive = 0;
+var s1RightOuterAlive = 0;
+var s1RightCoreMinHp = 0;
+var s2LeftMask  = 0;
+var s2RightMask = 0;
+var s2LeftAlive = 0;
+var s2RightAlive = 0;
+var s2LeftMinHp = 0;
+var s2RightMinHp = 0;
+var obsExtra = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stressCtrl = 0;
+var stressTick = 0;
+var stPhase = 0;
+var stPhaseTick = 0;
+var stTank = 0;
+var stZInt = 0;
+var stZFrac = 0;
+var stRestCenter = 0;
+var stRestOuter = 0;
+var stGuardOk = 0;
+var stShieldIntOk = 0;
+var stShieldFracOk = 0;
+var stShieldOk = 0;
+var stRestoreValOk = 0;
+var stRestoreKillOk = 0;
+var stDoneTick = 0;
+var stRestoreOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getTurret(tank) {
+    if (isAlive(tank) == 0) return 0;
+    const sub = dwread(tank + 0x70);
+    if (isAlive(sub) == 0) return 0;
+    return sub;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function hasMinimapMove(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 512 && wread(u + 0x5A) < 512) return 1;
+    return 0;
+}
+
+function disableWeapons(uid) {
+    bwrite(UNITS_GND_WEAP + uid, 130);
+    bwrite(UNITS_AIR_WEAP + uid, 130);
+}
+
+function clearCombatUnits() {
+    RemoveUnit(UID_SIEGE, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_GHOST, P2);
+    RemoveUnit(UID_VULTURE, P2);
+    RemoveUnit(UID_GUIMONTAG, P2);
+    RemoveUnit(UID_KERRIGAN, P2);
+    RemoveUnit(UID_RAYNOR_V, P2);
+    RemoveUnit(UID_FIREBAT, P2);
+    RemoveUnit(UID_ZEALOT, P2);
+    RemoveUnit(UID_DURAN, P2);
+    RemoveUnit(UID_STUKOV, P2);
+    tankL = 0;
+    tankR = 0;
+    for (var i = 0; i < 4; i++) {
+        s1LCore[i] = 0;
+        s1RCore[i] = 0;
+        s2LM[i] = 0;
+        s2LT[i] = 0;
+        s2RM[i] = 0;
+        s2RT[i] = 0;
+    }
+    for (var j = 0; j < 5; j++) {
+        s1LOut[j] = 0;
+        s1ROut[j] = 0;
+    }
+}
+
+function spawnRingSide(uid, cx, cy, side) {
+    // 중심 1기 + 중간 고리 3기(r=48) + 바깥 고리 5기(r=90), 최소 상자 간격 42px
+    const c0 = spawnPtr(uid, P2, cx, cy);
+    const c1 = spawnPtr(uid, P2, cx + 42, cy - 24);
+    const c2 = spawnPtr(uid, P2, cx, cy + 48);
+    const c3 = spawnPtr(uid, P2, cx - 42, cy - 24);
+
+    const o0 = spawnPtr(uid, P2, cx + 53, cy - 73);
+    const o1 = spawnPtr(uid, P2, cx + 86, cy + 28);
+    const o2 = spawnPtr(uid, P2, cx, cy + 90);
+    const o3 = spawnPtr(uid, P2, cx - 86, cy + 28);
+    const o4 = spawnPtr(uid, P2, cx - 53, cy - 73);
+
+    holdUnit(c0); holdUnit(c1); holdUnit(c2); holdUnit(c3);
+    holdUnit(o0); holdUnit(o1); holdUnit(o2); holdUnit(o3); holdUnit(o4);
+
+    if (side == 0) {
+        s1LCore[0] = c0; s1LCore[1] = c1; s1LCore[2] = c2; s1LCore[3] = c3;
+        s1LOut[0]  = o0; s1LOut[1]  = o1; s1LOut[2]  = o2; s1LOut[3]  = o3; s1LOut[4] = o4;
+    } else {
+        s1RCore[0] = c0; s1RCore[1] = c1; s1RCore[2] = c2; s1RCore[3] = c3;
+        s1ROut[0]  = o0; s1ROut[1]  = o1; s1ROut[2]  = o2; s1ROut[3]  = o3; s1ROut[4] = o4;
+    }
+}
+
+function spawnScene1() {
+    clearCombatUnits();
+    // 좌측(원판 배율 DF[1,3]=256 대형) 대 우측(소수부 도넛 DF[1,2]=0x01000000 중형)
+    // 원판 시즈 W27(D=70, 폭발형) 피해와 분류는 수정하지 않고 양쪽 30 HP 통일로 완전 여집합 대조
+    bwrite(UNITS_SIZE + UID_RAYNOR_V, T.SZ_LARGE);
+    bwrite(UNITS_ARMOR + UID_RAYNOR_V, 0);
+    dwwrite(UNITS_MAX_HP + UID_RAYNOR_V * 4, 30 * 256);
+
+    bwrite(UNITS_SIZE + UID_VULTURE, T.SZ_MEDIUM);
+    bwrite(UNITS_ARMOR + UID_VULTURE, 0);
+    dwwrite(UNITS_MAX_HP + UID_VULTURE * 4, 30 * 256);
+
+    T.enableFracDonut(T.DT_EXPLOSIVE, T.SZ_MEDIUM);
+
+    tankL = spawnPtr(UID_SIEGE, P1, 800, 816);
+    tankR = spawnPtr(UID_SIEGE, P1, 1120, 816);
+    spawnRingSide(UID_RAYNOR_V, 800, 956, 0);
+    spawnRingSide(UID_VULTURE, 1120, 956, 1);
+}
+
+function spawnScene2() {
+    clearCombatUnits();
+    T.restoreDamageFactor(T.DT_EXPLOSIVE, T.SZ_MEDIUM);
+    T.enableArmorThreshold(T.DT_NORMAL, T.SZ_MEDIUM);
+    T.enableParityRule(T.DT_NORMAL, T.SZ_SMALL);
+
+    // 좌측: 중형 4기(방어 7/6/5/4, 100 HP) -> 마린 원판 W0(D=6)에 7,6 생존 / 5,4 즉사
+    bwrite(UNITS_SIZE + UID_VULTURE, T.SZ_MEDIUM);
+    bwrite(UNITS_SIZE + UID_RAYNOR_V, T.SZ_MEDIUM);
+    bwrite(UNITS_SIZE + UID_FIREBAT, T.SZ_MEDIUM);
+    bwrite(UNITS_SIZE + UID_GUIMONTAG, T.SZ_MEDIUM);
+    bwrite(UNITS_ARMOR + UID_VULTURE, 7);
+    bwrite(UNITS_ARMOR + UID_RAYNOR_V, 6);
+    bwrite(UNITS_ARMOR + UID_FIREBAT, 5);
+    bwrite(UNITS_ARMOR + UID_GUIMONTAG, 4);
+    dwwrite(UNITS_MAX_HP + UID_VULTURE * 4, 100 * 256);
+    dwwrite(UNITS_MAX_HP + UID_RAYNOR_V * 4, 100 * 256);
+    dwwrite(UNITS_MAX_HP + UID_FIREBAT * 4, 100 * 256);
+    dwwrite(UNITS_MAX_HP + UID_GUIMONTAG * 4, 100 * 256);
+
+    // 우측: 소형 4기(방어 2/3/4/5, 100 HP) -> 마린 원판 W0(D=6)에 2,4(짝수) 생존 / 3,5(홀수) 즉사
+    bwrite(UNITS_SIZE + UID_GHOST, T.SZ_SMALL);
+    bwrite(UNITS_SIZE + UID_KERRIGAN, T.SZ_SMALL);
+    bwrite(UNITS_SIZE + UID_DURAN, T.SZ_SMALL);
+    bwrite(UNITS_SIZE + UID_STUKOV, T.SZ_SMALL);
+    bwrite(UNITS_ARMOR + UID_GHOST, 2);
+    bwrite(UNITS_ARMOR + UID_KERRIGAN, 3);
+    bwrite(UNITS_ARMOR + UID_DURAN, 4);
+    bwrite(UNITS_ARMOR + UID_STUKOV, 5);
+    dwwrite(UNITS_MAX_HP + UID_GHOST * 4, 100 * 256);
+    dwwrite(UNITS_MAX_HP + UID_KERRIGAN * 4, 100 * 256);
+    dwwrite(UNITS_MAX_HP + UID_DURAN * 4, 100 * 256);
+    dwwrite(UNITS_MAX_HP + UID_STUKOV * 4, 100 * 256);
+
+    for (var i = 0; i < 4; i++) {
+        const y = 840 + i * 64;
+        s2LM[i] = spawnPtr(UID_MARINE, P1, 736, y);
+        s2LT[i] = spawnPtr(s2LeftUids[i], P2, 848, y);
+        s2RM[i] = spawnPtr(UID_MARINE, P1, 1048, y);
+        s2RT[i] = spawnPtr(s2RightUids[i], P2, 1160, y);
+        holdUnit(s2LM[i]);
+        holdUnit(s2LT[i]);
+        holdUnit(s2RM[i]);
+        holdUnit(s2RT[i]);
+    }
+}
+
+function onPluginStart() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 시연 전용: P2 표적 무기를 해제해 반격 및 위치 이탈 방지
+    disableWeapons(UID_GHOST);
+    disableWeapons(UID_VULTURE);
+    disableWeapons(UID_GUIMONTAG);
+    disableWeapons(UID_KERRIGAN);
+    disableWeapons(UID_RAYNOR_V);
+    disableWeapons(UID_FIREBAT);
+    disableWeapons(UID_ZEALOT);
+    disableWeapons(UID_DURAN);
+    disableWeapons(UID_STUKOV);
+
+    // 시연 전용: 원판 W27(D=70, 폭발형)의 스플래시 반경과 사거리 창만 3링 대조 구도에 맞춤
+    wwrite(WEP_INNER_SPL + WEP_SIEGE * 2, 14);
+    wwrite(WEP_MID_SPL + WEP_SIEGE * 2, 48);
+    wwrite(WEP_OUTER_SPL + WEP_SIEGE * 2, 94);
+    dwwrite(WEP_MIN_RANGE + WEP_SIEGE * 4, 96);
+    dwwrite(WEP_MAX_RANGE + WEP_SIEGE * 4, 126);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 800, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 960, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1120, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnScene1();
+    lookAt($L("Location 1"), 960, 960);
+}
+
+// 스트레스 검증: 시연 종료(t >= 340) 후 테스트 입력으로만 진입 (기본 시연 땐 미실행)
+function tickStress() {
+    if (t == 340 && Deaths(P8, Exactly, 0, 219)) {
+        clearCombatUnits();
+        stressCtrl = spawnPtr(UID_PROBE, P1, 960, 960);
+        holdUnit(stressCtrl);
+    }
+    if (t >= 342 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMove(stressCtrl) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 1) 표 경계 가드 단위 검증 + 2A) 정수 실드 질럿 준비
+    if (stressTick == 1) {
+        clearCombatUnits();
+        stressCtrl = 0;
+
+        const recBefore = dwread(GUARD_REC1_ADDR);
+        const oobBefore = dwread(GUARD_OOB_ADDR);
+        const r1 = T.setDamageFactorRaw(1, 4, 0);
+        const r2 = T.setDamageFactorRaw(4, 4, 0);
+        const r3 = T.setDamageFactorRaw(5, 1, 0);
+        const r4 = T.damageFactorAddr(4, 4);
+        const r5 = T.getDamageFactor(4, 4);
+        const recAfter = dwread(GUARD_REC1_ADDR);
+        const oobAfter = dwread(GUARD_OOB_ADDR);
+        if (
+            r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0 && r5 == 0 &&
+            recBefore == recAfter && oobBefore == oobAfter
+        ) {
+            stGuardOk = 1;
+        }
+
+        // 실드 경계 검증 준비: DF[1,1]=0x01000000, 질럿 maxShield=10으로 고정해 +7/256 재생 배제
+        T.restoreAllDamageFactors();
+        T.enableFracDonut(T.DT_EXPLOSIVE, T.SZ_SMALL);
+        dwwrite(UNITS_MAX_HP + UID_ZEALOT * 4, 100 * 256);
+        wwrite(UNITS_MAX_SHD + UID_ZEALOT * 2, 10);
+
+        stTank = spawnPtr(UID_SIEGE, P1, 960, 816);
+        stZInt = spawnPtr(UID_ZEALOT, P2, 960, 952);
+        if (isAlive(stZInt) == 1) {
+            dwwrite(stZInt + 0x60, 10 * 256);
+            holdUnit(stZInt);
+        }
+        stPhase = 2;
+        stPhaseTick = 0;
+    }
+
+    // 2A) 정수 실드 10.0(2560) 직격 -> 실드 소진 후 HP 손실 정확히 0.0 (100.0 HP 유지)
+    if (stPhase == 2) {
+        stPhaseTick += 1;
+        const sub2 = getTurret(stTank);
+        if (sub2 != 0) {
+            if (stPhaseTick == 2) {
+                bwrite(sub2 + 0x54, 0);
+            }
+            if (stPhaseTick <= 14) {
+                bwrite(sub2 + 0x55, 20);
+            } else if (stPhaseTick == 15 || stPhaseTick == 16 || stPhaseTick == 40) {
+                bwrite(sub2 + 0x55, 0);
+                bwrite(sub2 + 0x54, 0);
+            }
+        }
+        if (isAlive(stZInt) == 1) {
+            if (bread(stZInt + 0x4D) != 107) holdUnit(stZInt);
+            if (dwread(stZInt + 0x60) < 5 * 256) {
+                if (dwread(stZInt + 0x08) == 100 * 256) {
+                    stShieldIntOk = 1;
+                }
+                if (sub2 != 0) bwrite(sub2 + 0x55, 240);
+                KillUnit(UID_ZEALOT, P2);
+                stPhase = 3;
+                stPhaseTick = 0;
+            }
+        } else {
+            if (sub2 != 0) bwrite(sub2 + 0x55, 240);
+            stPhase = 3;
+            stPhaseTick = 0;
+        }
+    } else if (stPhase == 3) {
+        // 2B) 자연 재생(+7/256) 소수 실드 관통 -> 중심 1발 즉사 확인
+        stPhaseTick += 1;
+        const sub3 = getTurret(stTank);
+        if (stPhaseTick == 2) {
+            wwrite(UNITS_MAX_SHD + UID_ZEALOT * 2, 60);
+            stZFrac = spawnPtr(UID_ZEALOT, P2, 960, 952);
+            if (isAlive(stZFrac) == 1) {
+                dwwrite(stZFrac + 0x60, 10 * 256);
+                holdUnit(stZFrac);
+            }
+        }
+        if (sub3 != 0) {
+            if (stPhaseTick < 16) {
+                bwrite(sub3 + 0x55, 20);
+            } else if (stPhaseTick == 16 || stPhaseTick == 17 || stPhaseTick == 40) {
+                bwrite(sub3 + 0x55, 0);
+                bwrite(sub3 + 0x54, 0);
+            }
+        }
+        if (stPhaseTick >= 16) {
+            if (isAlive(stZFrac) == 1) {
+                if (bread(stZFrac + 0x4D) != 107) holdUnit(stZFrac);
+            } else {
+                stShieldFracOk = 1;
+                if (stShieldIntOk == 1 && stShieldFracOk == 1) {
+                    stShieldOk = 1;
+                }
+                if (sub3 != 0) bwrite(sub3 + 0x55, 240);
+                stPhase = 4;
+                stPhaseTick = 0;
+            }
+        }
+    } else if (stPhase == 4) {
+        // 3) restoreAllDamageFactors() 원복 검증 + 원판 W27(DF=192) 중심 즉사 및 외곽 생존 후 정리
+        stPhaseTick += 1;
+        const sub4 = getTurret(stTank);
+        if (stPhaseTick == 1) {
+            T.restoreAllDamageFactors();
+            if (
+                T.getDamageFactor(T.DT_EXPLOSIVE, T.SZ_SMALL) == 128 &&
+                T.getDamageFactor(T.DT_EXPLOSIVE, T.SZ_MEDIUM) == 192 &&
+                T.getDamageFactor(T.DT_NORMAL, T.SZ_SMALL) == 256 &&
+                T.getDamageFactor(T.DT_NORMAL, T.SZ_MEDIUM) == 256
+            ) {
+                stRestoreValOk = 1;
+            }
+            bwrite(UNITS_SIZE + UID_VULTURE, T.SZ_MEDIUM);
+            bwrite(UNITS_ARMOR + UID_VULTURE, 0);
+            dwwrite(UNITS_MAX_HP + UID_VULTURE * 4, 30 * 256);
+            stRestCenter = spawnPtr(UID_VULTURE, P2, 960, 956);
+            stRestOuter  = spawnPtr(UID_VULTURE, P2, 960, 1046);
+            holdUnit(stRestCenter);
+            holdUnit(stRestOuter);
+        }
+        if (sub4 != 0 && stRestoreKillOk == 0) {
+            if (stPhaseTick < 16) {
+                bwrite(sub4 + 0x55, 20);
+            } else if (stPhaseTick == 16 || stPhaseTick == 17 || stPhaseTick == 40) {
+                bwrite(sub4 + 0x55, 0);
+                bwrite(sub4 + 0x54, 0);
+            }
+        }
+        if (stPhaseTick >= 16 && stRestoreKillOk == 0) {
+            if (isAlive(stRestCenter) == 1) {
+                if (bread(stRestCenter + 0x4D) != 107) holdUnit(stRestCenter);
+            }
+            if (isAlive(stRestOuter) == 1) {
+                if (bread(stRestOuter + 0x4D) != 107) holdUnit(stRestOuter);
+            }
+            if (isAlive(stRestCenter) == 0) {
+                if (isAlive(stRestOuter) == 1 && dwread(stRestOuter + 0x08) < 25 * 256) {
+                    stRestoreKillOk = 1;
+                }
+                stDoneTick = stPhaseTick;
+                KillUnit(UID_SIEGE, P1);
+                KillUnit(UID_VULTURE, P2);
+            }
+        }
+        if (stRestoreKillOk == 1 && stPhaseTick >= stDoneTick + 10) {
+            if (stRestoreValOk == 1 && isAlive(stTank) == 0) {
+                stRestoreOk = 1;
+            }
+            stPhase = 5;
+        }
+    }
+}
+
+// 맵은 날것 관측값만 P8 200..210에 기록하고, 합격 판정(expect)은 내부 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1LeftCoreAlive, 200);
+    SetDeaths(P8, SetTo, s1LeftOuterAlive, 201);
+    SetDeaths(P8, SetTo, s1RightCoreAlive, 202);
+    SetDeaths(P8, SetTo, s1RightOuterAlive, 203);
+    SetDeaths(P8, SetTo, s2LeftMask, 204);
+    SetDeaths(P8, SetTo, s2RightMask, 205);
+    SetDeaths(P8, SetTo, stGuardOk, 206);
+    SetDeaths(P8, SetTo, stShieldOk, 207);
+    SetDeaths(P8, SetTo, stRestoreOk, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, obsExtra, 210);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // [1/2] 원판 시즈 포격 대 소수부 도넛 포격 좌우 동시 대조 (t = 1..176)
+    if (t >= 1 && t <= 176) {
+        const subL = getTurret(tankL);
+        const subR = getTurret(tankR);
+        if (t <= 35) {
+            if (t == 2) {
+                if (subL != 0) bwrite(subL + 0x54, 0);
+                if (subR != 0) bwrite(subR + 0x54, 0);
+            }
+            if (subL != 0) bwrite(subL + 0x55, 20);
+            if (subR != 0) bwrite(subR + 0x55, 20);
+        } else if (t == 36 || t == 37) {
+            if (subL != 0) { bwrite(subL + 0x55, 0); bwrite(subL + 0x54, 0); }
+            if (subR != 0) { bwrite(subR + 0x55, 0); bwrite(subR + 0x54, 0); }
+        }
+        if (t > 40 && isAlive(s1LCore[0]) == 0 && subL != 0) {
+            bwrite(subL + 0x55, 240);
+        }
+
+        var lCore = 0;
+        var lOut  = 0;
+        var rCore = 0;
+        var rOut  = 0;
+        var rMin  = 30 * 256;
+
+        for (var i = 0; i < 4; i++) {
+            if (isAlive(s1LCore[i]) == 1) {
+                lCore += 1;
+                if (bread(s1LCore[i] + 0x4D) != 107) holdUnit(s1LCore[i]);
+            }
+            if (isAlive(s1RCore[i]) == 1) {
+                rCore += 1;
+                if (bread(s1RCore[i] + 0x4D) != 107) holdUnit(s1RCore[i]);
+                const hp = dwread(s1RCore[i] + 0x08);
+                if (hp < rMin) rMin = hp;
+            }
+        }
+        for (var j = 0; j < 5; j++) {
+            if (isAlive(s1LOut[j]) == 1) {
+                lOut += 1;
+                if (bread(s1LOut[j] + 0x4D) != 107) holdUnit(s1LOut[j]);
+            }
+            if (isAlive(s1ROut[j]) == 1) {
+                rOut += 1;
+                if (bread(s1ROut[j] + 0x4D) != 107) holdUnit(s1ROut[j]);
+            }
+        }
+        if (rCore == 0) rMin = 0;
+        s1LeftCoreAlive   = lCore;
+        s1LeftOuterAlive  = lOut;
+        s1RightCoreAlive  = rCore;
+        s1RightOuterAlive = rOut;
+        s1RightCoreMinHp  = rMin;
+        obsExtra = rMin;
+    }
+
+    // [2/2] 방어력 임계(0xFFFFFFFF) 대 홀짝 패리티(0x00800000) 좌우 동시 대조 (t = 177..336)
+    if (t == 177) {
+        spawnScene2();
+    }
+    if (t >= 177 && t <= 336) {
+        if (t <= 199) {
+            for (var k = 0; k < 4; k++) {
+                if (isAlive(s2LM[k]) == 1) bwrite(s2LM[k] + 0x55, 20);
+                if (isAlive(s2RM[k]) == 1) bwrite(s2RM[k] + 0x55, 20);
+            }
+        } else if (t == 200) {
+            for (var k = 0; k < 4; k++) {
+                attackTarget(s2LM[k], s2LT[k]);
+                attackTarget(s2RM[k], s2RT[k]);
+            }
+        } else if (t == 201) {
+            for (var k = 0; k < 4; k++) {
+                if (isAlive(s2LT[k]) == 1 && isAlive(s2LM[k]) == 1 && bread(s2LM[k] + 0x4D) != 10) {
+                    attackTarget(s2LM[k], s2LT[k]);
+                }
+                if (isAlive(s2RT[k]) == 1 && isAlive(s2RM[k]) == 1 && bread(s2RM[k] + 0x4D) != 10) {
+                    attackTarget(s2RM[k], s2RT[k]);
+                }
+            }
+        }
+
+        var lMask = 0;
+        var rMask = 0;
+        var lCnt  = 0;
+        var rCnt  = 0;
+        var lMin  = 100 * 256;
+        var rMin2 = 100 * 256;
+        var bit   = 1;
+
+        for (var i = 0; i < 4; i++) {
+            if (isAlive(s2LT[i]) == 1) {
+                lMask += bit;
+                lCnt += 1;
+                if (bread(s2LT[i] + 0x4D) != 107) holdUnit(s2LT[i]);
+                const hL = dwread(s2LT[i] + 0x08);
+                if (hL < lMin) lMin = hL;
+            } else if (isAlive(s2LM[i]) == 1) {
+                bwrite(s2LM[i] + 0x55, 240);
+                if (bread(s2LM[i] + 0x4D) != 107) holdUnit(s2LM[i]);
+            }
+
+            if (isAlive(s2RT[i]) == 1) {
+                rMask += bit;
+                rCnt += 1;
+                if (bread(s2RT[i] + 0x4D) != 107) holdUnit(s2RT[i]);
+                const hR = dwread(s2RT[i] + 0x08);
+                if (hR < rMin2) rMin2 = hR;
+            } else if (isAlive(s2RM[i]) == 1) {
+                bwrite(s2RM[i] + 0x55, 240);
+                if (bread(s2RM[i] + 0x4D) != 107) holdUnit(s2RM[i]);
+            }
+            bit += bit;
+        }
+        if (lCnt == 0) lMin = 0;
+        if (rCnt == 0) rMin2 = 0;
+        s2LeftMask   = lMask;
+        s2RightMask  = rMask;
+        s2LeftAlive  = lCnt;
+        s2RightAlive = rCnt;
+        s2LeftMinHp  = lMin;
+        s2RightMinHp = rMin2;
+        if (lMin > rMin2) obsExtra = lMin;
+        else obsExtra = rMin2;
+    }
+
+    // 실시간 고대비 3색 HUD (공개 시연 구간 t <= 336)
+    if (t <= 336) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t <= 176) {
+            const rCoreWhole = s1RightCoreMinHp / 256;
+            const rCoreDec   = ((s1RightCoreMinHp % 256) * 10) / 256;
+            eprintf("\x03[1/2] \x04Vanilla Core:{}/4 Out:{}/5  |  \x07Donut(0x01000000) Core:{}/4({}.{}HP) Out:{}/5",
+                s1LeftCoreAlive, s1LeftOuterAlive, s1RightCoreAlive, rCoreWhole, rCoreDec, s1RightOuterAlive);
+        } else {
+            const lHpDisp = s2LeftMinHp / 256;
+            const rHpDisp = s2RightMinHp / 256;
+            eprintf("\x03[2/2] \x04Cut(0xFFFFFFFF) A7-4:{}/4({}HP)  |  \x07Parity(0x00800000) A2-5:{}/4({}HP)",
+                s2LeftAlive, lHpDisp, s2RightAlive, rHpDisp);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

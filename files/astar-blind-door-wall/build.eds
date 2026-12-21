@@ -1,0 +1,8 @@
+[main]
+input: astar-blind-door-wall-base.scx
+output: astar-blind-door-wall.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

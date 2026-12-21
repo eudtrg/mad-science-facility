@@ -1,0 +1,247 @@
+// hero-queue-actionbar: 비건물 영웅 하단 5칸 클릭 액션바와 실시간 게이지바 핵심 기법
+// 호출 순서:
+//   1) 전역 설정:   configActionBarDummy(dummyType, 100)으로 더미 기준 건설 시간 설정,
+//                   configActionBarIconCosts(i0, i1, i2, i3, i4)로 아이콘 5종의 광물/가스 환불 0 설정
+//   2) 상태창 연결: origDraw = enableActionBarStatus(heroType)로 영웅 상태창 표에 생산 대기열 함수 연결
+//   3) 영웅 장착:   attachActionBarDummy(hero, dummy)로 보조 오더 63과 완성 더미 연결,
+//                   setActionBarSlots(hero, i0, i1, i2, i3, i4)로 5칸 아이콘 적재 (슬롯 0은 0..105, 모두 서로 다른 ID)
+//   4) 매 틱 구동:  guardActionBar(hero, dummy) 확인 후 setActionBarProgress(dummy, pct)로 0..100% 게이지 갱신,
+//                   slot = pollActionBarClick(hero, i0, i1, i2, i3, i4)로 클릭 슬롯(0..4, 없음 255) 동기 감지 및 자동 재장전
+//   5) 정리 및 복귀: 영웅 사망/제거 전 detachActionBar(hero)로 더미 연결 해제,
+//                   restoreActionBarStatus(heroType, origDraw)로 다음 프레임 즉시 원래 전투창 복귀
+//                   (1프레임 이상 뒤 필요 시 restoreCombatCheckIdle(heroType)로 전투 더티 검사 복원)
+
+const UNIT_INFO               = 0x5193A0;   // 유닛별 상태창 함수 표 (228 x 12B: +0 id, +4 check_fn, +8 display_fn)
+const FN_CHECK_QUEUE          = 0x00424B50; // 생산 큐 존재 시 매 프레임 갱신 검사 함수 (빈 큐/적은 일반 전투 검사로 폴백)
+const FN_DISPLAY_QUEUE        = 0x004274A0; // 생산 큐 존재 시 5칸 액션바와 게이지 표시 함수 (빈 큐/적은 일반 전투창으로 폴백)
+const FN_DISPLAY_COMBAT       = 0x00426F50; // 일반 전투 유닛 기본 상태창 표시 함수
+const FN_CHECK_OWNED_LIVE     = 0x00424AC0; // 소유 유닛 매 프레임 갱신 검사 함수 (체력 변조 없는 즉시 전투창 복귀용)
+const FN_CHECK_COMBAT_SAFE    = 0x00424AF0; // EUD 기록 가능 전투 검사 대체 함수 (아콘 합체 외 일반 전투 더티 검사와 동일)
+
+const UNITS_FLAGS             = 0x664080;   // units.dat[22] 특성 플래그 (4B x 228)
+const UNITS_MINERAL_COST      = 0x663888;   // units.dat[40] 광물 비용 (2B x 228)
+const UNITS_GAS_COST          = 0x65FD00;   // units.dat[41] 가스 비용 (2B x 228)
+const UNITS_BUILD_TIME        = 0x660428;   // units.dat[42] 생산 시간 (2B x 228)
+
+const UNIT_TYPE_COUNT         = 228;        // units.dat 항목 수
+const QUEUE_EMPTY             = 0xE4;       // 228 = 빈 생산 큐 슬롯 표식
+const SLOT0_MAX_ID            = 105;        // 0x69 = 슬롯 0 표시 판정 상한
+const SEC_ORDER_NOTHING       = 0x17;       // 23 = 기본 보조 오더 (없음)
+const SEC_ORDER_TRAIN_FIGHTER = 0x3F;       // 63 = 비캐리어/리버 틱 조기 반환 + UI 진행 조회용 보조 오더
+const ACTIONBAR_NO_CLICK      = 0xFF;       // 255 = 이번 틱 클릭 없음
+
+// 제외 플래그: 건물(0x1), 애드온(0x2), 일꾼(0x8), 보조유닛(0x10), 비행건물(0x20), 파워업(0x800), 자원(0x2000)
+const UNSAFE_UNIT_FLAGS       = 0x283B;
+
+// --- 0) 안전 대상 판별 및 생존 가드 ---
+
+// 비건물 영웅 종류 안전 검사:
+// 차단 대상: 건물/애드온/비행건물, 일꾼, 보조유닛, 파워업, 자원,
+//           캐리어/리버 4종(72/81/82/83, 보조 오더 63 틱 실제 실행 방지),
+//           취소 패킷 제외 저그 변태 3종(35 라바, 38 히드라, 43 뮤탈), 저그 알/고치 3종(36/59/97)
+function isSafeActionBarHeroType(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & UNSAFE_UNIT_FLAGS) != 0) return 0;
+    if (uid == 72 || uid == 81 || uid == 82 || uid == 83) return 0;
+    if (uid == 35 || uid == 38 || uid == 43) return 0;
+    if (uid == 36 || uid == 59 || uid == 97) return 0;
+    return 1;
+}
+
+// 살아 있는 안전한 비건물 완성 영웅 개체인지 6중 검사
+function isSafeActionBarHero(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    // +0xDC bit 0(완성)=1, bit 1(지상건물)=0 확인
+    if ((dwread(u + 0xDC) & 3) != 1) return 0;
+    return isSafeActionBarHeroType(wread(u + 0x64));
+}
+
+// 게이지 기준용 완성 더미 종류 안전 검사 (비건물, 비알/고치)
+function isSafeActionBarDummyType(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & UNSAFE_UNIT_FLAGS) != 0) return 0;
+    if (uid == 36 || uid == 59 || uid == 97) return 0;
+    return 1;
+}
+
+// 살아 있고 완성 상태(+0xDC bit 0 == 1)인 게이지 더미인지 검사
+// 완성 비트가 켜져 있어야 슬롯 0 클릭 시 더미 파괴와 환불이 모두 차단된다
+function isSafeActionBarDummy(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if ((dwread(u + 0xDC) & 3) != 1) return 0;
+    return isSafeActionBarDummyType(wread(u + 0x64));
+}
+
+// --- 1) 전역 DAT 초기 설정 (게임 시작 시 1회) ---
+
+// 게이지 더미 종류의 기준 생산 시간 설정 (예: 100 -> 게이지% = 100 - dummy+0xAC)
+function configActionBarDummy(dummyType, buildTime) {
+    if (isSafeActionBarDummyType(dummyType) == 0) return 0;
+    if (buildTime == 0) return 0;
+    wwrite(UNITS_BUILD_TIME + dummyType * 2, buildTime);
+    return 1;
+}
+
+// 단일 아이콘 유닛 ID의 광물/가스 비용을 0으로 설정 (전역 적용)
+function clearIconUnitCost(uid) {
+    if (uid < UNIT_TYPE_COUNT) {
+        wwrite(UNITS_MINERAL_COST + uid * 2, 0);
+        wwrite(UNITS_GAS_COST + uid * 2, 0);
+    }
+}
+
+// 5칸 아이콘에 사용할 유닛 ID들의 광물/가스 비용을 0으로 설정해 클릭 시 자원 환불을 차단한다
+// 미사용 슬롯은 QUEUE_EMPTY(228)를 전달할 수 있다
+function configActionBarIconCosts(i0, i1, i2, i3, i4) {
+    if (i0 > SLOT0_MAX_ID) return 0;
+    if (i1 > QUEUE_EMPTY || i2 > QUEUE_EMPTY || i3 > QUEUE_EMPTY || i4 > QUEUE_EMPTY) return 0;
+    clearIconUnitCost(i0);
+    clearIconUnitCost(i1);
+    clearIconUnitCost(i2);
+    clearIconUnitCost(i3);
+    clearIconUnitCost(i4);
+    return 1;
+}
+
+// --- 2) 상태창 함수 표 연결 및 복원 ---
+
+// 영웅 종류 uid의 상태창 표에 생산 대기열 검사/표시 함수 연결 (반환: 복원용 원래 display_fn, 실패 시 0)
+// 적/동맹과 큐가 비어 있는 같은 종류 아군은 자동으로 일반 전투창으로 폴백한다
+function enableActionBarStatus(uid) {
+    if (isSafeActionBarHeroType(uid) == 0) return 0;
+    const entry = UNIT_INFO + uid * 12;
+    const origDisplay = dwread(entry + 8);
+    dwwrite(entry + 4, FN_CHECK_QUEUE);
+    dwwrite(entry + 8, FN_DISPLAY_QUEUE);
+    return origDisplay;
+}
+
+// 상태창 표시 함수(+0x08)를 원래 전투창으로 되돌리고 다음 프레임 즉시 갱신되도록 +0x04를 설정한다
+// 일반 전투 기본 검사 함수(0x00424980)는 태그 불일치로 실메모리 복원이 건너뛰어지므로 쓰지 않는다
+function restoreActionBarStatus(uid, origDisplayFn) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    var disp = origDisplayFn;
+    if (disp == 0 || disp == FN_DISPLAY_QUEUE) disp = FN_DISPLAY_COMBAT;
+    dwwrite(UNIT_INFO + uid * 12 + 8, disp);
+    dwwrite(UNIT_INFO + uid * 12 + 4, FN_CHECK_OWNED_LIVE);
+    return 1;
+}
+
+// 선택적 호출: restoreActionBarStatus 뒤 1프레임 이상 지나 전투창 복귀가 끝난 뒤
+// 매 프레임 소유 갱신 검사를 전투 기본 더티 검사 대체 함수(0x00424AF0)로 되돌린다
+function restoreCombatCheckIdle(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    dwwrite(UNIT_INFO + uid * 12 + 4, FN_CHECK_COMBAT_SAFE);
+    return 1;
+}
+
+// --- 3) 영웅 더미 연결, 슬롯 적재, 게이지 구동, 클릭 감지, 안전 정리 ---
+
+// 영웅에 보조 오더 63(0x3F)과 화면 밖 완성 더미를 연결한다 (자기참조 금지)
+function attachActionBarDummy(hero, dummy) {
+    if (isSafeActionBarHero(hero) == 0) return 0;
+    if (isSafeActionBarDummy(dummy) == 0) return 0;
+    if (hero == dummy) return 0;
+    if (wread(UNITS_BUILD_TIME + wread(dummy + 0x64) * 2) == 0) return 0;
+    bwrite(hero + 0xA6, SEC_ORDER_TRAIN_FIGHTER);
+    dwwrite(hero + 0xEC, dummy);
+    return 1;
+}
+
+// 5칸 액션바 아이콘 적재 (슬롯 0은 0..105, 슬롯 1..4는 0..227 또는 뒤쪽 빈 칸 QUEUE_EMPTY=228)
+// 클릭 슬롯을 유일하게 식별하려면 활성 슬롯의 유닛 ID는 모두 서로 달라야 한다
+function setActionBarSlots(hero, i0, i1, i2, i3, i4) {
+    if (isSafeActionBarHero(hero) == 0) return 0;
+    if (i0 > SLOT0_MAX_ID) return 0;
+    if (i1 > QUEUE_EMPTY || i2 > QUEUE_EMPTY || i3 > QUEUE_EMPTY || i4 > QUEUE_EMPTY) return 0;
+    if (i1 == QUEUE_EMPTY && (i2 != QUEUE_EMPTY || i3 != QUEUE_EMPTY || i4 != QUEUE_EMPTY)) return 0;
+    if (i2 == QUEUE_EMPTY && (i3 != QUEUE_EMPTY || i4 != QUEUE_EMPTY)) return 0;
+    if (i3 == QUEUE_EMPTY && i4 != QUEUE_EMPTY) return 0;
+    if (i0 == i1 || i0 == i2 || i0 == i3 || i0 == i4) return 0;
+    if (i1 != QUEUE_EMPTY && (i1 == i2 || i1 == i3 || i1 == i4)) return 0;
+    if (i2 != QUEUE_EMPTY && (i2 == i3 || i2 == i4)) return 0;
+    if (i3 != QUEUE_EMPTY && i3 == i4) return 0;
+    wwrite(hero + 0x98, i0);
+    wwrite(hero + 0x9A, i1);
+    wwrite(hero + 0x9C, i2);
+    wwrite(hero + 0x9E, i3);
+    wwrite(hero + 0xA0, i4);
+    bwrite(hero + 0xA4, 0);
+    return 1;
+}
+
+// 완성 더미의 남은 생산 시간(+0xAC)을 조절해 0..100% 게이지를 실시간 갱신한다
+function setActionBarProgress(dummy, pct) {
+    if (isSafeActionBarDummy(dummy) == 0) return 0;
+    const total = wread(UNITS_BUILD_TIME + wread(dummy + 0x64) * 2);
+    if (total == 0) return 0;
+    var p = pct;
+    if (p > 100) p = 100;
+    const done = (total * p) / 100;
+    wwrite(dummy + 0xAC, total - done);
+    return 1;
+}
+
+// 매 틱 생존/연결 가드: 영웅 사망 진입 시 더미 연결을 즉시 끊고, 더미 파괴 시 댕글링 참조를 정리한다
+// 영웅과 더미가 모두 살아 있으면 보조 오더 63과 +0xEC 연결을 유지한다 (연결 정상 시 1, 해제 시 0)
+function guardActionBar(hero, dummy) {
+    if (hero == 0 || dwread(hero + 0x0C) == 0) return 0;
+    if (bread(hero + 0x4D) == 0 || dwread(hero + 0x08) == 0) {
+        dwwrite(hero + 0xEC, 0);
+        bwrite(hero + 0xA6, SEC_ORDER_NOTHING);
+        return 0;
+    }
+    if (isSafeActionBarHero(hero) == 0) {
+        dwwrite(hero + 0xEC, 0);
+        return 0;
+    }
+    if (isSafeActionBarDummy(dummy) == 0 || hero == dummy) {
+        dwwrite(hero + 0xEC, 0);
+        return 0;
+    }
+    if (bread(hero + 0xA6) != SEC_ORDER_TRAIN_FIGHTER) {
+        bwrite(hero + 0xA6, SEC_ORDER_TRAIN_FIGHTER);
+    }
+    if (dwread(hero + 0xEC) != dummy) {
+        dwwrite(hero + 0xEC, dummy);
+    }
+    return 1;
+}
+
+// 5칸 클릭 동기 감지 및 자동 재장전:
+// 클릭된 슬롯 번호(0..4)를 반환하고 5칸을 원래 아이콘으로 즉시 리필한다 (클릭 없으면 255 반환)
+function pollActionBarClick(hero, i0, i1, i2, i3, i4) {
+    if (isSafeActionBarHero(hero) == 0) return ACTIONBAR_NO_CLICK;
+    var slot = ACTIONBAR_NO_CLICK;
+    if (wread(hero + 0x98) != i0) slot = 0;
+    else if (wread(hero + 0x9A) != i1) slot = 1;
+    else if (wread(hero + 0x9C) != i2) slot = 2;
+    else if (wread(hero + 0x9E) != i3) slot = 3;
+    else if (wread(hero + 0xA0) != i4) slot = 4;
+    if (slot != ACTIONBAR_NO_CLICK) {
+        setActionBarSlots(hero, i0, i1, i2, i3, i4);
+        return slot;
+    }
+    if (bread(hero + 0xA4) != 0) bwrite(hero + 0xA4, 0);
+    return ACTIONBAR_NO_CLICK;
+}
+
+// 영웅의 액션바와 더미 연결을 안전 해제한다 (영웅 사망/제거 전 호출 시 더미 보존)
+function detachActionBar(hero) {
+    if (hero == 0 || dwread(hero + 0x0C) == 0) return 0;
+    dwwrite(hero + 0xEC, 0);
+    bwrite(hero + 0xA6, SEC_ORDER_NOTHING);
+    wwrite(hero + 0x98, QUEUE_EMPTY);
+    wwrite(hero + 0x9A, QUEUE_EMPTY);
+    wwrite(hero + 0x9C, QUEUE_EMPTY);
+    wwrite(hero + 0x9E, QUEUE_EMPTY);
+    wwrite(hero + 0xA0, QUEUE_EMPTY);
+    bwrite(hero + 0xA4, 0);
+    return 1;
+}

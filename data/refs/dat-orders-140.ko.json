@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-140","table":"orders","index":140,"name":"Idle (Scanner Sweep)","does":"Scanner Sweep 유닛이 제 동작이 끝나기를 기다림","ends":"동작이 끝나는 신호가 오면 Die(0)으로 넘어감","runs":"9프레임마다"}

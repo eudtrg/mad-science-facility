@@ -1,0 +1,28 @@
+// 비콘 패드로 배속을 바꾸고 턴 가중치를 다시 계산시키는 시연 (무대와 HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 러너 주행과 마린 컨트롤러의 비콘 패드 판정 (모든 창 동기)
+    S.stepFrame();
+
+    // 고른 패드에 맞춰 모든 창이 프레임 주기를 바꾸고, P1 창만 턴 레이트 명령을 보낸다.
+    const req = S.pollModeCommand();
+    if (req == 1) {
+        T.applySpeedAndRecalc(42, 12, P1);
+    } else if (req == 2) {
+        T.applySpeedAndRecalc(10, 12, P1);
+    } else if (req == 3) {
+        T.applySpeedAndRecalc(120, 12, P1);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

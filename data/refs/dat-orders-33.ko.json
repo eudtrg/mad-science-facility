@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-33","table":"orders","index":33,"name":"Is Building (SCV)","does":"SCV가 대상 건물(CUnit+0x5C) 곁을 오가며 짓는 동작을 하고 짓기를 진행시킴. 다른 SCV가 이미 짓고 있으면 그만둠","ends":"건물이 완성되거나 사라지면 끝남. 완성된 것이 같은 소유자의 가스 건물이면 Move to Harvest(79), 그 밖은 다음 오더로 넘어감","runs":"프레임마다"}

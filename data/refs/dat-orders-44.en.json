@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-44","table":"orders","index":44,"name":"Building Is Constructed (Terran)","does":"A Terran building under construction. Changes the construction graphic stage each time HP passes 1/5 · 2/5 · 3/5 of max","ends":"Goes on to Nothing 2 (Normal)(23) when HP passes 4/5 of max","runs":"every frame"}

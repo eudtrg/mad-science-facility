@@ -1,0 +1,585 @@
+// deterministic-death-attribution-and-ally-splash-rollback:
+// Part A(6종 사망 원인 오염 면역 결정론 분리) + Part B(아군 스플래시 6표 동틱 롤백 + 사후 착탄 델타 보정)
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK   = 0x51CE98;
+const TECH_RES   = 0x58CF44; // u8[12][24] 기술 연구 완료 표 (16 = Consume)
+
+const KEY_J   = 0x4A;
+const KEY_K   = 0x4B;
+const KEY_L   = 0x4C;
+const KEY_F12 = 0x7B;
+
+const UID_MARINE    = 0;
+const UID_MINE      = 13;
+const UID_SIEGETANK = 30;
+const UID_MEDIC     = 34;
+const UID_ZERGLING  = 37;
+const UID_OVERLORD  = 42;
+const UID_GUARDIAN  = 44;
+const UID_DEFILER   = 46;
+const UID_SCOURGE   = 47;
+const UID_REVEALER  = 101;
+const UID_DEPOT     = 109;
+const UID_GATEWAY   = 160; // Protoss Gateway: Building(0x10) | Factory(0x20) -> 6표 전부 적중, 저체력 화염 연소 없음!
+
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+const _keyPrev = EUDArray(8);
+const prevKilledMarine   = EUDArray(8);
+const prevKilledBarracks = EUDArray(8);
+
+var t            = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+// Part A 추적 유닛 6기 (전원 과거 적 피격 오염 CUnit+0x90 주입 상태!)
+var uCombat  = 0; var cCombat  = 0;
+var uScourge = 0; var cScourge = 0;
+var uMineDet = 0; var cMineDet = 0;
+var uMineKil = 0; var cMineKil = 0;
+var uSpell   = 0; var cSpell   = 0;
+var uRem     = 0; var cRem     = 0;
+var uTaint   = 0;
+var uOvl     = 0;
+var uDefiler = 0;
+var uBait    = 0;
+
+var prevZergDeathsP3 = 0;
+var prevMarDeathsP2  = 0;
+var prevMineDeathsP2 = 0;
+var partAPhase       = 0;
+var partATick        = 0;
+var taintedMask      = 0; // 오염 완료 비트 확인 (비트 0..4)
+
+// Part B 추적 (B1: 아군 스플래시 6표, B2: 사후 착탄 예외)
+var uTank        = 0;
+var uAnchor      = 0;
+var uAllyMar     = 0;
+var uAllyRax     = 0;
+var uDragoon     = 0;
+var uPostMar     = 0;
+var partBPhase   = 0;
+var partBTick    = 0;
+var raw6TableHit = 0; // 롤백 직전 6표 모두 > 0 달성 여부 (bit0..5 -> 63)
+var b1MarDone    = 0;
+var b1RaxDone    = 0;
+var b1Rolled     = 0;
+var b2RawPostHit = 0; // 사후 착탄 시 CUnit+0x90 == 8 && 0x5878A4 증가 확인
+var b2Rolled     = 0;
+var b2FireDelay  = 0;
+
+// F12 스트레스
+var stPhase = 0;
+var stWait  = 0;
+var stMask  = 0;
+var stDone  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pinHold(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FDFFFF);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function zeroP1ScoreTables() {
+    dwwrite(T.KILLED_UNITS_TBL + (UID_MARINE  * 12 + 0) * 4, 0);
+    dwwrite(T.KILLED_UNITS_TBL + (UID_GATEWAY * 12 + 0) * 4, 0);
+    dwwrite(T.UNIT_KILLS_CNT   + 0, 0);
+    dwwrite(T.UNIT_KILL_SCORE  + 0, 0);
+    dwwrite(T.BLDG_RAZED_CNT   + 0, 0);
+    dwwrite(T.BLDG_RAZED_SCORE + 0, 0);
+    dwwrite(T.FACT_RAZED_CNT   + 0, 0);
+    for (var p = 0; p < 8; p++) {
+        prevKilledMarine[p]   = dwread(T.KILLED_UNITS_TBL + (UID_MARINE  * 12 + p) * 4);
+        prevKilledBarracks[p] = dwread(T.KILLED_UNITS_TBL + (UID_GATEWAY * 12 + p) * 4);
+    }
+}
+
+function snapshotKilledTables() {
+    for (var p = 0; p < 8; p++) {
+        prevKilledMarine[p]   = dwread(T.KILLED_UNITS_TBL + (UID_MARINE  * 12 + p) * 4);
+        prevKilledBarracks[p] = dwread(T.KILLED_UNITS_TBL + (UID_GATEWAY * 12 + p) * 4);
+    }
+}
+
+function clearArena() {
+    RemoveUnit(UID_MARINE,    P1);
+    RemoveUnit(UID_SIEGETANK, P1);
+    RemoveUnit(UID_GUARDIAN,  P1);
+    RemoveUnit(UID_MARINE,    P2);
+    RemoveUnit(UID_SCOURGE,   P2);
+    RemoveUnit(UID_MINE,      P2);
+    RemoveUnit(UID_GATEWAY,   P2);
+    RemoveUnit(UID_MARINE,    P3);
+    RemoveUnit(UID_MEDIC,     P3);
+    RemoveUnit(UID_ZERGLING,  P3);
+    RemoveUnit(UID_OVERLORD,  P3);
+    RemoveUnit(UID_DEFILER,   P3);
+    uCombat = 0; uScourge = 0; uMineDet = 0; uMineKil = 0; uSpell = 0; uRem = 0;
+    uTaint = 0; uOvl = 0; uDefiler = 0; uBait = 0;
+    uTank = 0; uAnchor = 0; uAllyMar = 0; uAllyRax = 0; uDragoon = 0; uPostMar = 0;
+}
+
+// [J] Part A: 6종 사망 원인(과거 피격 오염 포함, 마인 자폭 vs KillUnit 동프레임 포함) 시연 시작
+function startPartA() {
+    clearArena();
+    partBPhase = 0;
+    cCombat = 0; cScourge = 0; cMineDet = 0; cMineKil = 0; cSpell = 0; cRem = 0;
+    taintedMask = 0;
+
+    // P3 디파일러 컨슘 연구 활성화
+    bwrite(TECH_RES + 2 * 24 + 16, 1);
+
+    // 1) 전투 사망 대상: P2 마린 (HP 12) + P3 마린(사수)
+    uCombat = spawnPtr(UID_MARINE, P2, 864, 928);
+    pinHold(uCombat);
+    dwwrite(uCombat + 0x08, 12 * 256);
+
+    uTaint = spawnPtr(UID_MARINE, P3, 824, 928);
+    dwwrite(uTaint + 0xDC, (dwread(uTaint + 0xDC) & 0xF7FDFFFF) | 0x04000000);
+
+    // 2) 스커지 자폭(과거 P3 피격 오염 CUnit+0x90 = 2) -> P3 오버로드에 돌진 자폭
+    uScourge = spawnPtr(UID_SCOURGE, P2, 928, 928);
+    bwrite(uScourge + 0x90, 2); // 과거 적 피격 오염
+    uOvl = spawnPtr(UID_OVERLORD, P3, 992, 928);
+    pinHold(uOvl);
+
+    // 3) 스파이더 마인 2기 (둘 다 P3 피격 오염 CUnit+0x90 = 2):
+    //    uMineDet은 P3 메딕에 접근해 자폭(+0x4F & 1), 같은 틱에 uMineKil은 KillUnit!
+    uMineDet = spawnPtr(UID_MINE, P2, 980, 1044);
+    bwrite(uMineDet + 0x90, 2);
+    uBait = spawnPtr(UID_MEDIC, P3, 1020, 1044);
+    pinHold(uBait);
+    dwwrite(uBait + 0x08, 500 * 256);
+
+    uMineKil = spawnPtr(UID_MINE, P2, 1112, 1044);
+    bwrite(uMineKil + 0x90, 2);
+    pinHold(uMineKil);
+
+    // 4) 스펠 즉사(컨슘, 과거 P1 피격 오염 CUnit+0x90 = 0): P3 디파일러가 P3 저글링 컨슘
+    uSpell = spawnPtr(UID_ZERGLING, P3, 1104, 940);
+    pinHold(uSpell);
+    bwrite(uSpell + 0x90, 0);
+    uDefiler = spawnPtr(UID_DEFILER, P3, 1068, 940);
+    dwwrite(uDefiler + 0xDC, dwread(uDefiler + 0xDC) | 0x04000000);
+
+    // 5) 트리거 RemoveUnit(과거 P3 피격 오염 CUnit+0x90 = 2)
+    uRem = spawnPtr(UID_MARINE, P2, 1152, 1012);
+    pinHold(uRem);
+    bwrite(uRem + 0x90, 2);
+
+    prevZergDeathsP3 = dwread(T.DEATHS_BASE + (UID_ZERGLING * 12 + 2) * 4);
+    prevMarDeathsP2  = dwread(T.DEATHS_BASE + (UID_MARINE   * 12 + 1) * 4);
+    prevMineDeathsP2 = dwread(T.DEATHS_BASE + (UID_MINE     * 12 + 1) * 4);
+
+    // 5개 비전투 대상의 오염 상태 확인
+    if (bread(uScourge + 0x90) == 2) taintedMask |= 1;
+    if (bread(uMineDet + 0x90) == 2) taintedMask |= 2;
+    if (bread(uMineKil + 0x90) == 2) taintedMask |= 4;
+    if (bread(uSpell   + 0x90) == 0) taintedMask |= 8;
+    if (bread(uRem     + 0x90) == 2) taintedMask |= 16;
+
+    partAPhase = 1;
+    partATick  = 0;
+}
+
+function tickPartA() {
+    if (partAPhase == 0) return;
+    partATick += 1;
+
+    // 틱 2: 각 주체 공격·자폭·컨슘 명령 발동
+    if (partATick == 2) {
+        if (isAlive(uTaint) == 1 && isAlive(uCombat) == 1) {
+            wwrite(uTaint + 0x58, wread(uCombat + 0x28));
+            wwrite(uTaint + 0x5A, wread(uCombat + 0x2A));
+            dwwrite(uTaint + 0x5C, uCombat);
+            bwrite(uTaint + 0x4E, 0);
+            bwrite(uTaint + 0x4D, 10);
+        }
+        if (isAlive(uScourge) == 1 && isAlive(uOvl) == 1) {
+            wwrite(uScourge + 0x58, wread(uOvl + 0x28));
+            wwrite(uScourge + 0x5A, wread(uOvl + 0x2A));
+            dwwrite(uScourge + 0x5C, uOvl);
+            bwrite(uScourge + 0x4E, 0);
+            bwrite(uScourge + 0x4D, 121); // SapUnit (Scourge 자폭 돌진 오더)
+        }
+        if (isAlive(uDefiler) == 1 && isAlive(uSpell) == 1) {
+            wwrite(uDefiler + 0x58, wread(uSpell + 0x28));
+            wwrite(uDefiler + 0x5A, wread(uSpell + 0x2A));
+            dwwrite(uDefiler + 0x5C, uSpell);
+            bwrite(uDefiler + 0x4E, 0);
+            bwrite(uDefiler + 0x4D, 145); // Consume
+        }
+    }
+
+    // uMineDet이 자폭 사망한 바로 그 프레임에 uMineKil을 KillUnit으로 동프레임 처형!
+    if (uMineDet != 0 && bread(uMineDet + 0x4D) == 0 && cMineKil == 0 && isAlive(uMineKil) == 1) {
+        boxLoc($L("Location 1"), 1112, 1044, 32);
+        KillUnitAt(1, UID_MINE, $L("Location 1"), P2);
+    }
+
+    // 틱 12: uRem을 RemoveUnit으로 제거
+    if (partATick == 12 && isAlive(uRem) == 1) {
+        boxLoc($L("Location 1"), 1152, 1012, 32);
+        RemoveUnitAt(1, UID_MARINE, $L("Location 1"), P2);
+    }
+
+    // 이번 틱 Deaths 델타 계산
+    const curZergD = dwread(T.DEATHS_BASE + (UID_ZERGLING * 12 + 2) * 4);
+    const curMarD  = dwread(T.DEATHS_BASE + (UID_MARINE   * 12 + 1) * 4);
+    const curMineD = dwread(T.DEATHS_BASE + (UID_MINE     * 12 + 1) * 4);
+    const dZerg = curZergD - prevZergDeathsP3;
+    const dMar  = curMarD  - prevMarDeathsP2;
+    const dMine = curMineD - prevMineDeathsP2;
+
+    if (cCombat == 0 && uCombat != 0 && bread(uCombat + 0x4D) == 0) {
+        cCombat = T.classifyDeathTick(uCombat, UID_MARINE, dMar);
+    }
+    if (cScourge == 0 && uScourge != 0 && bread(uScourge + 0x4D) == 0) {
+        cScourge = T.classifyDeathTick(uScourge, UID_SCOURGE, 0);
+    }
+    if (cMineDet == 0 && uMineDet != 0 && bread(uMineDet + 0x4D) == 0) {
+        cMineDet = T.classifyDeathTick(uMineDet, UID_MINE, dMine);
+    }
+    if (cMineKil == 0 && uMineKil != 0 && bread(uMineKil + 0x4D) == 0) {
+        cMineKil = T.classifyDeathTick(uMineKil, UID_MINE, dMine);
+    } else if (cMineKil == T.CAT_KILLUNIT) {
+        cMineKil = T.refineTriggerRemoval(uMineKil, cMineKil);
+    }
+    if (cSpell == 0 && uSpell != 0 && bread(uSpell + 0x4D) == 0) {
+        cSpell = T.classifyDeathTick(uSpell, UID_ZERGLING, dZerg);
+    }
+    if (cRem == 0 && uRem != 0 && bread(uRem + 0x4D) == 0) {
+        cRem = T.classifyDeathTick(uRem, UID_MARINE, 0);
+    } else if (cRem == T.CAT_KILLUNIT) {
+        cRem = T.refineTriggerRemoval(uRem, cRem);
+    }
+
+    prevZergDeathsP3 = curZergD;
+    prevMarDeathsP2  = curMarD;
+    prevMineDeathsP2 = curMineD;
+}
+
+// [K] Part B: 아군 스플래시 6표 동틱 롤백(B1) + 발사자 선제거 사후 착탄 델타 롤백(B2)
+function startPartB() {
+    clearArena();
+    partAPhase = 0;
+    zeroP1ScoreTables();
+    raw6TableHit = 0;
+    b1MarDone    = 0;
+    b1RaxDone    = 0;
+    b1Rolled     = 0;
+    b2RawPostHit = 0;
+    b2Rolled     = 0;
+    b2FireDelay  = 0;
+
+    // B1: 프로토스 게이트웨이(160, 건물+생산건물, 연소 없음)를 Part A 마인 폭발 반경(100px) 밖(1120, 880)에 배치
+    boxLoc($L("Location 1"), 1120, 880, 64);
+    uAllyRax = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_GATEWAY, $L("Location 1"), P2);
+    if (dwread(NEXT_UNIT) == uAllyRax) uAllyRax = 0;
+    if (uAllyRax != 0) {
+        dwwrite(uAllyRax + 0x60, 0);        // 실드 0
+        dwwrite(uAllyRax + 0x08, 10 * 256); // HP 10 -> 탱크 1발 중거리 스플래시(35 DMG) 즉사
+    }
+
+    const raxX = (uAllyRax != 0) ? wread(uAllyRax + 0x28) : 1120;
+    const raxY = (uAllyRax != 0) ? wread(uAllyRax + 0x2A) : 880;
+
+    boxLoc($L("Location 1"), raxX, raxY + 58, 4);
+    uAnchor = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_MEDIC, $L("Location 1"), P3);
+    if (dwread(NEXT_UNIT) == uAnchor) uAnchor = 0;
+    if (uAnchor != 0) {
+        pinHold(uAnchor);
+        dwwrite(uAnchor + 0x08, 500 * 256); // 무무장 500 HP 비무적 앵커 -> 탱크 1발(70 DMG) 생존, 아군 마린 오인 공격 0!
+    }
+
+    boxLoc($L("Location 1"), raxX - 24, raxY + 58, 4);
+    uAllyMar = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_MARINE, $L("Location 1"), P2);
+    if (dwread(NEXT_UNIT) == uAllyMar) uAllyMar = 0;
+    if (uAllyMar != 0) {
+        pinHold(uAllyMar);
+        dwwrite(uAllyMar + 0x08, 5 * 256);
+    }
+
+    uTank    = spawnPtr(UID_SIEGETANK, P1, raxX - 224, raxY + 58);
+
+    snapshotKilledTables();
+    partBPhase = 1;
+    partBTick  = 0;
+}
+
+function measureP1ScoreSum() {
+    return dwread(T.KILLED_UNITS_TBL + (UID_MARINE  * 12 + 0) * 4)
+         + dwread(T.KILLED_UNITS_TBL + (UID_GATEWAY * 12 + 0) * 4)
+         + dwread(T.UNIT_KILLS_CNT   + 0)
+         + dwread(T.UNIT_KILL_SCORE  + 0)
+         + dwread(T.BLDG_RAZED_CNT   + 0)
+         + dwread(T.BLDG_RAZED_SCORE + 0)
+         + dwread(T.FACT_RAZED_CNT   + 0);
+}
+
+function tickPartB() {
+    if (partBPhase == 0) return;
+    partBTick += 1;
+
+    // B1: P1 시즈탱크 사격 -> 아군 마린·배럭 동시 스플래시 사살 감지 -> 원시 6표 증가 확인 후 즉시 동틱 롤백!
+    if (partBPhase == 1) {
+        if (partBTick == 2 && isAlive(uTank) == 1 && isAlive(uAnchor) == 1) {
+            const ax = wread(uAnchor + 0x28);
+            const ay = wread(uAnchor + 0x2A);
+            wwrite(uTank + 0x58, ax);
+            wwrite(uTank + 0x5A, ay);
+            dwwrite(uTank + 0x5C, uAnchor);
+            bwrite(uTank + 0x4E, 0);
+            bwrite(uTank + 0x4D, 10);
+            const tur = dwread(uTank + 0x70);
+            if (tur != 0) {
+                wwrite(tur + 0x58, ax);
+                wwrite(tur + 0x5A, ay);
+                dwwrite(tur + 0x5C, uAnchor);
+                bwrite(tur + 0x4E, 0);
+                bwrite(tur + 0x4D, 22); // SubunitAttack (포탑 전용 공격 오더)
+            }
+        }
+        if (b1MarDone == 0 && uAllyMar != 0 && bread(uAllyMar + 0x4D) == 0) {
+            if (dwread(T.KILLED_UNITS_TBL + (UID_MARINE * 12 + 0) * 4) > 0) raw6TableHit |= 1;
+            if (dwread(T.UNIT_KILLS_CNT   + 0) > 0) raw6TableHit |= 2;
+            if (dwread(T.UNIT_KILL_SCORE  + 0) > 0) raw6TableHit |= 4;
+            b1Rolled += T.handleAllyCombatRollback(uAllyMar, UID_MARINE, 1, prevKilledMarine);
+            b1MarDone = 1;
+        }
+        if (b1RaxDone == 0 && uAllyRax != 0 && bread(uAllyRax + 0x4D) == 0) {
+            if (dwread(T.KILLED_UNITS_TBL + (UID_GATEWAY * 12 + 0) * 4) > 0) raw6TableHit |= 1;
+            if (dwread(T.BLDG_RAZED_CNT   + 0) > 0) raw6TableHit |= 8;
+            if (dwread(T.BLDG_RAZED_SCORE + 0) > 0) raw6TableHit |= 16;
+            if (dwread(T.FACT_RAZED_CNT   + 0) > 0) raw6TableHit |= 32;
+            b1Rolled += T.handleAllyCombatRollback(uAllyRax, UID_GATEWAY, 1, prevKilledBarracks);
+            b1RaxDone = 1;
+        }
+        if (b1MarDone == 1 && b1RaxDone == 1) {
+            snapshotKilledTables();
+
+            // B2 준비: 사후 착탄 예외 (P1 가디언 원거리 투사체 발사 직후 선제거 -> 착탄 시 CUnit+0x90==8인데 P1 킬 증가 -> 0x5878A4 델타 롤백!)
+            RemoveUnit(UID_SIEGETANK, P1);
+            RemoveUnit(UID_MEDIC,     P3);
+            uDragoon = spawnPtr(UID_GUARDIAN, P1, 840, 988);
+            uPostMar = spawnPtr(UID_MARINE,   P2, 1064, 988);
+            if (uPostMar != 0) {
+                pinHold(uPostMar);
+                dwwrite(uPostMar + 0x08, 5 * 256);
+            }
+            b2FireDelay = 0;
+            partBPhase = 2;
+            partBTick  = 0;
+        }
+        return;
+    }
+
+    // B2: P1 가디언 강제 아군 사격 -> 쿨다운 발동 3틱 뒤(느린 산성탄 비행 중!) 가디언 선제거!
+    if (partBPhase == 2) {
+        if (partBTick == 2 && isAlive(uDragoon) == 1 && isAlive(uPostMar) == 1) {
+            wwrite(uDragoon + 0x58, wread(uPostMar + 0x28));
+            wwrite(uDragoon + 0x5A, wread(uPostMar + 0x2A));
+            dwwrite(uDragoon + 0x5C, uPostMar);
+            bwrite(uDragoon + 0x4E, 0);
+            bwrite(uDragoon + 0x4D, 10);
+        }
+        if (isAlive(uDragoon) == 1) {
+            if (b2FireDelay == 0 && bread(uDragoon + 0x55) > 0) {
+                b2FireDelay = 1;
+            } else if (b2FireDelay > 0) {
+                b2FireDelay += 1;
+                if (b2FireDelay >= 3) {
+                    RemoveUnit(UID_GUARDIAN, P1); // 투사체 비행 중 발사자 선제거! (CBullet+0x64 = 0)
+                    uDragoon = 0;
+                }
+            }
+        }
+        if (uPostMar != 0 && bread(uPostMar + 0x4D) == 0 && dwread(uPostMar + 0x08) == 0) {
+            const kByte = bread(uPostMar + 0x90);
+            const curK0 = dwread(T.KILLED_UNITS_TBL + (UID_MARINE * 12 + 0) * 4);
+            if (kByte == 8 && curK0 > prevKilledMarine[0]) {
+                b2RawPostHit = 1;
+            }
+            b2Rolled = T.handleAllyCombatRollback(uPostMar, UID_MARINE, 1, prevKilledMarine);
+            snapshotKilledTables();
+            partBPhase = 3;
+        }
+    }
+}
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 7);
+    dwwrite(FOG_TICK, 1);
+    RemoveUnit(UID_REVEALER, P1);
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    // 원거리 무적 더미 보급고(P1·P2·적 P3 모두 유지해 1인 맵 승리·패배 팝업 게임 정지 방지)
+    RemoveUnit(UID_DEPOT, P1);
+    RemoveUnit(UID_DEPOT, P2);
+    RemoveUnit(UID_DEPOT, P3);
+    const keep1 = spawnPtr(UID_DEPOT, P1, 160, 160);
+    if (keep1 != 0) dwwrite(keep1 + 0xDC, dwread(keep1 + 0xDC) | 0x04000000);
+    const keep2 = spawnPtr(UID_DEPOT, P2, 256, 160);
+    if (keep2 != 0) dwwrite(keep2 + 0xDC, dwread(keep2 + 0xDC) | 0x04000000);
+    const keep3 = spawnPtr(UID_DEPOT, P3, 352, 160);
+    if (keep3 != 0) dwwrite(keep3 + 0xDC, dwread(keep3 + 0xDC) | 0x04000000);
+
+    zeroP1ScoreTables();
+    startPartA();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && keyPressed(3, KEY_F12) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stPhase = 0;
+        stWait  = 0;
+        stMask  = 0;
+        stDone  = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+
+    t += 1;
+    tickPartA();
+    tickPartB();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(0, KEY_J) == 1) return 1;
+    if (keyPressed(1, KEY_K) == 1) return 2;
+    if (keyPressed(2, KEY_L) == 1) return 3;
+    return 0;
+}
+
+function resetStage() {
+    zeroP1ScoreTables();
+    startPartA();
+    lookAt(CAM_X, CAM_Y);
+}
+
+// F12 스트레스: 가드 거부 + Part B 재실행 0점 정합 확인
+function tickStress() {
+    if (stPhase == 0) {
+        var g = 0;
+        g += T.rollbackAllyKill6Tables(8, 1, UID_MARINE); // killer >= 8 거부
+        g += T.rollbackAllyKill6Tables(0, 0, UID_MARINE); // 자기 자신 거부
+        g += T.rollbackAllyKill6Tables(0, 2, UID_MARINE); // 적대(P3) 거부
+        if (g == 0) stMask |= 1;
+        startPartB();
+        stPhase = 1;
+        stWait  = 0;
+        return;
+    }
+    if (stPhase == 1) {
+        stWait += 1;
+        tickPartB();
+        if (partBPhase == 3 || stWait >= 160) {
+            if (raw6TableHit == 63 && b1Rolled == 2 && b2RawPostHit == 1 && b2Rolled == 1) {
+                stMask |= 2;
+            }
+            if (measureP1ScoreSum() == 0) {
+                stMask |= 4;
+            }
+            stDone  = 1;
+            stPhase = 2;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                  200);
+    SetDeaths(P8, SetTo, cCombat,            201);
+    SetDeaths(P8, SetTo, cScourge,           202);
+    SetDeaths(P8, SetTo, cMineDet,           203);
+    SetDeaths(P8, SetTo, cMineKil,           204);
+    SetDeaths(P8, SetTo, cSpell,             205);
+    SetDeaths(P8, SetTo, cRem,               206);
+    SetDeaths(P8, SetTo, taintedMask,        207);
+    SetDeaths(P8, SetTo, raw6TableHit,       208);
+    SetDeaths(P8, SetTo, b1Rolled,           209);
+    SetDeaths(P8, SetTo, b2RawPostHit,       210);
+    SetDeaths(P8, SetTo, b2Rolled,           211);
+    SetDeaths(P8, SetTo, measureP1ScoreSum(), 212);
+    SetDeaths(P8, SetTo, stMask,             213);
+    SetDeaths(P8, SetTo, stDone,             215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (partBPhase == 0) {
+            printAt(0, "\x03[Death Attribution 6-Way] \x04Combat:\x07{} \x04Scourge:\x07{} \x04Mine:\x07{} \x04Kill:\x07{} \x04Spell:\x07{} \x04Rem:\x07{}", cCombat, cScourge, cMineDet, cMineKil, cSpell, cRem);
+        } else {
+            printAt(0, "\x03[Ally Splash 6-Table Rollback] \x04Raw6Mask:\x07{} \x04Rolled:\x07{} \x04PostHit:\x07{} \x04P1ScoreSum:\x07{}", raw6TableHit, b1Rolled + b2Rolled, b2RawPostHit, measureP1ScoreSum());
+        }
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Run 6-Way Death Attribution\x04   [K] Run Ally Splash & Posthumous Rollback   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Run 6-Way Death Attribution   \x07[K] Run Ally Splash & Posthumous Rollback\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Run 6-Way Death Attribution   [K] Run Ally Splash & Posthumous Rollback   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Run 6-Way Death Attribution   [K] Run Ally Splash & Posthumous Rollback   [L] Reset");
+    }
+}

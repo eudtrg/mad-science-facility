@@ -1,0 +1,113 @@
+// 공중 반발 격자(171x171B, 셀당 48x48px)를 이용한 공중 전용 기류 결계와 O(1) 공중 밀도 센서.
+// 픽셀 (px, py)의 셀 좌표는 cx = px / 48, cy = py / 48 (0..170)이다.
+// 0x6D5CD8 포인터 숫자는 클라이언트 언어팩에 따라 달라질 수 있으므로 분기나 저장 없이 역참조 베이스로만 쓴다.
+// 결계는 addWindCell/addWindRect와 removeWindCell/removeWindRect를 같은 strength로 짝지어 호출한다.
+
+const REPULSE_PTR = 0x6D5CD8;
+const GRID_STRIDE = 171;
+
+var _repulseBase = 0;
+
+function repulseBase() {
+    if (_repulseBase == 0) {
+        _repulseBase = dwread(REPULSE_PTR);
+    }
+    return _repulseBase;
+}
+
+// O(1) 단일 48x48px 셀 공중 유닛 수 읽기 (0..255). 범위 밖이면 0.
+function readAirCell(cx, cy) {
+    if (cx >= GRID_STRIDE || cy >= GRID_STRIDE) return 0;
+    const base = repulseBase();
+    if (base == 0) return 0;
+    return bread(base + cy * GRID_STRIDE + cx);
+}
+
+// 사각형 셀 구역 [cx1..cx2] x [cy1..cy2] 공중 유닛 수 합산.
+// 순수 센서 구역은 bias=0, 기류 결계가 켜진 구역 내부 감지는 bias=strength를 넘긴다.
+function readAirRect(cx1, cy1, cx2, cy2, bias) {
+    if (cx1 > cx2 || cy1 > cy2 || cx1 >= GRID_STRIDE || cy1 >= GRID_STRIDE) return 0;
+    var ex = cx2;
+    var ey = cy2;
+    if (ex >= GRID_STRIDE) ex = GRID_STRIDE - 1;
+    if (ey >= GRID_STRIDE) ey = GRID_STRIDE - 1;
+    const base = repulseBase();
+    if (base == 0) return 0;
+    var total = 0;
+    var y = cy1;
+    while (y <= ey) {
+        const row = base + y * GRID_STRIDE;
+        var x = cx1;
+        while (x <= ex) {
+            const v = bread(row + x);
+            if (v > bias) total += v - bias;
+            x += 1;
+        }
+        y += 1;
+    }
+    return total;
+}
+
+// 단일 48x48px 셀에 공중 반발 바이어스 가산 (권장 strength: 32..192, 255 포화 클램프).
+// 엔진이 공중 유닛 진입/이탈 때 +1/-1만 수행하므로 1회 호출로 유지된다.
+function addWindCell(cx, cy, strength) {
+    if (cx >= GRID_STRIDE || cy >= GRID_STRIDE || strength == 0) return;
+    const base = repulseBase();
+    if (base == 0) return;
+    var add = strength;
+    if (add > 255) add = 255;
+    const addr = base + cy * GRID_STRIDE + cx;
+    var next = bread(addr) + add;
+    if (next > 255) next = 255;
+    bwrite(addr, next);
+}
+
+// addWindCell로 가산했던 반발 바이어스를 감산 복원 (0 하한 클램프, 실제 유닛 카운트 보존).
+function removeWindCell(cx, cy, strength) {
+    if (cx >= GRID_STRIDE || cy >= GRID_STRIDE || strength == 0) return;
+    const base = repulseBase();
+    if (base == 0) return;
+    const addr = base + cy * GRID_STRIDE + cx;
+    const cur = bread(addr);
+    if (cur > strength) {
+        bwrite(addr, cur - strength);
+    } else {
+        bwrite(addr, 0);
+    }
+}
+
+// 사각형 공중 기류 결계 ON (1회 호출로 유지, 모든 플레이어 비행 유닛에 적용).
+function addWindRect(cx1, cy1, cx2, cy2, strength) {
+    if (cx1 > cx2 || cy1 > cy2 || cx1 >= GRID_STRIDE || cy1 >= GRID_STRIDE || strength == 0) return;
+    var ex = cx2;
+    var ey = cy2;
+    if (ex >= GRID_STRIDE) ex = GRID_STRIDE - 1;
+    if (ey >= GRID_STRIDE) ey = GRID_STRIDE - 1;
+    var y = cy1;
+    while (y <= ey) {
+        var x = cx1;
+        while (x <= ex) {
+            addWindCell(x, y, strength);
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+// 사각형 공중 기류 결계 OFF (addWindRect와 같은 strength로 복원).
+function removeWindRect(cx1, cy1, cx2, cy2, strength) {
+    if (cx1 > cx2 || cy1 > cy2 || cx1 >= GRID_STRIDE || cy1 >= GRID_STRIDE || strength == 0) return;
+    var ex = cx2;
+    var ey = cy2;
+    if (ex >= GRID_STRIDE) ex = GRID_STRIDE - 1;
+    if (ey >= GRID_STRIDE) ey = GRID_STRIDE - 1;
+    var y = cy1;
+    while (y <= ey) {
+        var x = cx1;
+        while (x <= ex) {
+            removeWindCell(x, y, strength);
+            x += 1;
+        }
+        y += 1;
+    }
+}

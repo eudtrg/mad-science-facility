@@ -1,0 +1,8 @@
+[main]
+input: reserved-cannot-pool-base.scx
+output: reserved-cannot-pool.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

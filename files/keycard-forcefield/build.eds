@@ -1,0 +1,8 @@
+[main]
+input: keycard-forcefield-base.scx
+output: keycard-forcefield.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

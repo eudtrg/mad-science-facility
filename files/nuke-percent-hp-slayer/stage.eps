@@ -1,0 +1,255 @@
+// nuke-percent-hp-slayer: 4막 시연 무대, 수동 사격 제어, HUD, P8 관측 격리 모듈
+var f                = 0;
+var phase            = 1;
+var sf               = 0;
+var hitF             = 0;
+var pendingNextPhase = 0;
+
+var lurker1   = 0;
+var lurker2   = 0;
+var aimTarget = 0;
+var uOwn      = 0;
+var uSmall    = 0;
+var uMid      = 0;
+var uBoss     = 0;
+var uShBoss   = 0;
+var uNoShBoss = 0;
+var uAlly     = 0;
+var uEnemy    = 0;
+
+var s1MidDmg   = 0;
+var s1BossDmg  = 0;
+var s1BothDead = 0;
+var s2Pass     = 0;
+var s3Pass     = 0;
+var s4Pass     = 0;
+
+// 현재 프레임 HUD 출력용 스냅샷
+var hudA = 0;
+var hudB = 0;
+var hudC = 0;
+var hudD = 0;
+
+function place(x, y) {
+    setloc($L("Location 1"), x - 12, y - 12, x + 12, y + 12);
+}
+
+function disarm(uid) {
+    bwrite(0x6636B8 + uid, 130); // 지상 무기 제거
+    bwrite(0x6616E0 + uid, 130); // 공중 무기 제거
+}
+
+function spawnUnit(uid, owner, x, y) {
+    place(x, y);
+    var p = dwread(0x628438);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    bwrite(p + 0x4D, 23); // 제자리 고정
+    return p;
+}
+
+function spawnLurker(x, y) {
+    place(x, y);
+    var p = dwread(0x628438);
+    CreateUnitWithProperties(1, "Zerg Lurker", $L("Location 1"), P1, UnitProperty(burrowed=True));
+    bwrite(p + 0x55, 30);
+    return p;
+}
+
+function fireOne(lurk) {
+    if (lurk != 0 && aimTarget != 0 && bread(aimTarget + 0x4D) != 0) {
+        bwrite(lurk + 0x55, 0);
+        bwrite(lurk + 0x85, 0);
+        dwwrite(lurk + 0x5C, aimTarget);
+        bwrite(lurk + 0x4E, 0);
+        bwrite(lurk + 0x4D, 11); // AttackFixedRange (Lurker)
+    }
+}
+
+function clearArena() {
+    RemoveUnit("Zerg Lurker", P1);
+    RemoveUnit(0, P1); RemoveUnit(0, P2); RemoveUnit(0, P4);
+    RemoveUnit(32, P2); RemoveUnit(2, P2); RemoveUnit(66, P2); RemoveUnit(83, P2);
+    lurker1 = 0; lurker2 = 0; aimTarget = 0;
+    uOwn = 0; uSmall = 0; uMid = 0; uBoss = 0;
+    uShBoss = 0; uNoShBoss = 0; uAlly = 0; uEnemy = 0;
+    hitF = 0; sf = 0;
+}
+
+function initStage() {
+    var cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P4, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P4, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P2, Ally);
+
+    disarm(0); disarm(2); disarm(32); disarm(66); disarm(83);
+
+    // 시연 전용: 수동 발사 간격(120f) 및 보스/잡몹 표적 크기·체력·보호막 설정
+    bwrite(0x656FB8 + 109, 120);
+    bwrite(0x662180 + 0,  3); dwwrite(0x662350 + 0 * 4,  1000 * 256);
+    bwrite(0x662180 + 32, 1); dwwrite(0x662350 + 32 * 4, 200 * 256);
+    bwrite(0x662180 + 2,  3); dwwrite(0x662350 + 2 * 4,  1000 * 256);
+    bwrite(0x662180 + 66, 3); bwrite(0x6647B0 + 66, 0);
+    dwwrite(0x662350 + 66 * 4, 10000 * 256);
+    bwrite(0x662180 + 83, 3); bwrite(0x6647B0 + 83, 1);
+    wwrite(0x660E00 + 83 * 2, 5000);
+    dwwrite(0x662350 + 83 * 4, 10000 * 256);
+
+    place(960, 960);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setcurpl(P1);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function startPhase1() {
+    phase = 1;
+    clearArena();
+    lurker1 = spawnLurker(816, 952);
+    lurker2 = spawnLurker(816, 968);
+    uOwn    = spawnUnit(0,  P1, 876, 960);  // P1 본인 마린 (1,000 HP) -> 0 피해
+    uSmall  = spawnUnit(32, P2, 928, 960);  // P2 소형 파이어뱃 (200 HP, DF=0) -> -0.5 HP
+    uMid    = spawnUnit(2,  P2, 980, 960);  // P2 중보스 벌처 (1,000 HP, DF=38) -> -9.89%/타
+    uBoss   = spawnUnit(66, P2, 1036, 960); // P2 대형 보스 드라군 (10,000 HP, DF=38) -> -9.89%/타
+    aimTarget = uBoss;
+}
+
+function startPhase2() {
+    phase = 2;
+    clearArena();
+    lurker1   = spawnLurker(816, 960);
+    uShBoss   = spawnUnit(83, P2, 928, 960);  // 5,000 SH + 10,000 HP -> 실드 선흡수 후 HP -742
+    uNoShBoss = spawnUnit(83, P2, 1024, 960); // 0 SH + 10,000 HP -> 전액 배율 적용 HP -1,484
+    dwwrite(uNoShBoss + 0x60, 0);
+    aimTarget = uNoShBoss;
+}
+
+function startPhase3() {
+    phase = 3;
+    clearArena();
+    lurker1 = spawnLurker(816, 960);
+    uOwn    = spawnUnit(0, P1, 884, 960);  // P1 본인 (안전)
+    uAlly   = spawnUnit(0, P4, 944, 960);  // P4 동맹 (피격)
+    uEnemy  = spawnUnit(2, P2, 1004, 960); // P2 적 (피격)
+    aimTarget = uEnemy;
+}
+
+function startPhase4() {
+    phase = 4;
+    clearArena();
+    // 20기 동시 타격으로 1프레임 16쌍 중복표 초과(16기 1타 / 4기 2타) 확인
+    lurker1 = spawnLurker(832, 960);
+    for (var row = 0; row < 4; row++) {
+        for (var col = 0; col < 5; col++) {
+            var p = spawnUnit(0, P2, 912 + col * 24, 924 + row * 24);
+            if (row == 2 && col == 4) aimTarget = p;
+        }
+    }
+}
+
+function takePhaseTransition() {
+    var nxt = pendingNextPhase;
+    pendingNextPhase = 0;
+    return nxt;
+}
+
+function updateStage() {
+    f += 1;
+    sf += 1;
+
+    // 대상 유닛 제자리 유지
+    foreach (u : EUDLoopCUnit()) {
+        if (u.order != 0 && u.unitType != 103 && u.unitType != 101) {
+            if (u.order != 23) u.order = 23;
+        }
+    }
+
+    if (phase == 1) {
+        // 럴커 2기가 18프레임 교대 사격(각 개체는 36f 주기 > 32f 중복표): 1k·10k 보스 11타 동시 폭발
+        if (sf < 14) bwrite(lurker1 + 0x55, 8);
+        if (sf < 32) bwrite(lurker2 + 0x55, 8);
+        if (sf == 14 || sf == 50 || sf == 86 || sf == 122 || sf == 158 || sf == 194) fireOne(lurker1);
+        if (sf == 32 || sf == 68 || sf == 104 || sf == 140 || sf == 176) fireOne(lurker2);
+
+        var hpOwn = dwread(uOwn + 0x08) / 256;
+        var hpSml = dwread(uSmall + 0x08) / 256;
+        var hpMid = 0;
+        var hpBig = 0;
+        if (bread(uMid + 0x4D) != 0) hpMid = dwread(uMid + 0x08) / 256;
+        if (bread(uBoss + 0x4D) != 0) hpBig = dwread(uBoss + 0x08) / 256;
+
+        if (sf == 30 && s1MidDmg == 0) {
+            if (1000 >= hpMid) s1MidDmg = 1000 - hpMid;
+            if (10000 >= hpBig) s1BossDmg = 10000 - hpBig;
+        }
+        if (hpMid == 0 && hpBig == 0 && hpOwn == 1000 && hpSml >= 190) s1BothDead = 1;
+
+        hudA = hpMid; hudB = hpBig; hudC = hpOwn; hudD = hpSml;
+        if (sf == 232) pendingNextPhase = 2;
+    } else if (phase == 2) {
+        if (sf < 16) bwrite(lurker1 + 0x55, 8);
+        if (sf == 16) fireOne(lurker1);
+        if (hitF == 0) dwwrite(uNoShBoss + 0x60, 0);
+
+        var sh1 = dwread(uShBoss + 0x60) / 256;
+        var hp1 = dwread(uShBoss + 0x08) / 256;
+        var hp2 = dwread(uNoShBoss + 0x08) / 256;
+        if (hitF == 0 && hp2 < 10000) hitF = sf;
+        if (sh1 == 0 && hp1 >= 9250 && hp1 <= 9260 && hp2 >= 8510 && hp2 <= 8520) s2Pass = 1;
+
+        hudA = sh1; hudB = hp1; hudC = hp2;
+        if (sf == 92) pendingNextPhase = 3;
+    } else if (phase == 3) {
+        if (sf < 14) bwrite(lurker1 + 0x55, 8);
+        if (sf == 14) fireOne(lurker1);
+
+        var hpO = dwread(uOwn + 0x08) / 256;
+        var hpA = dwread(uAlly + 0x08) / 256;
+        var hpE = dwread(uEnemy + 0x08) / 256;
+        if (hpO == 1000 && hpA < 910 && hpE < 910) s3Pass = 1;
+
+        hudA = hpO; hudB = hpA; hudC = hpE;
+        if (sf == 86) pendingNextPhase = 4;
+    } else {
+        if (sf < 14) bwrite(lurker1 + 0x55, 8);
+        if (sf == 14) fireOne(lurker1);
+
+        var hit1 = 0;
+        var hit2 = 0;
+        foreach (u : EUDLoopCUnit()) {
+            if (u.owner == P2 && u.unitType == 0 && u.order != 0) {
+                if (u.hp < 950 * 256) {
+                    if (u.hp > 850 * 256) hit1 += 1;
+                    else hit2 += 1;
+                }
+            }
+        }
+        if (hit1 == 16 && hit2 == 4) s4Pass = 1;
+
+        hudA = hit1; hudB = hit2;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, f, 200);
+    SetDeaths(P8, SetTo, s1MidDmg, 201);
+    SetDeaths(P8, SetTo, s1BossDmg, 202);
+    SetDeaths(P8, SetTo, s1BothDead, 203);
+    SetDeaths(P8, SetTo, s2Pass, 204);
+    SetDeaths(P8, SetTo, s3Pass + s4Pass, 205);
+}
+
+function drawHud() {
+    var cp = getcurpl();
+    setcurpl(P1);
+    if (phase == 1) {
+        eprintf("\x03[1/4] \x0410% Max-HP Boss Melt  \x071k: {} | 10k: {}  \x03Own: {} | Small: {}", hudA, hudB, hudC, hudD);
+    } else if (phase == 2) {
+        eprintf("\x03[2/4] \x04Shield Absorbs First  \x07Full-SH: {} SH / {} HP  \x03No-SH: {} HP", hudA, hudB, hudC);
+    } else if (phase == 3) {
+        eprintf("\x03[3/4] \x04Same-Owner Only Safe  \x07P1 Own: {}  \x03P4 Ally: {} | P2 Enemy: {}", hudA, hudB, hudC);
+    } else {
+        eprintf("\x03[4/4] \x0420-Target 16-Pair Dedup Cap  \x071-Hit: {}/20  \x03Double-Hit: {}/20", hudA, hudB);
+    }
+    setcurpl(cp);
+    observe();
+}

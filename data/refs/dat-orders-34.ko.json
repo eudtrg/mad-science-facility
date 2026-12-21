@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-34","table":"orders","index":34,"name":"Repair Unit (SCV)","does":"SCV가 대상(CUnit+0x5C)에 붙어 비용을 내며 체력을 채움. 대상은 다친 Terran 기계 유닛이어야 함","ends":"체력이 다 차거나 대상이 조건을 벗어나거나 비용이 모자라면 다음 오더로 넘어감. 덜 지어진 건물이면 Is Building (SCV)(33)으로 넘어감","runs":"프레임마다"}

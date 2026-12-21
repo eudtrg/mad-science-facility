@@ -1,0 +1,143 @@
+// chk-upgx-uint16-twos-complement-decay-cost-time: UPGx 16비트 2의 보수 체감 계약 읽기 전용 감사 라이브러리
+// 전역 DAT와 연구 중 메모리는 전혀 쓰지 않고 읽기 전용 조회와 모듈러 산술, 0나눗셈 가드 판별만 제공한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// upgrades.dat[0..5] 논리 주소 (2B x 61, 읽기 전용)
+const DAT_UPG_MIN_BASE = 0x655740;    // upgrades.dat[0] 기본 광물 비용
+const DAT_UPG_MIN_FACTOR = 0x6559C0;  // upgrades.dat[1] 단계당 광물 인자 (2의 보수 음수 가능)
+const DAT_UPG_GAS_BASE = 0x655840;    // upgrades.dat[2] 기본 가스 비용
+const DAT_UPG_GAS_FACTOR = 0x6557C0;  // upgrades.dat[3] 단계당 가스 인자 (2의 보수 음수 가능)
+const DAT_UPG_TIME_BASE = 0x655B80;   // upgrades.dat[4] 기본 연구 시간 (틱)
+const DAT_UPG_TIME_FACTOR = 0x655940; // upgrades.dat[5] 단계당 시간 인자 (2의 보수 음수 가능)
+
+// 플레이어별 업그레이드 최대 및 현재 단계 배열 (읽기 전용 조회용)
+const UPG_MAX_SC_BASE = 0x58D088;     // 46B x 12 (ID 0..45)
+const UPG_LVL_SC_BASE = 0x58D2B0;     // 46B x 12 (ID 0..45)
+const UPG_MAX_BW_BASE = 0x58F278;     // 15B x 12 (ID 46..60)
+const UPG_LVL_BW_BASE = 0x58F32C;     // 15B x 12 (ID 46..60)
+
+const UPG_COUNT = 61;
+const UPG_IDLE_ID = 61;               // CUnit+0xC9 비연구 상태 센티널 (0x3D)
+
+const UPG_INF_ARMOR = 0;              // Terran Infantry Armor (100/50 -> 50/25 -> 0/0, 100/70/40f)
+const UPG_INF_WEAPONS = 7;            // Terran Infantry Weapons (500/200 -> 100/0, 121/91/61/31/1f)
+
+// 16비트 2의 보수 음수 인자 상수
+const NEG_STEP_100 = 65436;           // (65536 - 100) & 0xFFFF
+const NEG_STEP_50 = 65486;            // (65536 - 50) & 0xFFFF
+const NEG_STEP_30 = 65506;            // (65536 - 30) & 0xFFFF
+const NEG_STEP_25 = 65511;            // (65536 - 25) & 0xFFFF
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function readUpgradeMinBase(upgId) {
+    if (upgId >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_MIN_BASE + upgId * 2);
+}
+
+function readUpgradeMinFactor(upgId) {
+    if (upgId >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_MIN_FACTOR + upgId * 2);
+}
+
+function readUpgradeGasBase(upgId) {
+    if (upgId >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_GAS_BASE + upgId * 2);
+}
+
+function readUpgradeGasFactor(upgId) {
+    if (upgId >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_GAS_FACTOR + upgId * 2);
+}
+
+function readUpgradeTimeBase(upgId) {
+    if (upgId >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_TIME_BASE + upgId * 2);
+}
+
+function readUpgradeTimeFactor(upgId) {
+    if (upgId >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_TIME_FACTOR + upgId * 2);
+}
+
+// 엔진과 동일한 16비트 모듈러 산술 (base + factor * level) & 0xFFFF
+function calcModular16(baseVal, factorU16, level) {
+    return (baseVal + factorU16 * level) & 0xFFFF;
+}
+
+// 연구 중 건물 파괴 시 75% 환불 공식 ((cost * 3) >> 2)
+function calcDestroyRefund75(cost16) {
+    return ((cost16 & 0xFFFF) * 3) / 4;
+}
+
+function readUpgradeLevel(player, upgId) {
+    if (player >= 12 || upgId >= UPG_COUNT) return 0;
+    if (upgId < 46) return bread(UPG_LVL_SC_BASE + player * 46 + upgId);
+    return bread(UPG_LVL_BW_BASE + player * 15 + (upgId - 46));
+}
+
+function readUpgradeMaxLevel(player, upgId) {
+    if (player >= 12 || upgId >= UPG_COUNT) return 0;
+    if (upgId < 46) return bread(UPG_MAX_SC_BASE + player * 46 + upgId);
+    return bread(UPG_MAX_BW_BASE + player * 15 + (upgId - 46));
+}
+
+// 건물의 현재 진행 업그레이드 ID (CUnit+0xC9, 비연구 시 61)
+function readBuildingUpgradingId(u) {
+    if (isAliveUnit(u) == 0) return UPG_IDLE_ID;
+    return bread(u + 0xC9);
+}
+
+// 건물의 현재 업그레이드 잔여 타이머 (CUnit+0xC6, 2B)
+function readBuildingUpgradeTimer(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0xC6);
+}
+
+// 안전 가드 1과 2: 모든 도달 가능 레벨에서 시간 >= 1(0나눗셈 방지)과 비래핑 체감을 검증한다
+function isSafeDecayTimeSchedule(timeBase, timeFactorU16, startLvl, maxLvl) {
+    if (maxLvl == 0 || startLvl >= maxLvl) return 0;
+    var prev = 65536;
+    for (var lv = startLvl; lv < maxLvl; lv++) {
+        const tVal = calcModular16(timeBase, timeFactorU16, lv);
+        if (tVal == 0) return 0;
+        if (tVal > prev) return 0;
+        prev = tVal;
+    }
+    return 1;
+}
+
+// CHK UPGx/PUPx가 로드한 12개 2의 보수 값과 최대 단계, 시간 안전 가드가 모두 일치하는지 감사한다
+function verifyUpgxContract() {
+    // upg 7 (Terran Infantry Weapons): 500/200/121 -> step -100/-50/-30, max 5
+    if (readUpgradeMinBase(UPG_INF_WEAPONS) != 500) return 0;
+    if (readUpgradeMinFactor(UPG_INF_WEAPONS) != NEG_STEP_100) return 0;
+    if (readUpgradeGasBase(UPG_INF_WEAPONS) != 200) return 0;
+    if (readUpgradeGasFactor(UPG_INF_WEAPONS) != NEG_STEP_50) return 0;
+    if (readUpgradeTimeBase(UPG_INF_WEAPONS) != 121) return 0;
+    if (readUpgradeTimeFactor(UPG_INF_WEAPONS) != NEG_STEP_30) return 0;
+    if (readUpgradeMaxLevel(0, UPG_INF_WEAPONS) != 5) return 0;
+    if (isSafeDecayTimeSchedule(121, NEG_STEP_30, 0, 5) != 1) return 0;
+
+    // upg 0 (Terran Infantry Armor): 100/50/100 -> step -50/-25/-30, max 3
+    if (readUpgradeMinBase(UPG_INF_ARMOR) != 100) return 0;
+    if (readUpgradeMinFactor(UPG_INF_ARMOR) != NEG_STEP_50) return 0;
+    if (readUpgradeGasBase(UPG_INF_ARMOR) != 50) return 0;
+    if (readUpgradeGasFactor(UPG_INF_ARMOR) != NEG_STEP_25) return 0;
+    if (readUpgradeTimeBase(UPG_INF_ARMOR) != 100) return 0;
+    if (readUpgradeTimeFactor(UPG_INF_ARMOR) != NEG_STEP_30) return 0;
+    if (readUpgradeMaxLevel(0, UPG_INF_ARMOR) != 3) return 0;
+    if (isSafeDecayTimeSchedule(100, NEG_STEP_30, 0, 3) != 1) return 0;
+
+    return 1;
+}

@@ -1,0 +1,33 @@
+// 리버 격납고 유도 인페스티드 테란 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.configureInfestedDat(20);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 2개 분대 일제 타격, [K] 같은 리버 재장전과 중앙 분대, [L] 리셋
+    if (S.pressedBarrage() == 1) S.startBarrage();
+    if (S.pressedReload() == 1) S.startReloadWave();
+    if (S.pressedReset() == 1) S.resetStage();
+
+    // 장전 요청이 준비되면 빈 리버 대기열에 인페스티드 테란을 채워 보조 오더 63을 가동한다
+    const rounds = S.takeQueuedRounds();
+    if (rounds > 0) {
+        T.loadInfestedQueue(S.getReaver(), rounds);
+    }
+
+    // 발사된 유도 인페스티드 테란의 비행 무적 보호와 사망 직전 종류 85 전환
+    foreach (ptr, epd : EUDLoopPlayerUnit(P1)) {
+        T.tickHomingChild(ptr);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

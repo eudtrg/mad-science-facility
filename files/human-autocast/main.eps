@@ -1,0 +1,775 @@
+// human-autocast 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+
+// 시연 마법사 5종 UID (원본 DAT 백업 및 복원 검증용)
+const demoUids  = [T.UID_HIGH_TEMPLAR, T.UID_BATTLECRUISER, T.UID_VESSEL, T.UID_ARBITER, T.UID_DEFILER];
+const origComp  = EUDArray(5);
+const origHuman = EUDArray(5);
+const origRet   = EUDArray(5);
+
+var t = 0;
+
+// 공개 시연 5구역 주연 포인터
+var cHT  = 0;
+var cBC  = 0;
+var cVes = 0;
+var cArb = 0;
+var cDef = 0;
+
+var z2Tur   = 0;
+var z2Ult   = 0;
+var z3Zea   = 0;
+var z4Cloak = 0;
+var z4Pylon = 0;
+
+const z1E = EUDArray(5);
+const z3E = EUDArray(2);
+const z4E = EUDArray(4);
+const z5E = EUDArray(5);
+
+// 직전 프레임 오더 (주문 발동 에지 카운트용)
+var prevOrdHT  = 0;
+var prevOrdBC  = 0;
+var prevOrdVes = 0;
+var prevOrdArb = 0;
+var prevOrdDef = 0;
+
+// 실시간 HUD 및 관측 카운터 (P8 200..209)
+var cntStorm  = 0;
+var cntYamato = 0;
+var cntDmat   = 0;
+var cntIrrad  = 0;
+var cntStasis = 0;
+var cntPlague = 0;
+
+var s1SpellEvents  = 0;
+var s2OrderMask    = 0;
+var s2EffectMask   = 0;
+var s2ArbCloakMask = 0;
+var s2ForbiddenOrd = 0;
+var arbCloakLive   = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 공개 재생 미실행)
+var stressTick    = 0;
+var st1SpellSeen  = 0;
+var st1Loops      = 0;
+var st1PrevHT     = 0;
+var st1PrevBC     = 0;
+var st1PrevVes    = 0;
+var st1PrevArb    = 0;
+var st1PrevDef    = 0;
+var st1Result     = 0;
+
+var st2HT         = 0;
+var st2BC         = 0;
+var st2Arb        = 0;
+var st2Tur        = 0;
+var st2Ult        = 0;
+var st2Pylon      = 0;
+var st2HitHT      = 0;
+var st2HitBC      = 0;
+var st2HitArb     = 0;
+var st2BcKillTick = 0;
+var st2Result     = 0;
+
+var st3Deact      = 0;
+var st3PostHT     = 0;
+var st3PostArb    = 0;
+var st3DatOk      = 0;
+var st3DeactOk    = 0;
+var st3PostHtBad  = 0;
+var st3PostArbBad = 0;
+var st3PostArbClk = 0;
+var st3Result     = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function holdUnit(u) {
+    if (T.isAutocastUnitAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function attackUnitDirect(u, tgt) {
+    if (T.isAutocastUnitAlive(u) == 0 || T.isAutocastUnitAlive(tgt) == 0) return;
+    wwrite(u + 0x58, wread(tgt + 0x28));
+    wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 10);
+}
+
+function setEnergy(u, pts) {
+    if (T.isAutocastUnitAlive(u) == 0) return;
+    wwrite(u + 0xA2, pts * 256);
+}
+
+function keepHpAtLeast(u, minHpPts) {
+    if (T.isAutocastUnitAlive(u) == 0) return;
+    const minRaw = minHpPts * 256;
+    if (dwread(u + 0x08) < minRaw) {
+        dwwrite(u + 0x08, minRaw);
+    }
+}
+
+function isMainSpellOrder(ord) {
+    if (ord == 113 || ord == 141 || ord == 142 || ord == 143 || ord == 144 || ord == 147) return 1;
+    return 0;
+}
+
+function isForbiddenSpellOrder(ord) {
+    if (ord == 119 || ord == 122 || ord == 137 || ord == 148) return 1;
+    return 0;
+}
+
+function hasMinimapMoveOrder(u) {
+    if (T.isAutocastUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function spawnZone1Enemies() {
+    z1E[0] = spawnPtr(38, P2, 736, 764);
+    z1E[1] = spawnPtr(38, P2, 768, 764);
+    z1E[2] = spawnPtr(38, P2, 752, 780);
+    z1E[3] = spawnPtr(38, P2, 736, 796);
+    z1E[4] = spawnPtr(38, P2, 768, 796);
+    for (var i = 0; i < 5; i++) {
+        holdUnit(z1E[i]);
+    }
+}
+
+function spawnZone4Enemies(px, py, targetPylon) {
+    z4E[0] = spawnPtr(38, P2, px - 16, py - 16);
+    z4E[1] = spawnPtr(38, P2, px + 16, py - 16);
+    z4E[2] = spawnPtr(38, P2, px - 16, py + 16);
+    z4E[3] = spawnPtr(38, P2, px + 16, py + 16);
+    for (var i = 0; i < 4; i++) {
+        attackUnitDirect(z4E[i], targetPylon);
+    }
+}
+
+function spawnZone5Enemies() {
+    z5E[0] = spawnPtr(38, P2, 1288, 972);
+    z5E[1] = spawnPtr(38, P2, 1320, 972);
+    z5E[2] = spawnPtr(38, P2, 1304, 988);
+    z5E[3] = spawnPtr(38, P2, 1288, 1004);
+    z5E[4] = spawnPtr(38, P2, 1320, 1004);
+    for (var i = 0; i < 5; i++) {
+        holdUnit(z5E[i]);
+    }
+}
+
+function clearCombatUnits() {
+    RemoveUnit("Protoss High Templar", P1);
+    RemoveUnit("Terran Battlecruiser", P1);
+    RemoveUnit("Terran Science Vessel", P1);
+    RemoveUnit("Protoss Arbiter", P1);
+    RemoveUnit("Zerg Defiler", P1);
+    RemoveUnit("Protoss Zealot", P1);
+    RemoveUnit("Protoss Probe", P1);
+    RemoveUnit("Zerg Hydralisk", P2);
+    RemoveUnit("Zerg Ultralisk", P2);
+    RemoveUnit("Zerg Overlord", P2);
+    RemoveUnit("Zerg Drone", P2);
+    RemoveUnit("Terran Missile Turret", P2);
+}
+
+function onPluginStart() {
+    // 1) 원본 units.dat[12/13/14] 기록 (스트레스 복원 검증 대조용)
+    for (var i = 0; i < 5; i++) {
+        const uid = demoUids[i];
+        origComp[i]  = bread(T.UNITS_COMP_IDLE + uid);
+        origHuman[i] = bread(T.UNITS_HUMAN_IDLE + uid);
+        origRet[i]   = bread(T.UNITS_RET_IDLE + uid);
+    }
+
+    // 2) 시연 6종 마법 기술 연구 완료 + 경쟁 주문 4종 차단 (다크 스웜 등 화면 가림 방지)
+    T.setSpellTechResearched(P1, 6, 1);  // 디펜시브 매트릭스
+    T.setSpellTechResearched(P1, 7, 1);  // 이레디에이트
+    T.setSpellTechResearched(P1, 8, 1);  // 야마토 포
+    T.setSpellTechResearched(P1, 15, 1); // 플레이그
+    T.setSpellTechResearched(P1, 19, 1); // 사이오닉 스톰
+    T.setSpellTechResearched(P1, 22, 1); // 스테이시스 필드
+
+    T.setSpellTechResearched(P1, 2, 0);  // EMP 차단
+    T.setSpellTechResearched(P1, 14, 0); // 다크 스웜 차단 (플레이그 전용)
+    T.setSpellTechResearched(P1, 20, 0); // 할루시네이션 차단
+    T.setSpellTechResearched(P1, 21, 0); // 리콜 차단
+
+    // 3) 전장 시야 확보 (P1 및 P2)
+    boxLoc($L("Location 1"), 820, 900, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 900, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1228, 900, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 896, 900, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1152, 900, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // 4) 5구역 대조 배치 (장면 1은 enableHumanAutocast 미적용 원판 상태, 무무기 마법사는 히드라 탐색 사거리 160px 바깥 배치)
+    // 구역 1(좌상): 하이 템플러 -> 사이오닉 스톰 (중심 197px, 표면 175px > 160px)
+    cHT = spawnPtr(T.UID_HIGH_TEMPLAR, P1, 964, 780);
+    setEnergy(cHT, 200);
+    spawnZone1Enemies();
+
+    // 구역 2(우상): 배틀크루저 -> 야마토 포 (터렛 + HP 400 울트라리스크)
+    cBC   = spawnPtr(T.UID_BATTLECRUISER, P1, 1132, 780);
+    setEnergy(cBC, 200);
+    z2Tur = spawnPtr(124, P2, 1280, 768);
+    z2Ult = spawnPtr(39, P2, 1276, 820);
+    holdUnit(z2Ult);
+
+    // 구역 3(중앙): 사이언스 베슬 -> 디펜시브 매트릭스(HP 55 교전 질럿) + 이레디에이트(UMS 전용 표적: 오버로드/드론)
+    cVes   = spawnPtr(T.UID_VESSEL, P1, 1004, 856);
+    setEnergy(cVes, 200);
+    z3Zea  = spawnPtr(65, P1, 1044, 902);
+    if (z3Zea != 0) {
+        dwwrite(z3Zea + 0x08, 55 * 256);
+        dwwrite(z3Zea + 0x60, 0);
+    }
+    // 오버로드(42) HP 185 (< 200 야마토 차단, 185+40=225 < 250 범위주문 차단) + 드론(41) 근접 교전 표적
+    z3E[0] = spawnPtr(42, P2, 1076, 856);
+    if (z3E[0] != 0) {
+        dwwrite(z3E[0] + 0x08, 185 * 256);
+    }
+    z3E[1] = spawnPtr(41, P2, 1076, 902);
+    holdUnit(z3E[1]);
+    attackUnitDirect(z3Zea, z3E[1]);
+
+    // 구역 4(좌하): 아비터 -> 스테이시스 필드 + 은폐장 유지 (z4E ±96px 상자에서 cArb/z4Cloak/z4Pylon 전부 비중첩)
+    cArb    = spawnPtr(T.UID_ARBITER, P1, 720, 1016);
+    setEnergy(cArb, 200);
+    z4Cloak = spawnPtr(64, P1, 720, 1048);
+    holdUnit(z4Cloak);
+    z4Pylon = spawnPtr(156, P1, 992, 1024);
+    if (z4Pylon != 0) {
+        dwwrite(z4Pylon + 0x08, 100 * 256);
+        dwwrite(z4Pylon + 0x60, 0);
+    }
+    spawnZone4Enemies(860, 1024, z4Pylon);
+
+    // 구역 5(우하): 디파일러 -> 플레이그 (중심 196px, 표면 173px > 160px, 다크 스웜 차단)
+    cDef = spawnPtr(T.UID_DEFILER, P1, 1092, 996);
+    setEnergy(cDef, 200);
+    spawnZone5Enemies();
+
+    // 카메라 중앙 고정 (상하 여유 확보, 하단 HUD 비중첩)
+    boxLoc($L("Location 1"), 1024, 948, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function checkScene1Caster(u) {
+    if (T.isAutocastUnitAlive(u) == 0) return;
+    const od = bread(u + 0x4D);
+    if (isMainSpellOrder(od) == 1 || isForbiddenSpellOrder(od) == 1) {
+        s1SpellEvents += 1;
+    }
+}
+
+function trackScene1() {
+    // 장면 1(원판 OFF): 마법 시전 오더 또는 상태이상 발생 여부를 감시
+    checkScene1Caster(cHT);
+    checkScene1Caster(cBC);
+    checkScene1Caster(cVes);
+    checkScene1Caster(cArb);
+    checkScene1Caster(cDef);
+    if (T.isAutocastUnitAlive(z3Zea) == 1 && bread(z3Zea + 0x114) > 0) s1SpellEvents += 1;
+    for (var j = 0; j < 2; j++) {
+        if (T.isAutocastUnitAlive(z3E[j]) == 1 && bread(z3E[j] + 0x118) > 0) s1SpellEvents += 1;
+    }
+    for (var k = 0; k < 4; k++) {
+        if (T.isAutocastUnitAlive(z4E[k]) == 1 && bread(z4E[k] + 0x119) > 0) s1SpellEvents += 1;
+    }
+    for (var m = 0; m < 5; m++) {
+        if (T.isAutocastUnitAlive(z5E[m]) == 1 && bread(z5E[m] + 0x11A) > 0) s1SpellEvents += 1;
+    }
+}
+
+function trackScene2() {
+    // 1) 마법사 5종 주문 오더 에지 감지
+    if (T.isAutocastUnitAlive(cHT) == 1) {
+        const od = bread(cHT + 0x4D);
+        if (od == 142 && prevOrdHT != 142) { cntStorm += 1; s2OrderMask |= 1; }
+        if (isForbiddenSpellOrder(od) == 1 && prevOrdHT != od) s2ForbiddenOrd += 1;
+        prevOrdHT = od;
+    }
+    if (T.isAutocastUnitAlive(cBC) == 1) {
+        const od = bread(cBC + 0x4D);
+        if (od == 113 && prevOrdBC != 113) { cntYamato += 1; s2OrderMask |= 2; }
+        if (isForbiddenSpellOrder(od) == 1 && prevOrdBC != od) s2ForbiddenOrd += 1;
+        prevOrdBC = od;
+    }
+    if (T.isAutocastUnitAlive(cVes) == 1) {
+        const od = bread(cVes + 0x4D);
+        if (od == 141 && prevOrdVes != 141) { cntDmat += 1; s2OrderMask |= 4; }
+        if (od == 143 && prevOrdVes != 143) { cntIrrad += 1; s2OrderMask |= 8; }
+        if (isForbiddenSpellOrder(od) == 1 && prevOrdVes != od) s2ForbiddenOrd += 1;
+        prevOrdVes = od;
+    }
+    if (T.isAutocastUnitAlive(cArb) == 1) {
+        const od = bread(cArb + 0x4D);
+        if (od == 147 && prevOrdArb != 147) { cntStasis += 1; s2OrderMask |= 16; }
+        if (isForbiddenSpellOrder(od) == 1 && prevOrdArb != od) s2ForbiddenOrd += 1;
+        prevOrdArb = od;
+    }
+    if (T.isAutocastUnitAlive(cDef) == 1) {
+        const od = bread(cDef + 0x4D);
+        if (od == 144 && prevOrdDef != 144) { cntPlague += 1; s2OrderMask |= 32; }
+        if (isForbiddenSpellOrder(od) == 1 && prevOrdDef != od) s2ForbiddenOrd += 1;
+        prevOrdDef = od;
+    }
+
+    // 2) 실제 착탄 및 상태이상 바이트 확인 (6종 전원)
+    if ((s2OrderMask & 1) != 0) {
+        for (var i = 0; i < 5; i++) {
+            if (T.isAutocastUnitAlive(z1E[i]) == 0 || dwread(z1E[i] + 0x08) < 70 * 256) {
+                s2EffectMask |= 1;
+            }
+        }
+    }
+    if ((s2OrderMask & 2) != 0) {
+        if (T.isAutocastUnitAlive(z2Tur) == 0 || dwread(z2Tur + 0x08) < 100 * 256) {
+            s2EffectMask |= 2;
+        }
+        if (T.isAutocastUnitAlive(z2Ult) == 0 || dwread(z2Ult + 0x08) < 200 * 256) {
+            s2EffectMask |= 2;
+        }
+    }
+    if (T.isAutocastUnitAlive(z3Zea) == 1 && bread(z3Zea + 0x114) > 0) {
+        s2EffectMask |= 4;
+    }
+    for (var j = 0; j < 2; j++) {
+        if (T.isAutocastUnitAlive(z3E[j]) == 1 && bread(z3E[j] + 0x118) > 0) {
+            s2EffectMask |= 8;
+        }
+    }
+    for (var k = 0; k < 4; k++) {
+        if (T.isAutocastUnitAlive(z4E[k]) == 1 && bread(z4E[k] + 0x119) > 0) {
+            s2EffectMask |= 16;
+        }
+    }
+    for (var m = 0; m < 5; m++) {
+        if (T.isAutocastUnitAlive(z5E[m]) == 1 && bread(z5E[m] + 0x11A) > 0) {
+            s2EffectMask |= 32;
+        }
+    }
+
+    // 3) 신규 생성 아비터 은폐장 유지 확인 (t >= 110: 구 아비터 제거 후 신규 아비터 단독 유지 입증)
+    arbCloakLive = 0;
+    if (T.isAutocastUnitAlive(cArb) == 1 && bread(cArb + 0xA6) == 131) {
+        arbCloakLive = 1;
+        if (t >= 110) s2ArbCloakMask |= 1;
+    }
+    if (t >= 130 && T.isAutocastUnitAlive(z4Cloak) == 1 && (dwread(z4Cloak + 0xDC) & 0x800) != 0) {
+        s2ArbCloakMask |= 2;
+    }
+}
+
+// 스트레스 검증: 테스트 시연 종료 후 미니맵 좌상단 우클릭으로만 진입 (공개 재생 미실행)
+function tickStress() {
+    if (t >= 362 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(cHT) == 1 || hasMinimapMoveOrder(cBC) == 1
+            || hasMinimapMoveOrder(cVes) == 1 || hasMinimapMoveOrder(cArb) == 1
+            || hasMinimapMoveOrder(cDef) == 1 || hasMinimapMoveOrder(z3Zea) == 1
+            || hasMinimapMoveOrder(z4Cloak) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // --- 스트레스 1 (1..32): 전 마법사 에너지 0 고갈 30프레임 무크래시 + 160<->156 순환 ---
+    if (stressTick == 1) {
+        T.activateUnitAutocast(cHT);
+        T.activateUnitAutocast(cBC);
+        T.activateUnitAutocast(cVes);
+        T.activateUnitAutocast(cArb);
+        T.activateUnitAutocast(cDef);
+        setEnergy(cHT, 0);
+        setEnergy(cBC, 0);
+        setEnergy(cVes, 0);
+        setEnergy(cArb, 0);
+        setEnergy(cDef, 0);
+        st1PrevHT  = bread(cHT + 0x4D);
+        st1PrevBC  = bread(cBC + 0x4D);
+        st1PrevVes = bread(cVes + 0x4D);
+        st1PrevArb = bread(cArb + 0x4D);
+        st1PrevDef = bread(cDef + 0x4D);
+    }
+    if (stressTick >= 2 && stressTick <= 31) {
+        setEnergy(cHT, 0);
+        setEnergy(cBC, 0);
+        setEnergy(cVes, 0);
+        setEnergy(cArb, 0);
+        setEnergy(cDef, 0);
+        keepHpAtLeast(cHT, 40);
+        keepHpAtLeast(cBC, 400);
+        keepHpAtLeast(cVes, 180);
+        keepHpAtLeast(cArb, 180);
+        keepHpAtLeast(cDef, 60);
+
+        if (T.isAutocastUnitAlive(cHT) == 1) {
+            const o = bread(cHT + 0x4D);
+            if (isMainSpellOrder(o) == 1) st1SpellSeen += 1;
+            if ((st1PrevHT == 160 && o == 156) || (st1PrevHT == 156 && o == 160)) st1Loops += 1;
+            st1PrevHT = o;
+        }
+        if (T.isAutocastUnitAlive(cBC) == 1) {
+            const o = bread(cBC + 0x4D);
+            if (isMainSpellOrder(o) == 1) st1SpellSeen += 1;
+            if ((st1PrevBC == 160 && o == 156) || (st1PrevBC == 156 && o == 160)) st1Loops += 1;
+            st1PrevBC = o;
+        }
+        if (T.isAutocastUnitAlive(cVes) == 1) {
+            const o = bread(cVes + 0x4D);
+            if (isMainSpellOrder(o) == 1) st1SpellSeen += 1;
+            if ((st1PrevVes == 160 && o == 156) || (st1PrevVes == 156 && o == 160)) st1Loops += 1;
+            st1PrevVes = o;
+        }
+        if (T.isAutocastUnitAlive(cArb) == 1) {
+            const o = bread(cArb + 0x4D);
+            if (isMainSpellOrder(o) == 1) st1SpellSeen += 1;
+            if ((st1PrevArb == 160 && o == 156) || (st1PrevArb == 156 && o == 160)) st1Loops += 1;
+            st1PrevArb = o;
+        }
+        if (T.isAutocastUnitAlive(cDef) == 1) {
+            const o = bread(cDef + 0x4D);
+            if (isMainSpellOrder(o) == 1) st1SpellSeen += 1;
+            if ((st1PrevDef == 160 && o == 156) || (st1PrevDef == 156 && o == 160)) st1Loops += 1;
+            st1PrevDef = o;
+        }
+    }
+    if (stressTick == 32) {
+        if (T.isAutocastUnitAlive(cHT) == 1 && T.isAutocastUnitAlive(cBC) == 1
+            && T.isAutocastUnitAlive(cVes) == 1 && T.isAutocastUnitAlive(cArb) == 1
+            && T.isAutocastUnitAlive(cDef) == 1) {
+            st1Result |= 1;
+        }
+        if (st1SpellSeen == 0) st1Result |= 2;
+        if (st1Loops >= 1) st1Result |= 4;
+    }
+
+    // --- 스트레스 2 (34..85): 스톰/야마토/스테이시스 시전 직후 시전자 및 표적 즉사 무크래시 ---
+    if (stressTick == 34) {
+        clearCombatUnits();
+        RemoveUnit("Protoss Pylon", P1);
+
+        // 스톰 대상: 사거리(288px) 바깥 300px에 배치해 Order 142 접근 틱을 확실히 포착
+        st2HT = spawnPtr(T.UID_HIGH_TEMPLAR, P1, 724, 836);
+        setEnergy(st2HT, 200);
+        for (var i = 0; i < 5; i++) {
+            const hx = 1020 + (i % 2) * 32;
+            const hy = 816 + (i / 2) * 24;
+            const h = spawnPtr(38, P2, hx, hy);
+            holdUnit(h);
+        }
+
+        // 야마토 대상: 터렛 + 울트라리스크
+        st2BC  = spawnPtr(T.UID_BATTLECRUISER, P1, 1140, 840);
+        setEnergy(st2BC, 200);
+        st2Tur = spawnPtr(124, P2, 1280, 832);
+        st2Ult = spawnPtr(39, P2, 1268, 876);
+        holdUnit(st2Ult);
+
+        // 스테이시스 대상: 사거리 바깥 304px 배치 + 파일런 ±96px 비중첩(HP 100, 실드 0)
+        st2Arb   = spawnPtr(T.UID_ARBITER, P1, 700, 1024);
+        setEnergy(st2Arb, 200);
+        st2Pylon = spawnPtr(156, P1, 1152, 1024);
+        if (st2Pylon != 0) {
+            dwwrite(st2Pylon + 0x08, 100 * 256);
+            dwwrite(st2Pylon + 0x60, 0);
+        }
+        spawnZone4Enemies(1020, 1024, st2Pylon);
+    }
+    if (stressTick == 35) {
+        for (var k = 0; k < 4; k++) {
+            if (T.isAutocastUnitAlive(z4E[k]) == 1 && dwread(z4E[k] + 0x5C) == 0) {
+                attackUnitDirect(z4E[k], st2Pylon);
+            }
+        }
+    }
+    if (stressTick >= 35 && stressTick <= 80) {
+        keepHpAtLeast(st2Pylon, 100);
+        if (T.isAutocastUnitAlive(st2Pylon) == 1) dwwrite(st2Pylon + 0x60, 0);
+        if (st2HitHT == 0 && T.isAutocastUnitAlive(st2HT) == 1 && bread(st2HT + 0x4D) == 142) {
+            st2HitHT = 1;
+            st2Result |= 1;
+            KillUnit("Protoss High Templar", P1);
+            boxLoc($L("Location 1"), 1036, 840, 64);
+            KillUnitAt(All, "Zerg Hydralisk", $L("Location 1"), P2);
+        }
+        if (st2HitBC == 0 && T.isAutocastUnitAlive(st2BC) == 1 && bread(st2BC + 0x4D) == 113) {
+            st2HitBC = 1;
+            st2BcKillTick = stressTick + 3;
+            st2Result |= 2;
+            KillUnit("Terran Missile Turret", P2);
+            KillUnit("Zerg Ultralisk", P2);
+        }
+        if (st2HitBC == 1 && stressTick == st2BcKillTick) {
+            KillUnit("Terran Battlecruiser", P1);
+        }
+        if (st2HitArb == 0 && T.isAutocastUnitAlive(st2Arb) == 1 && bread(st2Arb + 0x4D) == 147) {
+            st2HitArb = 1;
+            st2Result |= 4;
+            KillUnit("Protoss Arbiter", P1);
+            boxLoc($L("Location 1"), 1020, 1024, 64);
+            KillUnitAt(All, "Zerg Hydralisk", $L("Location 1"), P2);
+        }
+    }
+    if (stressTick == 85) {
+        st2Result |= 8;
+    }
+
+    // --- 스트레스 3 (88..126): restoreAllAutocast + deactivateUnitAutocast + 원복 후 신규 생성 검증 ---
+    if (stressTick == 88) {
+        clearCombatUnits();
+        RemoveUnit("Protoss Pylon", P1);
+        st3Deact = spawnPtr(T.UID_HIGH_TEMPLAR, P1, 744, 836);
+        setEnergy(st3Deact, 200);
+    }
+    if (stressTick == 89) {
+        T.restoreAllAutocast();
+        const deactRet = T.deactivateUnitAutocast(st3Deact);
+
+        // 1) 5종 units.dat[12/13/14] 원본 일치 확인
+        var allMatch = 1;
+        for (var i = 0; i < 5; i++) {
+            const uid = demoUids[i];
+            if (bread(T.UNITS_COMP_IDLE + uid) != origComp[i]) allMatch = 0;
+            if (bread(T.UNITS_HUMAN_IDLE + uid) != origHuman[i]) allMatch = 0;
+            if (bread(T.UNITS_RET_IDLE + uid) != origRet[i]) allMatch = 0;
+        }
+        if (bread(T.UNITS_COMP_IDLE + 71) != 130 || bread(T.UNITS_HUMAN_IDLE + 71) != 130
+            || bread(T.UNITS_RET_IDLE + 71) != 2) {
+            allMatch = 0;
+        }
+        if (allMatch == 1) st3DatOk = 1;
+
+        // 2) deactivateUnitAutocast 즉시 이탈 확인
+        if (deactRet == 1 && T.isAutocastUnitAlive(st3Deact) == 1
+            && bread(st3Deact + 0x4D) == origRet[0]) {
+            st3DeactOk = 1;
+        }
+
+        // 3) 원복 후 신규 마법사 생성 (자동 시전 중지 + 아비터 은폐장 정상 확인)
+        spawnZone1Enemies();
+        st3PostHT = spawnPtr(T.UID_HIGH_TEMPLAR, P1, 964, 780);
+        setEnergy(st3PostHT, 200);
+
+        z4Pylon = spawnPtr(156, P1, 992, 1024);
+        if (z4Pylon != 0) {
+            dwwrite(z4Pylon + 0x08, 100 * 256);
+            dwwrite(z4Pylon + 0x60, 0);
+        }
+        spawnZone4Enemies(860, 1024, z4Pylon);
+        st3PostArb = spawnPtr(T.UID_ARBITER, P1, 720, 1016);
+        setEnergy(st3PostArb, 200);
+    }
+    if (stressTick >= 90 && stressTick <= 125) {
+        if (T.isAutocastUnitAlive(st3PostHT) == 1) {
+            const o = bread(st3PostHT + 0x4D);
+            if (o == 160 || o == 156 || o == 142) st3PostHtBad += 1;
+        }
+        if (T.isAutocastUnitAlive(st3PostArb) == 1) {
+            const o = bread(st3PostArb + 0x4D);
+            if (o == 160 || o == 156 || o == 147) st3PostArbBad += 1;
+            if (stressTick >= 93 && bread(st3PostArb + 0xA6) == 131) st3PostArbClk = 1;
+        }
+    }
+    if (stressTick == 126) {
+        if (st3DatOk == 1) st3Result |= 1;
+        if (st3DeactOk == 1) st3Result |= 2;
+        if (T.isAutocastUnitAlive(st3PostHT) == 1 && st3PostHtBad == 0) st3Result |= 4;
+        if (T.isAutocastUnitAlive(st3PostArb) == 1 && st3PostArbBad == 0 && st3PostArbClk == 1) st3Result |= 8;
+    }
+}
+
+// 맵은 날것 관측 수치만 P8 200..209에 기록하고 합격 판정(expect)은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1SpellEvents, 200);
+    SetDeaths(P8, SetTo, s2OrderMask, 201);
+    SetDeaths(P8, SetTo, s2EffectMask, 202);
+    SetDeaths(P8, SetTo, cntStorm + cntYamato + cntDmat + cntIrrad + cntStasis + cntPlague, 203);
+    SetDeaths(P8, SetTo, s2ArbCloakMask, 204);
+    SetDeaths(P8, SetTo, s2ForbiddenOrd, 205);
+    SetDeaths(P8, SetTo, st1Result, 206);
+    SetDeaths(P8, SetTo, st2Result, 207);
+    SetDeaths(P8, SetTo, st3Result, 208);
+    SetDeaths(P8, SetTo, t, 209);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // --- 장면 1 (t = 1..95, ~4.0초): 원판 사람 플레이어 대조 (Order 160 OFF, 클릭 0회) ---
+    if (t <= 95) {
+        // 교전 유지 및 장면 2 시작 전 표적 보존
+        keepHpAtLeast(cHT, 40);
+        keepHpAtLeast(cBC, 450);
+        keepHpAtLeast(cVes, 180);
+        keepHpAtLeast(cArb, 180);
+        keepHpAtLeast(cDef, 60);
+        keepHpAtLeast(z2Tur, 200);
+        keepHpAtLeast(z2Ult, 400);
+        keepHpAtLeast(z4Pylon, 100);
+        if (T.isAutocastUnitAlive(z4Pylon) == 1) dwwrite(z4Pylon + 0x60, 0);
+
+        // 구역 3 질럿: 디펜시브 매트릭스 조건(curHP <= 75, maxHP >= 100, 교전 중)을 장면 1 내내 충족
+        if (T.isAutocastUnitAlive(z3Zea) == 1) {
+            dwwrite(z3Zea + 0x08, 55 * 256);
+            dwwrite(z3Zea + 0x60, 0);
+            if (dwread(z3Zea + 0x5C) == 0) attackUnitDirect(z3Zea, z3E[1]);
+        }
+        if (T.isAutocastUnitAlive(z3E[0]) == 1) {
+            dwwrite(z3E[0] + 0x08, 185 * 256);
+        }
+        keepHpAtLeast(z3E[1], 36);
+
+        // 구역 4 히드라: 파일런 공격 교전 유지
+        for (var k = 0; k < 4; k++) {
+            keepHpAtLeast(z4E[k], 80);
+            if (T.isAutocastUnitAlive(z4E[k]) == 1 && dwread(z4E[k] + 0x5C) == 0) {
+                attackUnitDirect(z4E[k], z4Pylon);
+            }
+        }
+        trackScene1();
+    }
+
+    // --- 장면 2 진입 (t = 96): Order 160 ON + 신규 아비터 스폰으로 은폐장 유지 입증 ---
+    if (t == 96) {
+        T.enableHumanAutocast(T.UID_HIGH_TEMPLAR);
+        T.enableHumanAutocast(T.UID_BATTLECRUISER);
+        T.enableHumanAutocast(T.UID_VESSEL);
+        T.enableHumanAutocast(T.UID_ARBITER);
+        T.enableHumanAutocast(T.UID_DEFILER);
+
+        if (bread(T.UNITS_HUMAN_IDLE + T.UID_ARBITER) == T.ORD_INIT_ARBITER) {
+            s2ArbCloakMask |= 4;
+        }
+
+        // 기존 4종 마법사 즉시 활성화 + 구역 내 1차 시전 적정 에너지 설정
+        T.activateUnitAutocast(cHT);  setEnergy(cHT, 100);
+        T.activateUnitAutocast(cBC);  setEnergy(cBC, 200);
+        T.activateUnitAutocast(cVes); setEnergy(cVes, 200);
+        T.activateUnitAutocast(cDef); setEnergy(cDef, 200);
+
+        // 구역 4 아비터는 enableHumanAutocast 이후 신규 생성 (Order 130 -> 131 + 160 자동 전이 확인)
+        RemoveUnit("Protoss Arbiter", P1);
+        cArb = spawnPtr(T.UID_ARBITER, P1, 720, 1016);
+        setEnergy(cArb, 160);
+
+        // 구역 3/4 교전 표적 확인
+        if (T.isAutocastUnitAlive(z3Zea) == 1 && dwread(z3Zea + 0x5C) == 0) {
+            attackUnitDirect(z3Zea, z3E[1]);
+        }
+        for (var k = 0; k < 4; k++) {
+            if (T.isAutocastUnitAlive(z4E[k]) == 1 && dwread(z4E[k] + 0x5C) == 0) {
+                attackUnitDirect(z4E[k], z4Pylon);
+            }
+        }
+    }
+
+    // --- 장면 2 진행 (t = 96..360, ~11.0초): 6종 자동 시전 연쇄 관찰 (클릭 0회) ---
+    if (t >= 96 && t <= 360) {
+        // 마법사 생존 보호 및 구역 4 파일런 보호
+        keepHpAtLeast(cHT, 40);
+        keepHpAtLeast(cBC, 420);
+        keepHpAtLeast(cVes, 180);
+        keepHpAtLeast(cArb, 180);
+        keepHpAtLeast(cDef, 60);
+        keepHpAtLeast(z4Pylon, 100);
+        if (T.isAutocastUnitAlive(z4Pylon) == 1) dwwrite(z4Pylon + 0x60, 0);
+
+        // 구역 3 질럿: 디매 착탄 전까지 HP 55 유지 + 교전 유지, 착탄 후 생존만 보정
+        if (T.isAutocastUnitAlive(z3Zea) == 1) {
+            if ((s2EffectMask & 4) == 0 && bread(z3Zea + 0x114) == 0) {
+                dwwrite(z3Zea + 0x08, 55 * 256);
+                dwwrite(z3Zea + 0x60, 0);
+            } else {
+                keepHpAtLeast(z3Zea, 35);
+            }
+            if ((s2EffectMask & 4) == 0 && dwread(z3Zea + 0x5C) == 0) {
+                if (T.isAutocastUnitAlive(z3E[1]) == 1) attackUnitDirect(z3Zea, z3E[1]);
+            }
+        }
+        // 구역 3 이레디/교전 표적 보호 (오버로드는 야마토 차단선 185 이하 유지, 드론은 착탄 전 사망 방지)
+        if ((s2EffectMask & 8) == 0 && T.isAutocastUnitAlive(z3E[0]) == 1 && dwread(z3E[0] + 0x08) > 185 * 256) {
+            dwwrite(z3E[0] + 0x08, 185 * 256);
+        }
+        keepHpAtLeast(z3E[1], 36);
+
+        // 구역 4 히드라: 스테이시스 착탄 전까지 파일런 교전 유지
+        if ((s2EffectMask & 16) == 0) {
+            for (var k = 0; k < 4; k++) {
+                keepHpAtLeast(z4E[k], 80);
+                if (T.isAutocastUnitAlive(z4E[k]) == 1 && bread(z4E[k] + 0x119) == 0 && dwread(z4E[k] + 0x5C) == 0) {
+                    attackUnitDirect(z4E[k], z4Pylon);
+                }
+            }
+        }
+
+        // 중반 2차 시전 연출 (각 마법사가 자기 구역 안에서만 재시전)
+        if (t == 195) {
+            if (T.isAutocastUnitAlive(z2Tur) == 1
+                || (T.isAutocastUnitAlive(z2Ult) == 1 && dwread(z2Ult + 0x08) >= 200 * 256)) {
+                setEnergy(cBC, 200);
+            }
+            if (T.isAutocastUnitAlive(z3E[0]) == 1 && bread(z3E[0] + 0x118) == 0) {
+                setEnergy(cVes, 100);
+            } else if (T.isAutocastUnitAlive(z3E[1]) == 1 && bread(z3E[1] + 0x118) == 0) {
+                setEnergy(cVes, 100);
+            }
+        }
+        if (t == 215) {
+            spawnZone1Enemies();
+            setEnergy(cHT, 100);
+        }
+
+        trackScene2();
+    }
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간 t <= 360)
+    if (t <= 360) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 96) {
+            eprintf("\x03[1/2] \x04Vanilla OFF  Clicks: 0  \x03Stm:{} Yam:{} DM:{} Irr:{} Sta:{} Plg:{}",
+                cntStorm, cntYamato, cntDmat, cntIrrad, cntStasis, cntPlague);
+        } else if (arbCloakLive == 1) {
+            eprintf("\x03[2/2] \x07AutoCast ON  \x04Clicks: 0  \x07Stm:{} Yam:{} DM:{} Irr:{} Sta:{} Plg:{}  \x03Cloak:ON",
+                cntStorm, cntYamato, cntDmat, cntIrrad, cntStasis, cntPlague);
+        } else {
+            eprintf("\x03[2/2] \x07AutoCast ON  \x04Clicks: 0  \x07Stm:{} Yam:{} DM:{} Irr:{} Sta:{} Plg:{}  \x04Cloak:--",
+                cntStorm, cntYamato, cntDmat, cntIrrad, cntStasis, cntPlague);
+        }
+        setcurpl(cp);
+    }
+
+    // 시연 종료 직후 스트레스 진입 대기 구간에서도 마법사 생존 보호
+    if (t > 360 && Deaths(P8, Exactly, 0, 219)) {
+        keepHpAtLeast(cHT, 40);
+        keepHpAtLeast(cBC, 420);
+        keepHpAtLeast(cVes, 180);
+        keepHpAtLeast(cArb, 180);
+        keepHpAtLeast(cDef, 60);
+    }
+
+    tickStress();
+    observe();
+}

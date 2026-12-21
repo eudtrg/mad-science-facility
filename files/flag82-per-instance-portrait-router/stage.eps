@@ -1,0 +1,242 @@
+// flag82-per-instance-portrait-router: 2창 무대 배치, 시야 공유, HUD, 동기 P8 관측 격리 모듈
+import tech as T;
+
+const NEXT_UNIT   = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const LOCAL_SEL0  = 0x6284B8; // 로컬 선택 배열 슬롯 0 (로컬 HUD 문구 표시 전용)
+const UID_MARINE  = 0;
+const UID_FIREBAT = 32;
+
+// 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+var t = 0;
+
+// 동일 P1 마린 6기 (슬롯 0, 1, 2, 3, 4, 8) + 바닐라 대조군 파이어뱃 1기
+var m0 = 0;
+var m1 = 0;
+var m2 = 0;
+var m3 = 0;
+var m4 = 0;
+var m5 = 0;
+var firebat = 0;
+
+// 동기 가드 거부 횟수 (초기화 시 무효 입력 4종 차단 확인)
+var guardRejects = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function pinUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4D, 23);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+}
+
+function keepPinned(u) {
+    if (isAlive(u) == 1 && bread(u + 0x4D) != 23) {
+        bwrite(u + 0x4D, 23);
+    }
+}
+
+function readPortraitSlot(u) {
+    if (isAlive(u) == 0) return 255;
+    const spr = dwread(u + 0x0C);
+    if (spr == 0) return 255;
+    return bread(spr + 0x0A);
+}
+
+function countSyncedSlots() {
+    var cnt = 0;
+    if (readPortraitSlot(m0) == 0) cnt += 1;
+    if (readPortraitSlot(m1) == 1) cnt += 1;
+    if (readPortraitSlot(m2) == 2) cnt += 1;
+    if (readPortraitSlot(m3) == 3) cnt += 1;
+    if (readPortraitSlot(m4) == 4) cnt += 1;
+    if (readPortraitSlot(m5) == 8) cnt += 1;
+    return cnt;
+}
+
+function countMarinesAlive() {
+    var cnt = 0;
+    cnt += isAlive(m0);
+    cnt += isAlive(m1);
+    cnt += isAlive(m2);
+    cnt += isAlive(m3);
+    cnt += isAlive(m4);
+    cnt += isAlive(m5);
+    return cnt;
+}
+
+function checkFirebatBaseline() {
+    if (isAlive(firebat) == 0) return 0;
+    if (wread(T.UNIT_PORTRAIT + UID_FIREBAT * 2) == T.FLAG82_ROUTER) return 0;
+    return 1;
+}
+
+function runInitGuards() {
+    guardRejects = 0;
+    const prevCode0 = bread(T.COLOR_PORT_MAP);
+    const prevSlot0 = readPortraitSlot(m0);
+    if (T.setSlotPortraitCode(0, 12) == 0 && bread(T.COLOR_PORT_MAP) == prevCode0)  guardRejects += 1;
+    if (T.setSlotPortraitCode(0, 255) == 0 && bread(T.COLOR_PORT_MAP) == prevCode0) guardRejects += 1;
+    if (T.setSlotPortraitCode(8, 1) == 0)                                           guardRejects += 1;
+    if (T.setUnitPortraitSlot(m0, 12) == 0 && readPortraitSlot(m0) == prevSlot0)    guardRejects += 1;
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    // P1과 P2 상호 동맹 및 시야 공유 설정
+    const cp0 = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp0);
+
+    // P1, P2 양창 동일 전장 시야 확보
+    boxLoc($L("Location 1"), 848, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1024, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1200, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // 동일 P1 마린 6기 수평 배치 (screen y = 163, x = 140..500) + 상단 중앙 바닐라 파이어뱃 (320, 73)
+    m0 = spawnPtr(UID_MARINE, P1, 844,  960);
+    m1 = spawnPtr(UID_MARINE, P1, 916,  960);
+    m2 = spawnPtr(UID_MARINE, P1, 988,  960);
+    m3 = spawnPtr(UID_MARINE, P1, 1060, 960);
+    m4 = spawnPtr(UID_MARINE, P1, 1132, 960);
+    m5 = spawnPtr(UID_MARINE, P1, 1204, 960);
+    firebat = spawnPtr(UID_FIREBAT, P1, 1024, 870);
+
+    pinUnit(m0);
+    pinUnit(m1);
+    pinUnit(m2);
+    pinUnit(m3);
+    pinUnit(m4);
+    pinUnit(m5);
+    pinUnit(firebat);
+
+    runInitGuards();
+
+    // P1, P2 양창 동일 카메라 고정
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function tickStress() {
+    t += 1;
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    keepPinned(m0);
+    keepPinned(m1);
+    keepPinned(m2);
+    keepPinned(m3);
+    keepPinned(m4);
+    keepPinned(m5);
+    keepPinned(firebat);
+}
+
+function observe() {
+    // 반드시 양창 동기 값만 기록 (로컬 0x58F442 값 절대 기록 금지)
+    SetDeaths(P8, SetTo, t,                         200);
+    SetDeaths(P8, SetTo, wread(T.UNIT_PORTRAIT),    201);
+    SetDeaths(P8, SetTo, countSyncedSlots(),        202);
+    SetDeaths(P8, SetTo, guardRejects,              203);
+    SetDeaths(P8, SetTo, countMarinesAlive(),       204);
+    SetDeaths(P8, SetTo, checkFirebatBaseline(),    205);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp  = getcurpl();
+        const lp  = getuserplayerid();
+        const sel = dwread(LOCAL_SEL0);
+        setcurpl(lp);
+        if (lp == 1) {
+            if (sel == firebat) {
+                eprintf("\x03[P2 View] \x04Vanilla Firebat (Control)  |  \x07Firebat Portrait");
+            } else if (sel == m0) {
+                eprintf("\x03[P2 View] \x04Marine #1 (Slot 0)  |  \x07Corsair");
+            } else if (sel == m1) {
+                eprintf("\x03[P2 View] \x04Marine #2 (Slot 1)  |  \x07Uraj Crystal");
+            } else if (sel == m2) {
+                eprintf("\x03[P2 View] \x04Marine #3 (Slot 2)  |  \x07Khalis Crystal");
+            } else if (sel == m3) {
+                eprintf("\x03[P2 View] \x04Marine #4 (Slot 3)  |  \x07Dark Archon");
+            } else if (sel == m4) {
+                eprintf("\x03[P2 View] \x04Marine #5 (Slot 4)  |  \x07Flag 5");
+            } else if (sel == m5) {
+                eprintf("\x03[P2 View] \x04Marine #6 (Slot 8)  |  \x07Flag 9 (P9 Slot)");
+            } else {
+                eprintf("\x03[P2 View] \x046 Identical Marines  |  \x07Click Any Unit");
+            }
+        } else {
+            if (sel == firebat) {
+                eprintf("\x03[P1 View] \x04Vanilla Firebat (Control)  |  \x07Firebat Portrait");
+            } else if (sel == m0) {
+                eprintf("\x03[P1 View] \x04Marine #1 (Slot 0)  |  \x07Dark Archon");
+            } else if (sel == m1) {
+                eprintf("\x03[P1 View] \x04Marine #2 (Slot 1)  |  \x07Corsair");
+            } else if (sel == m2) {
+                eprintf("\x03[P1 View] \x04Marine #3 (Slot 2)  |  \x07Kakaru");
+            } else if (sel == m3) {
+                eprintf("\x03[P1 View] \x04Marine #4 (Slot 3)  |  \x07Ragnasaur");
+            } else if (sel == m4) {
+                eprintf("\x03[P1 View] \x04Marine #5 (Slot 4)  |  \x07Ursadon");
+            } else if (sel == m5) {
+                eprintf("\x03[P1 View] \x04Marine #6 (Slot 8)  |  \x07Flag 9 (P9 Slot)");
+            } else {
+                eprintf("\x03[P1 View] \x046 Identical Marines  |  \x07Click Any Unit");
+            }
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

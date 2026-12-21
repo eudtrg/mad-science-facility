@@ -1,0 +1,8 @@
+[main]
+input: spawn-subunit-flag-unselectable-nocollide-base.scx
+output: spawn-subunit-flag-unselectable-nocollide.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

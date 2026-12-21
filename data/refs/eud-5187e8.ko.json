@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-5187e8","name":"s_button Offset","ko":"버튼 묶음 표","address":"0x5187E8","size":12,"count":250,"perm":"RW*","writeNote":"+0x00(개수)·+0x08(연결 유닛) 직접 반영 · +0x04 포인터는 커밋 시 각 버튼 +0x04/+0x08 함수를 0 또는 허용 127개로 검증(비영 불일치 시 해당 셋 비움, 읽기 실패 시 초기 250×12B 전체 복원)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

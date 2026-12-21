@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-82","table":"orders","index":82,"name":"Can Enter Gas Mine","does":"일꾼이 가스 건물(CUnit+0x5C)에 들어가려 함. 들어갈 수 없으면 그 건물의 대기 줄에 서고 Harvest 4 (Unknown)(89)를 대기열 앞에 넣음","ends":"대상이 같은 소유자의 완성된 가스 건물이 아니거나 파워업을 들고 있으면 다음 오더로 넘어감","runs":"9프레임마다"}

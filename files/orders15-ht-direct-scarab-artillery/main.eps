@@ -1,0 +1,40 @@
+// orders15-ht-direct-scarab-artillery:
+// 전역 DAT 2바이트(orders.dat[15][142]=232, sprites.dat[3][370]=1)로
+// 하이 템플러의 원판 [T] 사이오닉 스톰을 스캐럽 유닛 0기 직격 포격으로 바꾸는 3막 시연
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.enableDirectScarabArtillery(1);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 화이트리스트 시전자 확인 및 Order 142 state=2 자동 탈출 처리
+    var caster = S.activeCaster();
+    if (T.canUseDirectScarabStorm(caster) == 1 && S.wantsAutoRelease() == 1) {
+        T.releaseCasterIfDone(caster);
+    }
+
+    // 착탄 표식 가시성 토글 요청 처리
+    var visCmd = S.pendingVisCommand();
+    if (visCmd == 1) {
+        T.setExplosionVisible(0);
+        S.onVisCommandApplied();
+    } else if (visCmd == 2) {
+        T.setExplosionVisible(1);
+        S.onVisCommandApplied();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

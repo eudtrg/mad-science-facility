@@ -1,0 +1,76 @@
+// astar-blind-door-wall: 문 유닛(205) 길찾기 맹점 봉쇄와 파괴형 관문 핵심 기법
+// 길찾기와 재탐색은 문 유닛(205..208)을 장애물에서 제외하지만 실제 이동 충돌은 고체 벽으로 차단한다.
+// units.dat[53] 비트 0x2 활성화로 런타임 생성을 열고, 크기 분류를 대형(3)으로 설정해 정상 피해를 보장한다.
+
+const DOOR_UID          = 205;        // Left Upper Level Door (205..208 문 계열)
+const UNITS_AVAIL_FLAGS = 0x661518;   // units.dat[53] 에디터/생성 플래그 (u16[228], 비트 0x2 필수)
+const UNITS_SIZE_CLASS  = 0x662180;   // units.dat[26] 크기 분류 (u8[228], 3=Large)
+const UNITS_DIM         = 0x6617C8;   // units.dat[38] 충돌 상자 (4x u16[228]: L, T, R, B)
+const UNITS_FLAGS       = 0x664080;   // units.dat[22] 특성 플래그 (u32[228])
+const UNITS_HP          = 0x662350;   // units.dat[8] 최대 체력 (u32[228], hp * 256)
+const NEXT_UNIT_PTR     = 0x628438;   // 다음 CreateUnit이 할당할 CUnit 포인터
+
+const AVAIL_CREATABLE   = 0x1CF;      // 일반 유닛 생성 가능 비트(0x2 포함)
+const SIZE_LARGE        = 3;          // 독립형(0) 최소 0.5 피해 대신 정상 100% 피해 적용
+const FLAG_INVINCIBLE   = 0x20000000; // 무적 특성 플래그
+const FLAG_NOCOLIDE     = 0x200000;   // CUnit+0xDC 비트 21 (충돌 무시: 개방)
+const MASK_SOLID        = 0xFFDFFFFF; // 비트 21 해제 (고체 차단: 폐쇄)
+
+// 문 유닛(205)의 생성 플래그, 크기 분류, 충돌 상자, 무적/파괴 가능 여부와 체력을 초기화한다.
+function initDoorWall(destructible, halfW, halfH, hp) {
+    var w = halfW;
+    var h = halfH;
+    var maxHp = hp;
+    if (w < 8)  w = 8;
+    if (w > 64) w = 64;
+    if (h < 8)  h = 8;
+    if (h > 64) h = 64;
+    if (maxHp < 1) maxHp = 1; // 최대 체력 0 금지 (나눗셈 예외 방지)
+
+    wwrite(UNITS_AVAIL_FLAGS + DOOR_UID * 2, AVAIL_CREATABLE);
+    bwrite(UNITS_SIZE_CLASS + DOOR_UID, SIZE_LARGE);
+
+    wwrite(UNITS_DIM + DOOR_UID * 8 + 0, w);
+    wwrite(UNITS_DIM + DOOR_UID * 8 + 2, h);
+    wwrite(UNITS_DIM + DOOR_UID * 8 + 4, w - 1);
+    wwrite(UNITS_DIM + DOOR_UID * 8 + 6, h - 1);
+
+    dwwrite(UNITS_HP + DOOR_UID * 4, maxHp * 256);
+    if (destructible != 0) {
+        dwwrite(UNITS_FLAGS + DOOR_UID * 4, 0);
+    } else {
+        dwwrite(UNITS_FLAGS + DOOR_UID * 4, FLAG_INVINCIBLE);
+    }
+}
+
+// 지정 좌표 (x, y)에 문 유닛(205)을 생성하고 CUnit 포인터를 반환한다 (P1..P8 소유자만 허용).
+function spawnDoor(loc, x, y, owner) {
+    if (owner >= 8) return 0;
+    if ((wread(UNITS_AVAIL_FLAGS + DOOR_UID * 2) & 2) == 0) return 0;
+    setloc(loc, x - 4, y - 4, x + 4, y + 4);
+    const u = dwread(NEXT_UNIT_PTR);
+    CreateUnit(1, DOOR_UID, loc, owner);
+    if (dwread(NEXT_UNIT_PTR) == u) return 0;
+    return u;
+}
+
+// 문 유닛의 CUnit+0xDC 비트 21(NoCollide)을 전환해 즉시 개방(1) 또는 길찾기 맹점 폐쇄(0)한다.
+function setDoorOpen(u, open) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0) return 0;
+    if (wread(u + 0x64) != DOOR_UID) return 0;
+    if (open != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_NOCOLIDE);
+    } else {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_SOLID);
+    }
+    return 1;
+}
+
+// 문 유닛의 현재 개방 여부(NoCollide 비트)를 반환한다.
+function isDoorOpen(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_NOCOLIDE) != 0) return 1;
+    return 0;
+}

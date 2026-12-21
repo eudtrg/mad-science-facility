@@ -1,0 +1,44 @@
+// consume-channel-prismatic-beam: 컨슘 채널링 무한 사거리 18배 가속 프리즘 광선 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 6주소 연동 체인 선초기화 (디파일러 생성 전 프로브 호버 비행체 42 바인딩 필수)
+    T.initPrismaticBeam(T.DEFAULT_LOCK_RANGE);
+
+    // 2) 배드랜드 수로 남안(프리즘 디파일러 0에너지 + 원판 프로브) / 북안(캐리어 + 커세어 2기) 배치
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+    if (t > 0) {
+        // [J] 캐리어와 호위 커세어 편대를 강 건너 우상단(~516 px)으로 도주 지시 (무한 사거리 고정 검증)
+        if (S.pressedFlee() == 1) {
+            S.orderFleetFlee();
+        }
+
+        // [K] 채널링 중이면 Stop 오더로 광선 중단, 정지 상태면 사거리 내 재락온 또는 편대 복귀
+        if (S.pressedBreakOrCast() == 1) {
+            if (S.isChanneling() == 1) {
+                T.stopBeam(S.defiler);
+            } else if (S.isCarrierInLockRange() == 1) {
+                T.issueConsumeOrder(S.defiler, S.carrier);
+            } else {
+                S.recallFleet();
+            }
+        }
+
+        // [L] 아레나 초기화 후 캐리어와 호위 편대 재배치
+        if (S.pressedReset() == 1) {
+            S.resetArena();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

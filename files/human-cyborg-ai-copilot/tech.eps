@@ -1,0 +1,21 @@
+// 사람 플레이어 슬롯 타입(Player+0x8)을 컴퓨터(1)로 전환해 AiTown 없이 엔진 자동 방어 반응만 켜고 끈다.
+// units.dat[21]의 건물·일꾼 차단 비트(0x02)는 원판 그대로 유지해 GuardAI 타입 혼동 크래시를 원천 차단한다.
+
+// p는 반드시 0..7(P1..P8)이어야 한다. P9..P12는 8인 AI 배열 범위 밖이므로 차단한다.
+function enableCyborgCopilot(p) {
+    if (p >= 8) return 0;
+    bwrite(0x57EEE8 + p * 36, 1);
+    return 1;
+}
+
+// 언제든 1틱 만에 사람(2) 슬롯으로 복구한다. CenterView나 Transmission 실행 전후에 호출한다.
+function disableCyborgCopilot(p) {
+    if (p >= 8) return 0;
+    bwrite(0x57EEE8 + p * 36, 2);
+    return 1;
+}
+
+function isCyborgCopilotOn(p) {
+    if (p >= 8) return 0;
+    return bread(0x57EEE8 + p * 36) == 1 ? 1 : 0;
+}

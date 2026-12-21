@@ -1,0 +1,49 @@
+// braking-chaff-homing-decoy: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function runStartupGuardCheck() {
+    var ok = 1;
+    if (T.enableBrakingChaff(0, 1000, 960) != 0) ok = 0;
+    if (T.enableBrakingChaff(T.CUNIT_END, 1000, 960) != 0) ok = 0;
+    if (T.enableBrakingChaff(T.CUNIT_BASE + 1, 1000, 960) != 0) ok = 0;
+    if (T.disableBrakingChaff(0) != 0) ok = 0;
+    if (T.isWithinHomingRange(800, 960, 1056, 960) != 1) ok = 0;
+    if (T.isWithinHomingRange(800, 960, 1057, 960) != 0) ok = 0;
+    if (T.isWithinMineRange(800, 960, 1376, 960) != 1) ok = 0;
+    if (T.isWithinMineRange(800, 960, 1377, 960) != 0) ok = 0;
+    return ok;
+}
+
+function dispatchTechRequests() {
+    while (S.hasTechReq() != 0) {
+        var req = S.takeTechReq();
+        var tgt = S.reqTarget();
+        var dx  = S.reqDecoyX();
+        var dy  = S.reqDecoyY();
+        if (req == 1)      T.enableHomingChaffSafe(tgt, dx, dy);
+        else if (req == 2) T.enableBrakingChaff(tgt, dx, dy);
+        else if (req == 3) T.setChaffMovingBit(tgt, 0);
+        else if (req == 4) T.disableBrakingChaff(tgt);
+        else if (req == 5) T.disableAllBrakingChaff(0);
+    }
+}
+
+function onPluginStart() {
+    S.initStage(runStartupGuardCheck());
+    S.setupAct1();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.pollKeys();
+    S.updateStage();
+    dispatchTechRequests();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

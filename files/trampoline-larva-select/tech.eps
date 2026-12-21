@@ -1,0 +1,166 @@
+// Force-select library.
+// Borrows the built-in Select Larva command for one game tick so that a
+// scripted group of friendly units (up to 12) becomes the player's selection.
+//
+// Flow:
+//   initTrampoline()  once, fills the 1-button array used by the trampoline.
+//   armForceSelect()  marks the target units as larvae of `rep` (synchronous)
+//                     and points the selected unit's button set at the
+//                     trampoline array (local to the selecting player).
+//   tickRestore()     next tick, puts every unit and the button set back.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+
+const S_BUTTON = 0x5187E8;
+const CUR_SET = 0x68C14C;
+const SEL_REDRAW = 0x59723C;
+const SYNC_SEL = 0x6284E8;
+
+const ARR_LARVA = 0x517AB8;
+const ACT_SELECT_LARVA = 0x00423930;
+const ACT_CANCEL_SAFE = 0x00429770;
+
+const LARVA_UID = 35;
+const MAX_SELECT = 12;
+const MAX_ROW = 250;
+const MIXED_ROW = 244;
+
+// Synchronous state: every client holds the same values.
+var armedSync = 0;
+var armedCount = 0;
+var armedPlayer = 0;
+var armedRow = 0;
+const markPtr = EUDArray(12);
+const origType = EUDArray(12);
+const origConn = EUDArray(12);
+const origHp = EUDArray(12);
+
+// Local state: only the selecting player's client writes these.
+var armedLocal = 0;
+var bkRow0 = 0;
+var bkRow1 = 0;
+var bkRow2 = 0;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 20-byte button entry: position/icon, condition, action, requirement, tooltip.
+function initTrampoline() {
+    dwwrite(ARR_LARVA + 0x00, 1 + 35 * 65536);
+    dwwrite(ARR_LARVA + 0x04, ACT_SELECT_LARVA);
+    dwwrite(ARR_LARVA + 0x08, ACT_CANCEL_SAFE);
+    dwwrite(ARR_LARVA + 0x0C, 0);
+    dwwrite(ARR_LARVA + 0x10, 674);
+    return 1;
+}
+
+function getSyncRep(playerId) {
+    if (playerId >= 8) return 0;
+    return dwread(SYNC_SEL + playerId * 48);
+}
+
+function countSyncSel(playerId) {
+    if (playerId >= 8) return 0;
+    const base = SYNC_SEL + playerId * 48;
+    var c = 0;
+    for (var i = 0; i < 12; i += 1) {
+        if (dwread(base + i * 4) != 0) c += 1;
+    }
+    return c;
+}
+
+function getButtonSetRow(u) {
+    if (isAliveUnit(u) == 0) return 0xFFFF;
+    return wread(u + 0x94);
+}
+
+function isArmed() {
+    return armedSync;
+}
+
+function armForceSelect(targetPlayer, row, rep, unitsArr: EUDArray, count) {
+    if (armedSync != 0) return 0;
+    if (targetPlayer >= 8) return 0;
+    if (row >= MAX_ROW) return 0;
+    if (isAliveUnit(rep) == 0) return 0;
+    if (count == 0) return 0;
+    if (count > MAX_SELECT) return 0;
+    if (row == MIXED_ROW && count >= 2) return 0;
+
+    // Collect live targets, never the representative itself.
+    var n = 0;
+    for (var i = 0; i < count; i += 1) {
+        const cand = unitsArr[i];
+        if (cand == rep) continue;
+        if (isAliveUnit(cand) == 0) continue;
+        markPtr[n] = cand;
+        n += 1;
+    }
+    if (n == 0) return 0;
+
+    // A single target that already uses this button set would re-enter it.
+    if (count == 1) {
+        if (wread(markPtr[0] + 0x94) == row) return 0;
+    }
+
+    // Synchronous mark: unit type and parent link for one tick.
+    // Hit points are saved too because the larva type caps them for that tick.
+    for (var j = 0; j < n; j += 1) {
+        const u = markPtr[j];
+        origType[j] = wread(u + 0x64);
+        origConn[j] = dwread(u + 0x80);
+        origHp[j] = dwread(u + 0x08);
+        wwrite(u + 0x64, LARVA_UID);
+        dwwrite(u + 0x80, rep);
+    }
+    armedCount = n;
+    armedPlayer = targetPlayer;
+    armedRow = row;
+    armedSync = 1;
+
+    // Local: swap the button set row and ask the HUD to rebuild the card.
+    if (getuserplayerid() == targetPlayer) {
+        const slot = S_BUTTON + row * 12;
+        bkRow0 = dwread(slot);
+        bkRow1 = dwread(slot + 4);
+        bkRow2 = dwread(slot + 8);
+        dwwrite(slot, 1);
+        dwwrite(slot + 4, ARR_LARVA);
+        dwwrite(slot + 8, 0xFFFF);
+        SetMemoryX(CUR_SET, SetTo, 0xFFFF, 0xFFFF);
+        armedLocal = 1;
+    }
+    return n;
+}
+
+function tickRestore() {
+    if (armedSync == 0) return 0;
+
+    for (var i = 0; i < armedCount; i += 1) {
+        const u = markPtr[i];
+        if (isAliveUnit(u) == 1) {
+            wwrite(u + 0x64, origType[i]);
+            dwwrite(u + 0x80, origConn[i]);
+            dwwrite(u + 0x08, origHp[i]);
+        }
+    }
+    armedSync = 0;
+
+    if (getuserplayerid() == armedPlayer && armedLocal == 1) {
+        const slot = S_BUTTON + armedRow * 12;
+        dwwrite(slot, bkRow0);
+        dwwrite(slot + 4, bkRow1);
+        dwwrite(slot + 8, bkRow2);
+        SetMemoryX(SEL_REDRAW, SetTo, 1, 0xFF);
+        SetMemoryX(CUR_SET, SetTo, 0xFFFF, 0xFFFF);
+        armedLocal = 0;
+    }
+    return 1;
+}

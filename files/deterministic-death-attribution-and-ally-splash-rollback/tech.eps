@@ -1,0 +1,107 @@
+// deterministic-death-attribution-and-ally-splash-rollback:
+// Part A: 사망 프레임(CUnit+0x4D == 0)의 상호 배타 엔진 지문으로 6종 사망 원인을 100% 결정론 분리
+// Part B: 동맹 스플래시·사후 착탄 예외로 오염된 6개 킬·점수 표를 같은 틱에 즉시 롤백
+
+const DEATHS_BASE       = 0x58A364; // u32[228][12] 피해자 사망 수
+const ALLIANCE_BASE     = 0x58D634; // u8[12][12]   동맹 행렬 (1=동맹, 0=적대)
+const KILLED_UNITS_TBL  = 0x5878A4; // u32[228][12] 처치 유닛 수 표 (표 1)
+const UNIT_KILLS_CNT    = 0x581EA4; // u32[12]      유닛 킬 수 (표 2)
+const UNIT_KILL_SCORE   = 0x581F04; // u32[12]      유닛 킬 점수 (표 3)
+const BLDG_RAZED_CNT    = 0x581FF4; // u32[12]      건물 파괴 수 (표 4)
+const BLDG_RAZED_SCORE  = 0x582054; // u32[12]      건물 파괴 점수 (표 5)
+const FACT_RAZED_CNT    = 0x582114; // u32[12]      생산 건물 파괴 수 (표 6)
+const UNITS_GROUP_FLAGS = 0x6637A0; // units.dat[44] 0x08=유닛, 0x10=건물, 0x20=생산건물
+const UNITS_KILL_SCORE  = 0x663EB8; // units.dat[50] 파괴 점수 (2B)
+
+// Part A 사망 원인 코드
+const CAT_NONE       = 0;
+const CAT_COMBAT     = 1; // HP == 0 (전투 처치, 가해자 = CUnit+0x90)
+const CAT_SUICIDE    = 2; // HP > 0 && (CUnit+0xDC & 0x80000000) != 0 (스커지·인페·스캐럽 자폭)
+const CAT_MINE       = 3; // HP > 0 && uid == 13 && (CUnit+0x4F & 1) != 0 (스파이더 마인 자폭)
+const CAT_SPELL      = 4; // HP > 0 && Deaths 증가 (컨슘·브루들링·감염 즉사)
+const CAT_KILLUNIT   = 5; // HP > 0 && Deaths 미증가 && 다음 틱 CUnit+0x0C != 0 (트리거 KillUnit)
+const CAT_REMOVEUNIT = 6; // HP > 0 && Deaths 미증가 && 다음 틱 CUnit+0x0C == 0 (트리거 RemoveUnit)
+
+function subClamp(addr, delta) {
+    const cur = dwread(addr);
+    if (cur > delta) dwwrite(addr, cur - delta);
+    else             dwwrite(addr, 0);
+}
+
+// Part A: CUnit+0x4D == 0 신규 사망 유닛 1기를 엔진 지문으로 결정론 판정한다.
+// deathsDelta는 해당 (uid, owner)의 이번 틱 Deaths 증가량이다.
+// Trigger 경로(5/6)는 다음 틱 CUnit+0x0C == 0 여부로 RemoveUnit(6)과 KillUnit(5)을 최종 구분한다.
+function classifyDeathTick(u, uid, deathsDelta) {
+    if (u == 0) return CAT_NONE;
+    if (bread(u + 0x4D) != 0) return CAT_NONE;
+
+    const hp = dwread(u + 0x08);
+    if (hp == 0) return CAT_COMBAT;
+
+    const st = dwread(u + 0xDC);
+    if ((st & 0x80000000) != 0) return CAT_SUICIDE;
+
+    if (uid == 13 && (bread(u + 0x4F) & 1) != 0) return CAT_MINE;
+
+    if (deathsDelta > 0) return CAT_SPELL;
+
+    // 트리거 KillUnit vs RemoveUnit: RemoveUnit은 다음 스텝에 CUnit+0x0C가 0으로 해제됨
+    if (dwread(u + 0x0C) == 0) return CAT_REMOVEUNIT;
+    return CAT_KILLUNIT;
+}
+
+// RemoveUnit(6)은 트리거 직후 다음 스텝에 CUnit+0x0C == 0으로 확정되므로 1틱 뒤 보강 구분한다.
+function refineTriggerRemoval(u, curCat) {
+    if (curCat != CAT_KILLUNIT || u == 0) return curCat;
+    if (dwread(u + 0x0C) == 0) return CAT_REMOVEUNIT;
+    return CAT_KILLUNIT;
+}
+
+// Part B: 킬러(killer < 8)가 피해자(owner)와 동맹일 때 6개 점수·처치 표에서 해당 1킬을 즉시 롤백한다.
+function rollbackAllyKill6Tables(killer, victimOwner, uid) {
+    if (killer >= 8 || victimOwner >= 12 || uid >= 228) return 0;
+    if (killer == victimOwner) return 0;
+    if (bread(ALLIANCE_BASE + killer * 12 + victimOwner) == 0) return 0;
+
+    const gf = bread(UNITS_GROUP_FLAGS + uid);
+    const dscore = wread(UNITS_KILL_SCORE + uid * 2);
+
+    // 표 1: Killed Unit Counts (0x5878A4)
+    subClamp(KILLED_UNITS_TBL + (uid * 12 + killer) * 4, 1);
+
+    // 표 2~5: 유닛 킬 / 건물 파괴 및 점수
+    if ((gf & 0x08) != 0 || uid == 35 || uid == 36) {
+        subClamp(UNIT_KILLS_CNT  + killer * 4, 1);
+        subClamp(UNIT_KILL_SCORE + killer * 4, dscore);
+    } else if ((gf & 0x10) != 0) {
+        subClamp(BLDG_RAZED_CNT   + killer * 4, 1);
+        subClamp(BLDG_RAZED_SCORE + killer * 4, dscore);
+    }
+
+    // 표 6: 생산 건물 파괴 수 (0x582114)
+    if ((gf & 0x20) != 0) {
+        subClamp(FACT_RAZED_CNT + killer * 4, 1);
+    }
+    return 1;
+}
+
+// Part B 통합 처리기: 일반 아군 스플래시(killer = CUnit+0x90)와 사후 착탄 예외(killer >= 8 시 0x5878A4 델타 대조)를 동틱 롤백한다.
+// prevKilledForUid는 호출자가 직전 틱에 보관한 0x5878A4[uid][0..7] EUDArray다.
+function handleAllyCombatRollback(u, uid, victimOwner, prevKilledForUid: EUDArray) {
+    if (u == 0 || bread(u + 0x4D) != 0 || dwread(u + 0x08) != 0) return 0;
+    const killer = bread(u + 0x90);
+    if (killer < 8) {
+        return rollbackAllyKill6Tables(killer, victimOwner, uid);
+    }
+    // 사후 착탄 예외: 발사자가 착탄 전 사망해 CBullet+0x64가 0이 되면 CUnit+0x90은 8을 유지한 채 0x5878A4만 증가한다.
+    var rolled = 0;
+    for (var p = 0; p < 8; p++) {
+        if (p != victimOwner && bread(ALLIANCE_BASE + p * 12 + victimOwner) != 0) {
+            const curK = dwread(KILLED_UNITS_TBL + (uid * 12 + p) * 4);
+            if (curK > prevKilledForUid[p]) {
+                rolled += rollbackAllyKill6Tables(p, victimOwner, uid);
+            }
+        }
+    }
+    return rolled;
+}

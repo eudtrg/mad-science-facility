@@ -1,0 +1,8 @@
+[main]
+input: mapwide-64-hologram-anchor-overlay-base.scx
+output: mapwide-64-hologram-anchor-overlay.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

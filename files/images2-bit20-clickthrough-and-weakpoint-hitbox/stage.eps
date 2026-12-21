@@ -1,0 +1,367 @@
+// images2-bit20-clickthrough-and-weakpoint-hitbox: 3-act stage, [J]/[K]/[L] sandbox, English HUD, P8 telemetry
+import tech as T;
+
+const NEXT_UNIT, SYNC_SEL_P1, VK_ARRAY = 0x628438, 0x6284E8, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const LOC_WORK, LOC_DST, LOC_CAM, LOC_ALL = $L("Location 1"), $L("Location 2"), $L("Location 3"), $L("Anywhere");
+const CAM_X, CAM_Y = 1024, 960; // screen = world - (704, 768)
+
+const UID_MARINE, UID_REVEALER = 0, 101;
+const ORDER_MOVE, ORDER_ATTACK_UNIT, ORDER_NOTHING, ORDER_HOLD = 6, 10, 23, 107;
+const REQ_NONE, REQ_ACT1_SPAWN, REQ_ACT2_SPAWN, REQ_ACT3_SPAWN, REQ_SHIELDGATE_ON, REQ_SHIELDGATE_OFF, REQ_ARCHON_CORE_CLOSE = 0, 1, 2, 3, 4, 5, 6;
+
+const _keyPrev     = EUDArray(3);
+const origImgClick = EUDArray(7);
+const watchImgs    = [T.IMG_BC_BODY, T.IMG_BC_SHADOW, T.IMG_VESSEL_BODY, T.IMG_VESSEL_DOME, T.IMG_ARCHON_AURA, T.IMG_ARCHON_CORE, T.IMG_ARCHON_SHADOW];
+
+var tick, act, actTick, subPhase, curScene, cue = 0, 1, 0, 0, 0, 0;
+var keyFlashSlot, keyFlashTick, shieldgateOn = 255, 0, 0;
+var savedBcFlag, savedVesselFlag, savedArchonFlag = 0, 0, 0;
+var guardMask, bracketClean = 0, 1;
+
+// Active stage unit pointers
+var mar0, mar1, a1EnemyMar, a1EnemyBc, a1AllyBc = 0, 0, 0, 0, 0;
+var a2Vessel, a2Bc, a2Archon, a3Vessel, a3Guard = 0, 0, 0, 0, 0;
+
+// Telemetry state (P8 200..218)
+var a1ClickThroughHit, a1AllyBcSelected, a1DragSelectedBc = 0, 0, 0;
+var curTargetKind, curOrder, wrongBcLockCount, actAliveCount = 0, 0, 0, 0;
+var a2BcMask, a2VesselMask, a2ArchonMask, a3ShieldMask, sandboxKeyMask = 0, 0, 0, 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function nearXY(x, y, tx, ty, tol) { return (absDiff(x, tx) <= tol && absDiff(y, ty) <= tol) ? 1 : 0; }
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function isAliveUnit(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    return (dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) ? 1 : 0;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    if (owner == 0) CreateUnit(1, uid, LOC_WORK, P1);
+    else CreateUnit(1, uid, LOC_WORK, P3);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+function freezeUnit(u) {
+    if (isAliveUnit(u) == 0 || bread(u + 0x4D) == ORDER_NOTHING) return;
+    dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, ORDER_NOTHING);
+}
+
+function anchorMarine(u, tx, ty) {
+    if (isAliveUnit(u) == 0) return;
+    boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc(LOC_DST, tx, ty, 6);
+    MoveUnit(1, UID_MARINE, P1, LOC_WORK, LOC_DST);
+    dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, ORDER_HOLD);
+}
+
+function spawnSquad(x0, y0, x1, y1) {
+    mar0 = spawnPtr(UID_MARINE, 0, x0, y0); mar1 = spawnPtr(UID_MARINE, 0, x1, y1);
+    anchorMarine(mar0, x0, y0); anchorMarine(mar1, x1, y1);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; keyFlashSlot, keyFlashTick = slot, 18; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0; return 0;
+}
+
+function verifyImagesRestored() {
+    for (var i = 0; i < 7; i++) { if (T.readClickable(watchImgs[i]) != origImgClick[i]) bracketClean = 0; }
+    if (bracketClean == 1) guardMask |= 2;
+    else guardMask &= 0xFFFFFFFD;
+}
+
+function auditGuards() {
+    var ok = 1;
+    if (T.beginClickableBracket3(T.IMG_ARCHON_AURA, 0, T.IMG_ARCHON_CORE, 1, T.IMG_ARCHON_SHADOW, 1) != 0) ok = 0;
+    if (T.beginClickableBracket3(T.IMAGE_LIMIT, 0, T.NO_IMG, 0, T.NO_IMG, 0) != 0) ok = 0;
+    if (T.endClickableBracket() != 0) ok = 0;
+    if (T.beginClickThroughBc() != 1 || T.beginVesselDomeBoss() != 0 || T.endClickableBracket() != 1) ok = 0;
+    if (T.setUnitOverlayFlag(T.UNIT_LIMIT, 1) != 0 || T.restoreUnitOverlayFlag(T.UNIT_LIMIT, 0) != 0) ok = 0;
+    if (T.readClickable(T.IMG_BC_BODY) != origImgClick[0] || T.readClickable(T.IMG_ARCHON_SHADOW) != origImgClick[6]) ok = 0;
+    if (ok == 1) guardMask |= 1;
+}
+
+function clearArena() {
+    RemoveUnit(UID_MARINE, P1); RemoveUnit(T.UID_BC, P1);
+    RemoveUnit(UID_MARINE, P3); RemoveUnit(T.UID_BC, P3);
+    RemoveUnit(T.UID_VESSEL, P3); RemoveUnit(T.UID_ARCHON, P3);
+    mar0, mar1, a1EnemyMar, a1EnemyBc, a1AllyBc = 0, 0, 0, 0, 0;
+    a2Vessel, a2Bc, a2Archon, a3Vessel, a3Guard = 0, 0, 0, 0, 0;
+    curTargetKind, curOrder, a1AllyBcSelected = 0, 0, 0;
+}
+
+function getSavedBcFlag()     { return savedBcFlag; }
+function getSavedVesselFlag() { return savedVesselFlag; }
+function getSavedArchonFlag() { return savedArchonFlag; }
+
+function onFlagsRestored() {
+    const bcOk  = (T.hasClickableOverlayFlag(T.UID_BC) == ((savedBcFlag != 0) ? 1 : 0)) ? 1 : 0;
+    const vesOk = (T.hasClickableOverlayFlag(T.UID_VESSEL) == ((savedVesselFlag != 0) ? 1 : 0)) ? 1 : 0;
+    const arcOk = (T.hasClickableOverlayFlag(T.UID_ARCHON) == ((savedArchonFlag != 0) ? 1 : 0)) ? 1 : 0;
+    if (bcOk == 1 && vesOk == 1 && arcOk == 1) guardMask |= 4;
+}
+
+// --- Act 1 / 2 / 3 Spawn Hooks (called by main.eps around T.begin*/T.end*) ---
+function spawnAct1Base() {
+    clearArena();
+    spawnSquad(824, 924, 824, 956);
+    a1EnemyMar = spawnPtr(UID_MARINE, 2, 1024, 940);
+    freezeUnit(a1EnemyMar);
+}
+function spawnAct1ClickThroughBcs() {
+    a1EnemyBc = spawnPtr(T.UID_BC, 2, 1024, 940);
+    a1AllyBc  = spawnPtr(T.UID_BC, 0, 1204, 940);
+}
+function onAct1Ready() {
+    verifyImagesRestored();
+    freezeUnit(a1EnemyBc); freezeUnit(a1AllyBc);
+    curScene, act, actTick, subPhase, cue, shieldgateOn = 1, 1, 0, 0, 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function spawnAct2Base()   { clearArena(); spawnSquad(1012, 1020, 1036, 1020); }
+function spawnAct2Vessel() { a2Vessel = spawnPtr(T.UID_VESSEL, 2, 844, 880); }
+function spawnAct2Bc()     { a2Bc     = spawnPtr(T.UID_BC,     2, 1024, 848); }
+function spawnAct2Archon() { a2Archon = spawnPtr(T.UID_ARCHON, 2, 1204, 880); }
+function onAct2Ready() {
+    freezeUnit(a2Vessel); freezeUnit(a2Bc); freezeUnit(a2Archon);
+    curScene, act, actTick, subPhase, cue, shieldgateOn = 2, 2, 0, 0, 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+function onArchonCoreWindowClosed() {
+    verifyImagesRestored();
+}
+
+function spawnAct3Base() {
+    clearArena();
+    spawnSquad(844, 928, 844, 960);
+    a3Guard = spawnPtr(UID_MARINE, 2, 1044, 968);
+    freezeUnit(a3Guard);
+}
+function spawnAct3Bc()     { a3Vessel = spawnPtr(T.UID_BC, 2, 1044, 920); }
+function onAct3Ready() {
+    verifyImagesRestored();
+    freezeUnit(a3Vessel); freezeUnit(a3Guard);
+    curScene, act, actTick, subPhase, cue, shieldgateOn = 3, 3, 0, 0, 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function onShieldgateChanged(isBlocked) {
+    shieldgateOn = isBlocked;
+    anchorMarine(mar0, 844, 928);
+    anchorMarine(mar1, 844, 960);
+    if (act == 3) {
+        if (isBlocked == 1) { subPhase, cue = 1, 8; }
+        else { subPhase, cue = 2, 9; }
+    }
+}
+
+// --- Stage Init, Scheduler, Update, Telemetry, English HUD ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    spawnPtr(UID_REVEALER, 0, 832, 860);  spawnPtr(UID_REVEALER, 0, 1024, 860);
+    spawnPtr(UID_REVEALER, 0, 1216, 860); spawnPtr(UID_REVEALER, 2, 1024, 860);
+
+    for (var i = 0; i < 7; i++) { origImgClick[i] = T.readClickable(watchImgs[i]); }
+    savedBcFlag     = T.saveUnitOverlayFlag(T.UID_BC);
+    savedVesselFlag = T.saveUnitOverlayFlag(T.UID_VESSEL);
+    savedArchonFlag = T.saveUnitOverlayFlag(T.UID_ARCHON);
+    auditGuards();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    tick += 1; actTick += 1;
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 255;
+    }
+    if (tick == 1) return REQ_ACT1_SPAWN;
+
+    if (keyPressed(0, KEY_J) == 1) { sandboxKeyMask |= 4; return REQ_ACT1_SPAWN; }
+    if (keyPressed(1, KEY_K) == 1) { sandboxKeyMask |= 8; return REQ_ACT2_SPAWN; }
+    if (keyPressed(2, KEY_L) == 1) {
+        if (curScene == 3) {
+            if (shieldgateOn == 0) { sandboxKeyMask |= 1; return REQ_SHIELDGATE_ON; }
+            sandboxKeyMask |= 2;
+            return REQ_SHIELDGATE_OFF;
+        }
+        return REQ_ACT3_SPAWN;
+    }
+
+    if (act == 1) {
+        if (actTick == 4)   { subPhase, cue = 0, 1; }
+        if (actTick == 74)  { subPhase, cue = 1, 2; }
+    } else if (act == 2) {
+        if (actTick == 4)   { subPhase, cue = 0, 4; }
+        if (actTick == 22)  return REQ_ARCHON_CORE_CLOSE;
+        if (actTick == 66)  { anchorMarine(mar0, 1012, 1020); anchorMarine(mar1, 1036, 1020); subPhase, cue = 1, 5; }
+        if (actTick == 124) { anchorMarine(mar0, 1012, 1020); anchorMarine(mar1, 1036, 1020); subPhase, cue = 2, 6; }
+    } else if (act == 3) {
+        if (actTick == 4)   { subPhase, cue = 0, 7; }
+        if (actTick == 42)  return REQ_SHIELDGATE_ON;
+        if (actTick == 82)  return REQ_SHIELDGATE_OFF;
+        if (actTick == 124) { anchorMarine(mar0, 844, 928); anchorMarine(mar1, 844, 960); act, cue = 4, 10; }
+    }
+    return REQ_NONE;
+}
+
+function updateStage() {
+    if (tick % 2 == 0) {
+        ModifyUnitHitPoints(All, "(any unit)", P1, LOC_ALL, 100);
+        ModifyUnitHitPoints(All, "(any unit)", P3, LOC_ALL, 100);
+        ModifyUnitShields(All, "(any unit)", P3, LOC_ALL, 100);
+    }
+
+    var alive = isAliveUnit(mar0) + isAliveUnit(mar1);
+    const ord = (isAliveUnit(mar0) == 1) ? bread(mar0 + 0x4D) : 0;
+    const tgt = (isAliveUnit(mar0) == 1) ? dwread(mar0 + 0x5C) : 0;
+    const tx  = (isAliveUnit(mar0) == 1) ? wread(mar0 + 0x58) : 0;
+    const ty  = (isAliveUnit(mar0) == 1) ? wread(mar0 + 0x5A) : 0;
+    curOrder = ord;
+    curTargetKind = 0;
+
+    if (curScene == 1) {
+        freezeUnit(a1EnemyMar); freezeUnit(a1EnemyBc); freezeUnit(a1AllyBc);
+        alive += isAliveUnit(a1EnemyMar) + isAliveUnit(a1EnemyBc) + isAliveUnit(a1AllyBc);
+
+        var bcSel = 0;
+        for (var s = 0; s < 12; s++) {
+            if (dwread(SYNC_SEL_P1 + s * 4) == a1AllyBc && a1AllyBc != 0) bcSel = 1;
+        }
+        a1AllyBcSelected = bcSel;
+        if (bcSel == 1) a1DragSelectedBc = 1;
+
+        if (tgt == a1EnemyMar && a1EnemyMar != 0) {
+            curTargetKind = 1;
+            if (ord == ORDER_ATTACK_UNIT) a1ClickThroughHit = 1;
+        } else if (tgt == a1EnemyBc && a1EnemyBc != 0) {
+            curTargetKind = 2;
+            wrongBcLockCount += 1;
+        }
+    } else if (curScene == 2) {
+        freezeUnit(a2Vessel); freezeUnit(a2Bc); freezeUnit(a2Archon);
+        alive += isAliveUnit(a2Vessel) + isAliveUnit(a2Bc) + isAliveUnit(a2Archon);
+
+        if (ord == ORDER_ATTACK_UNIT && tgt == a2Bc && a2Bc != 0) { curTargetKind = 3; a2BcMask |= 4; }
+        else if (ord == ORDER_ATTACK_UNIT && tgt == a2Vessel && a2Vessel != 0) { curTargetKind = 4; a2VesselMask |= 2; }
+        else if (ord == ORDER_ATTACK_UNIT && tgt == a2Archon && a2Archon != 0) { curTargetKind = 5; a2ArchonMask |= 2; }
+        else if (ord == ORDER_MOVE && tgt == 0) {
+            if (nearXY(tx, ty, 1024, 836, 24) == 1) a2BcMask |= 1;
+            if (nearXY(tx, ty, 1024, 920, 24) == 1) a2BcMask |= 2;
+            if (nearXY(tx, ty, 822, 884, 24) == 1)  a2VesselMask |= 1;
+            if (nearXY(tx, ty, 1228, 876, 24) == 1) a2ArchonMask |= 1;
+        }
+    } else if (curScene == 3) {
+        freezeUnit(a3Vessel); freezeUnit(a3Guard);
+        alive += isAliveUnit(a3Vessel) + isAliveUnit(a3Guard);
+
+        if (ord == ORDER_ATTACK_UNIT && tgt == a3Vessel && a3Vessel != 0) {
+            curTargetKind = 6;
+            if (act == 3 && subPhase == 0) a3ShieldMask |= 1;
+            if (act == 3 && subPhase == 2) a3ShieldMask |= 4;
+        } else if (ord == ORDER_ATTACK_UNIT && tgt == a3Guard && a3Guard != 0) {
+            curTargetKind = 7;
+            if (act == 3 && subPhase == 1 && shieldgateOn == 1) a3ShieldMask |= 2;
+        } else if (ord == ORDER_MOVE && tgt == 0 && act == 3 && subPhase == 1 && shieldgateOn == 1) {
+            if (nearXY(tx, ty, 1044, 968, 24) == 1) a3ShieldMask |= 2;
+        }
+    }
+    actAliveCount = alive;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick, 200);               SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, guardMask, 202);          SetDeaths(P8, SetTo, a1ClickThroughHit, 203);
+    SetDeaths(P8, SetTo, a1AllyBcSelected, 204);   SetDeaths(P8, SetTo, a1DragSelectedBc, 205);
+    SetDeaths(P8, SetTo, curTargetKind, 206);      SetDeaths(P8, SetTo, curOrder, 207);
+    SetDeaths(P8, SetTo, cue, 208);                SetDeaths(P8, SetTo, a2BcMask, 209);
+    SetDeaths(P8, SetTo, a2VesselMask, 210);       SetDeaths(P8, SetTo, a2ArchonMask, 211);
+    SetDeaths(P8, SetTo, a3ShieldMask, 212);       SetDeaths(P8, SetTo, T.hasClickableOverlayFlag(T.UID_VESSEL), 213);
+    SetDeaths(P8, SetTo, T.hasClickableOverlayFlag(T.UID_BC), 214);
+    SetDeaths(P8, SetTo, T.hasClickableOverlayFlag(T.UID_ARCHON), 215);
+    SetDeaths(P8, SetTo, actAliveCount, 216);      SetDeaths(P8, SetTo, wrongBcLockCount, 217);
+    SetDeaths(P8, SetTo, sandboxKeyMask, 218);
+}
+
+function drawKeyBar(slot) {
+    if (slot == 0) printAt(10, "\x07[J] Click-Through Demo   \x04[K] Weakpoint Bosses   [L] Toggle Shieldgate");
+    else if (slot == 1) printAt(10, "\x04[J] Click-Through Demo   \x07[K] Weakpoint Bosses   \x04[L] Toggle Shieldgate");
+    else printAt(10, "\x04[J] Click-Through Demo   [K] Weakpoint Bosses   \x07[L] Toggle Shieldgate");
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 1/3] \x04Click-Through Air Unit   \x07Right-Click Passes Through Hull");
+            printAt(9, "\x04Clicking center Battlecruiser locks onto the Marine directly underneath");
+        } else {
+            printAt(8, "\x03[ACT 1/3] \x04Click-Through vs Drag Box   \x07Single Click Misses, Drag Selects");
+            printAt(9, "\x04Left-click passes through ally Cruiser, while drag-box selects normally");
+        }
+        drawKeyBar(0);
+    } else if (act == 2) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 2/3] \x04Weakpoint Boss 1/3: \x07Battlecruiser Ground Shadow");
+            printAt(9, "\x04Air hull and bottom shadow tip pass through; shadow center locks on");
+        } else if (subPhase == 1) {
+            printAt(8, "\x03[ACT 2/3] \x04Weakpoint Boss 2/3: \x07Science Vessel Central Dome");
+            printAt(9, "\x04Outer saucer hull passes through; only the central rotating dome locks on");
+        } else {
+            printAt(8, "\x03[ACT 2/3] \x04Weakpoint Boss 3/3: \x07Archon Inner Core");
+            printAt(9, "\x04Outer electric aura passes through; only the inner core accepts lock-on");
+        }
+        drawKeyBar(1);
+    } else if (act == 3) {
+        if (shieldgateOn == 1) {
+            printAt(8, "\x03[ACT 3/3] \x04Real-Time Weakpoint Shieldgate   \x07SHIELDGATE ON (BLOCKED)");
+            printAt(9, "\x04Clearing the overlay bit instantly blocks ground shadow clicks");
+        } else if (subPhase == 2) {
+            printAt(8, "\x03[ACT 3/3] \x04Real-Time Weakpoint Shieldgate   \x07SHIELDGATE OFF (RECOVERED)");
+            printAt(9, "\x04Restoring the overlay bit immediately re-enables shadow lock-on");
+        } else {
+            printAt(8, "\x03[ACT 3/3] \x04Real-Time Weakpoint Shieldgate   \x07SHADOW VULNERABLE");
+            printAt(9, "\x04Battlecruiser ground shadow accepts right-click lock-on");
+        }
+        drawKeyBar(2);
+    } else {
+        if (curScene == 1) {
+            printAt(8, "\x03[SANDBOX] \x04Scene: \x07Click-Through Air Unit vs Drag Select");
+            printAt(9, "\x04Right-click center Cruiser to hit Marine below, or drag-box right Cruiser");
+        } else if (curScene == 2) {
+            printAt(8, "\x03[SANDBOX] \x04Scene: \x073 Weakpoint Bosses (Vessel Dome / BC Shadow / Archon Core)");
+            printAt(9, "\x04Right-click weakpoint overlays to lock on; outer hulls pass through");
+        } else if (shieldgateOn == 1) {
+            printAt(8, "\x03[SANDBOX] \x04Shadow Shieldgate: \x07ON (Shadow Clicks Blocked)");
+            printAt(9, "\x04Press [L] to lower shieldgate and restore shadow targeting");
+        } else {
+            printAt(8, "\x03[SANDBOX] \x04Shadow Shieldgate: \x07OFF (Shadow Vulnerable)");
+            printAt(9, "\x04Right-click Battlecruiser ground shadow to attack, or press [L]");
+        }
+        drawKeyBar((keyFlashSlot <= 2) ? keyFlashSlot : (curScene - 1));
+    }
+    setcurpl(cp);
+}

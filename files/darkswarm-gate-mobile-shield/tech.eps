@@ -1,0 +1,103 @@
+// darkswarm-gate-mobile-shield: 다크 스웜 전역 게이트(0x5873F0) 토글과 비P12 이동 파괴형 원거리 방어막 기법
+// 0x5873F0(CompletedUnitCounts[202][11])이 1 이상이면 소유자 검사 없이 unitType 202 전체에 원거리 100% 빗나감이 발동한다.
+// P12 다크 스웜을 0기로 유지한 채 플레이어 소유 이동식 다크 스웜을 운용하면 포인터 조작 없이 전역 토글, 순찰, 격추가 성립한다.
+
+const DSWARM_GATE_ADDR    = 0x5873F0; // CompletedUnitCounts[202][11] (4B RW: 0=전역 해제, 1=전역 활성)
+const UNITS_MAX_HP        = 0x662350; // units.dat[8]  (4B, unitId * 4)
+const UNITS_MOVE_FLAGS    = 0x660FC8; // units.dat[10] (1B, unitId)
+const UNITS_TRAIT_FLAGS   = 0x664080; // units.dat[22] (4B, unitId * 4)
+const UNITS_SIZE_CLASS    = 0x662180; // units.dat[26] (1B, unitId)
+const UNITS_EDITOR_FLAGS  = 0x661518; // units.dat[53] (2B, unitId * 2)
+
+const FLINGY_TOP_SPEED    = 0x6C9EF8; // flingy.dat[1] (4B, flingyId * 4)
+const FLINGY_ACCEL        = 0x6C9C78; // flingy.dat[2] (2B, flingyId * 2)
+const FLINGY_HALT_DIST    = 0x6C9930; // flingy.dat[3] (4B, flingyId * 4)
+const FLINGY_TURN_RADIUS  = 0x6C9E20; // flingy.dat[4] (1B, flingyId; 이동 전 >= 1 필수)
+const FLINGY_MOVE_CONTROL = 0x6C9858; // flingy.dat[6] (1B, flingyId; 0 = Flingy.dat)
+
+const IMAGES_FULL_ISCRIPT = 0x66D4D8; // images.dat[3] (1B, imageId; 337은 반드시 0 유지)
+
+const UID_DARK_SWARM      = 202;
+const FLINGY_DARK_SWARM   = 125;
+const IMAGE_DARK_SWARM    = 337;
+
+// 다크 스웜(202)의 생성을 해금하고 이동 및 파괴 가능한 방어막 능력치를 설정한다.
+// turnRadius == 0 입력은 0 나눗셈 크래시 방지를 위해 자동으로 1 이상으로 보정한다.
+// images.dat[3][337]은 미선언 이동 애니메이션 정체를 막기 위해 항상 0을 유지한다.
+// isFlyer == 1이면 대공 화력으로 격추 가능한 공중 방어막, 0이면 원거리 자가면역 지상 방어막으로 동작한다.
+function configureMobileSwarm(maxHpPts, topSpeed, accel, haltDist, turnRadius, isFlyer) {
+    var hp = maxHpPts;
+    if (hp == 0) hp = 1;
+    var turn = turnRadius;
+    if (turn == 0) turn = 1;
+    if (turn > 255) turn = 255;
+
+    // 1) CreateUnit(202) 해금, 무적 해제(Invincible=0), 이동/선회 플래그(CanTurn|CanMove), Large 크기, 공중 이동 플래그
+    wwrite(UNITS_EDITOR_FLAGS + UID_DARK_SWARM * 2, 0x1CF);
+    if (isFlyer != 0) {
+        dwwrite(UNITS_TRAIT_FLAGS + UID_DARK_SWARM * 4, 0x18000004); // CanTurn | CanMove | Flyer
+    } else {
+        dwwrite(UNITS_TRAIT_FLAGS + UID_DARK_SWARM * 4, 0x18000000); // CanTurn | CanMove (Ground self-shield)
+    }
+    bwrite(UNITS_SIZE_CLASS + UID_DARK_SWARM, 3);                    // Large (원판 0은 0.5 피해만 적용)
+    bwrite(UNITS_MOVE_FLAGS + UID_DARK_SWARM, 197);                  // 공중 이동 플래그 (레이스 동일 0xC5)
+    dwwrite(UNITS_MAX_HP + UID_DARK_SWARM * 4, hp * 256);
+
+    // 2) flingy 125 이동 물리 활성화 (선회 반경 >= 1 가드 적용)
+    bwrite(FLINGY_MOVE_CONTROL + FLINGY_DARK_SWARM, 0);
+    dwwrite(FLINGY_TOP_SPEED + FLINGY_DARK_SWARM * 4, topSpeed);
+    wwrite(FLINGY_ACCEL + FLINGY_DARK_SWARM * 2, accel);
+    dwwrite(FLINGY_HALT_DIST + FLINGY_DARK_SWARM * 4, haltDist);
+    bwrite(FLINGY_TURN_RADIUS + FLINGY_DARK_SWARM, turn);
+
+    // 3) images.dat[3][337] == 0 강제 유지 (Walking 요청 무시로 이동 및 사망 정체 방지)
+    bwrite(IMAGES_FULL_ISCRIPT + IMAGE_DARK_SWARM, 0);
+}
+
+// 이동식 다크 스웜 안전 조건(선회 반경 >= 1 및 images.dat[3][337] == 0)을 검사한다.
+function isMobileSwarmSafe() {
+    if (bread(FLINGY_TURN_RADIUS + FLINGY_DARK_SWARM) == 0) return 0;
+    if (bread(IMAGES_FULL_ISCRIPT + IMAGE_DARK_SWARM) != 0) return 0;
+    return 1;
+}
+
+// 맵 전체 다크 스웜 원거리 면역 전역 게이트(0x5873F0)를 1프레임 내 켜거나 끈다.
+function setDarkSwarmGate(enable) {
+    if (enable != 0) dwwrite(DSWARM_GATE_ADDR, 1);
+    else             dwwrite(DSWARM_GATE_ADDR, 0);
+}
+
+// 현재 전역 다크 스웜 게이트 값(0 또는 1 이상)을 읽는다.
+function getDarkSwarmGate() {
+    return dwread(DSWARM_GATE_ADDR);
+}
+
+// 살아있는 다크 스웜(202) CUnit 포인터인지 검사한다.
+function isValidSwarm(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    if (wread(u + 0x64) != UID_DARK_SWARM) return 0;
+    return 1;
+}
+
+// 생성된 다크 스웜의 수명 타이머(+0x110)를 0으로 영구화하고 체력을 설정한다.
+function makePermanentSwarm(u, hpPts) {
+    if (isValidSwarm(u) == 0) return 0;
+    var hp = hpPts;
+    if (hp == 0) hp = 1;
+    wwrite(u + 0x110, 0);
+    dwwrite(u + 0x08, hp * 256);
+    return 1;
+}
+
+// 이동식 다크 스웜에 현재 위치와 (dstX, dstY) 사이를 왕복 순찰(Order 152)하도록 명령한다.
+function patrolSwarm(u, dstX, dstY) {
+    if (isValidSwarm(u) == 0 || isMobileSwarmSafe() == 0) return 0;
+    wwrite(u + 0x58, dstX);
+    wwrite(u + 0x5A, dstY);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 152);
+    return 1;
+}

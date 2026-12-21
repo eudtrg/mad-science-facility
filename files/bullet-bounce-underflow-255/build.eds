@@ -1,0 +1,8 @@
+[main]
+input: bullet-bounce-underflow-255-base.scx
+output: bullet-bounce-underflow-255.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

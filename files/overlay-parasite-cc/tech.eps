@@ -1,0 +1,198 @@
+// overlay-parasite-cc: 상태이상 오버레이 기생 CC 및 고속 돌진
+// 호출 순서:
+//   1) 마법 시전 전 (onPluginStart 등):
+//      - enableOpticalFlareSpinLock()         // 옵티컬 플레어 소형(976), 대형(978) -> 회전 속박 (중형 977은 원본 고정)
+//      - enableIrradiateRoot()                // 이레디에이트 소/중/대(380..382) -> flingy 이동 정지
+//      - enableMatrixDashBySize(SIZE_MEDIUM)  // 디펜시브 매트릭스 지정 크기만 고속 돌진 (비공격/비시전 유닛 전용)
+//        또는 enableMatrixDash() / enableAllOverlayParasites()
+//   2) 대상 호환성 확인(선택):
+//      - isSafeParasiteTarget(u), isSafeIrradiateRootTarget(u), isSafeMatrixDashTarget(u)
+//   3) 상태 만료 및 해제 후 속도 복구(선택):
+//      - restoreUnitTopSpeed(u)               // 이레디에이트(0) 또는 디펜시브 매트릭스(2048) 해제 뒤 원판 최고 속도 복원
+//   4) 전역 DAT 원복(선택):
+//      - restoreOpticalFlareSpinLock() / restoreIrradiateRoot() / restoreMatrixDash() / restoreAllOverlayParasites()
+
+const IMAGES_FULL_ISC = 0x66D4D8; // images.dat[3] 전체 iscript 플래그 (1B x 999)
+const IMAGES_ISCRIPT  = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999, 0..411)
+const UNITS_FLINGY    = 0x6644F8; // units.dat[0] 기본 flingy 번호 (1B x 228)
+const FLINGY_TOPSPEED = 0x6C9EF8; // flingy.dat[1] 기본 최고 속도 (4B x 209)
+
+// 원판 논리 스크립트 번호 (전부 Anim 1 사망 시 end 도달, 난수 명령 없음)
+const SCR_SPIN_LOCK   = 120;      // Init: wait 1 -> turn1cwise 반복 (표적 없는 이동 시 제자리 회전 속박)
+const SCR_FLINGY_ROOT = 92;       // Init: imgul 255 -> wait 1 -> setflspeed 0 (flingy 이동 정지)
+const SCR_MATRIX_DASH = 160;      // Walking: setflspeed 2048 -> move 16 -> sprol 373 (고속 돌진)
+
+// 상태이상 오버레이 이미지 번호 (중형 옵티컬 플레어 977은 수류탄 폭발 탄환에서 호출되므로 절대 수정 금지)
+const IMG_FLARE_S = 976;
+const IMG_FLARE_L = 978;
+const IMG_IRRAD_S = 380;
+const IMG_IRRAD_M = 381;
+const IMG_IRRAD_L = 382;
+const IMG_DMAT_S  = 371;
+const IMG_DMAT_M  = 372;
+const IMG_DMAT_L  = 373;
+
+// 디펜시브 매트릭스 크기 선택 비트마스크
+const SIZE_SMALL  = 1;
+const SIZE_MEDIUM = 2;
+const SIZE_LARGE  = 4;
+const SIZE_ALL    = 7;
+
+// 8개 안전 오버레이 슬롯 백업 테이블 (0:976, 1:978, 2:380, 3:381, 4:382, 5:371, 6:372, 7:373)
+const SLOT_COUNT = 8;
+const bakSaved = EUDArray(SLOT_COUNT);
+const bakIsc   = EUDArray(SLOT_COUNT);
+const bakFull  = EUDArray(SLOT_COUNT);
+
+// --- 내부 안전 기록/복구 도우미 ---
+// 전체 iscript 플래그를 먼저 0으로 내려 전환 도중 미선언 애니 진입을 차단한 뒤 스크립트 교체
+function applyOverlaySlot(slot, img, scr, full) {
+    if (bakSaved[slot] == 0) {
+        bakIsc[slot]   = dwread(IMAGES_ISCRIPT + img * 4);
+        bakFull[slot]  = bread(IMAGES_FULL_ISC + img);
+        bakSaved[slot] = 1;
+    }
+    bwrite(IMAGES_FULL_ISC + img, 0);
+    dwwrite(IMAGES_ISCRIPT + img * 4, scr);
+    if (full != 0) {
+        bwrite(IMAGES_FULL_ISC + img, 1);
+    }
+}
+
+// 복원 시에도 전체 iscript를 먼저 0으로 내려 원본 스크립트 복구 후 플래그 복원
+function restoreOverlaySlot(slot, img) {
+    if (bakSaved[slot] == 0) return 0;
+    bwrite(IMAGES_FULL_ISC + img, 0);
+    dwwrite(IMAGES_ISCRIPT + img * 4, bakIsc[slot]);
+    bwrite(IMAGES_FULL_ISC + img, bakFull[slot]);
+    bakSaved[slot] = 0;
+    return 1;
+}
+
+// --- 1) 모듈별 활성화 및 원복 (전역 DAT 쓰기: 전 플레이어 동종 마법 효과에 적용) ---
+
+// 옵티컬 플레어 회전 속박: 소형(976), 대형(978)만 적용 (중형 977은 원본 유지 필수)
+function enableOpticalFlareSpinLock() {
+    applyOverlaySlot(0, IMG_FLARE_S, SCR_SPIN_LOCK, 0);
+    applyOverlaySlot(1, IMG_FLARE_L, SCR_SPIN_LOCK, 0);
+}
+
+function restoreOpticalFlareSpinLock() {
+    restoreOverlaySlot(0, IMG_FLARE_S);
+    restoreOverlaySlot(1, IMG_FLARE_L);
+}
+
+// 이레디에이트 이동 정지: 소형(380), 중형(381), 대형(382) 적용 (flingy 이동 제어 유닛 대상)
+function enableIrradiateRoot() {
+    applyOverlaySlot(2, IMG_IRRAD_S, SCR_FLINGY_ROOT, 0);
+    applyOverlaySlot(3, IMG_IRRAD_M, SCR_FLINGY_ROOT, 0);
+    applyOverlaySlot(4, IMG_IRRAD_L, SCR_FLINGY_ROOT, 0);
+}
+
+function restoreIrradiateRoot() {
+    restoreOverlaySlot(2, IMG_IRRAD_S);
+    restoreOverlaySlot(3, IMG_IRRAD_M);
+    restoreOverlaySlot(4, IMG_IRRAD_L);
+}
+
+// 디펜시브 매트릭스 고속 돌진: 지정 크기(SIZE_SMALL | SIZE_MEDIUM | SIZE_LARGE)만 선택 적용
+// 주의: 스크립트 160은 공격/시전/잠복 슬롯이 비어 있으므로 비공격/비시전 유닛 전용으로만 사용
+function enableMatrixDashBySize(sizeMask) {
+    if ((sizeMask & SIZE_SMALL) != 0)  applyOverlaySlot(5, IMG_DMAT_S, SCR_MATRIX_DASH, 1);
+    if ((sizeMask & SIZE_MEDIUM) != 0) applyOverlaySlot(6, IMG_DMAT_M, SCR_MATRIX_DASH, 1);
+    if ((sizeMask & SIZE_LARGE) != 0)  applyOverlaySlot(7, IMG_DMAT_L, SCR_MATRIX_DASH, 1);
+}
+
+function enableMatrixDash() {
+    enableMatrixDashBySize(SIZE_ALL);
+}
+
+function restoreMatrixDash() {
+    restoreOverlaySlot(5, IMG_DMAT_S);
+    restoreOverlaySlot(6, IMG_DMAT_M);
+    restoreOverlaySlot(7, IMG_DMAT_L);
+}
+
+function enableAllOverlayParasites() {
+    enableOpticalFlareSpinLock();
+    enableIrradiateRoot();
+    enableMatrixDash();
+}
+
+function restoreAllOverlayParasites() {
+    restoreOpticalFlareSpinLock();
+    restoreIrradiateRoot();
+    restoreMatrixDash();
+}
+
+// --- 2) 대상 유닛 안전 가드 ---
+
+// 4중 생존 가드: NULL, 사망 오더, 체력 0, 스프라이트 해제 차단
+function isParasiteUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 보조유닛 보유 기체(시즈 탱크, 골리앗 등)는 오버레이가 포탑 쪽으로 붙으므로 제외
+function isSafeParasiteTarget(u) {
+    if (isParasiteUnitAlive(u) == 0) return 0;
+    if (dwread(u + 0x70) != 0) return 0;
+    return 1;
+}
+
+// 이레디에이트 이동 정지 호환 판별: flingy 이동 제어(CUnit+0x27 == 0) 유닛만 완전 정지
+function isSafeIrradiateRootTarget(u) {
+    if (isSafeParasiteTarget(u) == 0) return 0;
+    if (bread(u + 0x27) != 0) return 0;
+    return 1;
+}
+
+// 디펜시브 매트릭스 고속 돌진 안전 대상 판별:
+// 공격/시전/잠복/특수상태 애니가 불리지 않고 Walking/WalkingToIdle만 사용하는 비공격 flingy 유닛 5종
+// (11 드랍쉽, 42 오버로드, 69 셔틀, 72 캐리어, 84 옵저버)
+function isSafeMatrixDashTarget(u) {
+    if (isSafeParasiteTarget(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid == 11 || uid == 42 || uid == 69 || uid == 72 || uid == 84) return 1;
+    return 0;
+}
+
+// --- 3) 이레디에이트/디펜시브 매트릭스 해제 후 최고 속도(CUnit+0x34) 원판 공식 복구 ---
+// 이레디에이트 만료/리스토레이션 또는 디펜시브 매트릭스 종료는 CUnit+0x34를 자동 재계산하지 않으므로
+// 상태가 끝난 뒤 이 함수로 원래 flingy 최고 속도(스팀팩, 이동속도 업그레이드, 인스네어 반영)를 복원한다.
+function restoreUnitTopSpeed(u) {
+    if (isParasiteUnitAlive(u) == 0) return 0;
+    const mc = bread(u + 0x27);
+    if (mc > 1) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    const fid = bread(UNITS_FLINGY + uid);
+    if (fid >= 209) return 0;
+
+    var spd = dwread(FLINGY_TOPSPEED + fid * 4);
+    var boost = 0;
+    if (bread(u + 0x115) != 0) boost += 1;                        // 스팀팩
+    if ((dwread(u + 0xDC) & 0x10000000) != 0) boost += 1;         // 이동속도 업그레이드
+    if (bread(u + 0x116) != 0) {
+        if (boost > 0) {
+            boost -= 1;
+        } else {
+            spd = spd >> 1;                                       // 인스네어 감속(순수 음수)
+            dwwrite(u + 0x34, spd);
+            return 1;
+        }
+    }
+    if (boost > 0) {
+        if (uid == 70 || uid == 80 || uid == 88) {
+            spd = 0x6AB;                                          // 스카웃 계열 속도 업그레이드 고정값
+        } else {
+            spd = spd + (spd >> 1);
+            if (spd < 0x355) spd = 0x355;                         // 최소 업그레이드 최고 속도 보정
+        }
+    }
+    dwwrite(u + 0x34, spd);
+    return 1;
+}

@@ -1,0 +1,171 @@
+// chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard: OWNR=0x04 읽기 전용 감사 및 표준 트리거 제어 모듈
+// 전역 DAT와 게임 메모리 EUD 쓰기 0B를 유지하며 1인 단독과 2인 멀티에서 동일하게 동작한다.
+
+const PLAYER_TABLE = 0x57EEE0;       // Player[0..11] 구조체 표 (36B x 12: +8 type, +9 race, +10 team, 읽기 전용)
+const FORCE_SLOT_TABLE = 0x58D5B0;   // Game+0xE4C0 Force 소속 표 (1B x 8: 1..4=Force 1..4, 읽기 전용)
+const ALLIANCE_TABLE = 0x58D634;     // Game+0xE544 동맹 행렬 (12 x 12B: 0=적대, 1 이상=동맹, 읽기 전용)
+
+const PTYPE_COMP = 1;
+const PTYPE_HUMAN = 2;
+const PTYPE_RESCUE_ACTIVE = 4;
+
+const RACE_ZERG = 0;
+const RACE_TERRAN = 1;
+const RACE_PROTOSS = 2;
+const RACE_USERSEL = 5;
+
+const ORDER_FOLLOW = 49;
+
+// Player[p].type (+8)을 읽는다 (1=컴퓨터, 2=인간, 4=RescueActive)
+function readPlayerType(p) {
+    if (p >= 12) return 0;
+    return bread(PLAYER_TABLE + p * 36 + 8);
+}
+
+// Player[p].race (+9)를 읽는다 (0=저그, 1=테란, 2=프로토스, 5=사용자선택)
+function readPlayerRace(p) {
+    if (p >= 12) return 0;
+    return bread(PLAYER_TABLE + p * 36 + 9);
+}
+
+// Player[p].team (+10)을 읽는다 (1..4=Force 1..4)
+function readPlayerTeam(p) {
+    if (p >= 12) return 0;
+    return bread(PLAYER_TABLE + p * 36 + 10);
+}
+
+// Game+0xE4C0[p] (0x58D5B0 + p) Force 번호를 읽는다 (1..4)
+function readForceSlot(p) {
+    if (p >= 8) return 0;
+    return bread(FORCE_SLOT_TABLE + p);
+}
+
+// 동맹 행렬 0x58D634[a][b]를 읽는다 (0=적대, 1 이상=동맹)
+function readAlliance(a, b) {
+    if (a >= 12 || b >= 12) return 0;
+    return bread(ALLIANCE_TABLE + a * 12 + b);
+}
+
+// 런타임 Player+0x08 == 4(RescueActive)로 보존된 고정 종족 숨김 슬롯인지 판별한다
+function isRescueActiveSlot(p) {
+    if (p >= 8) return 0;
+    if (readPlayerType(p) != PTYPE_RESCUE_ACTIVE) return 0;
+    if (readPlayerRace(p) > RACE_PROTOSS) return 0;
+    const f = readForceSlot(p);
+    if (f < 1 || f > 4) return 0;
+    if (readPlayerTeam(p) != f) return 0;
+    return 1;
+}
+
+// 런타임에 type==4로 살아 있는 RescueActive 슬롯 수를 센다 (P3, P4, P5 -> 기대 3)
+function countRescueActiveSlots() {
+    var c = 0;
+    for (var p = 0; p < 8; p++) {
+        if (isRescueActiveSlot(p) == 1) c += 1;
+    }
+    return c;
+}
+
+// 실제로 입장한 Force 1 인간 슬롯 수를 센다 (solo=1, win2=2)
+function countForce1Humans() {
+    var c = 0;
+    for (var p = 0; p < 8; p++) {
+        if (readPlayerType(p) == PTYPE_HUMAN && readForceSlot(p) == 1) c += 1;
+    }
+    return c;
+}
+
+// Frame 0 슬롯 배치 불변량을 감사한다 (P3 Force1, P4 Force2, P5 Force3 모두 type==4, P6 Comp Force4, SIDE=5 부재)
+function auditOwnr04Header() {
+    if (countForce1Humans() < 1) return 0;
+    if (isRescueActiveSlot(2) == 0 || readForceSlot(2) != 1) return 0;
+    if (isRescueActiveSlot(3) == 0 || readForceSlot(3) != 2) return 0;
+    if (isRescueActiveSlot(4) == 0 || readForceSlot(4) != 3) return 0;
+    if (readPlayerType(5) != PTYPE_COMP || readForceSlot(5) != 4) return 0;
+    for (var p = 0; p < 8; p++) {
+        const pt = readPlayerType(p);
+        const fs = readForceSlot(p);
+        if (fs > 4) return 0;
+        if (pt == PTYPE_HUMAN || pt == PTYPE_COMP || pt == PTYPE_RESCUE_ACTIVE) {
+            if (readPlayerRace(p) == RACE_USERSEL) return 0;
+        }
+    }
+    return 1;
+}
+
+// 숨김 FFA 슬롯 P4(idx 3)와 P5(idx 4)가 초기부터 상호 적대(0)인지 확인한다
+function isP4P5FfaEnemy() {
+    if (readAlliance(3, 4) == 0 && readAlliance(4, 3) == 0) return 1;
+    return 0;
+}
+
+// 두 활성 유닛 중심 좌표(+0x28, +0x2A) 사이의 정수 유클리드 픽셀 거리를 계산한다
+function unitDistPx(u1, u2) {
+    if (u1 == 0 || u2 == 0) return 999;
+    if (bread(u1 + 0x4D) == 0 || bread(u2 + 0x4D) == 0) return 999;
+    const x1 = wread(u1 + 0x28);
+    const y1 = wread(u1 + 0x2A);
+    const x2 = wread(u2 + 0x28);
+    const y2 = wread(u2 + 0x2A);
+    const dx = (x1 >= x2) ? (x1 - x2) : (x2 - x1);
+    const dy = (y1 >= y2) ? (y1 - y2) : (y2 - y1);
+    const sq = dx * dx + dy * dy;
+    if (sq == 0) return 0;
+    var r = sq;
+    var nxt = (r + 1) / 2;
+    var guard = 0;
+    while (nxt < r && guard < 24) {
+        r = nxt;
+        nxt = (r + sq / r) / 2;
+        guard += 1;
+    }
+    return r;
+}
+
+// 표준 SetAllianceStatus로 현재 플레이어에서 지정 슬롯(P1..P6) 동맹 상태를 설정한다
+function setSlotAlliance(target, allied) {
+    if (allied == 1) {
+        if (target == 0) SetAllianceStatus(P1, Ally);
+        else if (target == 1) SetAllianceStatus(P2, Ally);
+        else if (target == 2) SetAllianceStatus(P3, Ally);
+        else if (target == 3) SetAllianceStatus(P4, Ally);
+        else if (target == 4) SetAllianceStatus(P5, Ally);
+        else if (target == 5) SetAllianceStatus(P6, Ally);
+    } else {
+        if (target == 0) SetAllianceStatus(P1, Enemy);
+        else if (target == 1) SetAllianceStatus(P2, Enemy);
+        else if (target == 2) SetAllianceStatus(P3, Enemy);
+        else if (target == 3) SetAllianceStatus(P4, Enemy);
+        else if (target == 4) SetAllianceStatus(P5, Enemy);
+        else if (target == 5) SetAllianceStatus(P6, Enemy);
+    }
+}
+
+// P1, P2, P3(RescueActive Force 1), P6(일반 동맹 대조)만 상호 동맹으로 묶고 P4, P5는 순수 FFA 적대 원형을 보존한다
+function initOwnr04Alliances() {
+    const cp = getcurpl();
+    for (var a = 0; a < 6; a++) {
+        if (a == 3 || a == 4) continue;
+        const pt = readPlayerType(a);
+        if (pt != PTYPE_HUMAN && pt != PTYPE_COMP && pt != PTYPE_RESCUE_ACTIVE) continue;
+        setcurpl(a);
+        for (var b = 0; b < 6; b++) {
+            if (b == a || b == 3 || b == 4) continue;
+            const bt = readPlayerType(b);
+            if (bt == PTYPE_HUMAN || bt == PTYPE_COMP || bt == PTYPE_RESCUE_ACTIVE) {
+                setSlotAlliance(b, 1);
+            }
+        }
+    }
+    setcurpl(cp);
+}
+
+// Force 1 공유 HP 트리거: P1과 P3(OWNR=0x04) 모두 40%로 동시 반응한다
+function applyForce1HpTrigger(uid, arenaLoc) {
+    ModifyUnitHitPoints(All, uid, Force1, arenaLoc, 40);
+}
+
+// Force 1 이동 Order 트리거: P1만 동쪽 행군하고 P3(OWNR=0x04)는 네이티브 스킵으로 고정된다
+function applyForce1OrderTrigger(uid, arenaLoc, dstLoc) {
+    Order(uid, Force1, arenaLoc, Move, dstLoc);
+}

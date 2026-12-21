@@ -1,0 +1,8 @@
+[main]
+input: aiscript-live-dynamic-chat-base.scx
+output: aiscript-live-dynamic-chat.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

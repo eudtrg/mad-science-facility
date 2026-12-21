@@ -1,0 +1,52 @@
+// phantom-stasis-spell-immunity-and-storm-shield: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function applyActMode(req) {
+    if (req == 1) {
+        S.spawnAct1();
+        for (var i = 0; i < 3; i++) {
+            T.applyStormShield(S.getAct1ShieldUnit(i), T.STORM_SHIELD_MAX);
+        }
+    } else if (req == 2) {
+        S.spawnAct2();
+    } else if (req == 3) {
+        S.spawnAct3();
+    }
+}
+
+function onPluginStart() {
+    var guardOk = 1;
+    if (T.isFixedInvincibleSpecies(105) == 0) guardOk = 0;
+    if (T.isFixedInvincibleSpecies(205) == 0) guardOk = 0;
+    if (T.isFixedInvincibleSpecies(65)  != 0) guardOk = 0;
+    if (T.applyStormShield(0, 255)      != 0) guardOk = 0;
+    if (T.applyPhantomStasis(0, 20)     != 0) guardOk = 0;
+    if (S.verifySpawnedGuards()         == 0) guardOk = 0;
+    S.initStage(guardOk);
+    applyActMode(1);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.pollKeys();
+    var req = S.consumeActReq();
+    if (req != 0) applyActMode(req);
+    var ev = S.updateStage();
+    if (ev == 21) {
+        T.applyPhantomStasis(S.getAct2Archon(), 22);
+        T.applyPhantomStasis(S.getAct2Tank(),   22);
+    } else if (ev == 22) {
+        T.releasePhantomStasis(S.getAct2Archon());
+        T.releasePhantomStasis(S.getAct2Tank());
+    } else if (ev == 31) {
+        T.stripTriggerInvincibility(S.getAct3Zealot());
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,8 @@
+[main]
+input: jump-shadow-base.scx
+output: jump-shadow.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

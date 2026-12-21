@@ -1,0 +1,8 @@
+[main]
+input: flying-gunship-bunker-base.scx
+output: flying-gunship-bunker.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

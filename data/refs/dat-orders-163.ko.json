@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-163","table":"orders","index":163,"name":"Return To Base (Computer)","does":"AI 유닛이 대상 좌표(CUnit+0x58)로 돌아감. Medic은 Idle (Medic)(175) 처리를 먼저 함","ends":"닿으면 지금 자리를 AI 경계 자리로 적고 Guard (Normal)(2)로 넘어감. AI 경계 기록이 아니면 Script (Computer)(156)으로 넘어감","runs":"9프레임마다"}

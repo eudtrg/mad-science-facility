@@ -1,0 +1,391 @@
+// damage-overlay-relay-script314-onhit-counterspell: 3-act interactive stage, English HUD, P8 telemetry
+import tech as T;
+
+const NEXT_UNIT, VK_ARRAY = 0x628438, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const LOC_SRC, LOC_CAM, LOC_ALL = $L("Location 1"), $L("Location 3"), $L("Anywhere");
+const CAM_X, CAM_Y = 992, 960;
+
+const UID_MARINE, UID_SCV, UID_WRAITH        = 0, 7, 8;
+const UID_ZEALOT, UID_DRAGOON, UID_ARCHON    = 65, 66, 68;
+const UID_REVEALER, UID_BARRACKS, UID_PYLON, UID_CANNON = 101, 111, 156, 162;
+const ORD_ATTACK, ORD_REPAIR, ORD_LIFTOFF, ORD_HOLD = 10, 34, 72, 107;
+const REQ_SET_SPELL, REQ_CLAMP_HP, REQ_SET_REGEN    = 1, 2, 3;
+
+const A3_SPELLS = [84, 30, 33, 83]; // 0:Storm, 1:Yamato, 2:EMP, 3:Stasis
+const _keyPrev, obs = EUDArray(4), EUDArray(20); // Deaths P8 200..218
+const hud = StringBuffer(1024);
+const reqKind, reqA, reqB = EUDArray(12), EUDArray(12), EUDArray(12);
+const a1En, a2En, a2Scv, a3En, a3Scv = EUDArray(9), EUDArray(6), EUDArray(6), EUDArray(6), EUDArray(2);
+
+var reqHead, reqTail, curA, curB = 0, 0, 0, 0;
+var tick, act, actTick, uCannon, uBarracks = 0, 1, 0, 0, 0;
+var a1PrevStage, a1StageDrops, a1Kills, a1ClearWait = 0, 0, 0, 0;
+var a2Phase, a2PhaseTick, a2Lifted, a2FullStage = 0, 0, 0, 0;
+var a2W1MinStage, a2W1Dropped, a2W1Kills, a2ScvActive = 0, 0, 0, 0;
+var a2Rearmed, a2W2StartStage, a2W2Dropped, a2W2Kills = 0, 0, 0, 0;
+var spellIdx, a3Cycles, a3Kills, a3EmpHit, a3StasisHit, a3WaveReady, a3ClearWait = 0, 0, 0, 0, 0, 0, 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r);
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SRC, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function setHostileAlliances() {
+    var cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+}
+function orderTarget(u, ord, tgt) {
+    if (T.isUnitAlive(u) == 0 || T.isUnitAlive(tgt) == 0) return;
+    wwrite(u + 0x58, wread(tgt + 0x28)); wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0); bwrite(u + 0x55, 0); bwrite(u + 0x56, 0); bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+function issueSelfOrder(u, ord) {
+    if (T.isUnitAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0); bwrite(u + 0x55, 0); bwrite(u + 0x56, 0); bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req, a, b) {
+    if (reqTail < 12) { reqKind[reqTail] = req; reqA[reqTail] = a; reqB[reqTail] = b; reqTail += 1; }
+}
+function clearEnemies() {
+    RemoveUnit(UID_MARINE, P3);  RemoveUnit(UID_WRAITH, P3);
+    RemoveUnit(UID_ZEALOT, P3);  RemoveUnit(UID_DRAGOON, P3); RemoveUnit(UID_ARCHON, P3);
+    for (var i = 0; i < 9; i++) a1En[i] = 0;
+    for (var j = 0; j < 6; j++) { a2En[j] = 0; a3En[j] = 0; }
+}
+function clearArena() {
+    reqHead, reqTail = 0, 0;
+    clearEnemies();
+    RemoveUnit(UID_CANNON, P1); RemoveUnit(UID_PYLON, P1); RemoveUnit(UID_BARRACKS, P1); RemoveUnit(UID_SCV, P1);
+    uCannon, uBarracks = 0, 0;
+    for (var i = 0; i < 6; i++) a2Scv[i] = 0;
+    a3Scv[0], a3Scv[1] = 0, 0;
+    SetResources(P1, SetTo, 5000, Ore); SetResources(P1, SetTo, 5000, Gas);
+}
+
+// --- Act 1: Photon Cannon On-Hit Psionic Storm Counterspell ---
+function spawnAct1Wave() {
+    a1En[0] = spawnPtr(UID_MARINE,  P3, 1068, 884, 4); a1En[1] = spawnPtr(UID_MARINE,  P3, 1068, 908, 4);
+    a1En[2] = spawnPtr(UID_MARINE,  P3, 1068, 932, 4); a1En[3] = spawnPtr(UID_MARINE,  P3, 1068, 956, 4);
+    a1En[4] = spawnPtr(UID_MARINE,  P3, 1088, 896, 4); a1En[5] = spawnPtr(UID_MARINE,  P3, 1088, 944, 4);
+    a1En[6] = spawnPtr(UID_DRAGOON, P3, 1108, 884, 4); a1En[7] = spawnPtr(UID_DRAGOON, P3, 1108, 920, 4);
+    a1En[8] = spawnPtr(UID_DRAGOON, P3, 1108, 956, 4);
+    for (var i = 0; i < 9; i++) orderTarget(a1En[i], ORD_ATTACK, uCannon);
+    a1ClearWait = 0;
+}
+function setupAct1() {
+    clearArena();
+    act, actTick = 1, 0;
+    a1StageDrops, a1Kills, a1ClearWait = 0, 0, 0;
+    for (var i = 3; i <= 6; i++) obs[i] = 0;
+    queueTech(REQ_SET_REGEN, 1, 0);
+    queueTech(REQ_SET_SPELL, T.ORDER_TOWER_ATTACK, T.WEP_STORM);
+    queueTech(REQ_SET_SPELL, T.ORDER_ATTACK_UNIT,  T.WEP_STORM);
+    var uPyl = spawnPtr(UID_PYLON, P1, 800, 920, 16);
+    if (T.isUnitAlive(uPyl) != 0) {
+        boxLoc(LOC_SRC, 800, 920, 32);
+        SetInvincibility(Enable, UID_PYLON, P1, LOC_SRC);
+    }
+    uCannon = spawnPtr(UID_CANNON, P1, 896, 920, 16);
+    if (T.isUnitAlive(uCannon) != 0) {
+        dwwrite(uCannon + 0x60, 0); // strip shields so first ranged hit drops HP stage
+        a1PrevStage = T.getOverlayStage(uCannon);
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+function tickAct1() {
+    if (actTick == 4) spawnAct1Wave();
+    else if (actTick == 6) { for (var i = 0; i < 9; i++) orderTarget(a1En[i], ORD_ATTACK, uCannon); }
+
+    var aliveCan = T.isUnitAlive(uCannon);
+    obs[3] = aliveCan;
+    if (aliveCan != 0) {
+        var st = T.getOverlayStage(uCannon);
+        if (st < a1PrevStage) a1StageDrops += 1;
+        a1PrevStage = st;
+    }
+    var waveAlive = 0;
+    if (actTick >= 6) {
+        for (var j = 0; j < 9; j++) {
+            if (a1En[j] != 0) {
+                if (T.isUnitAlive(a1En[j]) == 0) { a1En[j] = 0; a1Kills += 1; }
+                else waveAlive += 1;
+            }
+        }
+        if (waveAlive == 0 && aliveCan != 0) {
+            a1ClearWait += 1;
+            if (a1ClearWait == 72) {
+                ModifyUnitHitPoints(All, UID_CANNON, P1, LOC_ALL, 100);
+                dwwrite(uCannon + 0x60, 0);
+                a1PrevStage = T.getOverlayStage(uCannon);
+                spawnAct1Wave();
+            }
+        }
+    }
+    obs[4] = a1StageDrops; obs[5] = a1Kills; obs[6] = 0;
+}
+
+// --- Act 2: Airborne Fortress Yamato Counterspell + SCV Auto-Rearm ---
+function commandAct2Scvs(repairOn) {
+    for (var i = 0; i < 6; i++) {
+        if (T.isUnitAlive(a2Scv[i]) != 0) {
+            if (repairOn != 0) orderTarget(a2Scv[i], ORD_REPAIR, uBarracks);
+            else               issueSelfOrder(a2Scv[i], ORD_HOLD);
+        }
+    }
+}
+function spawnAct2Wave1() {
+    a2En[0] = spawnPtr(UID_DRAGOON, P3, 1088, 892, 4); a2En[1] = spawnPtr(UID_DRAGOON, P3, 1088, 948, 4);
+    a2En[2] = spawnPtr(UID_MARINE,  P3, 1064, 884, 4); a2En[3] = spawnPtr(UID_MARINE,  P3, 1064, 908, 4);
+    a2En[4] = spawnPtr(UID_MARINE,  P3, 1064, 932, 4); a2En[5] = spawnPtr(UID_MARINE,  P3, 1064, 956, 4);
+    for (var i = 0; i < 6; i++) orderTarget(a2En[i], ORD_ATTACK, uBarracks);
+}
+function spawnAct2Wave2() {
+    a2En[0] = spawnPtr(UID_DRAGOON, P3, 1088, 892, 4); a2En[1] = spawnPtr(UID_DRAGOON, P3, 1088, 948, 4);
+    a2En[2] = spawnPtr(UID_WRAITH,  P3, 1100, 864, 4); a2En[3] = spawnPtr(UID_WRAITH,  P3, 1100, 976, 4);
+    a2En[4], a2En[5] = 0, 0;
+    for (var i = 0; i < 4; i++) orderTarget(a2En[i], ORD_ATTACK, uBarracks);
+}
+function setupAct2() {
+    clearArena();
+    act, actTick = 2, 0;
+    a2Phase, a2PhaseTick, a2Lifted, a2FullStage = 0, 0, 0, 0;
+    a2W1MinStage, a2W1Dropped, a2W1Kills, a2ScvActive = 0, 0, 0, 0;
+    a2Rearmed, a2W2StartStage, a2W2Dropped, a2W2Kills = 0, 0, 0, 0;
+    for (var i = 10; i <= 13; i++) obs[i] = 0;
+    queueTech(REQ_SET_SPELL, T.ORDER_ATTACK_UNIT,  T.WEP_YAMATO);
+    queueTech(REQ_SET_SPELL, T.ORDER_TOWER_ATTACK, T.WEP_YAMATO);
+    uBarracks = spawnPtr(UID_BARRACKS, P1, 896, 920, 16);
+    a2Scv[0] = spawnPtr(UID_SCV, P1, 824, 972, 4); a2Scv[1] = spawnPtr(UID_SCV, P1, 848, 972, 4);
+    a2Scv[2] = spawnPtr(UID_SCV, P1, 872, 972, 4); a2Scv[3] = spawnPtr(UID_SCV, P1, 896, 972, 4);
+    a2Scv[4] = spawnPtr(UID_SCV, P1, 920, 972, 4); a2Scv[5] = spawnPtr(UID_SCV, P1, 944, 972, 4);
+    lookAt(CAM_X, CAM_Y);
+}
+function tickAct2() {
+    a2PhaseTick += 1;
+    if (T.isUnitAlive(uBarracks) == 0) return;
+    var curSt = T.getOverlayStage(uBarracks);
+    var curHp = dwread(uBarracks + 0x08);
+    var inAir = ((dwread(uBarracks + 0xDC) & 0x04) != 0) ? 1 : 0;
+
+    if (a2Phase == 0) {
+        if (actTick == 2) { issueSelfOrder(uBarracks, ORD_LIFTOFF); commandAct2Scvs(0); }
+        if (inAir != 0 && (bread(uBarracks + 0x4D) == T.ORDER_PLAYER_GUARD || actTick >= 48)) {
+            a2Lifted, a2FullStage, a2W1MinStage = 1, curSt, curSt;
+            a2Phase, a2PhaseTick = 1, 0;
+        }
+    } else if (a2Phase == 1) {
+        if (a2PhaseTick == 2) spawnAct2Wave1();
+        if (a2PhaseTick == 4) { for (var i = 0; i < 6; i++) orderTarget(a2En[i], ORD_ATTACK, uBarracks); }
+        if (curSt < a2W1MinStage) { a2W1MinStage = curSt; a2W1Dropped = 1; }
+        var w1Alive = 0;
+        if (a2PhaseTick >= 4) {
+            for (var j = 0; j < 6; j++) {
+                if (a2En[j] != 0) {
+                    if (T.isUnitAlive(a2En[j]) == 0) { a2En[j] = 0; a2W1Kills += 1; }
+                    else w1Alive += 1;
+                }
+            }
+            if (a2ScvActive == 0 && (w1Alive == 0 || curHp < 420 * 256)) { commandAct2Scvs(1); a2ScvActive = 1; }
+            if (w1Alive == 0) { commandAct2Scvs(1); a2ScvActive = 1; a2Phase, a2PhaseTick = 2, 0; }
+        }
+    } else if (a2Phase == 2) {
+        if (a2PhaseTick % 12 == 0) commandAct2Scvs(1);
+        if (a2W1Dropped != 0 && curSt > a2W1MinStage) a2Rearmed = 1;
+        if (a2Rearmed != 0 && (curSt >= a2FullStage || curHp >= 860 * 256 || a2PhaseTick >= 200)) {
+            commandAct2Scvs(0); a2ScvActive = 0; a2W2StartStage = curSt;
+            a2Phase, a2PhaseTick = 3, 0;
+        }
+    } else if (a2Phase == 3) {
+        if (a2PhaseTick == 2) spawnAct2Wave2();
+        if (a2PhaseTick == 4) { for (var k = 0; k < 4; k++) orderTarget(a2En[k], ORD_ATTACK, uBarracks); }
+        if (curSt < a2W2StartStage) a2W2Dropped = 1;
+        var w2Alive = 0;
+        if (a2PhaseTick >= 4) {
+            for (var m = 0; m < 4; m++) {
+                if (a2En[m] != 0) {
+                    if (T.isUnitAlive(a2En[m]) == 0) { a2En[m] = 0; a2W2Kills += 1; }
+                    else w2Alive += 1;
+                }
+            }
+            if (a2ScvActive == 0 && (w2Alive == 0 || curHp < 420 * 256)) { commandAct2Scvs(1); a2ScvActive = 1; }
+            if (w2Alive == 0) { commandAct2Scvs(1); a2Phase, a2PhaseTick = 4, 0; }
+        }
+    } else {
+        if (a2PhaseTick % 18 == 0 && curHp < 880 * 256) commandAct2Scvs(1);
+        if (a2PhaseTick >= 150 && curHp >= 860 * 256) {
+            commandAct2Scvs(0); a2ScvActive = 0; a2W2StartStage = curSt;
+            a2Phase, a2PhaseTick = 3, 0;
+        }
+    }
+    obs[10] = a2Lifted;
+    obs[11] = (a2W1Dropped != 0) ? a2W1Kills : 0;
+    obs[12] = a2Rearmed;
+    obs[13] = (a2W2Dropped != 0) ? a2W2Kills : 0;
+}
+
+// --- Act 3: Interactive Counterspell Armory ([L] cycles Storm / Yamato / EMP / Stasis) ---
+function spawnAct3Wave() {
+    clearEnemies();
+    a3En[0] = spawnPtr(UID_ARCHON,  P3, 1072, 868, 4); a3En[1] = spawnPtr(UID_DRAGOON, P3, 1096, 884, 4);
+    a3En[2] = spawnPtr(UID_ARCHON,  P3, 1072, 944, 4); a3En[3] = spawnPtr(UID_DRAGOON, P3, 1096, 964, 4);
+    a3En[4] = spawnPtr(UID_ZEALOT,  P3, 1056, 936, 4); a3En[5] = spawnPtr(UID_ZEALOT,  P3, 1056, 972, 4);
+    var topTgt = (T.isUnitAlive(uBarracks) != 0) ? uBarracks : uCannon;
+    var botTgt = (T.isUnitAlive(uCannon) != 0) ? uCannon : uBarracks;
+    orderTarget(a3En[0], ORD_ATTACK, topTgt); orderTarget(a3En[1], ORD_ATTACK, topTgt);
+    orderTarget(a3En[2], ORD_ATTACK, botTgt); orderTarget(a3En[3], ORD_ATTACK, botTgt);
+    orderTarget(a3En[4], ORD_ATTACK, botTgt); orderTarget(a3En[5], ORD_ATTACK, botTgt);
+    a3WaveReady, a3ClearWait = 1, 0;
+}
+function setupAct3() {
+    clearArena();
+    act, actTick = 3, 0;
+    spellIdx, a3Cycles, a3Kills, a3EmpHit, a3StasisHit, a3WaveReady, a3ClearWait = 0, 0, 0, 0, 0, 0, 0;
+    for (var i = 15; i <= 18; i++) obs[i] = 0;
+    var wep = A3_SPELLS[0];
+    queueTech(REQ_SET_REGEN, 1, 0);
+    queueTech(REQ_SET_SPELL, T.ORDER_ATTACK_UNIT, wep);
+    queueTech(REQ_SET_SPELL, T.ORDER_TOWER_ATTACK, wep);
+    var uPyl = spawnPtr(UID_PYLON, P1, 800, 968, 16);
+    if (T.isUnitAlive(uPyl) != 0) {
+        boxLoc(LOC_SRC, 800, 968, 32);
+        SetInvincibility(Enable, UID_PYLON, P1, LOC_SRC);
+    }
+    uBarracks = spawnPtr(UID_BARRACKS, P1, 864, 860, 16);
+    uCannon   = spawnPtr(UID_CANNON,   P1, 896, 968, 16);
+    if (T.isUnitAlive(uCannon) != 0) dwwrite(uCannon + 0x60, 0);
+    a3Scv[0] = spawnPtr(UID_SCV, P1, 816, 908, 4); a3Scv[1] = spawnPtr(UID_SCV, P1, 816, 936, 4);
+    lookAt(CAM_X, CAM_Y);
+}
+function cycleAct3Spell() {
+    spellIdx = (spellIdx + 1) % 4;
+    a3Cycles += 1;
+    var wep = A3_SPELLS[spellIdx];
+    queueTech(REQ_SET_SPELL, T.ORDER_ATTACK_UNIT, wep);
+    queueTech(REQ_SET_SPELL, T.ORDER_TOWER_ATTACK, wep);
+    if (T.isUnitAlive(uBarracks) == 0) {
+        uBarracks = spawnPtr(UID_BARRACKS, P1, 864, 860, 16);
+        issueSelfOrder(uBarracks, ORD_LIFTOFF);
+    } else {
+        ModifyUnitHitPoints(All, UID_BARRACKS, P1, LOC_ALL, 100);
+    }
+    if (T.isUnitAlive(uCannon) == 0) uCannon = spawnPtr(UID_CANNON, P1, 896, 968, 16);
+    else ModifyUnitHitPoints(All, UID_CANNON, P1, LOC_ALL, 100);
+    if (T.isUnitAlive(uCannon) != 0) dwwrite(uCannon + 0x60, 0);
+    spawnAct3Wave();
+}
+function tickAct3() {
+    if (actTick == 2 && T.isUnitAlive(uBarracks) != 0) issueSelfOrder(uBarracks, ORD_LIFTOFF);
+    if (a3WaveReady == 0 && actTick >= 12) spawnAct3Wave();
+    if (T.isUnitAlive(uBarracks) != 0 && dwread(uBarracks + 0x08) < 700 * 256 && actTick % 16 == 0) {
+        orderTarget(a3Scv[0], ORD_REPAIR, uBarracks);
+        orderTarget(a3Scv[1], ORD_REPAIR, uBarracks);
+    }
+    var alive = 0;
+    if (a3WaveReady != 0) {
+        for (var i = 0; i < 6; i++) {
+            var e = a3En[i];
+            if (e != 0) {
+                if (T.isUnitAlive(e) == 0) { a3En[i] = 0; a3Kills += 1; }
+                else {
+                    alive += 1;
+                    if (spellIdx == 2 && wread(e + 0x64) == UID_ARCHON && dwread(e + 0x60) <= 50 * 256) a3EmpHit = 1;
+                    if (bread(e + 0x119) > 0) a3StasisHit = 1;
+                }
+            }
+        }
+        if (alive == 0) {
+            a3ClearWait += 1;
+            if (a3ClearWait == 84) {
+                if (T.isUnitAlive(uCannon) != 0) {
+                    ModifyUnitHitPoints(All, UID_CANNON, P1, LOC_ALL, 100);
+                    dwwrite(uCannon + 0x60, 0);
+                }
+                if (T.isUnitAlive(uBarracks) != 0) ModifyUnitHitPoints(All, UID_BARRACKS, P1, LOC_ALL, 100);
+                spawnAct3Wave();
+            }
+        }
+    }
+    obs[15] = a3Cycles; obs[16] = a3Kills + a3EmpHit + a3StasisHit;
+    obs[17] = a3EmpHit; obs[18] = a3StasisHit;
+}
+
+// --- Public main.eps hooks ---
+function initStage(guardOk) {
+    RemoveUnit("(any unit)", AllPlayers);
+    obs[2] = guardOk;
+    setHostileAlliances();
+    SetResources(P1, SetTo, 5000, Ore); SetResources(P1, SetTo, 5000, Gas);
+    spawnPtr(UID_REVEALER, P1, 864, 920, 8);  spawnPtr(UID_REVEALER, P1, 1120, 920, 8);
+    spawnPtr(UID_REVEALER, P3, 864, 920, 8);  spawnPtr(UID_REVEALER, P3, 1120, 920, 8);
+    lookAt(CAM_X, CAM_Y);
+}
+function nextTick() { tick += 1; actTick += 1; }
+function pollKeys() {
+    if (keyPressed(0, KEY_J) != 0) { setupAct1(); return; }
+    if (keyPressed(1, KEY_K) != 0) { setupAct2(); return; }
+    if (keyPressed(2, KEY_L) != 0) { if (act == 3) cycleAct3Spell(); else setupAct3(); }
+}
+function updateStage() {
+    if (act == 1) tickAct1(); else if (act == 2) tickAct2(); else tickAct3();
+}
+function hasTechReq() { return (reqHead < reqTail) ? 1 : 0; }
+function reqArgA() { return curA; }
+function reqArgB() { return curB; }
+function takeTechReq() {
+    var r = reqKind[reqHead]; curA = reqA[reqHead]; curB = reqB[reqHead];
+    reqHead += 1;
+    if (reqHead >= reqTail) { reqHead = 0; reqTail = 0; }
+    return r;
+}
+
+function drawHud() {
+    obs[0] = tick; obs[1] = act;
+    SetDeaths(P8, SetTo, obs[0],  200); SetDeaths(P8, SetTo, obs[1],  201); SetDeaths(P8, SetTo, obs[2],  202);
+    SetDeaths(P8, SetTo, obs[3],  203); SetDeaths(P8, SetTo, obs[4],  204); SetDeaths(P8, SetTo, obs[5],  205);
+    SetDeaths(P8, SetTo, obs[6],  206); SetDeaths(P8, SetTo, obs[10], 210); SetDeaths(P8, SetTo, obs[11], 211);
+    SetDeaths(P8, SetTo, obs[12], 212); SetDeaths(P8, SetTo, obs[13], 213); SetDeaths(P8, SetTo, obs[15], 215);
+    SetDeaths(P8, SetTo, obs[16], 216); SetDeaths(P8, SetTo, obs[17], 217); SetDeaths(P8, SetTo, obs[18], 218);
+
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printAt(8,  "\x03Act 1: On-Hit Psionic Storm Counterspell  |  Active Loop: 0");
+        hud.printAt(9,  "\x04Ranged Marines & Dragoons hit Photon Cannon -> Auto Storm on attackers");
+        hud.printAt(10, "\x07[J] Storm Turret   \x04[K] Flying Yamato+Rearm   \x04[L] Spell Armory");
+    } else if (act == 2) {
+        hud.printAt(8,  "\x03Act 2: Flying Fortress Yamato + SCV Auto-Rearm  |  Active Loop: 0");
+        hud.printAt(9,  "\x04Airborne Barracks counter-casts Yamato -> SCV repair reloads stages");
+        hud.printAt(10, "\x04[J] Storm Turret   \x07[K] Flying Yamato+Rearm   \x04[L] Spell Armory");
+    } else {
+        if (spellIdx == 0)      hud.printAt(8, "\x03Act 3: Live Counterspell Armory [Psionic Storm]  |  Active Loop: 0");
+        else if (spellIdx == 1) hud.printAt(8, "\x03Act 3: Live Counterspell Armory [Yamato Gun]  |  Active Loop: 0");
+        else if (spellIdx == 2) hud.printAt(8, "\x03Act 3: Live Counterspell Armory [EMP Shockwave]  |  Active Loop: 0");
+        else                    hud.printAt(8, "\x03Act 3: Live Counterspell Armory [Stasis Field]  |  Active Loop: 0");
+        hud.printAt(9,  "\x04Press [L] to cycle Storm / Yamato / EMP / Stasis & launch enemy wave");
+        hud.printAt(10, "\x04[J] Storm Turret   \x04[K] Flying Yamato+Rearm   \x07[L] Next Spell");
+    }
+    setcurpl(cp);
+}

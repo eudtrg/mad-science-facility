@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-139","table":"orders","index":139,"name":"Use Ability (Scanner Sweep)","does":"에너지를 내고 대상 좌표(CUnit+0x58)에 Scanner Sweep 유닛을 만듦","ends":"한 번 돌고 다음 오더로 넘어감. 에너지가 모자라면 오류 문구를 띄움","runs":"9프레임마다"}

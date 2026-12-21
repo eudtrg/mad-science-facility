@@ -1,0 +1,211 @@
+// aiscript.bin 꼬리에 짧은 AI 스크립트 루틴 5개를 두고 화이트리스트 "PB3F"로 실행해,
+// 순수 인간 슬롯이 양방향 동맹 컴퓨터의 지역 방어 표에 방어 요청 비컨을 꽂고 유지·해제하게 한다.
+// 스크립트는 요청한 다음 프레임 맨 앞에서 실행되므로 같은 프레임에 같은 루틴 바이트를 두 번 바꾸지 않는다.
+
+const AISCRIPT_PTR = 0x68C104;
+const ELAPSED_TIME = 0x58D6F8;      // Game+0xE608, 10 미만이면 지역 방어 갱신이 돌지 않는다
+const PLAYER_TYPE_BASE = 0x57EEE8;  // Player+0x8 (1 = 컴퓨터, 2 = 인간)
+const PLAYER_STRIDE = 36;
+const DEFENSE_UNIT = 0;             // 방어 편성 유닛 (마린)
+
+var aiBase = 0;
+var pb3fEntry = 0;
+var pb3fOrig0 = 0;
+var pb3fOrig1 = 0;
+var pb3fOrig2 = 0;
+var pb3fOrig3 = 0;
+var offAllyInit = 0;
+var offBeacon = 0;
+var offClear = 0;
+var offDefMin = 0;
+var offRefresh = 0;
+var ready = 0;
+
+// start_campaign, default_min(0), start_town, defenseclear_gg,
+// defensebuild_gg(1, 마린), defenseuse_gg(6, 마린), stop
+// 최소 방어치 0을 타운 생성보다 먼저 두어야 빈 비컨에서 유령 생산이 나오지 않는다.
+function writeAllyInit() {
+    const p = aiBase + offAllyInit;
+    bwrite(p + 0, 0x38);
+    bwrite(p + 1, 0x22);
+    bwrite(p + 2, 0x00);
+    bwrite(p + 3, 0x03);
+    bwrite(p + 4, 0x1B);
+    bwrite(p + 5, 0x13);
+    bwrite(p + 6, 1);
+    bwrite(p + 7, DEFENSE_UNIT);
+    bwrite(p + 8, 0x00);
+    bwrite(p + 9, 0x17);
+    bwrite(p + 10, 6);
+    bwrite(p + 11, DEFENSE_UNIT);
+    bwrite(p + 12, 0x00);
+    bwrite(p + 13, 0x24);
+}
+
+// value_area + help_iftrouble + stop
+function writeBeacon() {
+    bwrite(aiBase + offBeacon + 0, 0x2A);
+    bwrite(aiBase + offBeacon + 1, 0x6E);
+    bwrite(aiBase + offBeacon + 2, 0x24);
+}
+
+// clear_combatdata + stop
+function writeClear() {
+    bwrite(aiBase + offClear + 0, 0x2F);
+    bwrite(aiBase + offClear + 1, 0x24);
+}
+
+// default_min(minVal) + stop
+function writeDefMin(minVal) {
+    bwrite(aiBase + offDefMin + 0, 0x22);
+    bwrite(aiBase + offDefMin + 1, minVal);
+    bwrite(aiBase + offDefMin + 2, 0x24);
+}
+
+// help_iftrouble + stop (이미 켜진 인간 비컨 구역을 동맹 쪽 상태 0으로 풀렸을 때만 다시 상태 4로 연결)
+function writeRefresh() {
+    bwrite(aiBase + offRefresh + 0, 0x6E);
+    bwrite(aiBase + offRefresh + 1, 0x24);
+}
+
+// 4바이트 비정렬 헤더를 2바이트 단위로 읽어 "PB3F" 항목과 끝 센티널을 찾고 꼬리에 루틴을 배치한다.
+function initBeaconRuntime() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    const hdrOff = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var foundEnd = 0;
+    var lo = 0;
+    var hi = 0;
+    for (var i = 0; i < 512; i++) {
+        lo = wread(aiBase + off);
+        hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            foundEnd = off;
+            break;
+        }
+        // "PB3F" = 50 42 33 46
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (foundPb3f == 0 || foundEnd == 0) return 0;
+
+    const tail = (foundEnd + 24) & 0xFFFFFFFC;
+    if (tail >= 0xFF00) return 0;
+
+    pb3fEntry = foundPb3f;
+    pb3fOrig0 = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1 = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2 = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3 = bread(aiBase + pb3fEntry + 7);
+
+    offAllyInit = tail;
+    offBeacon = tail + 16;
+    offClear = tail + 20;
+    offDefMin = tail + 24;
+    offRefresh = tail + 28;
+    writeAllyInit();
+    writeBeacon();
+    writeClear();
+    writeDefMin(0);
+    writeRefresh();
+    ready = 1;
+    return 1;
+}
+
+// "PB3F" 실행 위치를 꼬리 루틴으로 잠깐 돌려 player 명의로 loc에서 실행하고 바로 원복한다.
+// 실행 위치와 로케이션 사각형은 호출 순간 새 AI 스레드로 복사된다.
+function launchTailAt(player, targetOff, loc) {
+    if (player >= 8) return 0;
+    if (ready == 0 && initBeaconRuntime() == 0) return 0;
+
+    const patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, targetOff & 0xFF);
+    bwrite(patchAddr + 1, (targetOff / 256) & 0xFF);
+    bwrite(patchAddr + 2, (targetOff / 65536) & 0xFF);
+    bwrite(patchAddr + 3, 0);
+
+    const prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", loc);
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+// 동맹 컴퓨터 슬롯 1회 초기화: 지역 방어 갱신 게이트를 열고 캠페인 모드 방어 편성을 깐다.
+// baseLoc 중심에 동맹 타운이 생긴다.
+function initAllyAi(allyPlayer, baseLoc) {
+    if (allyPlayer >= 8) return 0;
+    if (bread(PLAYER_TYPE_BASE + allyPlayer * PLAYER_STRIDE) != 1) return 0;
+    if (ready == 0 && initBeaconRuntime() == 0) return 0;
+    if (dwread(ELAPSED_TIME) < 10) dwwrite(ELAPSED_TIME, 10);
+    writeAllyInit();
+    return launchTailAt(allyPlayer, offAllyInit, baseLoc);
+}
+
+// 동맹 AI 최소 방어치(0..255). 다음에 새로 켜지는 비컨 지역부터 적용된다.
+function setDefaultMin(allyPlayer, minVal) {
+    if (allyPlayer >= 8) return 0;
+    if (minVal >= 256) return 0;
+    if (ready == 0 && initBeaconRuntime() == 0) return 0;
+    writeDefMin(minVal);
+    return launchTailAt(allyPlayer, offDefMin, $L("Anywhere"));
+}
+
+// humanPlayer 명의로 loc 중심 지역에 방어 비컨을 켠다.
+// 양방향 동맹 컴퓨터는 그 지역을 동맹 방어 대상으로 받고, 적이 들어오면 스스로 출격한다.
+function deployBeacon(humanPlayer, loc) {
+    if (humanPlayer >= 8) return 0;
+    if (ready == 0 && initBeaconRuntime() == 0) return 0;
+    writeBeacon();
+    return launchTailAt(humanPlayer, offBeacon, loc);
+}
+
+// 인간 쪽 비컨 표시는 유지한 채, 동맹 쪽이 이동 중 병력 부족 판정으로 상태 0으로 내린 구역만 다시 상태 4로 이어 준다.
+function refreshBeacon(humanPlayer) {
+    if (humanPlayer >= 8) return 0;
+    if (ready == 0 && initBeaconRuntime() == 0) return 0;
+    writeRefresh();
+    return launchTailAt(humanPlayer, offRefresh, $L("Anywhere"));
+}
+
+// loc 사각형 안에 지역 중심이 든 비컨을 동맹과 인간 양쪽에서 지운다.
+// 새 비컨은 다음 프레임에 켠다.
+function clearBeacon(allyPlayer, humanPlayer, loc) {
+    if (allyPlayer >= 8 || humanPlayer >= 8) return 0;
+    if (ready == 0 && initBeaconRuntime() == 0) return 0;
+    writeClear();
+    launchTailAt(allyPlayer, offClear, loc);
+    launchTailAt(humanPlayer, offClear, loc);
+    return 1;
+}
+
+function isReady() {
+    return ready;
+}
+
+function isPb3fRestored() {
+    if (ready == 0) return 0;
+    const p = aiBase + pb3fEntry + 4;
+    if (bread(p + 0) != pb3fOrig0) return 0;
+    if (bread(p + 1) != pb3fOrig1) return 0;
+    if (bread(p + 2) != pb3fOrig2) return 0;
+    if (bread(p + 3) != pb3fOrig3) return 0;
+    return 1;
+}
+
+function isHumanSlot(player) {
+    if (player >= 8) return 0;
+    if (bread(PLAYER_TYPE_BASE + player * PLAYER_STRIDE) == 2) return 1;
+    return 0;
+}

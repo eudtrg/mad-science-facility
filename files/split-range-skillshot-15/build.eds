@@ -1,0 +1,8 @@
+[main]
+input: split-range-skillshot-15-base.scx
+output: split-range-skillshot-15.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

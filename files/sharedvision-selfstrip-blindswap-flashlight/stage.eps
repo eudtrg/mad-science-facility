@@ -1,0 +1,366 @@
+// sharedvision-selfstrip-blindswap-flashlight: 2창(P1 | P2) 및 1인 무대, 영문 HUD, P8 관측 모듈
+import tech as T;
+
+const NEXT_UNIT    = 0x628438;
+const RNG_SEED     = 0x51CA14;
+const P2_SLOT_TYPE = 0x57EEE8 + 36;
+const VK_ARRAY     = 0x596A18;
+const LOC_SPAWN    = $L("Location 1");
+const LOC_CAM      = $L("Location 2");
+const CAM_X        = 1024;
+const CAM_Y        = 960;
+
+const UID_MARINE   = 0;
+const UID_VULTURE  = 2;
+const UID_TANK     = 5;
+const UID_FIREBAT  = 32;
+const UID_ZEALOT   = 65;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+const ORD_ATTACK_UNIT = 10;
+const ORD_NOTHING     = 23;
+const ORD_HOLD        = 107;
+const ST_INVINCIBLE   = 0x04000000;
+
+const ACT1_SWAP_TICK   = 36;
+const ACT2_START_TICK  = 156;
+const ACT2_SHOOT_SPAWN = 164;
+const ACT2_SHOOT_FIRE  = 174;
+const ACT2_FLASH_SPAWN = 216;
+const ACT2_FLASH_ON    = 228;
+const ACT2_OBS_START   = 276;
+const ACT3_START_TICK  = 364;
+
+const _keyPrev = EUDArray(4);
+const hud = StringBuffer(1024);
+
+var tick, act, subStep, soloMode, sandboxMode = 0, 1, 10, 0, 0;
+var desVis0, desVis1, desVis2 = 1, 2, 4;
+var p1Hero, p2Hero, uP1Tank, uP1Witness, uP3Shooter = 0, 0, 0, 0, 0;
+var uFlashlight, uFlashTarget, uObserver, uDarkTemplar = 0, 0, 0, 0;
+var a2SilentFail, a2TankHit, a2CounterHit, a2FlashOffFail = 0, 0, 0, 0;
+var blackoutSilentOk, muzzleFlashOk, flashOffSilentOk, flashFlagVal = 0, 0, 0, 0;
+var flashlightHitOk, obsDtDetected, obsDtKilled = 0, 0, 0;
+var rngSnapped, rngSnapLo, rngSnapHi = 0, 0, 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SPAWN, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SPAWN, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+function spawnCloakedDt(owner, x, y) {
+    boxLoc(LOC_SPAWN, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, "Protoss Dark Templar", LOC_SPAWN, owner, UnitProperty(cloaked = True));
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    const u = spawnPtr(uid, owner, x, y);
+    if (T.isAliveUnit(u) != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+    return u;
+}
+
+function spawnHoldInv(uid, owner, x, y) {
+    const u = spawnInv(uid, owner, x, y);
+    if (T.isAliveUnit(u) != 0) {
+        dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0);
+        bwrite(u + 0x85, 0);  bwrite(u + 0x4D, ORD_HOLD);
+    }
+    return u;
+}
+
+function holdPassive(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x5C, 0); dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x55, 15); bwrite(u + 0x56, 15);
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        bwrite(u + 0x4E, 0); bwrite(u + 0x4D, ORD_NOTHING);
+    }
+}
+
+function issueAttackTarget(u, tgt) {
+    if (T.isAliveUnit(u) == 0 || T.isAliveUnit(tgt) == 0) return;
+    wwrite(u + 0x58, wread(tgt + 0x28)); wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt); bwrite(u + 0x55, 0);
+    bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, ORD_ATTACK_UNIT);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function clearArena() {
+    setloc(LOC_SPAWN, 640, 704, 1408, 1152);
+    RemoveUnitAt(All, "(any unit)", LOC_SPAWN, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_SPAWN, P2);
+    RemoveUnitAt(All, "(any unit)", LOC_SPAWN, P3);
+    p1Hero = 0; p2Hero = 0;
+    uP1Tank = 0; uP1Witness = 0; uP3Shooter = 0;
+    uFlashlight = 0; uFlashTarget = 0;
+    uObserver = 0; uDarkTemplar = 0;
+}
+
+function spawnDualSquads() {
+    // 좌측 P1 빨강 부대 (시야 <= 8타일, 우측 P2와 4타일 완충 이격)
+    p1Hero = spawnInv(UID_MARINE, P1, 848, 920);
+    spawnInv(UID_FIREBAT, P1, 816, 888);
+    spawnInv(UID_VULTURE, P1, 816, 952);
+    spawnInv(UID_MARINE,  P1, 784, 896);
+    spawnInv(UID_MARINE,  P1, 784, 944);
+
+    // 우측 P2 파랑 부대 (좌우 대칭 배치)
+    p2Hero = spawnInv(UID_MARINE, P2, 1200, 920);
+    spawnInv(UID_FIREBAT, P2, 1232, 888);
+    spawnInv(UID_VULTURE, P2, 1232, 952);
+    spawnInv(UID_MARINE,  P2, 1264, 896);
+    spawnInv(UID_MARINE,  P2, 1264, 944);
+}
+
+function initStage() {
+    soloMode = (bread(P2_SLOT_TYPE) != 2) ? 1 : 0;
+
+    // 초기 FORC 공유 시야 캐시를 정리해 P1/P2 비대칭 로컬 시야를 분리한다
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy); RunAIScript("Turn OFF Shared Vision for Player 2");
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Ally);  RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+
+    // 북서쪽 화면 밖 앵커 건물 (패배 방지, 무대 시야 밖)
+    spawnInv(UID_DEPOT, P1, 96, 96);
+    spawnInv(UID_DEPOT, P2, 192, 96);
+    spawnInv(UID_DEPOT, P3, 288, 96);
+
+    spawnDualSquads();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function getFlashUnit()   { return uFlashlight; }
+function getSandboxUnit() { return p1Hero; }
+function needMaintain()   { return ((tick & 15) == 0 && tick > 2) ? 1 : 0; }
+function wantVis0()       { return desVis0; }
+function wantVis1()       { return desVis1; }
+function wantVis2()       { return desVis2; }
+
+function nextTick() {
+    tick += 1;
+    if (tick == 1) lookAt(CAM_X, CAM_Y);
+    if (tick == 2) return 6;
+
+    // 1인 모드 Act 3 샌드박스 키 입력 (2창 멀티에서는 0x596A18 미접근)
+    if (soloMode != 0 && act == 3 && tick >= ACT3_START_TICK + 6) {
+        if (keyPressed(0, 0x4A) != 0) {
+            sandboxMode = 1; desVis0 = 2; desVis1 = 1; desVis2 = 4;
+            return 1;
+        }
+        if (keyPressed(1, 0x4B) != 0) {
+            sandboxMode = 2; desVis0 = 0; desVis1 = 2; desVis2 = 4;
+            return 5;
+        }
+        if (keyPressed(2, 0x4C) != 0) {
+            sandboxMode = 0; desVis0 = 1; desVis1 = 2; desVis2 = 4;
+            return 4;
+        }
+    }
+
+    // Act 1B: 2P 시야 교차 스왑
+    if (tick == ACT1_SWAP_TICK) {
+        subStep = 11; desVis0 = 2; desVis1 = 1; desVis2 = 4;
+        return 1;
+    }
+
+    // Act 2A: P1 완전 암전 vs P2 관전자 시점
+    if (tick == ACT2_START_TICK) {
+        act = 2; subStep = 20; desVis0 = 0; desVis1 = 2; desVis2 = 6;
+        clearArena();
+        spawnPtr(UID_REVEALER, P2, 864, 920);
+        spawnPtr(UID_REVEALER, P2, 1184, 920);
+        uP1Tank = spawnPtr(UID_TANK, P1, 864, 888);
+        if (T.isAliveUnit(uP1Tank) != 0) bwrite(uP1Tank + 0x4D, ORD_HOLD);
+        uP1Witness = spawnHoldInv(UID_MARINE, P1, 848, 932);
+        return 2;
+    }
+    if (tick == ACT2_SHOOT_SPAWN) {
+        uP3Shooter = spawnPtr(UID_MARINE, P3, 784, 872);
+        holdPassive(uP3Shooter);
+    }
+    if (tick == ACT2_SHOOT_FIRE) {
+        subStep = 21;
+        issueAttackTarget(uP3Shooter, uP1Tank);
+    }
+
+    // Act 2B: 0-슬롯 화이트리스트 손전등
+    if (tick == ACT2_FLASH_SPAWN) {
+        subStep = 22;
+        RemoveUnit(UID_MARINE, P3);
+        uP3Shooter = 0;
+        uFlashlight = spawnHoldInv(UID_MARINE, P1, 1152, 928);
+        uFlashTarget = spawnPtr(UID_ZEALOT, P3, 1216, 928);
+        if (uFlashTarget != 0) {
+            dwwrite(uFlashTarget + 0x08, 18 * 256);
+            dwwrite(uFlashTarget + 0x60, 0);
+            holdPassive(uFlashTarget);
+        }
+        return 6;
+    }
+    if (tick == ACT2_FLASH_ON) {
+        subStep = 23;
+        return 3;
+    }
+
+    // Act 2C: 지형 시야 0인 P1 옵저버의 은폐 다크 템플러 탐지 및 교전
+    if (tick == ACT2_OBS_START) {
+        subStep = 24;
+        RemoveUnit(UID_ZEALOT, P3);
+        uFlashTarget = 0;
+        uObserver = spawnInv(UID_OBSERVER, P1, 1136, 896);
+        spawnHoldInv(UID_MARINE, P1, 1120, 956);
+        spawnHoldInv(UID_MARINE, P1, 1184, 956);
+        uDarkTemplar = spawnCloakedDt(P3, 1184, 896);
+        if (uDarkTemplar != 0) {
+            dwwrite(uDarkTemplar + 0x08, 24 * 256);
+            dwwrite(uDarkTemplar + 0x60, 10 * 256);
+            holdPassive(uDarkTemplar);
+        }
+    }
+
+    // Act 3: 시야 정상 복구 및 샌드박스 전환
+    if (tick == ACT3_START_TICK) {
+        const rng = dwread(RNG_SEED);
+        rngSnapLo = rng & 0xFFFF;
+        rngSnapHi = rng / 65536;
+        rngSnapped = 1;
+        act = 3; subStep = 30; sandboxMode = 0;
+        desVis0 = 1; desVis1 = 2; desVis2 = 4;
+        clearArena();
+        spawnDualSquads();
+        return 4;
+    }
+    return 0;
+}
+
+function updateStage() {
+    if (act != 2) return;
+    if (T.isAliveUnit(uP1Tank) != 0) {
+        bwrite(uP1Tank + 0x55, 15);
+        const sub = dwread(uP1Tank + 0x70);
+        if (T.isAliveUnit(sub) != 0) bwrite(sub + 0x55, 15);
+        if (dwread(uP1Tank + 0x08) < 150 * 256) a2TankHit = 1;
+        if (dwread(uP1Tank + 0x08) < 60 * 256) dwwrite(uP1Tank + 0x08, 120 * 256);
+    }
+    if (tick >= ACT2_SHOOT_SPAWN && tick < ACT2_SHOOT_FIRE) {
+        holdPassive(uP3Shooter);
+        if (tick >= ACT2_SHOOT_SPAWN + 2) {
+            if (T.isAliveUnit(uP1Witness) != 0 && dwread(uP1Witness + 0x5C) != 0) a2SilentFail = 1;
+            if (T.isAliveUnit(uP3Shooter) == 0 || dwread(uP3Shooter + 0x08) < 40 * 256) a2SilentFail = 1;
+        }
+        if (tick == ACT2_SHOOT_FIRE - 1 && a2SilentFail == 0) blackoutSilentOk = 1;
+    } else if (tick >= ACT2_SHOOT_FIRE && tick < ACT2_FLASH_SPAWN) {
+        if (T.isAliveUnit(uP3Shooter) == 0 || dwread(uP3Shooter + 0x08) < 40 * 256) a2CounterHit = 1;
+        if (a2TankHit != 0 && a2CounterHit != 0) muzzleFlashOk = 1;
+        if (muzzleFlashOk != 0 && T.isAliveUnit(uP3Shooter) != 0 && dwread(uP3Shooter + 0x08) < 20 * 256) {
+            dwwrite(uP3Shooter + 0x08, 35 * 256);
+        }
+    }
+    if (tick >= ACT2_FLASH_SPAWN && tick < ACT2_FLASH_ON) {
+        holdPassive(uFlashTarget);
+        if (tick >= ACT2_FLASH_SPAWN + 2) {
+            if (T.isAliveUnit(uFlashTarget) == 0 || dwread(uFlashTarget + 0x08) < 18 * 256) a2FlashOffFail = 1;
+        }
+        if (tick == ACT2_FLASH_ON - 1 && a2FlashOffFail == 0) flashOffSilentOk = 1;
+    } else if (tick >= ACT2_FLASH_ON && tick < ACT2_OBS_START) {
+        holdPassive(uFlashTarget);
+        const fv = T.readFlashlight(uFlashlight);
+        if (fv != 0) flashFlagVal = fv;
+        if (T.isAliveUnit(uFlashTarget) == 0 || dwread(uFlashTarget + 0x08) < 18 * 256) flashlightHitOk = 1;
+    }
+    if (tick >= ACT2_OBS_START && tick < ACT3_START_TICK) {
+        if (T.isAliveUnit(uDarkTemplar) != 0) {
+            holdPassive(uDarkTemplar);
+            if ((dwread(uDarkTemplar + 0xDC) & 0x300) != 0 && T.isDetectedBy(uDarkTemplar, 0) != 0) obsDtDetected = 1;
+        } else if (obsDtDetected != 0) {
+            obsDtKilled = 1;
+        }
+    }
+}
+
+function observe() {
+    const p1x = (T.isAliveUnit(p1Hero) != 0) ? wread(p1Hero + 0x28) : 0;
+    const p2x = (T.isAliveUnit(p2Hero) != 0) ? wread(p2Hero + 0x28) : 0;
+    const liveRng = dwread(RNG_SEED);
+    const outLo = (rngSnapped != 0) ? rngSnapLo : (liveRng & 0xFFFF);
+    const outHi = (rngSnapped != 0) ? rngSnapHi : (liveRng / 65536);
+
+    SetDeaths(P8, SetTo, tick,                  200);
+    SetDeaths(P8, SetTo, act,                   201);
+    SetDeaths(P8, SetTo, subStep,               202);
+    SetDeaths(P8, SetTo, T.readSharedVision(0), 203);
+    SetDeaths(P8, SetTo, T.readSharedVision(1), 204);
+    SetDeaths(P8, SetTo, p1x,                   205);
+    SetDeaths(P8, SetTo, p2x,                   206);
+    SetDeaths(P8, SetTo, blackoutSilentOk,      207);
+    SetDeaths(P8, SetTo, muzzleFlashOk,         208);
+    SetDeaths(P8, SetTo, flashOffSilentOk,      209);
+    SetDeaths(P8, SetTo, flashFlagVal,          210);
+    SetDeaths(P8, SetTo, flashlightHitOk,       211);
+    SetDeaths(P8, SetTo, obsDtDetected,         212);
+    SetDeaths(P8, SetTo, obsDtKilled,           213);
+    SetDeaths(P8, SetTo, soloMode,              214);
+    SetDeaths(P8, SetTo, outLo,                 215);
+    SetDeaths(P8, SetTo, outHi,                 216);
+}
+
+function drawHud() {
+    observe();
+    const v1 = T.readSharedVision(0);
+    const v2 = T.readSharedVision(1);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1 && subStep == 10) {
+        hud.printAt(8, "\x03[ACT 1/3] Normal Vision Baseline (Left P1 Red vs Right P2 Blue)");
+        hud.printfAt(9, "\x04SharedVision Mask  P1: {}   P2: {}   Own Squads Visible", v1, v2);
+        hud.printAt(10, "\x07Preparing full 2P vision cross-swap without modifying unit data");
+    } else if (act == 1) {
+        hud.printAt(8, "\x03[ACT 1/3] 2P Vision Cross-Swap Active (Self-Bit Stripped)");
+        hud.printfAt(9, "\x04SharedVision Mask  P1: {}   P2: {}   Own Units Hidden & Unselectable", v1, v2);
+        hud.printAt(10, "\x07P1 sees only P2 Blue Squad   P2 sees only P1 Red Squad");
+    } else if (act == 2 && subStep <= 21) {
+        hud.printAt(8, "\x03[ACT 2/3] P1 Total Blackout vs P2 Spectator View: Muzzle Flash");
+        hud.printfAt(9, "\x04SharedVision Mask  P1: {} (Dark)   P2: {} (View)   Flash: {}", v1, v2, muzzleFlashOk);
+        hud.printAt(10, "\x07Enemy shot triggers 1-tile muzzle flash through P1 blackout");
+    } else if (act == 2 && subStep <= 23) {
+        hud.printAt(8, "\x03[ACT 2/3] 0-Slot Whitelist Flashlight under Total Blackout");
+        hud.printfAt(9, "\x04SharedVision Mask  P1: {}   Flashlight Unit Bit: {}   Hit: {}", v1, flashFlagVal, flashlightHitOk);
+        hud.printAt(10, "\x07Only the single flashlight unit opens a bright circle for P1");
+    } else if (act == 2) {
+        hud.printAt(8, "\x03[ACT 2/3] Zero-Vision Observer Detects Cloaked Dark Templar");
+        hud.printfAt(9, "\x04SharedVision Mask  P1: {}   DT Detected: {}   DT Killed: {}", v1, obsDtDetected, obsDtKilled);
+        hud.printAt(10, "\x07Detector keeps self-bit inside flashlight beam and enables kill");
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Vision Restored & Interactive Sandbox");
+        hud.printfAt(9, "\x04SharedVision Mask  P1: {}   P2: {}   Mode: {}", v1, v2, sandboxMode);
+        if (soloMode != 0) hud.printAt(10, "\x07[J] Cross-Swap   [K] Blackout + Flashlight   [L] Restore Vision");
+        else               hud.printAt(10, "\x07Both players regain own squad vision and full unit selection");
+    }
+    setcurpl(cp);
+}

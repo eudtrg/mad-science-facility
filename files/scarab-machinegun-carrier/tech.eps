@@ -1,0 +1,112 @@
+// scarab-machinegun-carrier 순수 기법 모듈
+// 1) 요구사항 표(unit_req_table) 0xFF0E -> 0xFF0B 치환으로 인터셉터 8기·스캐럽 10기 상한 해제
+// 2) 같은 틱 리버(83) 위장(CUnit+0x64: 72->83->72)으로 캐리어 격납고에 유도 스캐럽 탑재
+// 3) 캐리어 출격 오더(units.dat[15][73], 0x663369) 0x40 <-> 0x41 전환 및 원복
+
+const REQ_INT_CAP        = 0x514330; // unit_req_table: 인터셉터 8기 상한 검사 2B
+const REQ_SCAR_CAP       = 0x51434A; // unit_req_table: 스캐럽 10기 상한 검사 2B
+const REQ_OP_CHECK_CAP   = 0xFF0E;   // 원판 격납 상한 검사 명령
+const REQ_OP_ALWAYS_PASS = 0xFF0B;   // 비-SCV 항상 통과 명령 (종결자 0xFFFF 무손상)
+
+const INT_ATK_ORD        = 0x663369; // units.dat[15][73]: 캐리어 출격 오더 (1B)
+const ORD_CARRIER_FIGHT  = 0x38;     // 56: CarrierFight
+const ORD_INTERCEPTOR_ATK = 0x40;    // 64: InterceptorAttack (원판 기본값)
+const ORD_SCARAB_ATK     = 0x41;     // 65: ScarabAttack (7프레임 유도 스캐럽 연사)
+
+const UID_CARRIER        = 72;       // Protoss Carrier
+const UID_GANTRITHOR     = 82;       // Gantrithor
+const UID_REAVER         = 83;       // Protoss Reaver
+
+var _savedLaunchOrder = ORD_INTERCEPTOR_ATK;
+
+function _boxOnUnit(loc, u, r) {
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    var x0 = (cx > r) ? (cx - r) : 0;
+    var y0 = (cy > r) ? (cy - r) : 0;
+    setloc(loc, x0, y0, cx + r, cy + r);
+}
+
+// --- 1. 캐리어 생존 가드 및 격납고 조회 ---
+
+function isCarrierAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid != UID_CARRIER && uid != UID_GANTRITHOR) return 0;
+    return 1;
+}
+
+function getInHangarCount(carrier) {
+    if (isCarrierAlive(carrier) == 0) return 0;
+    return bread(carrier + 0xC8);
+}
+
+function getOutHangarCount(carrier) {
+    if (isCarrierAlive(carrier) == 0) return 0;
+    return bread(carrier + 0xC9);
+}
+
+// --- 2. 격납 8/10기 상한 해제·원복 및 대량 인터셉터 탑재 ---
+
+function unlockInterceptorCap() {
+    wwrite(REQ_INT_CAP, REQ_OP_ALWAYS_PASS);
+}
+
+function unlockScarabCap() {
+    wwrite(REQ_SCAR_CAP, REQ_OP_ALWAYS_PASS);
+}
+
+function unlockHangarCaps() {
+    unlockInterceptorCap();
+    unlockScarabCap();
+}
+
+function restoreHangarCaps() {
+    wwrite(REQ_INT_CAP, REQ_OP_CHECK_CAP);
+    wwrite(REQ_SCAR_CAP, REQ_OP_CHECK_CAP);
+}
+
+// 상한 해제 후 캐리어(72/82)에 인터셉터를 count기 탑재한다 (u8 최대 255).
+function loadInterceptors(carrier, count, owner, loc) {
+    if (isCarrierAlive(carrier) == 0 || count == 0) return 0;
+    var uid = wread(carrier + 0x64);
+    _boxOnUnit(loc, carrier, 48);
+    ModifyUnitHangarCount(count, 1, uid, owner, loc);
+    return 1;
+}
+
+// --- 3. 0틱 리버 위장 스캐럽 탑재 및 출격 오더 전환·원복 ---
+
+// 같은 틱에 캐리어의 CUnit+0x64를 리버(83)로 위장해 스캐럽을 count기 탑재한 뒤 복원한다.
+function loadScarabsIntoCarrier(carrier, count, owner, loc) {
+    if (isCarrierAlive(carrier) == 0 || count == 0) return 0;
+    var origUid = wread(carrier + 0x64);
+    _boxOnUnit(loc, carrier, 48);
+    wwrite(carrier + 0x64, UID_REAVER);
+    ModifyUnitHangarCount(count, 1, UID_REAVER, owner, loc);
+    wwrite(carrier + 0x64, origUid);
+    return 1;
+}
+
+function saveLaunchOrder() {
+    _savedLaunchOrder = bread(INT_ATK_ORD);
+    return _savedLaunchOrder;
+}
+
+// 주의: 0x41 활성화 중에는 일반 인터셉터 캐리어를 전원 귀환(outHangar==0) 후 사거리 밖에 격리해야 한다.
+function enableScarabLaunch() {
+    bwrite(INT_ATK_ORD, ORD_SCARAB_ATK);
+}
+
+function restoreLaunchOrder() {
+    bwrite(INT_ATK_ORD, _savedLaunchOrder);
+}
+
+function setLaunchOrder(orderId) {
+    bwrite(INT_ATK_ORD, orderId);
+}
+
+function getLaunchOrder() {
+    return bread(INT_ATK_ORD);
+}

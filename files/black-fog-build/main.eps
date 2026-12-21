@@ -1,0 +1,41 @@
+// Entry point for black-fog building placement via Player+0x8 = 7.
+import tech as T;
+import stage as S;
+
+const TARGET_P = 0;
+
+function onPluginStart() {
+    S.initStage();
+
+    // Start in normal Human (2) mode so unexplored fog blocks placement.
+    T.disableBlackFogBuild(TARGET_P);
+}
+
+function beforeTriggerExec() {
+    // [J] Lock: restore slotType = 2 (Human) to block black-fog placement.
+    if (S.pressedLockFog() == 1) {
+        T.disableBlackFogBuild(TARGET_P);
+        S.onModeLocked();
+    }
+
+    // [K] Unlock: flip 1 byte to slotType = 7 (Neutral) to allow black-fog build.
+    if (S.pressedUnlockFog() == 1) {
+        T.enableBlackFogBuild(TARGET_P);
+        S.onModeUnlocked();
+    }
+
+    // [L] Next untouched fog bay: restore slotType = 2 and advance stage.
+    if (S.pressedNextBay() == 1) {
+        T.disableBlackFogBuild(TARGET_P);
+        S.resetNextBay();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+
+    // Reset hyper trigger countdown.
+    SetMemory(0x6509A0, SetTo, 0);
+}

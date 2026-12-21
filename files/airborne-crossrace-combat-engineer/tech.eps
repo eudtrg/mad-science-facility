@@ -1,0 +1,172 @@
+// airborne-crossrace-combat-engineer: 공중 테란 공병 레이스(8)의 강 건너 건설과 공중 이종족 함대 용접 수리
+// onPluginStart()에서 1회 패치하면 원판 Order 30 -> 33 건설과 Order 34 수리가 레이스에게 그대로 열린다.
+
+const SCV_UID      = 7;
+const WRAITH_UID   = 8;
+const MUTALISK_UID = 43;
+const SCOUT_UID    = 70;
+const CARRIER_UID  = 72;
+const DEPOT_UID    = 109;
+
+const S_BUTTON_WRAITH = 0x518848; // s_button[8] = 0x5187E8 + 8 * 12 (count, 버튼 배열, 0xFFFF)
+const BTN_WRAITH      = 0x517D18; // 레이스 원판 버튼 배열 7칸 x 20B (영웅 레이스 21 공유)
+const CUR_BTNSET      = 0x68C14C; // 현재 명령 카드 강제 갱신 (2B)
+const UNIT_REQ_START  = 0x514178; // unit_req_table 스트림
+const UNIT_REQ_END    = 0x5145BA;
+const ORDER_REQ_START = 0x514CF8; // order_req_table 스트림
+const ORDER_REQ_END   = 0x51521C;
+const IMAGES_ISCRIPT  = 0x66EC48; // images.dat[7] iscript ID (4B)
+const UNITS_AIR_WPN   = 0x6616E0; // units.dat[19] 공중 무기 (1B)
+const UNITS_RCLICK    = 0x662098; // units.dat[28] 우클릭 동작 (1B)
+const UNITS_FLAGS     = 0x664080; // units.dat[22] 특성 플래그 (4B)
+const UNITS_GROUP     = 0x6637A0; // units.dat[44] 종족 그룹 플래그 (1B)
+const UNITS_BUILD_TIME = 0x660428; // units.dat[42] 건설/훈련 시간 (2B)
+const UNITS_PLACE_BOX = 0x662860; // units.dat[36] 배치 크기 [W, H] (4B)
+
+const IMG_WRAITH      = 243;
+const SCR_PROBE       = 156;  // 프로브 iscript: playfram 0 전용, anim 15에서 파티클 빔 용접 발사
+const WPN_NONE        = 130;
+const RCLICK_WORKER   = 5;    // 수리 및 건설 재개 우클릭
+const FLAG_MECHANICAL = 0x40000000;
+const GROUP_TERRAN    = 0x02;
+const GROUP_KEEP      = 0xFA; // Zerg(0x01), Protoss(0x04) 비트 해제 마스크
+
+// BW 1.16 논리 버튼 함수 ID (SCV 원판 버튼 배열과 같은 값)
+const FN_COND_MOVE     = 0x00428670;
+const FN_ACT_MOVE      = 0x00424440;
+const FN_COND_STOP     = 0x00428640;
+const FN_ACT_STOP      = 0x004233F0;
+const FN_COND_ATTACK   = 0x00428610;
+const FN_ACT_ATTACK    = 0x00424380;
+const FN_COND_REPAIR   = 0x004285E0;
+const FN_ACT_REPAIR    = 0x00423BD0;
+const FN_COND_BUILD    = 0x00428A10;
+const FN_COND_ADVBUILD = 0x00428990;
+const FN_ACT_SUBMENU   = 0x00459AF0;
+const FN_COND_HALT     = 0x00428310;
+
+const BTNSET_BASIC     = 239;
+const BTNSET_ADVANCED  = 242;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, reqStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr + reqStr * 65536);
+}
+
+// 요구조건 스트림에서 [0xFFFF, id, 0xFF02(CurrentUnitIs), fromUid] 블록을 찾아 피연산자를 toUid로 바꾼다.
+// 피연산자 1워드만 제자리에서 바꾸므로 units.dat[43] / orders.dat[17] 캐시 오프셋은 그대로 유효하다.
+function swapReqBuilder(start, end, idLo, idHi, fromUid, toUid) {
+    var hits = 0;
+    for (var p = start + 2; p + 4 < end; p += 2) {
+        if (wread(p + 2) == 0xFF02 && wread(p + 4) == fromUid && wread(p - 2) == 0xFFFF) {
+            var id = wread(p);
+            if (id >= idLo && id <= idHi) {
+                if (toUid != fromUid) wwrite(p + 4, toUid);
+                hits += 1;
+            }
+        }
+    }
+    return hits;
+}
+
+// 레이스 버튼 배열 7칸: 이동, 정지, 공격, 수리, 기본 건설, 고급 건설, 건설 중단 (SCV 원판 값 이식)
+function writeEngineerButtons() {
+    writeButtonEntry(BTN_WRAITH + 0,   1, 228, FN_COND_MOVE,     FN_ACT_MOVE,    0, 0,               664, 0);
+    writeButtonEntry(BTN_WRAITH + 20,  2, 229, FN_COND_STOP,     FN_ACT_STOP,    0, 0,               665, 0);
+    writeButtonEntry(BTN_WRAITH + 40,  3, 230, FN_COND_ATTACK,   FN_ACT_ATTACK,  0, 0,               666, 0);
+    writeButtonEntry(BTN_WRAITH + 60,  4, 232, FN_COND_REPAIR,   FN_ACT_REPAIR,  0, 0,               677, 0);
+    writeButtonEntry(BTN_WRAITH + 80,  7, 234, FN_COND_BUILD,    FN_ACT_SUBMENU, 0, BTNSET_BASIC,    678, 0);
+    writeButtonEntry(BTN_WRAITH + 100, 8, 235, FN_COND_ADVBUILD, FN_ACT_SUBMENU, 0, BTNSET_ADVANCED, 679, 0);
+    writeButtonEntry(BTN_WRAITH + 120, 9, 236, FN_COND_HALT,     FN_ACT_STOP,    0, 0,               700, 0);
+    dwwrite(S_BUTTON_WRAITH + 0, 7);
+}
+
+var engineerReady = 0;
+var orderReqHits  = 0;
+var unitReqHits   = 0;
+
+// 레이스 공병화 결합 쓰기를 onPluginStart()에서 1회 적용한다. (레이스 배치 전 호출)
+function initAirEngineer() {
+    if (engineerReady != 0) return 1;
+
+    // 1) 명령 카드: SCV 수리, 기본/고급 건설, 건설 중단 버튼 이식
+    writeEngineerButtons();
+
+    // 2) order_req_table: Order 30 (건설 배치), 33 (건설 중), 34 (수리), 35 (가려진 대상 수리)의 SCV(7) -> 레이스(8)
+    //    (Order 31, 32는 프로브(64) 블록이라 일치하지 않는다)
+    orderReqHits = swapReqBuilder(ORDER_REQ_START, ORDER_REQ_END, 30, 35, SCV_UID, WRAITH_UID);
+
+    // 3) unit_req_table: 테란 건물(106..125)의 CurrentUnitIs SCV(7) -> 레이스(8)
+    unitReqHits = swapReqBuilder(UNIT_REQ_START, UNIT_REQ_END, 106, 125, SCV_UID, WRAITH_UID);
+    if (orderReqHits == 0 || unitReqHits == 0) return 0;
+
+    // 4) 레이스 이미지 iscript 82 -> 156 (anim 15 건설/수리 용접 빔, 원판 82에는 anim 15 없음)
+    dwwrite(IMAGES_ISCRIPT + IMG_WRAITH * 4, SCR_PROBE);
+
+    // 5) 공중 무기 None (scr 156의 anim 3 공중 공격 슬롯이 비어 있음)
+    bwrite(UNITS_AIR_WPN + WRAITH_UID, WPN_NONE);
+
+    // 6) 우클릭 동작 5: 손상된 기계 유닛 우클릭 = 수리, 미완성 테란 건물 우클릭 = 건설 재개
+    bwrite(UNITS_RCLICK + WRAITH_UID, RCLICK_WORKER);
+
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    engineerReady = 1;
+    return 1;
+}
+
+// 수리 대상 확장: 기계 특성 + 종족 그룹 Terran 단독 (Zerg, Protoss 비트 해제)
+function makeRepairable(uid) {
+    if (uid >= 228) return 0;
+    const fAddr = UNITS_FLAGS + uid * 4;
+    dwwrite(fAddr, dwread(fAddr) | FLAG_MECHANICAL);
+    const g = bread(UNITS_GROUP + uid);
+    bwrite(UNITS_GROUP + uid, (g & GROUP_KEEP) | GROUP_TERRAN);
+    return 1;
+}
+
+// 선택적 시연 템포: 건설 시간 또는 수리 속도(생성 시 hpGain 산정)에 쓰이는 units.dat[42]
+function setBuildTime(uid, frames) {
+    if (uid >= 228 || frames == 0 || frames > 6000) return 0;
+    wwrite(UNITS_BUILD_TIME + uid * 2, frames);
+    return 1;
+}
+
+// 레이스에 Order 30 (테란 건물 배치) 직접 발령 (홀/짝 타일 자동 정렬 + 가드)
+function orderTerranBuild(builder, uid, x, y) {
+    if (builder == 0 || uid >= 228) return 0;
+    if (bread(builder + 0x4D) == 0 || dwread(builder + 0x08) == 0 || dwread(builder + 0x0C) == 0) return 0;
+    const slot = bread(builder + 0xA4);
+    if (slot >= 5) return 0;
+    if (x < 64 || y < 64) return 0;
+
+    const pw = wread(UNITS_PLACE_BOX + uid * 4);
+    const ph = wread(UNITS_PLACE_BOX + uid * 4 + 2);
+    var ax = x & 0xFFE0;
+    var ay = y & 0xFFE0;
+    if ((pw & 32) != 0) ax += 16;
+    if ((ph & 32) != 0) ay += 16;
+
+    wwrite(builder + 0x98 + slot * 2, uid);
+    wwrite(builder + 0x58, ax);
+    wwrite(builder + 0x5A, ay);
+    dwwrite(builder + 0x5C, 0);
+    bwrite(builder + 0x4E, 0);
+    bwrite(builder + 0x4D, 30);
+    return 1;
+}
+
+// 레이스에 Order 34 (수리) 직접 발령 (원판 대상 검사는 엔진이 그대로 수행)
+function orderRepair(builder, target) {
+    if (builder == 0 || target == 0) return 0;
+    if (bread(builder + 0x4D) == 0 || dwread(builder + 0x08) == 0 || dwread(builder + 0x0C) == 0) return 0;
+    if (bread(target + 0x4D) == 0 || dwread(target + 0x08) == 0 || dwread(target + 0x0C) == 0) return 0;
+    wwrite(builder + 0x58, wread(target + 0x28));
+    wwrite(builder + 0x5A, wread(target + 0x2A));
+    dwwrite(builder + 0x5C, target);
+    bwrite(builder + 0x4E, 0);
+    bwrite(builder + 0x4D, 34);
+    return 1;
+}

@@ -1,0 +1,381 @@
+// p9-p11-functional-combat-cpu: 2창(P1 | P2) P9~P11 확장 전투 CPU 대조(차단 vs orderState=0 사격·은폐 처치) + F12 대규모 교전 무디싱크
+import tech as T;
+
+const NEXT_UNIT   = 0x628438;
+const SHARED_VIS  = 0x57F1EC;
+const FOG_TICK    = 0x51CE98;
+
+const KEY_D_J     = 220;
+const KEY_D_K     = 221;
+const KEY_D_L     = 222;
+const KEY_D_F12   = 223;
+
+const UID_MARINE  = 0;
+const UID_TANK    = 5;
+const UID_DT      = 61;  // 영구 은폐 Dark Templar (CUnit+0xE4 |= 1<<8 탐지 사살 실증!)
+const UID_ZEALOT  = 65;
+const UID_REVEALER = 101;
+
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+const P9_N  = 5; // P9 전투 분대 (마린 3 + 질럿 2)
+const TGT_N = 5; // 표적 분대 (P1 마린 2 + P2 마린 2 + P1 영구 은폐 다크 템플러 1)
+
+const p9Units  = EUDArray(8);
+const p10Units = EUDArray(4);
+const tgtUnits = EUDArray(8);
+
+var t            = 0;
+var bypassActive = 0; // 0: 대조군(orderState=1 사격 차단), 1: [J] orderState=0 우회 가동!
+var baseP1Deaths = 0;
+var baseP2Deaths = 0;
+var baseDtDeaths = 0;
+
+var cmdCool      = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+// F12 스트레스
+var stPhase      = 0;
+var stWait       = 0;
+var stMask       = 0;
+var stDone       = 0;
+var stP9Start    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 확장 플레이어(P9~P11)는 CreateUnit 직접 생성이 막히므로 P3으로 생성 후 GiveUnits로 이관한다.
+function spawnExtPtr(uid, extOwner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P3);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, uid, P3, $L("Location 1"), extOwner);
+    return u;
+}
+
+function lookAtAll(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function clearArena() {
+    GiveUnits(All, "(any unit)", P9,  $L("Anywhere"), P3);
+    GiveUnits(All, "(any unit)", P10, $L("Anywhere"), P3);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_DT,     P1);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit(UID_MARINE, P9);
+    RemoveUnit(UID_ZEALOT, P9);
+    RemoveUnit(UID_MARINE, P10);
+    RemoveUnit(UID_TANK,   P9);
+    for (var i = 0; i < 8; i++) {
+        p9Units[i]  = 0;
+        tgtUnits[i] = 0;
+    }
+    for (var j = 0; j < 4; j++) p10Units[j] = 0;
+}
+
+function pinPassiveTarget(u) {
+    if (u == 0) return;
+    // 표적 분대는 제자리 대기(CanMove 해제 + Hold) -> 순수 P9 사격/처치 능력 대조
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FDFFFF);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function spawnArena() {
+    clearArena();
+
+    // P9(player 8) · P10(player 9) <-> P1/P2 양방향 적대 설정
+    T.setExtPlayerHostile(8, 0);
+    T.setExtPlayerHostile(8, 1);
+    T.setExtPlayerHostile(9, 0);
+    T.setExtPlayerHostile(9, 1);
+
+    // 좌측: P9(player 8) 전투 CPU 분대 (마린 3 + 질럿 2)
+    p9Units[0] = spawnExtPtr(UID_MARINE, P9, 864, 944);
+    p9Units[1] = spawnExtPtr(UID_MARINE, P9, 864, 988);
+    p9Units[2] = spawnExtPtr(UID_MARINE, P9, 864, 1032);
+    p9Units[3] = spawnExtPtr(UID_ZEALOT, P9, 904, 964);
+    p9Units[4] = spawnExtPtr(UID_ZEALOT, P9, 904, 1012);
+
+    // 우측: P1/P2 표적 분대 (P1 마린 2 + P2 마린 2 + 영구 은폐 P1 다크 템플러 1)
+    // 거리 ~220px(마린 사거리 밖) -> P9가 검은 안개 너머로 직접 추적·접근해 사격·처치해야 함!
+    tgtUnits[0] = spawnPtr(UID_MARINE, P1, 1120, 956);
+    tgtUnits[1] = spawnPtr(UID_MARINE, P1, 1120, 1020);
+    tgtUnits[2] = spawnPtr(UID_MARINE, P2, 1168, 956);
+    tgtUnits[3] = spawnPtr(UID_MARINE, P2, 1168, 1020);
+    tgtUnits[4] = spawnPtr(UID_DT,     P1, 1144, 988);
+
+    for (var i = 0; i < TGT_N; i++) {
+        pinPassiveTarget(tgtUnits[i]);
+    }
+    // 표적은 처치 속도를 선명히 보여주기 위해 HP 20으로 조정
+    for (var k = 0; k < TGT_N; k++) {
+        if (tgtUnits[k] != 0) dwwrite(tgtUnits[k] + 0x08, 20 * 256);
+    }
+
+    baseP1Deaths = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 0) * 4);
+    baseP2Deaths = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 1) * 4);
+    baseDtDeaths = dwread(T.DEATHS_BASE + (UID_DT     * 12 + 0) * 4);
+}
+
+function pickLiveTarget() {
+    for (var i = 0; i < TGT_N; i++) {
+        if (T.isUnitAlive(tgtUnits[i]) == 1) return tgtUnits[i];
+    }
+    return 0;
+}
+
+function countAliveTargets() {
+    var c = 0;
+    for (var i = 0; i < TGT_N; i++) {
+        if (T.isUnitAlive(tgtUnits[i]) == 1) c += 1;
+    }
+    return c;
+}
+
+function countAliveP9() {
+    var c = 0;
+    for (var i = 0; i < P9_N; i++) {
+        if (T.isUnitAlive(p9Units[i]) == 1) c += 1;
+    }
+    return c;
+}
+
+function driveExtSquads() {
+    const tgt = pickLiveTarget();
+    if (tgt == 0) return;
+    for (var i = 0; i < P9_N; i++) {
+        T.tickExtCombatUnit(p9Units[i], tgt, bypassActive);
+    }
+    for (var j = 0; j < 4; j++) {
+        if (p10Units[j] != 0) {
+            T.tickExtCombatUnit(p10Units[j], tgt, bypassActive);
+        }
+    }
+}
+
+function toggleBypassMode() {
+    bypassActive = 1 - bypassActive;
+}
+
+// [K] P9+P10 혼합 웨이브 + P1/P2 반격 교전 스폰
+function spawnMutualFirefight() {
+    clearArena();
+    T.setExtPlayerHostile(8, 0);
+    T.setExtPlayerHostile(8, 1);
+    T.setExtPlayerHostile(9, 0);
+    T.setExtPlayerHostile(9, 1);
+
+    p9Units[0]  = spawnExtPtr(UID_MARINE, P9,  912, 956);
+    p9Units[1]  = spawnExtPtr(UID_MARINE, P9,  912, 988);
+    p9Units[2]  = spawnExtPtr(UID_MARINE, P9,  912, 1020);
+    p9Units[3]  = spawnExtPtr(UID_ZEALOT, P9,  948, 972);
+    p9Units[4]  = spawnExtPtr(UID_ZEALOT, P9,  948, 1004);
+    p10Units[0] = spawnExtPtr(UID_MARINE, P10, 880, 972);
+    p10Units[1] = spawnExtPtr(UID_MARINE, P10, 880, 1004);
+
+    // P1/P2는 자유 반격 가능(CanMove 허용) -> 쌍방 사살·피격·사망 검증!
+    tgtUnits[0] = spawnPtr(UID_MARINE, P1, 1088, 956);
+    tgtUnits[1] = spawnPtr(UID_MARINE, P1, 1088, 988);
+    tgtUnits[2] = spawnPtr(UID_MARINE, P2, 1120, 956);
+    tgtUnits[3] = spawnPtr(UID_MARINE, P2, 1120, 988);
+    tgtUnits[4] = spawnPtr(UID_DT,     P1, 1104, 1020);
+
+    for (var k = 0; k < P9_N; k++) {
+        if (p9Units[k] != 0) dwwrite(p9Units[k] + 0x08, 25 * 256);
+    }
+    for (var m = 0; m < TGT_N; m++) {
+        if (tgtUnits[m] != 0) dwwrite(tgtUnits[m] + 0x08, 25 * 256);
+    }
+    bypassActive = 1;
+}
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, AlliedVictory);
+    setcurpl(P2); SetAllianceStatus(P1, AlliedVictory);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    RemoveUnit(UID_REVEALER, P1);
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    bypassActive = 0; // 대조 모드(사격 차단)부터 시작
+    spawnArena();
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stPhase = 0;
+        stWait  = 0;
+        stMask  = 0;
+        stDone  = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+
+    t += 1;
+    driveExtSquads();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool      = 10;
+        keyFlashSlot = 1;
+        keyFlashTick = 18;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool      = 10;
+        keyFlashSlot = 2;
+        keyFlashTick = 18;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool      = 10;
+        keyFlashSlot = 3;
+        keyFlashTick = 18;
+        return 3;
+    }
+    return 0;
+}
+
+function resetStage() {
+    bypassActive = 0;
+    spawnArena();
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+// F12 스트레스 (2P win2 완전 동기):
+// Bit 1: 가드 거부(player < 8, 포탑 탱크 5, 동맹 행렬 범위 밖) 검증
+// Bit 2: P9 + P10 vs P1 + P2 쌍방 대량 교전(사살 + 피격 사망) 무크래시 완주
+// Bit 4: 피해자 Deaths 증가 + P9 킬스코어 0(<8 가드) + 0 디싱크 확인
+function tickStress() {
+    if (stPhase == 0) {
+        var g = 0;
+        g += T.setExtPlayerHostile(0, 1);
+        g += T.setExtPlayerHostile(11, 0);
+        const tankP9 = spawnExtPtr(UID_TANK, P9, 768, 768);
+        g += T.canDriveExtCombatUnit(tankP9);
+        GiveUnits(All, UID_TANK, P9, $L("Anywhere"), P3);
+        RemoveUnit(UID_TANK, P3);
+        if (g == 0) stMask |= 1;
+
+        spawnMutualFirefight();
+        stP9Start = countAliveP9();
+        stPhase = 1;
+        stWait  = 0;
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        driveExtSquads();
+        // P1/P2 유닛도 P9에게 반격 사격 유도
+        if (stWait == 4) {
+            boxLoc($L("Location 1"), 1104, 988, 96);
+            boxLoc($L("Location 2"), 912, 988, 64);
+            Order(UID_MARINE, P1, $L("Location 1"), Attack, $L("Location 2"));
+            Order(UID_MARINE, P2, $L("Location 1"), Attack, $L("Location 2"));
+        }
+        if (countAliveTargets() == 0 || stWait >= 160) {
+            stMask |= 2;
+            stPhase = 2;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 4) {
+            const p1D = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 0) * 4) - baseP1Deaths;
+            const p2D = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 1) * 4) - baseP2Deaths;
+            const p9KS = dwread(T.KILL_SCORE_ARR + 8 * 4);
+            if ((p1D + p2D) >= 2 && p9KS == 0) {
+                stMask |= 4;
+            }
+            stDone  = 1;
+            stPhase = 3;
+        }
+    }
+}
+
+function observe() {
+    const aliveTgt = countAliveTargets();
+    const p1D      = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 0) * 4) - baseP1Deaths;
+    const p2D      = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 1) * 4) - baseP2Deaths;
+    const dtD      = dwread(T.DEATHS_BASE + (UID_DT     * 12 + 0) * 4) - baseDtDeaths;
+    const p9Kills  = p1D + p2D + dtD;
+    const p9KS     = dwread(T.KILL_SCORE_ARR + 8 * 4);
+    const p9Alive  = countAliveP9();
+
+    SetDeaths(P8, SetTo, t,            200);
+    SetDeaths(P8, SetTo, bypassActive, 201);
+    SetDeaths(P8, SetTo, aliveTgt,     202);
+    SetDeaths(P8, SetTo, p9Kills,      203);
+    SetDeaths(P8, SetTo, dtD,          204);
+    SetDeaths(P8, SetTo, p9KS,         205);
+    SetDeaths(P8, SetTo, p9Alive,      206);
+    SetDeaths(P8, SetTo, stMask,       208);
+    SetDeaths(P8, SetTo, stDone,       215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        const aliveTgt = countAliveTargets();
+        const p1D = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 0) * 4) - baseP1Deaths;
+        const p2D = dwread(T.DEATHS_BASE + (UID_MARINE * 12 + 1) * 4) - baseP2Deaths;
+        const dtD = dwread(T.DEATHS_BASE + (UID_DT     * 12 + 0) * 4) - baseDtDeaths;
+        const p9KS = dwread(T.KILL_SCORE_ARR + 8 * 4);
+
+        if (bypassActive == 0) {
+            printAt(0, "\x03[P9-P11 Combat CPU] \x06CONTROL (orderState=1): \x048-bit Vision Blocked! | Targets: \x07{} \x04| Kills: \x07{}", aliveTgt, p1D + p2D + dtD);
+        } else {
+            printAt(0, "\x03[P9-P11 Combat CPU] \x07BYPASS ACTIVE (orderState=0 + Det): \x04Targets: \x07{} \x04| Victim Deaths: \x07{} \x04| P9 KillScore: \x07{}", aliveTgt, p1D + p2D + dtD, p9KS);
+        }
+
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Toggle orderState=0 Bypass\x04   [K] P9+P10 Mutual Firefight   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Toggle orderState=0 Bypass   \x07[K] P9+P10 Mutual Firefight\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Toggle orderState=0 Bypass   [K] P9+P10 Mutual Firefight   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Toggle orderState=0 Bypass   [K] P9+P10 Mutual Firefight   [L] Reset");
+        setcurpl(cp);
+    }
+}

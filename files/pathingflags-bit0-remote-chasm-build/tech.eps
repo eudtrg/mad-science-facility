@@ -1,0 +1,232 @@
+// pathingflags-bit0-remote-chasm-build: SCV 경로 플래그 비트 0 기반 2타일 물 해협 너머 원격 건설 라이브러리
+// 3대 안전 가드(해안 1틱 도달 불가 경합 승격, 시공 중 충돌 비트 유지 해안 용접 고정, 완공 자동 복원 처리)를 포함한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+const FIRST_ACTIVE = 0x628430;
+
+const UID_SCV = 7;
+const UID_PROBE = 64;
+const UID_BARRACKS = 111;
+const UID_TURRET = 124;
+const UID_BUNKER = 125;
+const UID_PYLON = 156;
+
+const ORDER_BUILD_TERRAN = 30;
+const ORDER_BUILD_PROTOSS = 31;
+const ORDER_CONSTRUCT = 33;
+const ORDER_RESET_COLLISION = 150;
+
+const BUILD_RANGE_SCV = 128;
+
+const ST_COMPLETED = 0x00000001;
+const ST_UNREACHABLE = 0x00080000;
+const ST_HAS_COLLIDE = 0x00100000;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isRemoteCapableScv(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_SCV) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;
+    return 1;
+}
+
+function isCompletedBuilding(u, expectedUid) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != expectedUid) return 0;
+    if ((dwread(u + 0xDC) & ST_COMPLETED) == 0) return 0;
+    return 1;
+}
+
+function isWithinBuildRange(x1, y1, x2, y2, maxRange) {
+    const dx = absDiff(x1, x2);
+    const dy = absDiff(y1, y2);
+    if (dx > maxRange || dy > maxRange) return 0;
+    if (dx * dx + dy * dy <= maxRange * maxRange) return 1;
+    return 0;
+}
+
+// 지상 SCV의 경로 플래그(CUnit+0x105) 비트 0만 꺼서 건물 배치 권역 도달성 검사만 우회한다
+// 지형 충돌과 길찾기는 CUnit+0xDC 비트 20이 담당하므로 지상 이동 물리는 그대로 유지된다
+function enableRemoteChasmBuild(scv) {
+    if (isRemoteCapableScv(scv) == 0) return 0;
+    bwrite(scv + 0x105, bread(scv + 0x105) & 0xFE);
+    return 1;
+}
+
+// 경로 플래그 비트 0을 1로 복원해 해협 너머 건물 배치 권역 차단을 즉시 되돌린다
+function disableRemoteChasmBuild(scv) {
+    if (isRemoteCapableScv(scv) == 0) return 0;
+    bwrite(scv + 0x105, bread(scv + 0x105) | 1);
+    return 1;
+}
+
+function isRemoteChasmBuildEnabled(scv) {
+    if (isRemoteCapableScv(scv) == 0) return 0;
+    if ((bread(scv + 0x105) & 1) == 0) return 1;
+    return 0;
+}
+
+// 가드 1: 해안 대기 SCV가 물 너머 건설 오더(30)를 받았을 때 길찾기 실패로
+// 같은 틱에 도달 불가 비트(bit 19)가 세워져 착공이 취소되는 경합을 방지한다
+function promoteRemoteBuildInRange(scv) {
+    if (isRemoteCapableScv(scv) == 0) return 0;
+    if (bread(scv + 0x4D) != ORDER_BUILD_TERRAN) return 0;
+    const oState = bread(scv + 0x4E);
+    if (oState != 0 && oState != 1) return 0;
+    if ((bread(scv + 0x105) & 1) != 0) return 0;
+
+    const px = wread(scv + 0x28);
+    const py = wread(scv + 0x2A);
+    const tx = wread(scv + 0x58);
+    const ty = wread(scv + 0x5A);
+    if (isWithinBuildRange(px, py, tx, ty, BUILD_RANGE_SCV) == 0) return 0;
+
+    wwrite(scv + 0x10, px);
+    wwrite(scv + 0x12, py);
+    const st = dwread(scv + 0xDC);
+    if ((st & ST_UNREACHABLE) != 0) {
+        dwwrite(scv + 0xDC, st - ST_UNREACHABLE);
+    }
+    bwrite(scv + 0x4E, 1);
+    bwrite(scv + 0x85, 0);
+    return 1;
+}
+
+// 가드 2: 착공 직후 엔진이 끄는 충돌 비트(bit 20)를 즉시 복원하고 오더 33 상태를 7로 고정해
+// SCV가 물 해협을 건너가지 않고 남쪽 해안에 선 채 용접 불꽃으로 정식 완공하도록 유지한다
+function anchorRemoteConstructOnShore(scv) {
+    if (isRemoteCapableScv(scv) == 0) return 0;
+    if (bread(scv + 0x4D) != ORDER_CONSTRUCT) return 0;
+    const bldg = dwread(scv + 0x5C);
+    if (isAliveUnit(bldg) == 0) return 0;
+
+    const st = dwread(scv + 0xDC);
+    if ((st & ST_HAS_COLLIDE) == 0) {
+        dwwrite(scv + 0xDC, st | ST_HAS_COLLIDE);
+    }
+    const oState = bread(scv + 0x4E);
+    if (oState >= 3 && oState <= 6) {
+        wwrite(scv + 0x10, wread(scv + 0x28));
+        wwrite(scv + 0x12, wread(scv + 0x2A));
+        bwrite(scv + 0x4E, 7);
+    }
+    return 1;
+}
+
+// SCV에 테란 건설 오더(30)를 발령한다 (immediateState=0은 일반 클릭 진입, 1은 즉시 배치 검사 진입)
+function issueScvBuildOrder(scv, bldgUid, targetX, targetY, immediateState) {
+    if (isRemoteCapableScv(scv) == 0) return 0;
+    bwrite(scv + 0xA4, 0);
+    wwrite(scv + 0x98, bldgUid);
+    wwrite(scv + 0x58, targetX);
+    wwrite(scv + 0x5A, targetY);
+    dwwrite(scv + 0x5C, 0);
+    bwrite(scv + 0x85, 0);
+    if (immediateState == 1) {
+        wwrite(scv + 0x10, wread(scv + 0x28));
+        wwrite(scv + 0x12, wread(scv + 0x2A));
+        const st = dwread(scv + 0xDC);
+        if ((st & ST_UNREACHABLE) != 0) {
+            dwwrite(scv + 0xDC, st - ST_UNREACHABLE);
+        }
+        bwrite(scv + 0x4E, 1);
+    } else {
+        bwrite(scv + 0x4E, 0);
+    }
+    bwrite(scv + 0x4D, ORDER_BUILD_TERRAN);
+    return 1;
+}
+
+// 해안 보조 SCV를 미완성 건물 원격 협동 용접(오더 33 상태 7)에 합류시킨다
+function assignCoopShoreWeld(scv, bldg) {
+    if (isRemoteCapableScv(scv) == 0 || isAliveUnit(bldg) == 0) return 0;
+    if ((dwread(bldg + 0xDC) & ST_COMPLETED) != 0) return 0;
+    wwrite(scv + 0x10, wread(scv + 0x28));
+    wwrite(scv + 0x12, wread(scv + 0x2A));
+    const st = dwread(scv + 0xDC);
+    if ((st & ST_HAS_COLLIDE) == 0) {
+        dwwrite(scv + 0xDC, st | ST_HAS_COLLIDE);
+    }
+    dwwrite(scv + 0x5C, bldg);
+    bwrite(scv + 0x4E, 7);
+    bwrite(scv + 0x85, 0);
+    bwrite(scv + 0x4D, ORDER_CONSTRUCT);
+    return 1;
+}
+
+// 대조 검증용: 프로브(64)에 경로 플래그 비트 0을 끄고 프로토스 건설 오더(31)를 발령한다
+function issueProbeBuildOrder(probe, bldgUid, targetX, targetY) {
+    if (isAliveUnit(probe) == 0) return 0;
+    if (wread(probe + 0x64) != UID_PROBE) return 0;
+    if (bread(probe + 0x4C) >= 8) return 0;
+    bwrite(probe + 0x105, bread(probe + 0x105) & 0xFE);
+    bwrite(probe + 0xA4, 0);
+    wwrite(probe + 0x98, bldgUid);
+    wwrite(probe + 0x58, targetX);
+    wwrite(probe + 0x5A, targetY);
+    dwwrite(probe + 0x5C, 0);
+    bwrite(probe + 0x4E, 0);
+    bwrite(probe + 0x85, 0);
+    bwrite(probe + 0x4D, ORDER_BUILD_PROTOSS);
+    return 1;
+}
+
+// 매 프레임 지정 플레이어의 원격 시공 SCV에 해안 착공 승격, 해안 용접 고정, 연속 모드 재활성화를 적용한다
+function maintainRemoteBuildForPlayer(owner, keepContinuous, skipPromoteScv) {
+    if (owner >= 8) return 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        const ord = bread(u + 0x4D);
+        if (ord != 0 && bread(u + 0x4C) == owner && wread(u + 0x64) == UID_SCV) {
+            if (ord == ORDER_BUILD_TERRAN && u != skipPromoteScv) {
+                promoteRemoteBuildInRange(u);
+            } else if (ord == ORDER_CONSTRUCT) {
+                const bldg = dwread(u + 0x5C);
+                if (isAliveUnit(bldg) == 1) {
+                    const isRemote = (bread(u + 0x105) & 1) == 0 ? 1 : 0;
+                    const farDist = isWithinBuildRange(wread(u + 0x28), wread(u + 0x2A), wread(bldg + 0x28), wread(bldg + 0x2A), 96) == 0 ? 1 : 0;
+                    if (isRemote == 1 || farDist == 1) {
+                        anchorRemoteConstructOnShore(u);
+                    }
+                }
+            } else if (keepContinuous == 1 && ord != ORDER_RESET_COLLISION) {
+                enableRemoteChasmBuild(u);
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 1;
+}
+
+// 지정 좌표 반경 안의 특정 건물 포인터를 찾는다
+function findUnitAt(owner, uid, x, y, radius) {
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x4C) == owner && wread(u + 0x64) == uid) {
+            if (absDiff(wread(u + 0x28), x) <= radius && absDiff(wread(u + 0x2A), y) <= radius) {
+                return u;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}

@@ -1,0 +1,149 @@
+// airborne-twoway-nydus-wormhole: 맨땅 니더스 커널 변태, 크립 섬 자동 생성, 출구 이륙 비행과 3종족 양방향 워프
+// 9개 결합 주소를 onPluginStart()에서 니더스 커널(134)이 0기일 때 1회 패치하면
+// 이후 변태, 출구 건설, 이착륙, 진입, 상대 출구 연쇄 파괴는 전부 엔진 기본 흐름으로 돈다.
+
+const NYDUS_UID   = 134;
+const NYDUS_FLY   = 29;   // units.dat[0][134] (니더스 전용 flingy)
+const NYDUS_SPR   = 174;  // flingy.dat[0][29] (니더스 전용 스프라이트)
+const LIFT_IMAGE  = 309;  // 사이언스 퍼실리티 이미지 (이착륙 애니메이션 보유 스크립트)
+const DRONE_UID   = 41;
+const MARINE_UID  = 0;
+const TANK_UID    = 5;
+const ZEALOT_UID  = 65;
+
+const AVAIL_BASE     = 0x57F27C;   // 플레이어 유닛 가용성 (1B x 228 x 12)
+const UNITS_FLAGS    = 0x664080;   // units.dat[22] 특성 플래그 (4B x 228)
+const UNITS_RCLICK   = 0x662098;   // units.dat[28] 우클릭 동작 (1B x 228)
+const UNITS_BUILD_T  = 0x660428;   // units.dat[42] 생산 시간 (2B x 228)
+const UNITS_GROUP    = 0x6637A0;   // units.dat[44] 종족 그룹 플래그 (1B x 228)
+const FLINGY_SPEED   = 0x6C9EF8;   // flingy.dat[1] 최고 속도 (4B x 209)
+const FLINGY_ACCEL   = 0x6C9C78;   // flingy.dat[2] 가속도 (2B x 209)
+const FLINGY_HALT    = 0x6C9930;   // flingy.dat[3] 정지 거리 (4B x 209)
+const FLINGY_TURN    = 0x6C9E20;   // flingy.dat[4] 선회 반경 (1B x 209)
+const FLINGY_CTRL    = 0x6C9858;   // flingy.dat[6] 이동 제어 방식 (1B x 209)
+const SPRITES_IMAGE  = 0x666160;   // sprites.dat[0] 이미지 번호 (2B x 517)
+const UNIT_REQ_START = 0x514178;
+const UNIT_REQ_END   = 0x5145B0;
+const S_BUTTON_NYDUS = 0x518E30;   // s_button[134] (12B)
+const BTN_BUF        = 0x5166F8;   // 영웅 스투코프(104) 9버튼 버퍼 앞 6칸 (120B)
+const CUR_BTNSET     = 0x68C14C;
+
+const FLAG_ADD       = 0x80000020; // 완공 시 크립 생성 + 비행 건물
+const FLAG_KEEP      = 0xFFFDFFFF; // 크립 필요 해제
+
+const FN_COND_LIFTED   = 0x00428420;
+const FN_COND_NO_EXIT  = 0x00428340;
+const FN_COND_CAN_LAND = 0x004283F0;
+const FN_COND_CAN_LIFT = 0x004287D0;
+const FN_ACT_MOVE      = 0x00424440;
+const FN_ACT_STOP      = 0x004233F0;
+const FN_ACT_PATROL    = 0x00424140;
+const FN_ACT_NYDUS_EXIT= 0x00423C40;
+const FN_ACT_LAND      = 0x00423C30;
+const FN_ACT_LIFT      = 0x00423230;
+
+var unitReqAddr = 0;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr);
+}
+
+// unit_req_table에서 [134, 0xFF02, 41, 0xFF11, 133] (드론 + 하이브 필요) 블록을 찾는다.
+function findNydusUnitReq() {
+    if (unitReqAddr != 0) return unitReqAddr;
+    for (var p = UNIT_REQ_START; p < UNIT_REQ_END; p += 2) {
+        if (wread(p) == NYDUS_UID && wread(p + 2) == 0xFF02 && wread(p + 4) == DRONE_UID) {
+            const op = wread(p + 6);
+            const arg = wread(p + 8);
+            if ((op == 0xFF11 && arg == 0x0085) || (op == 0xFF02 && arg == DRONE_UID)) {
+                unitReqAddr = p;
+                return p;
+            }
+        }
+    }
+    return 0;
+}
+
+function initAirborneWormhole(player) {
+    if (player >= 8) return 0;
+    const req = findNydusUnitReq();
+    if (req == 0) return 0;
+
+    // 1) 크립 생성 + 비행 건물 부여, 크립 필요 해제
+    const fa = UNITS_FLAGS + NYDUS_UID * 4;
+    dwwrite(fa, (dwread(fa) | FLAG_ADD) & FLAG_KEEP);
+
+    // 2) 우클릭 동작 2(이동 전용): 이륙 후 우클릭 비행
+    bwrite(UNITS_RCLICK + NYDUS_UID, 2);
+
+    // 3) 4) flingy 29: 이동 제어 1, 선회 27, 속도, 가속, 정지 거리는 커맨드 센터와 같게
+    bwrite(FLINGY_CTRL + NYDUS_FLY, 1);
+    bwrite(FLINGY_TURN + NYDUS_FLY, 27);
+    dwwrite(FLINGY_SPEED + NYDUS_FLY * 4, 427);
+    wwrite(FLINGY_ACCEL + NYDUS_FLY * 2, 33);
+    dwwrite(FLINGY_HALT + NYDUS_FLY * 4, 2763);
+
+    // 5) 스프라이트 174 이미지 86 -> 309 (6프레임, 이착륙 애니메이션 완비)
+    wwrite(SPRITES_IMAGE + NYDUS_SPR * 2, LIFT_IMAGE);
+
+    // 6) 6버튼: 이동, 정지, 순찰, 출구 건설(원판 20B 그대로, pos만 7), 착륙, 이륙
+    writeButtonEntry(BTN_BUF + 0,   1, 228, FN_COND_LIFTED,   FN_ACT_MOVE,       0, 0,   664);
+    writeButtonEntry(BTN_BUF + 20,  2, 229, FN_COND_LIFTED,   FN_ACT_STOP,       0, 0,   665);
+    writeButtonEntry(BTN_BUF + 40,  3, 254, FN_COND_LIFTED,   FN_ACT_PATROL,     0, 0,   667);
+    writeButtonEntry(BTN_BUF + 60,  7, 134, FN_COND_NO_EXIT,  FN_ACT_NYDUS_EXIT, 134, 134, 629);
+    writeButtonEntry(BTN_BUF + 80,  9, 283, FN_COND_CAN_LAND, FN_ACT_LAND,       0, 134, 670);
+    writeButtonEntry(BTN_BUF + 100, 9, 282, FN_COND_CAN_LIFT, FN_ACT_LIFT,       0, 0,   671);
+
+    // 7) s_button[134] -> 6버튼 버퍼
+    dwwrite(S_BUTTON_NYDUS + 0, 6);
+    dwwrite(S_BUTTON_NYDUS + 4, BTN_BUF);
+    dwwrite(S_BUTTON_NYDUS + 8, 0xFFFF);
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+
+    // 8) 하이브 필요 -> 드론 확인으로 교체 (블록 길이와 0xFFFF 종결 유지)
+    wwrite(req + 6, 0xFF02);
+    wwrite(req + 8, DRONE_UID);
+
+    bwrite(AVAIL_BASE + player * 228 + NYDUS_UID, 1);
+    return 1;
+}
+
+// 9) 진입 유닛 종족 비트를 저그로 바꾼다. 해당 종류가 생성되기 전에 호출해야 인구 풀이 어긋나지 않는다.
+function enableWormholeRider(uid) {
+    if (uid >= 228) return 0;
+    const ga = UNITS_GROUP + uid;
+    bwrite(ga, (bread(ga) & 0xF9) | 0x01);
+    return 1;
+}
+
+// 선택: 변태와 출구 건설 시간 (프레임)
+function setWormholeMorphTime(frames) {
+    if (frames == 0 || frames > 6000) return 0;
+    wwrite(UNITS_BUILD_T + NYDUS_UID * 2, frames);
+    return 1;
+}
+
+function isWormholeAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (wread(u + 0x64) != NYDUS_UID) return 0;
+    return 1;
+}
+
+// 연결된 상대 출구 (CUnit+0xD0). 한쪽이 죽으면 엔진이 상대를 함께 파괴하고 칸을 비운다.
+function getWormholePartner(u) {
+    if (isWormholeAlive(u) == 0) return 0;
+    return dwread(u + 0xD0);
+}
+
+function isWormholeAirborne(u) {
+    if (isWormholeAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x04) == 0) return 0;
+    return 1;
+}

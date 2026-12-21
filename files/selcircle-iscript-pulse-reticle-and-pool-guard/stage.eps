@@ -1,0 +1,330 @@
+// selcircle-iscript-pulse-reticle-and-pool-guard: 6티어 3막 무대, 2창 동기 관측, 1인 [J]/[K]/[L] 체험, 영문 HUD
+import tech as T;
+
+const NEXT_UNIT, SYNC_SEL_P1, PLAYER_TYPE, RNG_SEED, VK_ARRAY = 0x628438, 0x6284E8, 0x57EEE8, 0x51CA14, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const LOC_WORK, LOC_CAM, LOC_ALL = $L("Location 1"), $L("Location 2"), $L("Anywhere");
+const CAM_X, CAM_Y = 1024, 960;
+
+const UID_MARINE, UID_TANK, UID_BC, UID_HYDRA, UID_ULTRA, UID_DRAGOON, UID_REVEALER = 0, 5, 12, 38, 39, 66, 101;
+const ORDER_ATTACK_UNIT, ORDER_NOTHING, ORDER_HOLD = 10, 23, 107;
+
+// 3막 타이밍 (24fps 기준 약 18.2초 완주 -> 샌드박스 진입)
+const T_ACT1_INPUT, T_ACT2A, T_ACT2B, T_ACT2C, T_ACT3, T_SANDBOX = 6, 156, 206, 260, 332, 436;
+
+const _keyPrev, squadU, squadUid, squadX, squadY = EUDArray(3), EUDArray(6), EUDArray(6), EUDArray(6), EUDArray(6);
+
+var t, act, subPhase, curMode, alertCycle, soloMode, inputReady = 0, 1, 0, 1, 0, 1, 0;
+var keyFlashSlot, keyFlashTick, p3Ultra, p3Bc, p2Mar, p2Drg = 255, 0, 0, 0, 0, 0;
+var tierMask, guardOk, p1SelCount, prevP1SelCount, p1SelPeak = 0, 0, 0, 0, 0;
+var reselectCount, targetCmdCount, lastTargetPtr, squadAlive, latchedRng = 0, 0, 0, 0, 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function isAliveUnit(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    if (owner == 0) CreateUnit(1, uid, LOC_WORK, P1);
+    else if (owner == 1) CreateUnit(1, uid, LOC_WORK, P2);
+    else if (owner == 2) CreateUnit(1, uid, LOC_WORK, P3);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function setOrderIfDiff(u, ord) {
+    if (isAliveUnit(u) == 0) return;
+    if (bread(u + 0x4D) != ord) {
+        bwrite(u + 0x4D, ord);
+        bwrite(u + 0x4E, 0);
+    }
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot, keyFlashTick = slot, 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function countHumans() {
+    var cnt = 0;
+    for (var p = 0; p < 8; p++) {
+        if (dwread(PLAYER_TYPE + p * 36) == 2) cnt += 1;
+    }
+    return cnt;
+}
+
+function auditGuardsAndTiers() {
+    var tm = 0;
+    for (var i = 0; i < 6; i++) {
+        if (T.getUnitSelTier(squadUid[i]) == i) tm |= (1 << i);
+    }
+    tierMask = tm;
+
+    var ok = 1;
+    if (T.isSafeSelScript(T.SCR_CURE) != 1 || T.isSafeSelScript(T.SCR_VANILLA) != 1) ok = 0;
+    if (T.isSafeSelScript(T.SCR_STROBE_2F) != 1 || T.isSafeSelScript(T.SCR_PULSE_4F) != 1) ok = 0;
+    if (T.isSafeSelScript(T.SCR_PULSE_6F) != 1 || T.isSafeSelScript(T.SCR_PULSE_12F) != 1) ok = 0;
+    if (T.isSafeSelScript(T.SCR_PULSE_15F) != 1 || T.isSafeSelScript(T.SCR_PULSE_24F) != 1) ok = 0;
+    if (T.isSafeSelScript(T.SCR_PULSE_48F) != 1) ok = 0;
+    // 비검증/tmprm/범위초과 스크립트 거부 확인
+    if (T.isSafeSelScript(0) != 0 || T.isSafeSelScript(103) != 0) ok = 0;
+    if (T.isSafeSelScript(276) != 0 || T.isSafeSelScript(411) != 0) ok = 0;
+    if (T.setTierSelScript(10, T.SCR_CURE) != 0 || T.setTierSelScript(0, 103) != 0) ok = 0;
+    guardOk = ok;
+}
+
+function reanchorSquad() {
+    for (var i = 0; i < 6; i++) {
+        boxLoc(LOC_WORK, squadX[i], squadY[i], 8);
+        MoveUnit(1, squadUid[i], P1, LOC_ALL, LOC_WORK);
+        setOrderIfDiff(squadU[i], ORDER_HOLD);
+    }
+    lastTargetPtr = 0;
+}
+
+function initStage() {
+    t, act, subPhase, curMode, alertCycle, inputReady = 0, 1, 0, 1, 0, 0;
+    p1SelCount, prevP1SelCount, p1SelPeak, reselectCount = 0, 0, 0, 0;
+    targetCmdCount, lastTargetPtr, latchedRng = 0, 0, 0;
+    soloMode = (countHumans() <= 1) ? 1 : 0;
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P12);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+
+    spawnPtr(UID_REVEALER, 0, 864, 920);
+    spawnPtr(UID_REVEALER, 0, 1184, 920);
+    if (soloMode == 0) {
+        spawnPtr(UID_REVEALER, 1, 864, 920);
+        spawnPtr(UID_REVEALER, 1, 1184, 920);
+    }
+
+    // 6티어 편대 (T0..T5: 2행 x 3열, 화면 중앙 좌측 배치, HUD 비겹침)
+    squadUid[0] = UID_MARINE;  squadX[0] = 808;  squadY[0] = 852;
+    squadUid[1] = UID_HYDRA;   squadX[1] = 916;  squadY[1] = 852;
+    squadUid[2] = UID_DRAGOON; squadX[2] = 1032; squadY[2] = 852;
+    squadUid[3] = UID_TANK;    squadX[3] = 808;  squadY[3] = 964;
+    squadUid[4] = UID_ULTRA;   squadX[4] = 916;  squadY[4] = 964;
+    squadUid[5] = UID_BC;      squadX[5] = 1032; squadY[5] = 964;
+
+    for (var i = 0; i < 6; i++) {
+        squadU[i] = spawnPtr(squadUid[i], 0, squadX[i], squadY[i]);
+        setOrderIfDiff(squadU[i], ORDER_HOLD);
+    }
+
+    // 우측 P3 적 표적 2기 (우클릭 적색 펄스 레티클 및 교전용, 무적 미적용)
+    p3Ultra = spawnPtr(UID_ULTRA, 2, 1252, 876);
+    p3Bc    = spawnPtr(UID_BC,    2, 1252, 968);
+    setOrderIfDiff(p3Ultra, ORDER_NOTHING);
+    setOrderIfDiff(p3Bc, ORDER_NOTHING);
+
+    // 2창 멀티 전용 P2 부대 (비대칭 선택·교전 동기 증명)
+    if (soloMode == 0) {
+        p2Mar = spawnPtr(UID_MARINE,  1, 1148, 840);
+        p2Drg = spawnPtr(UID_DRAGOON, 1, 1148, 984);
+        setOrderIfDiff(p2Mar, ORDER_HOLD);
+        setOrderIfDiff(p2Drg, ORDER_HOLD);
+    }
+
+    auditGuardsAndTiers();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    t += 1;
+    if (t == 1) {
+        lookAt(CAM_X, CAM_Y);
+        act, subPhase, curMode = 1, 0, 1;
+        return 1;
+    }
+    if (t == T_ACT1_INPUT) {
+        inputReady = 1;
+    } else if (t == T_ACT2A) {
+        reanchorSquad();
+        act, subPhase, curMode, inputReady = 2, 0, 2, 2;
+        return 2;
+    } else if (t == T_ACT2B) {
+        act, subPhase, curMode, inputReady = 2, 1, 3, 3;
+        return 3;
+    } else if (t == T_ACT2C) {
+        reanchorSquad();
+        act, subPhase, curMode, inputReady = 2, 2, 4, 4;
+        return 4;
+    } else if (t == T_ACT3) {
+        reanchorSquad();
+        act, subPhase, curMode, inputReady = 3, 0, 5, 5;
+        return 5;
+    } else if (t == T_SANDBOX) {
+        act, inputReady = 4, 6;
+        latchedRng = dwread(RNG_SEED);
+    }
+
+    // 1인 샌드박스 체험 키 (win2 멀티에서는 0x596A18 미접근)
+    if (soloMode == 1 && act == 4) {
+        if (keyPressed(0, KEY_J) == 1) { curMode = 1; return 1; }
+        if (keyPressed(1, KEY_K) == 1) {
+            const nextCmd = 2 + alertCycle;
+            alertCycle = (alertCycle + 1) % 3;
+            curMode = nextCmd;
+            return nextCmd;
+        }
+        if (keyPressed(2, KEY_L) == 1) {
+            if (curMode == 6) { curMode = 5; return 5; }
+            curMode = 6;
+            return 6;
+        }
+    }
+    return 0;
+}
+
+function updateStage() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 255;
+    }
+    if (t % 2 == 0) {
+        ModifyUnitHitPoints(All, "(any unit)", P1, LOC_ALL, 100);
+        ModifyUnitShields(All, "(any unit)", P1, LOC_ALL, 100);
+        ModifyUnitHitPoints(All, "(any unit)", P2, LOC_ALL, 100);
+        ModifyUnitShields(All, "(any unit)", P2, LOC_ALL, 100);
+        ModifyUnitHitPoints(All, "(any unit)", P3, LOC_ALL, 100);
+    }
+    setOrderIfDiff(p3Ultra, ORDER_NOTHING);
+    setOrderIfDiff(p3Bc, ORDER_NOTHING);
+
+    // P1 동기 선택 슬롯 집계 (0x6284E8) 및 재선택 사이클 카운트
+    var sel = 0;
+    for (var s = 0; s < 12; s++) {
+        const u = dwread(SYNC_SEL_P1 + s * 4);
+        if (u != 0 && bread(u + 0x4C) == 0) sel += 1;
+    }
+    p1SelCount = sel;
+    if (sel > p1SelPeak) p1SelPeak = sel;
+    if (prevP1SelCount < 6 && sel == 6) reselectCount += 1;
+    prevP1SelCount = sel;
+
+    // 생존 및 우클릭 표적 공격 명령 감지
+    var alive, curTgt = 0, 0;
+    for (var i = 0; i < 6; i++) {
+        const u = squadU[i];
+        if (isAliveUnit(u) == 1) {
+            alive += 1;
+            if (bread(u + 0x4D) == ORDER_ATTACK_UNIT) {
+                const tgt = dwread(u + 0x5C);
+                if (tgt != 0) curTgt = tgt;
+            }
+        }
+    }
+    if (isAliveUnit(p3Ultra) == 1) alive += 1;
+    if (isAliveUnit(p3Bc) == 1) alive += 1;
+    squadAlive = alive;
+    if (curTgt != 0 && curTgt != lastTargetPtr) {
+        targetCmdCount += 1;
+        lastTargetPtr = curTgt;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, T.readSelScript(0), 202);
+    SetDeaths(P8, SetTo, T.readSelScript(1), 203);
+    SetDeaths(P8, SetTo, T.readSelScript(2), 204);
+    SetDeaths(P8, SetTo, T.readSelScript(3), 205);
+    SetDeaths(P8, SetTo, T.readSelScript(4), 206);
+    SetDeaths(P8, SetTo, T.readSelScript(5), 207);
+    SetDeaths(P8, SetTo, inputReady, 208);
+    SetDeaths(P8, SetTo, tierMask, 209);
+    SetDeaths(P8, SetTo, p1SelCount, 210);
+    SetDeaths(P8, SetTo, p1SelPeak, 211);
+    SetDeaths(P8, SetTo, targetCmdCount, 212);
+    SetDeaths(P8, SetTo, guardOk, 213);
+    SetDeaths(P8, SetTo, squadAlive, 214);
+    SetDeaths(P8, SetTo, reselectCount, 215);
+    SetDeaths(P8, SetTo, (latchedRng != 0) ? latchedRng : dwread(RNG_SEED), 216);
+}
+
+function drawHud() {
+    observe();
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (soloMode == 0 && me != 0) {
+        printAt(8, "\x03[P2 VIEW] \x04Vanilla Static Circles (Local Asymmetric Sync)");
+        printAt(9, "\x04P1 runs local pulse circles while P2 stays vanilla   \x07Act {}/3", act);
+        printAt(10, "\x07Shared RNG stays identical across both clients");
+        setcurpl(cp);
+        return;
+    }
+
+    if (act == 1) {
+        printAt(8, "\x03[ACT 1/3] \x046-Tier Autonomous Pulse Orchestra   \x07Zero Trigger Cost");
+        printAt(9, "\x04T0:Cure  T1:4f  T2:6f  T3:15f  T4:24f  T5:48f   \x07Selected: {}/6", p1SelCount);
+        printAt(10, "\x07[J] 6-Tier Pulse   \x04[K] Alert Escalation   [L] Pool Cure / Vanilla");
+    } else if (act == 2) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 2/3] \x04Alert Escalation: \x07NORMAL (Static Pool Cure)");
+            printAt(9, "\x04All tiers hold steady with pool-safe static circles   \x07Selected: {}/6", p1SelCount);
+        } else if (subPhase == 1) {
+            printAt(8, "\x03[ACT 2/3] \x04Alert Escalation: \x07LOCK-ON (15f Pulse Reticle)");
+            printAt(9, "\x04Squad rings and right-click target reticle pulse at 15f   \x07Selected: {}/6", p1SelCount);
+        } else {
+            printAt(8, "\x03[ACT 2/3] \x04Alert Escalation: \x07CRITICAL (2f Fast Strobe)");
+            printAt(9, "\x04High-urgency 2f strobe active across HD and SD renderers   \x07Selected: {}/6", p1SelCount);
+        }
+        printAt(10, "\x04[J] 6-Tier Pulse   \x07[K] Alert Escalation   \x04[L] Pool Cure / Vanilla");
+    } else if (act == 3) {
+        printAt(8, "\x03[ACT 3/3] \x04Pool Pollution Cure Guard   \x07Reselect Cycles: {}", reselectCount);
+        printAt(9, "\x04Static cure script blocks recycled-slot vanish on rapid reselect");
+        printAt(10, "\x04[J] 6-Tier Pulse   [K] Alert Escalation   \x07[L] Pool Cure / Vanilla");
+    } else {
+        if (curMode == 1) printAt(8, "\x03[SANDBOX] \x04Mode: \x076-Tier Pulse Orchestra   \x04Selected: {}/6", p1SelCount);
+        else if (curMode == 2) printAt(8, "\x03[SANDBOX] \x04Mode: \x07Alert Normal (Static Cure)   \x04Selected: {}/6", p1SelCount);
+        else if (curMode == 3) printAt(8, "\x03[SANDBOX] \x04Mode: \x07Alert Lock-On (15f Pulse)   \x04Selected: {}/6", p1SelCount);
+        else if (curMode == 4) printAt(8, "\x03[SANDBOX] \x04Mode: \x07Alert Critical (2f Strobe)   \x04Selected: {}/6", p1SelCount);
+        else if (curMode == 5) printAt(8, "\x03[SANDBOX] \x04Mode: \x07Pool Cure Guard Active   \x04Selected: {}/6", p1SelCount);
+        else printAt(8, "\x03[SANDBOX] \x04Mode: \x07Vanilla Circles Restored   \x04Selected: {}/6", p1SelCount);
+        printAt(9, "\x04Re-select squad or right-click right enemies to see updated circles");
+        if (keyFlashSlot == 0 || curMode == 1) printAt(10, "\x07[J] 6-Tier Pulse   \x04[K] Alert Escalation   [L] Pool Cure / Vanilla");
+        else if (keyFlashSlot == 1 || (curMode >= 2 && curMode <= 4)) printAt(10, "\x04[J] 6-Tier Pulse   \x07[K] Alert Escalation   \x04[L] Pool Cure / Vanilla");
+        else printAt(10, "\x04[J] 6-Tier Pulse   [K] Alert Escalation   \x07[L] Pool Cure / Vanilla");
+    }
+    setcurpl(cp);
+}

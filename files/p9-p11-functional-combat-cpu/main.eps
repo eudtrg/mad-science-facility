@@ -1,0 +1,24 @@
+// p9-p11-functional-combat-cpu: P9~P11 확장 전투 CPU 가동 시연 진입점
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function afterTriggerExec() {
+    const tick = S.nextTick();
+    if (tick == 0) {
+        S.tickStress();
+        S.drawHud();
+        SetMemory(0x6509A0, SetTo, 0);
+        return;
+    }
+
+    const cmd = S.pollCommand();
+    if (cmd == 1) S.toggleBypassMode();
+    if (cmd == 2) S.spawnMutualFirefight();
+    if (cmd == 3) S.resetStage();
+
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

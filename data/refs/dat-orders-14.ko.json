@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-14","table":"orders","index":14,"name":"Attack Move","does":"대상 좌표(CUnit+0x58)로 이동하면서 오더 타이머(CUnit+0x54)가 0이 될 때마다 적을 찾음. 적을 찾으면 그 적을 먼저 공격함","ends":"목표에 닿으면 다음 오더로 넘어감. 적을 찾으면 units.dat 대상 공격 명령을 앞에 끼워 넘어가고 Attack Move는 대기열에 남음(AI 유닛은 AI 표적 처리로 공격)","runs":"9프레임마다"}

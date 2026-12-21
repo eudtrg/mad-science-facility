@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-6283f8","name":"firstPlayerUnit[0..11]","ko":"","address":"0x6283F8","size":4,"count":12,"perm":"RW*","writeNote":"Only a valid CUnit pointer or 0 takes effect (invalid values are ignored)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

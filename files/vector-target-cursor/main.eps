@@ -1,0 +1,33 @@
+// vector-target-cursor: 명령 카드 트램펄린으로 2단 조준 커서 열기, 강제 취소, 땅/유닛 자동 분기 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.setTechEnergyZero(T.TECH_INFESTATION);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    var t = S.nextTick();
+
+    // 1) 동기 클릭 감지 및 시연 진행 (전 플레이어 동일)
+    var req = S.stepStage();
+    if (req == T.KIND_TECH) {
+        T.openTechCursor();
+    } else if (req == T.KIND_ATTACK) {
+        T.openAttackCursor();
+    } else if (req == T.KIND_CANCEL) {
+        T.forceCancelCursor();
+    }
+
+    // 2) 로컬 UI 트램펄린 초기화, 발동 및 1틱 복원 (P1 클라이언트 전용)
+    if (t == 2) T.initCursorTrampoline(P1, S.HERO_ROW, T.TECH_INFESTATION);
+    T.tickCursorTrampoline(P1);
+
+    S.drawHud();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    S.publishStatus();
+}

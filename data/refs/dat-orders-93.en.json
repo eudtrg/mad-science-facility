@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-93","table":"orders","index":93,"name":"Idle (Transport)","does":"Idle for transports. Goes to pick up the target (CUnit+0x5C) if it is a unit that can be loaded","ends":"Goes on to Load Unit (Mobile Transport)(94) if there is a target to load. Otherwise stays (Script (Computer)(156) for AI units)","runs":"every 9 frames"}

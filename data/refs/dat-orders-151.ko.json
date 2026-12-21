@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-151","table":"orders","index":151,"name":"Reset Collision (Harvester&Mine)","does":"대기열의 첫 오더가 채집 오더(79 · 81~83 · 85~89)면 151을 다시 예약하고 넘어감. 아니면 채집 중 켠 충돌 무시를 끄고 겹친 유닛과 다시 부딪히게 함","ends":"곧바로 다음 오더로 넘어감","runs":"프레임마다"}

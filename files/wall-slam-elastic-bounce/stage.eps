@@ -1,0 +1,577 @@
+// Demo stage: pinball arena, wall-slam lane, elastic rebound lane,
+// internal stress run, HUD and deaths telemetry.
+import tech as T;
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const CAM_X = 1024;
+const CAM_Y = 672;
+
+const prevKey = EUDArray(4);
+
+// Frame and scene state
+var t = 0;
+var scene = 0;
+var subTick = 0;
+var activeKey = 1;
+var keyFlashUntil = 0;
+
+// Stock physics of the Dragoon, captured once
+var savedStock = 0;
+var origMoveType = 0;
+var origTurn = 0;
+var origAccel = 0;
+var origTopSpd = 0;
+
+// Scene [J]
+var hero = 0;
+var dirX = 1;
+var dirY = 1;
+var s1Bounces = 0;
+var s1WallMask = 0;
+var s1GlideTicks = 0;
+var s1SpeedOk = 1;
+var s1GlideOk = 0;
+
+// Scene [K]
+var slamUnit = 0;
+var slamState = 0;
+var slamImpactX = 0;
+var slamClearTick = 0;
+var reboundUnit = 0;
+var rebState = 0;
+var rebDirX = 1;
+var rebRestoreX = 0;
+var rebRestoreTick = 0;
+var s2SlamHit = 0;
+var s2SlamRecoverOk = 0;
+var s2ReboundCnt = 0;
+var s2ReboundRecoverOk = 0;
+
+// Stress run
+var stressMode = 0;
+var stressTriggered = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stTick = 0;
+var stPhase = 0;
+var stUnit = 0;
+var stDirX = 1;
+var stDirY = 1;
+var stCornerHit = 0;
+var stCornerTick = 0;
+var stBounces = 0;
+var stRestoreFieldsOk = 0;
+var stWalkStartX = 0;
+var stWalkStartY = 0;
+var stWalkTick = 0;
+
+function absDiff(a, b) {
+    if (a > b) return a - b;
+    return b - a;
+}
+
+// Sets a location to a square of half-size r around (x, y).
+function setLocBox(loc, x, y, r) {
+    var l = 0;
+    if (x > r) l = x - r;
+    var tp = 0;
+    if (y > r) tp = y - r;
+    setloc(loc, l, tp, x + r, y + r);
+}
+
+// Local single-player key edge detection (demo input).
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (cur != 0 && prevKey[slot] == 0) hit = 1;
+    prevKey[slot] = cur;
+    return hit;
+}
+
+function pollStressKey() {
+    return keyPressed(3, VK_F12);
+}
+
+function spawnPylonWall(x, y) {
+    setLocBox($L("Location 1"), x, y, 8);
+    CreateUnit(1, "Protoss Pylon", $L("Location 1"), P1);
+    GiveUnits(1, "Protoss Pylon", P1, $L("Location 1"), P12);
+}
+
+function sealWalls() {
+    SetInvincibility(Enable, "Protoss Pylon", P12, $L("Anywhere"));
+}
+
+function spawnHeroDragoon(x, y, hp, sh) {
+    setLocBox($L("Location 1"), x, y, 8);
+    const u = dwread(T.NEXT_UNIT);
+    CreateUnit(1, "Protoss Dragoon", $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == u) return 0;
+    if (savedStock == 0) {
+        origMoveType = bread(u + 0x27);
+        origTurn = bread(u + 0x22);
+        origAccel = wread(u + 0x48);
+        origTopSpd = dwread(u + 0x34);
+        savedStock = 1;
+    }
+    dwwrite(u + 0x08, hp * 256);
+    dwwrite(u + 0x60, sh * 256);
+    return u;
+}
+
+function sparkAt(x, y) {
+    setLocBox($L("Location 2"), x, y, 8);
+    CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+}
+
+function orderSingleDragoonMove(u, destX, destY) {
+    setLocBox($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    setLocBox($L("Location 2"), destX, destY, 8);
+    Order("Protoss Dragoon", P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function placeFlag(x, y) {
+    setLocBox($L("Location 2"), x, y, 8);
+    CreateUnit(1, "Flag", $L("Location 2"), P1);
+}
+
+function centerCamera() {
+    setLocBox($L("Location 2"), CAM_X, CAM_Y, 8);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 2"));
+    setcurpl(cp);
+}
+
+function clearSceneUnits() {
+    RemoveUnit("Protoss Dragoon", AllPlayers);
+    RemoveUnit("Protoss Pylon", AllPlayers);
+    RemoveUnit("Flag", AllPlayers);
+}
+
+// Scene [J]: sealed 22-Pylon arena, interior X 832..1216, Y 576..768.
+function startPinballScene() {
+    stressMode = 0;
+    scene = 1;
+    subTick = 0;
+    clearSceneUnits();
+
+    foreach (x : py_range(800, 1249, 64)) {
+        spawnPylonWall(x, 544);
+        spawnPylonWall(x, 800);
+    }
+    foreach (y : py_range(608, 737, 64)) {
+        spawnPylonWall(800, y);
+        spawnPylonWall(1248, y);
+    }
+    sealWalls();
+
+    hero = spawnHeroDragoon(920, 640, 100, 80);
+
+    s1Bounces = 0;
+    s1WallMask = 0;
+    s1GlideTicks = 0;
+    s1SpeedOk = 1;
+    s1GlideOk = 0;
+    dirX = 1;
+    dirY = 1;
+}
+
+// Scene [K]: top lane wall-slam, bottom lane elastic rebound.
+function startSlamScene() {
+    stressMode = 0;
+    scene = 2;
+    subTick = 0;
+    clearSceneUnits();
+
+    s2SlamHit = 0;
+    s2SlamRecoverOk = 0;
+    s2ReboundCnt = 0;
+    s2ReboundRecoverOk = 0;
+    slamState = 0;
+    rebState = 0;
+
+    foreach (y : py_range(544, 801, 64)) {
+        spawnPylonWall(1216, y);
+    }
+    foreach (y : py_range(672, 801, 64)) {
+        spawnPylonWall(832, y);
+    }
+    sealWalls();
+
+    slamUnit = spawnHeroDragoon(912, 608, 100, 80);
+    reboundUnit = spawnHeroDragoon(928, 736, 100, 80);
+}
+
+function startStress() {
+    stressMode = 1;
+    stressTriggered = 1;
+    stressMask = 0;
+    stressDone = 0;
+    stTick = 0;
+    stPhase = 0;
+    stUnit = 0;
+    SetDeaths(P8, SetTo, 1, 219);
+}
+
+function stepPinball() {
+    if (subTick < 4) return;
+    if (T.isAliveUnit(hero) == 0) return;
+    if (subTick == 4) {
+        T.launchVector(hero, 1846, 1536, 1024);
+        return;
+    }
+
+    if (T.isWallImpact(hero) == 1) {
+        const hit = T.reflectRectFlags(hero, dirX, dirY, 832, 576, 1216, 768);
+        if ((hit & (T.WALL_RIGHT | T.WALL_LEFT)) != 0) dirX = 1 - dirX;
+        if ((hit & (T.WALL_BOT | T.WALL_TOP)) != 0) dirY = 1 - dirY;
+        s1WallMask |= hit;
+        sparkAt(wread(hero + 0x28), wread(hero + 0x2A));
+        var nvx = 1536;
+        if (dirX == 0) nvx = 0 - 1536;
+        var nvy = 1024;
+        if (dirY == 0) nvy = 0 - 1024;
+        T.launchVector(hero, 1846, nvx, nvy);
+        s1Bounces += 1;
+    } else {
+        s1GlideTicks += 1;
+        if (dwread(hero + 0x38) != 1846) s1SpeedOk = 0;
+    }
+
+    if (s1Bounces >= 4 && s1GlideTicks >= 40 && s1SpeedOk == 1) s1GlideOk = 1;
+}
+
+function stepSlamLane() {
+    if (T.isAliveUnit(slamUnit) == 0) return;
+
+    if (slamState == 0) {
+        if (subTick == 4) {
+            T.launchVector(slamUnit, 1536, 1536, 0);
+            slamState = 1;
+        }
+        return;
+    }
+
+    if (slamState == 1) {
+        if (subTick > 4 && T.isWallImpact(slamUnit) == 1) {
+            slamImpactX = wread(slamUnit + 0x28);
+            sparkAt(slamImpactX, wread(slamUnit + 0x2A));
+            T.applyWallSlam(slamUnit, origMoveType, origTurn, origAccel, origTopSpd, 60, 30, 4);
+            if (dwread(slamUnit + 0x60) < 60 * 256 && dwread(slamUnit + 0x08) < 90 * 256 && bread(slamUnit + 0x117) > 0) {
+                s2SlamHit = 1;
+            }
+            slamState = 2;
+        }
+        return;
+    }
+
+    if (slamState == 2) {
+        if (bread(slamUnit + 0x117) == 0) {
+            slamClearTick = subTick;
+            slamState = 3;
+        }
+        return;
+    }
+
+    if (slamState == 3) {
+        if (subTick == slamClearTick + 2) {
+            placeFlag(928, 608);
+            orderSingleDragoonMove(slamUnit, 928, 608);
+        } else if (subTick > slamClearTick + 2) {
+            if (absDiff(wread(slamUnit + 0x28), slamImpactX) >= 48 && bread(slamUnit + 0x27) == origMoveType && bread(slamUnit + 0x97) != 9) {
+                s2SlamRecoverOk = 1;
+                slamState = 4;
+            }
+        }
+    }
+}
+
+function stepReboundLane() {
+    if (T.isAliveUnit(reboundUnit) == 0) return;
+
+    if (rebState == 0) {
+        if (subTick == 4) {
+            rebDirX = 1;
+            T.launchVector(reboundUnit, 2048, 2048, 0);
+            rebState = 1;
+        }
+        return;
+    }
+
+    if (rebState == 1) {
+        if (subTick <= 4) return;
+        if (T.isWallImpact(reboundUnit) == 1) {
+            sparkAt(wread(reboundUnit + 0x28), wread(reboundUnit + 0x2A));
+            rebDirX = 1 - rebDirX;
+            var rvx = 2048;
+            if (rebDirX == 0) rvx = 0 - 2048;
+            T.launchVector(reboundUnit, 2048, rvx, 0);
+            s2ReboundCnt += 1;
+        } else if (s2ReboundCnt >= 2 && rebDirX == 1 && wread(reboundUnit + 0x28) >= 992) {
+            T.restoreNormal(reboundUnit, origMoveType, origTurn, origAccel, origTopSpd);
+            rebRestoreX = wread(reboundUnit + 0x28);
+            rebRestoreTick = subTick;
+            rebState = 2;
+        }
+        return;
+    }
+
+    if (rebState == 2) {
+        if (subTick == rebRestoreTick + 2) {
+            placeFlag(1120, 736);
+            orderSingleDragoonMove(reboundUnit, 1120, 736);
+        } else if (subTick > rebRestoreTick + 2) {
+            if (absDiff(wread(reboundUnit + 0x28), rebRestoreX) >= 40 && bread(reboundUnit + 0x27) == origMoveType && dwread(reboundUnit + 0x34) == origTopSpd && bread(reboundUnit + 0x97) != 9) {
+                s2ReboundRecoverOk = 1;
+                rebState = 3;
+            }
+        }
+    }
+}
+
+// Stress phase 0: compact sealed box, API guard checks (bit 1).
+function stressPhaseSetup() {
+    clearSceneUnits();
+
+    foreach (x : py_range(864, 1185, 64)) {
+        spawnPylonWall(x, 576);
+        spawnPylonWall(x, 768);
+    }
+    foreach (y : py_range(640, 705, 64)) {
+        spawnPylonWall(864, y);
+        spawnPylonWall(1184, y);
+    }
+    sealWalls();
+
+    stUnit = spawnHeroDragoon(1072, 656, 100, 80);
+
+    const g1 = T.launchVector(0, 1024, 1024, 0);
+    const g2 = T.launchVector(stUnit, 0, 1024, 0);
+    const g3 = T.launchVector(stUnit, 2172, 1536, 1536);
+    if (g1 == 0 && g2 == 0 && g3 == 1) {
+        if (bread(stUnit + 0x22) == 1 && bread(stUnit + 0x27) == 3 && bread(stUnit + 0x97) == 9 && (bread(stUnit + 0x20) & 0x06) == 0x06) {
+            stressMask |= 1;
+        }
+    }
+
+    stPhase = 1;
+    stDirX = 1;
+    stDirY = 1;
+    stCornerHit = 0;
+    stCornerTick = 0;
+    stBounces = 0;
+    stRestoreFieldsOk = 0;
+}
+
+// Stress phase 1: inner-corner double-wall bounce (bit 4).
+function stressPhaseCorner() {
+    if (stCornerHit == 0) {
+        if (T.isWallImpact(stUnit) == 1) {
+            const hit = T.reflectRectFlags(stUnit, stDirX, stDirY, 896, 608, 1152, 736);
+            if ((hit & (T.WALL_RIGHT | T.WALL_LEFT)) != 0 && (hit & (T.WALL_BOT | T.WALL_TOP)) != 0) {
+                stDirX = 1 - stDirX;
+                stDirY = 1 - stDirY;
+                T.launchVector(stUnit, 2172, 0 - 1536, 0 - 1536);
+                stCornerHit = 1;
+                stCornerTick = stTick;
+            } else {
+                if ((hit & (T.WALL_RIGHT | T.WALL_LEFT)) != 0) stDirX = 1 - stDirX;
+                if ((hit & (T.WALL_BOT | T.WALL_TOP)) != 0) stDirY = 1 - stDirY;
+                var cvx = 1536;
+                if (stDirX == 0) cvx = 0 - 1536;
+                var cvy = 1536;
+                if (stDirY == 0) cvy = 0 - 1536;
+                T.launchVector(stUnit, 2172, cvx, cvy);
+            }
+        }
+        if (stTick >= 35) {
+            stDirX = 1;
+            stDirY = 1;
+            stBounces = 0;
+            T.launchVector(stUnit, 3125, 2560, 1792);
+            stPhase = 2;
+        }
+        return;
+    }
+
+    if (stTick >= stCornerTick + 10) {
+        if (T.isAliveUnit(stUnit) == 1) {
+            if (wread(stUnit + 0x28) <= 1108 && wread(stUnit + 0x2A) <= 692 && dwread(stUnit + 0x38) > 0) {
+                stressMask |= 4;
+            }
+        }
+        stDirX = 1;
+        stDirY = 1;
+        stBounces = 0;
+        T.launchVector(stUnit, 3125, 2560, 1792);
+        stPhase = 2;
+    }
+}
+
+// Stress phase 2: rapid multi-bounce (bit 2), then teardown to open floor.
+function stressPhasePinball() {
+    if (T.isWallImpact(stUnit) == 0) return;
+
+    const hit = T.reflectRectFlags(stUnit, stDirX, stDirY, 896, 608, 1152, 736);
+    if ((hit & (T.WALL_RIGHT | T.WALL_LEFT)) != 0) stDirX = 1 - stDirX;
+    if ((hit & (T.WALL_BOT | T.WALL_TOP)) != 0) stDirY = 1 - stDirY;
+    var pvx = 2560;
+    if (stDirX == 0) pvx = 0 - 2560;
+    var pvy = 1792;
+    if (stDirY == 0) pvy = 0 - 1792;
+    T.launchVector(stUnit, 3125, pvx, pvy);
+    stBounces += 1;
+
+    if (stBounces >= 8) {
+        const px = wread(stUnit + 0x28);
+        const py = wread(stUnit + 0x2A);
+        if (px >= 880 && px <= 1168 && py >= 592 && py <= 752) stressMask |= 2;
+
+        T.restoreNormal(stUnit, origMoveType, origTurn, origAccel, origTopSpd);
+        RemoveUnit("Protoss Pylon", P12);
+
+        if (bread(stUnit + 0x27) == origMoveType && bread(stUnit + 0x22) == origTurn && wread(stUnit + 0x48) == origAccel && dwread(stUnit + 0x34) == origTopSpd) {
+            if (bread(stUnit + 0x20) == 0 && dwread(stUnit + 0x38) == 0 && dwread(stUnit + 0x40) == 0 && dwread(stUnit + 0x44) == 0) {
+                stRestoreFieldsOk = 1;
+            }
+        }
+
+        stWalkStartX = wread(stUnit + 0x28);
+        stWalkStartY = wread(stUnit + 0x2A);
+        stWalkTick = stTick;
+        stPhase = 3;
+    }
+}
+
+// Stress phase 3: normal walk recovery (bit 8).
+function stressPhaseWalk() {
+    if (stTick == stWalkTick + 2) {
+        if (stWalkStartX > 1024) orderSingleDragoonMove(stUnit, 848, 672);
+        else orderSingleDragoonMove(stUnit, 1200, 672);
+        return;
+    }
+    if (stTick > stWalkTick + 2) {
+        const moved = absDiff(wread(stUnit + 0x28), stWalkStartX) + absDiff(wread(stUnit + 0x2A), stWalkStartY);
+        if (stRestoreFieldsOk == 1 && moved >= 36 && bread(stUnit + 0x97) != 9) {
+            stressMask |= 8;
+            stressDone = 1;
+            stPhase = 4;
+        }
+    }
+}
+
+function stepStress() {
+    if (stressDone == 1) return;
+    if (stTick == 1) {
+        stressPhaseSetup();
+        return;
+    }
+    if (stTick >= 220) {
+        stressDone = 1;
+        return;
+    }
+    if (T.isAliveUnit(stUnit) == 0) return;
+    if (stPhase == 1) stressPhaseCorner();
+    else if (stPhase == 2) stressPhasePinball();
+    else if (stPhase == 3) stressPhaseWalk();
+}
+
+function initStage() {
+    setLocBox($L("Location 2"), CAM_X, CAM_Y, 8);
+    CreateUnit(1, "Map Revealer", $L("Location 2"), P1);
+    centerCamera();
+    activeKey = 1;
+    startPinballScene();
+}
+
+function stepFrame() {
+    t += 1;
+
+    const kJ = keyPressed(0, VK_J);
+    const kK = keyPressed(1, VK_K);
+    const kL = keyPressed(2, VK_L);
+    const kS = pollStressKey();
+
+    if (kS == 1) {
+        activeKey = 4;
+        keyFlashUntil = t + 32;
+        startStress();
+    } else if (kK == 1) {
+        activeKey = 2;
+        keyFlashUntil = t + 32;
+        startSlamScene();
+    } else if (kL == 1) {
+        activeKey = 3;
+        keyFlashUntil = t + 32;
+        startPinballScene();
+    } else if (kJ == 1) {
+        activeKey = 1;
+        keyFlashUntil = t + 32;
+        startPinballScene();
+    }
+
+    if (stressMode == 1) {
+        stTick += 1;
+        stepStress();
+    } else {
+        subTick += 1;
+        if (scene == 1) {
+            stepPinball();
+        } else if (scene == 2) {
+            stepSlamLane();
+            stepReboundLane();
+        }
+    }
+}
+
+function drawLegend(k, lit) {
+    if (k == 1) {
+        if (lit == 1) printAt(0, "\x07[J] 4-Wall Pinball   \x04[K] Wall-Slam / Rebound   [L] Reset");
+        else printAt(0, "\x03[J] 4-Wall Pinball   \x04[K] Wall-Slam / Rebound   [L] Reset");
+    } else if (k == 2) {
+        if (lit == 1) printAt(0, "\x04[J] 4-Wall Pinball   \x07[K] Wall-Slam / Rebound   \x04[L] Reset");
+        else printAt(0, "\x04[J] 4-Wall Pinball   \x03[K] Wall-Slam / Rebound   \x04[L] Reset");
+    } else if (k == 3) {
+        if (lit == 1) printAt(0, "\x04[J] 4-Wall Pinball   [K] Wall-Slam / Rebound   \x07[L] Reset");
+        else printAt(0, "\x04[J] 4-Wall Pinball   [K] Wall-Slam / Rebound   \x03[L] Reset");
+    } else {
+        printAt(0, "\x04[J] 4-Wall Pinball   [K] Wall-Slam / Rebound   [L] Reset");
+    }
+}
+
+function drawHud() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, s1Bounces, 201);
+    SetDeaths(P8, SetTo, s1WallMask, 202);
+    SetDeaths(P8, SetTo, s1GlideOk, 203);
+    SetDeaths(P8, SetTo, s2SlamHit, 204);
+    SetDeaths(P8, SetTo, s2SlamRecoverOk, 205);
+    SetDeaths(P8, SetTo, s2ReboundCnt, 206);
+    SetDeaths(P8, SetTo, s2ReboundRecoverOk, 207);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressTriggered, 219);
+
+    if (stressMode == 1) return;
+
+    var lit = 1;
+    if (t < keyFlashUntil) {
+        if ((t & 4) == 0) lit = 0;
+    }
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 2) {
+        eprintf("\x03[Wall-Slam vs Rebound] \x04Slam:\x07{} \x04Walk:\x07{} \x04Rebounds:\x07{} \x04Restore:\x07{}", s2SlamHit, s2SlamRecoverOk, s2ReboundCnt, s2ReboundRecoverOk);
+    } else {
+        eprintf("\x03[Elastic Pinball Arena] \x04Bounces:\x07{} \x04Walls:\x07{}/15 \x04Glide:\x07{}", s1Bounces, s1WallMask, s1GlideOk);
+    }
+    drawLegend(activeKey, lit);
+    setcurpl(cp);
+}

@@ -1,0 +1,316 @@
+// active-tile-occupancy 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const P1_MINERALS = 0x57F0F0; // Game+0x0 P1 보유 광물 (4B)
+const BUILD_TIME  = 0x660428; // units.dat[41] 건설 시간 (2B x 228)
+const PYLON_UID   = 156;
+const NEXUS_UID   = 154;
+
+const BAR_TX  = 26;   const BAR_TY  = 28;   // 1막 좌측 결계 타일 (26..27 x 28..29)
+const BAR_X   = 864;  const BAR_Y   = 928;  // 1막 좌측 결계 중심 픽셀
+const NEX_X   = 1184; const NEX_Y   = 912;  // 2막 우측 기존 넥서스 중심 (타일 35..38 x 27..29)
+const STACK_X = 1152; const STACK_Y = 928;  // 2막 넥서스 위 파일런 목표 (타일 35..36 x 28..29)
+
+var t = 0;
+var origDummyBox = 0;
+var nexus = 0;
+var probe = 0;
+var zealot = 0;
+
+// 1막 관측 상태
+var s1Paint0Tick = 0;
+var s1PaintOk = 0;
+var s1ZealotCrossed = 0;
+var s1BuildBlocked = 0;
+
+// 2막 관측 상태
+var s2PreRejected = 0;
+var s2PreRejectTick = 0;
+var s2EraseRaw = 0;
+var s2Erase0Tick = 0;
+var s2EraseOk = 0;
+var s2OverlapDone = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stressTick = 0;
+var stressGuardsOk = 0;
+var stressKillOk = 0;
+var stressInitErase = 0;
+var stressPaintCnt = 0;
+var stressEraseCnt = 0;
+var stressSameTickOk = 0;
+var stressOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(tech.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(tech.NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function countPylonsAll() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == PYLON_UID && bread(u + 0x4D) != 0) cnt += 1;
+    }
+    return cnt;
+}
+
+function countPylonsDone() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == PYLON_UID && bread(u + 0x4D) != 0 && (dwread(u + 0xDC) & 1) != 0) cnt += 1;
+    }
+    return cnt;
+}
+
+function countNexusAlive() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == NEXUS_UID && bread(u + 0x4D) != 0 && (dwread(u + 0xDC) & 1) != 0) cnt += 1;
+    }
+    return cnt;
+}
+
+function countDummyAlive() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == tech.DUMMY_ENGBAY && bread(u + 0x4D) != 0) cnt += 1;
+    }
+    return cnt;
+}
+
+function hasMinimapMoveOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function onPluginStart() {
+    const boxAddr = tech.UNITS_PLACE_BOX + tech.DUMMY_ENGBAY * 4;
+    origDummyBox = dwread(boxAddr);
+
+    SetResources(P1, SetTo, 500, Ore);
+    wwrite(BUILD_TIME + PYLON_UID * 2, 72); // 시연용 파일런 워프 시간 가속
+
+    // 좌우 시연 구역 전체 시야 확보
+    boxLoc($L("Location 1"), 864, 944, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 944, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 944, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 우측 기존 넥서스, 중앙 하단 프로브, 좌측 상단 질럿 배치
+    nexus = spawnPtr(NEXUS_UID, P1, NEX_X, NEX_Y);
+    probe = spawnPtr(64, P1, 1008, 1024);
+    zealot = spawnPtr(65, P1, BAR_X, 824);
+
+    // 시점 중앙 고정
+    boxLoc($L("Location 1"), 1024, 944, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 테스트 시연 종료 후 화면 유닛 선택 + 미니맵 좌상단 우클릭으로만 진입
+function tickStress() {
+    if (t >= 340 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(probe) == 1 || hasMinimapMoveOrder(zealot) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    const boxAddr = tech.UNITS_PLACE_BOX + tech.DUMMY_ENGBAY * 4;
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        // 제어 유닛을 테스트 구역 밖 하단으로 이동시켜 반복 Paint 구역을 비움
+        boxLoc($L("Location 2"), 1024, 1088, 16);
+        Order("Protoss Probe", P1, $L("Anywhere"), Move, $L("Location 2"));
+        Order("Protoss Zealot", P1, $L("Anywhere"), Move, $L("Location 2"));
+
+        // 1) 겹쳐 지은 파일런 파괴 -> 넥서스 생존 및 무크래시 확인
+        KillUnit("Protoss Pylon", P1);
+
+        // 3) 안전 가드 차단 확인: 6x8 격자 초과(tw=7) 및 맵 경계 충돌 여백 위반(tx=0, ty=0)
+        const g1 = tech.paintOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 7, 2);
+        const g2 = tech.paintOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, 0, 0, 2, 2);
+        if (g1 == 0 && g2 == 0 && dwread(boxAddr) == origDummyBox) {
+            stressGuardsOk = 1;
+        }
+    }
+
+    if (stressTick == 8) {
+        if (countPylonsAll() == 0 && countNexusAlive() == 1) {
+            stressKillOk = 1;
+        }
+        // 1막 결계를 먼저 소거해 20회 연속 왕복 시작 상태를 깨끗이 맞춤
+        stressInitErase = tech.eraseOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 2, 2);
+    }
+
+    // 2) paintOccupancy <-> eraseOccupancy 20회 연속 왕복 (짝수 프레임 Paint, 홀수 프레임 Erase)
+    if (stressTick >= 10 && stressTick < 50) {
+        if ((stressTick & 1) == 0) {
+            const p = tech.paintOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 2, 2);
+            if (p == 1 && dwread(boxAddr) == origDummyBox) stressPaintCnt += 1;
+        } else {
+            const e = tech.eraseOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 2, 2);
+            if (e == 1 && dwread(boxAddr) == origDummyBox) stressEraseCnt += 1;
+        }
+    }
+
+    // 같은 틱 연속 Paint -> Erase 원자성 추가 확인
+    if (stressTick == 50) {
+        const sp = tech.paintOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 2, 2);
+        const se = tech.eraseOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 2, 2);
+        if (sp == 1 && se == 1 && dwread(boxAddr) == origDummyBox) {
+            stressSameTickOk = 1;
+        }
+    }
+
+    // 다음 프레임 Order 0 회수 완료 후 최종 잔존 0기 및 원복 확인
+    if (stressTick == 54) {
+        if (stressKillOk == 1 && stressGuardsOk == 1 && stressInitErase == 1 && stressSameTickOk == 1) {
+            if (stressPaintCnt == 20 && stressEraseCnt == 20) {
+                if (countDummyAlive() == 0 && Command(P1, Exactly, 0, "Terran Engineering Bay")) {
+                    if (countNexusAlive() == 1 && dwread(boxAddr) == origDummyBox && dwread(tech.NEXT_UNIT) != 0) {
+                        stressOk = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 맵은 날것 관측 수치만 P8 200..209에 기록하고 합격 판정(expect)은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1PaintOk, 200);
+    SetDeaths(P8, SetTo, s1ZealotCrossed, 201);
+    SetDeaths(P8, SetTo, s1BuildBlocked, 202);
+    SetDeaths(P8, SetTo, s2OverlapDone, 203);
+    SetDeaths(P8, SetTo, stressOk, 204);
+    SetDeaths(P8, SetTo, t, 205);
+    SetDeaths(P8, SetTo, s2PreRejected, 206);
+    SetDeaths(P8, SetTo, s2EraseOk, 207);
+    SetDeaths(P8, SetTo, dwread(P1_MINERALS), 208);
+    SetDeaths(P8, SetTo, stressEraseCnt, 209);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    const boxAddr = tech.UNITS_PLACE_BOX + tech.DUMMY_ENGBAY * 4;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        // [1/2] 좌측 빈 땅(타일 26..27 x 28..29) 투명 점유 결계 칠하기 및 대조
+        if (t == 6) {
+            const ok = tech.paintOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, BAR_TX, BAR_TY, 2, 2);
+            if (ok == 1 && dwread(boxAddr) == origDummyBox) {
+                s1Paint0Tick = 1;
+            }
+        }
+        if (t == 8) {
+            if (s1Paint0Tick == 1 && countDummyAlive() == 0 && Command(P1, Exactly, 0, "Terran Engineering Bay") && dwread(boxAddr) == origDummyBox) {
+                s1PaintOk = 1;
+            }
+        }
+        if (t == 10) {
+            boxLoc($L("Location 2"), BAR_X, 1036, 8);
+            Order("Protoss Zealot", P1, $L("Anywhere"), Move, $L("Location 2"));
+        }
+        if (t >= 12 && t <= 140 && s1ZealotCrossed == 0 && isAlive(zealot) == 1) {
+            if (wread(zealot + 0x2A) >= 992) {
+                s1ZealotCrossed = 1;
+            }
+        }
+        if (t == 28) {
+            tech.orderProbeBuild(probe, PYLON_UID, BAR_X, BAR_Y);
+        }
+        if (t >= 40 && t <= 140 && s1BuildBlocked == 0 && isAlive(probe) == 1) {
+            if (bread(probe + 0x4D) != tech.ORD_PROBE_BUILD && countPylonsAll() == 0 && wread(probe + 0x28) < 960) {
+                s1BuildBlocked = 1;
+            }
+        }
+
+        // [2/2] 우측 넥서스: 소거 전 1회 건설 거절 대조 -> 0틱 점유 소거 -> 넥서스 위 파일런 워프 완공
+        if (t == 141) {
+            tech.orderProbeBuild(probe, PYLON_UID, STACK_X, STACK_Y);
+        }
+        if (t >= 152 && s2PreRejected == 0 && isAlive(probe) == 1) {
+            if (bread(probe + 0x4D) != tech.ORD_PROBE_BUILD && countPylonsAll() == 0 && wread(probe + 0x28) >= 1040) {
+                s2PreRejected = 1;
+                s2PreRejectTick = t;
+            }
+        }
+        if (s2PreRejected == 1 && s2EraseRaw == 0 && t == s2PreRejectTick + 10) {
+            const ok = tech.eraseOccupancy($L("Location 1"), P1, tech.DUMMY_ENGBAY, 35, 26, 4, 4);
+            if (ok == 1) {
+                s2EraseRaw = 1;
+                if (dwread(boxAddr) == origDummyBox) s2Erase0Tick = 1;
+            }
+        }
+        if (s2PreRejected == 1 && s2EraseRaw == 1 && t == s2PreRejectTick + 12) {
+            if (s2Erase0Tick == 1 && countDummyAlive() == 0 && Command(P1, Exactly, 0, "Terran Engineering Bay") && dwread(boxAddr) == origDummyBox) {
+                s2EraseOk = 1;
+            }
+            tech.orderProbeBuild(probe, PYLON_UID, STACK_X, STACK_Y);
+        }
+
+        const pylonsAll = countPylonsAll();
+        const pylonsDone = countPylonsDone();
+        const nexusAlive = countNexusAlive();
+        const dummies = countDummyAlive();
+        const minerals = dwread(P1_MINERALS);
+
+        if (s2EraseOk == 1 && s2OverlapDone == 0 && pylonsDone == 1 && nexusAlive == 1 && minerals == 400) {
+            s2OverlapDone = 1;
+        }
+
+        // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+        if (t <= 338) {
+            const cp = getcurpl();
+            setcurpl(getuserplayerid());
+            if (t <= 140) {
+                if (s1BuildBlocked == 1 && s1ZealotCrossed == 1) {
+                    eprintf("\x03[1/2] \x04Left: Invisible Barrier (Units: {})  \x07Zealot: Pass  \x03Build: Blocked", dummies);
+                } else if (s1ZealotCrossed == 1) {
+                    eprintf("\x03[1/2] \x04Left: Invisible Barrier (Units: {})  \x07Zealot: Pass  \x04Build: Approaching", dummies);
+                } else if (s1BuildBlocked == 1) {
+                    eprintf("\x03[1/2] \x04Left: Invisible Barrier (Units: {})  \x04Zealot: Walking  \x03Build: Blocked", dummies);
+                } else {
+                    eprintf("\x03[1/2] \x04Left: Invisible Barrier (Units: {})  \x04Zealot: Walking  Build: Approaching", dummies);
+                }
+            } else {
+                if (s2EraseRaw == 0) {
+                    if (s2PreRejected == 1) {
+                        eprintf("\x03[2/2] \x04Right: Before Erase -> \x03Blocked  \x04Pylons: {}  Minerals: {}", pylonsAll, minerals);
+                    } else {
+                        eprintf("\x03[2/2] \x04Right: Before Erase (Nexus Occupied)  \x04Pylons: {}  Minerals: {}", pylonsAll, minerals);
+                    }
+                } else if (s2OverlapDone == 1) {
+                    eprintf("\x03[2/2] \x04Right: Erase Occupancy -> \x07Overlap Warp  \x07Pylons: {}  Minerals: {}", pylonsDone, minerals);
+                } else {
+                    eprintf("\x03[2/2] \x04Right: Erase Occupancy -> \x07Warping on Nexus  \x07Pylons: {}  Minerals: {}", pylonsAll, minerals);
+                }
+            }
+            setcurpl(cp);
+        }
+    }
+
+    tickStress();
+    observe();
+}

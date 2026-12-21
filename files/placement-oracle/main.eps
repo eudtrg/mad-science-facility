@@ -1,0 +1,37 @@
+// 화면 밖 P8 공중 도우미에게 맵 아무 타일의 배치 판정을 1프레임씩 묻는 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 첫 프레임에 도우미의 현재 좌표를 기준점으로 잡고 최고 속도를 0으로 묶는다
+    if (S.t == 1) {
+        var hx, hy = T.initOracle(S.oracle);
+        S.setHome(hx, hy);
+    }
+
+    // 직전 프레임에 건 질의를 읽는다 (1 가능, 0 불가, 2 아직 실행 전이라 다음 프레임에 다시 읽기)
+    if (S.activeQuery == 1) {
+        var res = T.readQueryResult(S.oracle, S.homeX, S.homeY);
+        S.onQueryResult(res);
+    }
+
+    // 장면 진행: 커서 이동, 파일런 파괴와 복구, 다음에 물을 타일과 프로브 건물 고르기
+    S.updateStage();
+
+    // 판독한 그 프레임에 다음 질의를 바로 건다
+    if (S.nextQuery == 1) {
+        T.issueQuery1x1(S.oracle, S.homeX, S.homeY, S.qUid, S.qX, S.qY);
+        S.onQueryIssued();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

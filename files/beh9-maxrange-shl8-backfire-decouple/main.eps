@@ -1,0 +1,32 @@
+// 등 뒤 역발사 시연 진입점 (장면 배치, 사격 관측, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 무적 앵커, 시야, 동맹(P1은 P2를 적으로, P2는 P1을 동맹으로)을 세운다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 키 입력, 장면 전환 대기, 사격 관측을 한 프레임 진행한다
+    S.stepFrame();
+
+    // 이번 프레임에 무대가 요청한 무기 설정 하나 (모든 플레이어가 같은 값)
+    var req = S.pollModeRequest();
+
+    if (req == S.MODE_BACKBLAST) {
+        // [J] 전방 표적을 겨눠 쏘면 탄이 등 뒤 180px로 날아가 그 자리에서 스플래시로 터진다
+        if (T.configureBackblast(T.WEP_FENIX, 180, 120, 96) == 1) S.onModeApplied();
+    } else if (req == S.MODE_STASIS) {
+        // [K] 탄은 등 뒤 180px에서 터지고, 그 순간 스테이시스는 전방 표적 자리에 걸린다
+        if (T.configureDelayedStasis(T.WEP_FENIX, 180) == 1) S.onModeApplied();
+    } else if (req == S.MODE_SNIPE) {
+        // [L] 등 뒤 거리 0: 탄이 사수 발밑에서 바로 터지고 피해는 448px 밖 전방 표적에 들어간다
+        if (T.configureZeroInstantSnipe(T.WEP_FENIX, 140) == 1) S.onModeApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

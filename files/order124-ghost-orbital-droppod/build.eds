@@ -1,0 +1,8 @@
+[main]
+input: order124-ghost-orbital-droppod-base.scx
+output: order124-ghost-orbital-droppod.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

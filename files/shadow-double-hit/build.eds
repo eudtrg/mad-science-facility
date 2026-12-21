@@ -1,0 +1,8 @@
+[main]
+input: shadow-double-hit-base.scx
+output: shadow-double-hit.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

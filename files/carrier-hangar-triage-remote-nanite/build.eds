@@ -1,0 +1,8 @@
+[main]
+input: carrier-hangar-triage-remote-nanite-base.scx
+output: carrier-hangar-triage-remote-nanite.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

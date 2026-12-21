@@ -1,0 +1,88 @@
+// walk-speed-scale 무대 배치, 왕복 주행, 24프레임 계측, HUD, P8 관측 모듈
+const NEXT_UNIT = 0x628438;
+
+var t = 0;
+var measured = 0;
+const unit = EUDArray(5);
+const startX = EUDArray(5);
+const moved = EUDArray(5); // 24프레임 동안 이동 거리 (px)
+
+function goRight() {
+    for (var i = 0; i < 5; i++) Order("Terran Marine", P1, $L("Lane1") + i, Move, $L("R1") + i);
+}
+
+function goLeft() {
+    for (var i = 0; i < 5; i++) Order("Terran Marine", P1, $L("Lane1") + i, Move, $L("L1") + i);
+}
+
+function measureStart() {
+    for (var i = 0; i < 5; i++) {
+        if (unit[i] != 0) startX[i] = wread(unit[i] + 0x28);
+    }
+}
+
+function measureEnd() {
+    for (var i = 0; i < 5; i++) {
+        if (unit[i] != 0) {
+            var x = wread(unit[i] + 0x28);
+            if (x >= startX[i]) moved[i] = x - startX[i];
+            else moved[i] = startX[i] - x;
+        }
+    }
+    measured = 1;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, moved[0], 201);
+    SetDeaths(P8, SetTo, moved[1], 202);
+    SetDeaths(P8, SetTo, moved[2], 203);
+    SetDeaths(P8, SetTo, moved[3], 204);
+    SetDeaths(P8, SetTo, moved[4], 205);
+}
+
+function initStage() {
+    var cp = getcurpl();
+    setcurpl(P1);
+    CenterView("Camera");
+    setcurpl(cp);
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+function spawnMarines() {
+    for (var i = 0; i < 5; i++) {
+        var u = dwread(NEXT_UNIT);
+        CreateUnit(1, "Terran Marine", $L("L1") + i, P1);
+        if (dwread(NEXT_UNIT) != u) unit[i] = u;
+    }
+}
+
+function getUnit(idx) {
+    return unit[idx];
+}
+
+function updateStage() {
+    if (t >= 24) {
+        var step = (t - 24) % 440;
+        if (step == 0) goRight();
+        if (step == 220) goLeft();
+        if (step % 220 == 24) measureStart();
+        if (step % 220 == 48) measureEnd();
+    }
+}
+
+function drawHud() {
+    var cp = getcurpl();
+    setcurpl(P1);
+    if (measured == 0) {
+        eprintf("\x04Per-Unit Walk Speed (top -> bottom)  \x070.25x / 0.5x / 1.0x / 1.5x / 2.0x");
+    } else {
+        eprintf("\x04Walk Speed [0.25 / 0.5 / 1.0 / 1.5 / 2.0x]  \x0724f: {}/{}/{}/{}/{} px", moved[0], moved[1], moved[2], moved[3], moved[4]);
+    }
+    setcurpl(cp);
+    observe();
+}

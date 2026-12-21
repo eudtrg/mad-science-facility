@@ -1,0 +1,8 @@
+[main]
+input: active-tile-occupancy-base.scx
+output: active-tile-occupancy.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

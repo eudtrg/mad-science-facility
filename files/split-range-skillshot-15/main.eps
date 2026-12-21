@@ -1,0 +1,49 @@
+// 0에너지 비마법 영웅 15슬롯 글로벌 스킬샷과 Shift 예약 콤보 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initSkillshotEngine();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+    if (t > 0) {
+        // 지연 초기화가 오더 요구 오프셋을 덮어쓰지 못하게 유지한다
+        T.keepOrderReq(T.ORD_W);
+        T.keepOrderReq(T.ORD_E);
+        T.keepOrderReq(T.ORD_T);
+
+        // 체험 전환: [J] 글로벌/검은 안개, [K] 이동+Shift 3콤보, [L] 리셋
+        const cmd = S.pollCommand();
+        if (cmd == 1) {
+            S.startScene(1);
+        } else if (cmd == 2) {
+            S.startScene(2);
+        } else if (cmd == 3) {
+            T.initSkillshotEngine();
+            S.resetStage();
+        }
+
+        // 스킬샷 오더 수확 및 Shift 대기열 자동 팝
+        const h = S.hero;
+        if (T.isAliveUnit(h) == 1) {
+            if (T.isSkillOrder(bread(h + 0x4D)) == 1 && bread(h + 0x4E) != 2) {
+                const ord = T.harvestSkillshot(h);
+                if (ord > 0) {
+                    S.onSkillCast(ord, T.getLastX(), T.getLastY(), T.getLastTargetPtr(), T.getQueueCount(h));
+                }
+            }
+            if (S.shouldPopNext() == 1 && T.isSkillOrder(bread(h + 0x4D)) == 1) {
+                T.popNextOrder(h);
+            }
+        }
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

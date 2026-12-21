@@ -1,0 +1,8 @@
+[main]
+input: dweb-whitelist-pierce-arena-base.scx
+output: dweb-whitelist-pierce-arena.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

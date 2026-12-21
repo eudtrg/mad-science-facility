@@ -1,0 +1,47 @@
+// 바운스 수 언더플로 시연 진입점 (표적과 사수 배치, 장면, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 앵커, 시야, 적대 설정 뒤 [J] 바닐라 장면을 바로 시작한다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 사수 발사 감지, 연쇄 종료 판정, J K L 장면 진행
+    S.stepFrame();
+
+    // 이번 프레임에 무대가 요청한 무기 동작 하나 (모든 플레이어가 같은 값)
+    var req = S.pollAction();
+
+    if (req == S.REQ_VANILLA) {
+        // [J] 무기와 공유 이미지, 탄속을 원판으로 되돌린다
+        T.restoreAllVanilla(T.WPN_KUKULZA);
+        S.onModeApplied();
+    } else if (req == S.REQ_UNDERFLOW_FULL) {
+        // [K] 폭발 종류 15: 256타 모두 피해 18
+        T.enableUnderflow(T.WPN_KUKULZA, T.MODE_NO_DECAY, 18);
+        S.onModeApplied();
+    } else if (req == S.REQ_UNDERFLOW_RESONANCE) {
+        // [L] 폭발 종류 1: 64타마다 피해 18로 돌아오는 공명 감쇠
+        T.enableUnderflow(T.WPN_KUKULZA, T.MODE_RESONANCE, 18);
+        S.onModeApplied();
+    } else if (req == S.REQ_ARM_SHOT) {
+        // 연쇄가 끝났다. 다음 발사를 남은 바운스 수 0으로 다시 장전한다
+        T.armUnderflowShot(T.WPN_KUKULZA);
+    } else if (req == S.REQ_IGNITE_BOUNCE) {
+        // 발사 다음 프레임: 64프레임 뒤 점화 때 엔진이 다시 읽을 Behavior를 7로 바꾼다
+        T.switchToBounceBehavior(T.WPN_KUKULZA);
+    }
+
+    // 표적 3기의 체력 감소로 이번 프레임 타격 수와 1타 피해를 잰다
+    if (S.hasTargets() == 1) {
+        T.sampleTargetsDamage(S.targetPtr, S.targetPrevHp, S.TARGET_CNT, S.hitOut);
+        S.onDamageSampled();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

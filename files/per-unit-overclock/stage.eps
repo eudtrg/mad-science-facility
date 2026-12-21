@@ -1,0 +1,250 @@
+// per-unit-overclock 무대 배치, 연출, HUD, P8 관측 모듈
+const NEXT_UNIT = 0x628438;
+
+var t = 0;
+var phase = 1;
+var hidBunker = 0;
+var bHid = 0;
+var hidReady = 0;
+var hidActive = 0;
+
+var bNorm = 0;
+var bFast = 0;
+var a1 = 0;
+var a2 = 0;
+var prevRemN = 0;
+var prevRemF = 0;
+var dropRemN = 0;
+var dropRemF = 0;
+var maxDropRemF = 0;
+
+var hNorm = 0;
+var hFast = 0;
+var tNorm = 0;
+var tFast = 0;
+var a3 = 0;
+var a4 = 0;
+var prevCdN = 0;
+var prevCdF = 0;
+var dropCdN = 0;
+var dropCdF = 0;
+var maxDropCdN = 0;
+var maxDropCdF = 0;
+var hpN = 0;
+var hpF = 0;
+var mN = 0;
+var mF = 0;
+
+function at(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnRawDummy(x, y) {
+    at($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Civilian", $L("Location 1"), P1);
+    return u;
+}
+
+function startTrain(b) {
+    for (var k = 0; k < 5; k++) wwrite(b + 0x98 + k * 2, 0); // 마린 5기 생산 큐
+    bwrite(b + 0xA4, 0);
+    bwrite(b + 0xE2, 0);
+    bwrite(b + 0xA6, 38);                                    // secondaryOrderId = 0x26 (Train)
+}
+
+function sendAttack(x0, y0, tx, ty) {
+    at($L("Location 1"), x0, y0, 24);
+    at($L("Location 2"), tx, ty, 16);
+    Order("Protoss Zealot", P1, $L("Location 1"), Attack, $L("Location 2"));
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, maxDropCdF, 201);
+    SetDeaths(P8, SetTo, maxDropCdN, 202);
+    SetDeaths(P8, SetTo, mF, 203);
+    SetDeaths(P8, SetTo, maxDropRemF, 204);
+    SetDeaths(P8, SetTo, hidReady, 205);
+}
+
+function initStage() {
+    SetResources(P1, SetTo, 5000, Ore);
+
+    // 화면 밖 서플라이(인구 32) + 숨김 이동 더미용 구석 벙커
+    for (var i = 0; i < 4; i++) {
+        at($L("Location 1"), 64 + i * 96, 64, 16);
+        CreateUnit(1, "Terran Supply Depot", $L("Location 1"), P1);
+    }
+    at($L("Location 1"), 128, 160, 16);
+    hidBunker = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Bunker", $L("Location 1"), P1);
+    dwwrite(hidBunker + 0xDC, dwread(hidBunker + 0xDC) | 0x04000000);
+
+    at($L("Location 1"), 128, 224, 8);
+    bHid = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Firebat", $L("Location 1"), P1);
+
+    // 전장 시야 확보
+    at($L("Location 1"), 832, 912, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    at($L("Location 1"), 1024, 912, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    at($L("Location 1"), 1216, 912, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // [1/3] 질럿 2기 (상단 1배속 vs 하단 2배 이동 + 3배 공속) + 적 벙커 2채
+    at($L("Location 1"), 1152, 944, 16);
+    tNorm = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Bunker", $L("Location 1"), P2);
+    at($L("Location 1"), 1152, 1040, 16);
+    tFast = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Bunker", $L("Location 1"), P2);
+
+    at($L("Location 1"), 768, 944, 8);
+    hNorm = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Zealot", $L("Location 1"), P1);
+    dwwrite(hNorm + 0xDC, dwread(hNorm + 0xDC) | 0x04000000);
+
+    at($L("Location 1"), 768, 1040, 8);
+    hFast = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Zealot", $L("Location 1"), P1);
+    dwwrite(hFast + 0xDC, dwread(hFast + 0xDC) | 0x04000000);
+
+    // A3, A4를 hFast 뒤에 생성해 활성 목록 앞쪽(머리 방향)에 배치
+    a3 = spawnRawDummy(128, 224);
+    a4 = spawnRawDummy(160, 224);
+
+    at($L("Location 1"), 1000, 960, 16);
+    var cp = getcurpl();
+    setcurpl(P1);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function nextTick() {
+    t += 1;
+    if (t == 16) {
+        sendAttack(768, 944, 1152, 944);
+        sendAttack(768, 1040, 1152, 1040);
+    }
+    if (t == 348) {
+        startTrain(bNorm);
+        startTrain(bFast);
+    }
+    return t;
+}
+
+function onHiddenReady() {
+    hidReady = 1;
+}
+
+function setHiddenActive(val) {
+    hidActive = val;
+}
+
+function enterPhase2() {
+    phase = 2;
+    hidActive = 0;
+    dropCdN = 0; dropCdF = 0; prevCdN = 0; prevCdF = 0;
+
+    at($L("Location 1"), wread(hNorm + 0x28), wread(hNorm + 0x2A), 24);
+    at($L("Location 2"), 768, 944, 8);
+    MoveUnit(1, "Protoss Zealot", P1, $L("Location 1"), $L("Location 2"));
+    at($L("Location 1"), wread(hFast + 0x28), wread(hFast + 0x2A), 24);
+    at($L("Location 2"), 768, 1040, 8);
+    MoveUnit(1, "Protoss Zealot", P1, $L("Location 1"), $L("Location 2"));
+
+    bwrite(hNorm + 0x4D, 3); bwrite(hNorm + 0x4E, 0); bwrite(hNorm + 0x55, 0); bwrite(hNorm + 0x21, 64);
+    bwrite(hFast + 0x4D, 3); bwrite(hFast + 0x4E, 0); bwrite(hFast + 0x55, 0); bwrite(hFast + 0x21, 64);
+
+    RemoveUnit("Terran Bunker", P2);
+    at($L("Location 1"), 1152, 944, 16);
+    tNorm = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Bunker", $L("Location 1"), P2);
+    at($L("Location 1"), 1152, 1040, 16);
+    tFast = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Bunker", $L("Location 1"), P2);
+}
+
+function enterPhase3() {
+    phase = 3;
+    RemoveUnit("Protoss Zealot", P1);
+    RemoveUnit("Terran Bunker", P2);
+
+    at($L("Location 1"), 864, 944, 16);
+    bNorm = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Barracks", $L("Location 1"), P1);
+    dwwrite(bNorm + 0xDC, dwread(bNorm + 0xDC) | 0x04000000);
+    wwrite(bNorm + 0xF8, 864); wwrite(bNorm + 0xFA, 1056); dwwrite(bNorm + 0xFC, 0);
+
+    at($L("Location 1"), 1152, 944, 16);
+    bFast = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Barracks", $L("Location 1"), P1);
+    dwwrite(bFast + 0xDC, dwread(bFast + 0xDC) | 0x04000000);
+    wwrite(bFast + 0xF8, 1152); wwrite(bFast + 0xFA, 1056); dwwrite(bFast + 0xFC, 0);
+
+    // A1, A2를 bFast 뒤에 생성해 활성 목록 앞쪽(머리 방향)에 배치
+    a1 = spawnRawDummy(64, 224);
+    a2 = spawnRawDummy(96, 224);
+}
+
+function updateStage() {
+    if (t == 198) {
+        sendAttack(768, 944, 1152, 944);
+        sendAttack(768, 1040, 1152, 1040);
+    }
+
+    if (phase <= 2) {
+        var cdN = bread(hNorm + 0x55);
+        var cdF = bread(hFast + 0x55);
+        if (prevCdN > cdN && prevCdN - cdN <= 10) {
+            dropCdN = prevCdN - cdN;
+            if (phase == 1 && dropCdN > maxDropCdN) maxDropCdN = dropCdN;
+        }
+        if (prevCdF > cdF && prevCdF - cdF <= 10) {
+            dropCdF = prevCdF - cdF;
+            if (phase == 1 && dropCdF > maxDropCdF) maxDropCdF = dropCdF;
+        }
+        prevCdN = cdN;
+        prevCdF = cdF;
+        hpN = 0;
+        hpF = 0;
+        if (bread(tNorm + 0x4D) != 0) hpN = dwread(tNorm + 0x08) / 256;
+        if (bread(tFast + 0x4D) != 0) hpF = dwread(tFast + 0x08) / 256;
+    } else {
+        var curN = dwread(bNorm + 0xEC);
+        var curF = dwread(bFast + 0xEC);
+        var remN = 0;
+        var remF = 0;
+        if (curN != 0) remN = wread(curN + 0xAC);
+        if (curF != 0) remF = wread(curF + 0xAC);
+        if (prevRemN > remN && prevRemN - remN <= 10) dropRemN = prevRemN - remN;
+        if (prevRemF > remF && prevRemF - remF <= 10) {
+            dropRemF = prevRemF - remF;
+            if (dropRemF > maxDropRemF) maxDropRemF = dropRemF;
+        }
+        prevRemN = remN;
+        prevRemF = remF;
+
+        mN = 0;
+        mF = 0;
+        foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+            if (wread(u + 0x64) == 0 && (dwread(u + 0xDC) & 1) != 0 && wread(u + 0x2A) > 600) {
+                if (wread(u + 0x28) < 1008) mN += 1;
+                else mF += 1;
+            }
+        }
+    }
+}
+
+function drawHud() {
+    var cp = getcurpl();
+    setcurpl(P1);
+    if (phase == 1) {
+        eprintf("\x03[1/3] \x04Per-Unit Overclock (0B DAT)  \x07CD: -{}/f vs -{}/f  \x03HP: {} vs {}", dropCdN, dropCdF, hpN, hpF);
+    } else if (phase == 2) {
+        eprintf("\x03[2/3] \x04Detach (+0x70=0) -> 1x Reset  \x07CD: -{}/f vs -{}/f  \x03HP: {} vs {}", dropCdN, dropCdF, hpN, hpF);
+    } else {
+        eprintf("\x03[3/3] \x043x Production (0B DAT)  \x07Timer: -{}/f vs -{}/f  \x03Marines: {} vs {}", dropRemN, dropRemF, mN, mF);
+    }
+    setcurpl(cp);
+    observe();
+}

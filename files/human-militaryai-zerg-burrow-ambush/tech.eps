@@ -1,0 +1,245 @@
+// human-militaryai-zerg-burrow-ambush:
+// 순수 인간 슬롯(Player+0x8 == 2)의 저그 지상 유닛 4종(저글링, 히드라리스크, 감염된 테란, 럴커)에
+// 꼬리 바이트코드(26 24)를 화이트리스트 "PB3F" 0틱 패치로 실행해 MilitaryAI(type 4)와 매복 구역을 결속한다.
+// 전역 units.dat는 전혀 수정하지 않으며, 비잠복 상태에서만 1틱 다크 템플러 위장 후 다음 프레임 초입에 복원한다.
+
+const AISCRIPT_PTR = 0x68C104;
+const FIRST_ACTIVE = 0x628430;
+const PLAYER_TYPE_BASE = 0x57EEE8; // Player+0x8 (1 = 컴퓨터, 2 = 인간)
+const PLAYER_STRIDE = 36;
+const TECH_AVAIL = 0x58CE24;       // Game+0xDD34 u8[12][24]
+const TECH_RES = 0x58CF44;         // Game+0xDE54 u8[12][24]
+
+const UID_ZERGLING = 37;
+const UID_HYDRALISK = 38;
+const UID_DRONE = 41;
+const UID_DEFILER = 46;
+const UID_INFESTED_TERRAN = 50;
+const UID_DT = 61;
+const UID_ZERATUL = 74;
+const UID_LURKER = 103;
+const TECH_BURROW = 11;
+
+const ST_BURROWED = 0x00000010;
+const ST_INVINCIBLE = 0x04000000;
+const ST_CLEAR_INVINCIBLE = 0xFBFFFFFF;
+
+const ORDER_ATTACK_UNIT = 10;
+const ORDER_ATTACK_FIXED_RANGE = 11;
+const ORDER_ATTACK_MOVE = 14;
+const ORDER_BURROWING = 116;
+const ORDER_BURROWED = 117;
+const ORDER_UNBURROW = 118;
+const ORDER_SAP_UNIT = 134;
+const ORDER_COMPUTER_AI = 156;
+const ORDER_ATK_MOVE_EP = 157;
+
+const OP_STOP = 0x24;
+const OP_MOVE_DT = 0x26;
+
+var aiBase = 0;
+var pb3fEntry = 0;
+var pb3fOrig0 = 0;
+var pb3fOrig1 = 0;
+var pb3fOrig2 = 0;
+var pb3fOrig3 = 0;
+var offMoveDt = 0;
+var ready = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isHumanSlot(player) {
+    if (player >= 8) return 0;
+    if (bread(PLAYER_TYPE_BASE + player * PLAYER_STRIDE) == 2) return 1;
+    return 0;
+}
+
+// 매복 등록 허용 저그 4종만 통과시킨다(드론 41, 디파일러 46 및 타 병종 전면 차단).
+function isAmbushZergUid(uid) {
+    if (uid == UID_ZERGLING) return 1;
+    if (uid == UID_HYDRALISK) return 1;
+    if (uid == UID_INFESTED_TERRAN) return 1;
+    if (uid == UID_LURKER) return 1;
+    return 0;
+}
+
+// 비잠복 지상 상태인지 확인한다(기잠복 및 잠복 전환 중 개체 0x3D 스왑 금지 가드).
+function isGroundUnburrowed(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_BURROWED) != 0) return 0;
+    var ord = bread(u + 0x4D);
+    if (ord == ORDER_BURROWING || ord == ORDER_BURROWED || ord == ORDER_UNBURROW) return 0;
+    return 1;
+}
+
+function isBurrowedUnit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_BURROWED) != 0) return 1;
+    return 0;
+}
+
+function isReady() {
+    return ready;
+}
+
+function isPb3fRestored() {
+    if (ready == 0) return 0;
+    const p = aiBase + pb3fEntry + 4;
+    if (bread(p + 0) != pb3fOrig0) return 0;
+    if (bread(p + 1) != pb3fOrig1) return 0;
+    if (bread(p + 2) != pb3fOrig2) return 0;
+    if (bread(p + 3) != pb3fOrig3) return 0;
+    return 1;
+}
+
+// 대상 플레이어에게 실제 다크 템플러(61)나 제라툴(74)이 1기라도 있으면 오편입을 막는다.
+function hasRealDtOrZeratul(player) {
+    if (player >= 8) return 1;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) {
+            if (bread(u + 0x4C) == player) {
+                var uid = wread(u + 0x64);
+                if (uid == UID_DT || uid == UID_ZERATUL) return 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// 지정 플레이어(P1..P8)의 잠복 기술(Tech 11) 가용과 연구 완료 비트를 개방한다.
+function unlockBurrowTech(player) {
+    if (player >= 8) return 0;
+    bwrite(TECH_AVAIL + player * 24 + TECH_BURROW, 1);
+    bwrite(TECH_RES + player * 24 + TECH_BURROW, 1);
+    return 1;
+}
+
+// *0x68C104 비정렬 헤더에서 "PB3F"와 끝 센티널을 찾아 꼬리에 26 24(move_dt + stop)를 설치한다.
+function initBurrowAmbushTail() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    var hdrOff = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var foundEnd = 0;
+    for (var i = 0; i < 512; i++) {
+        var lo = wread(aiBase + off);
+        var hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            foundEnd = off;
+            break;
+        }
+        // "PB3F" = 50 42 33 46
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (foundPb3f == 0 || foundEnd == 0) return 0;
+
+    var tail = (foundEnd + 24) & 0xFFFFFFFC;
+    if (tail >= 0xFF00) return 0;
+
+    pb3fEntry = foundPb3f;
+    pb3fOrig0 = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1 = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2 = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3 = bread(aiBase + pb3fEntry + 7);
+
+    // 26 24: move_dt + stop (대상 다크 템플러에 MilitaryAI 부착 및 목표 로케이션 리전 결속)
+    offMoveDt = tail;
+    bwrite(aiBase + offMoveDt + 0, OP_MOVE_DT);
+    bwrite(aiBase + offMoveDt + 1, OP_STOP);
+
+    unlockBurrowTech(P1);
+    ready = 1;
+    return 1;
+}
+
+// "PB3F" 오프셋 4바이트를 꼬리 루틴(26 24)으로 잠깐 바꿔 RunAIScriptAt을 실행하고 같은 틱에 원복한다.
+function launchMoveDtAt(player, loc) {
+    if (player >= 8) return 0;
+    if (ready == 0 && initBurrowAmbushTail() == 0) return 0;
+    if (offMoveDt == 0 || offMoveDt >= 0xFFF0) return 0;
+
+    var patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, offMoveDt & 0xFF);
+    bwrite(patchAddr + 1, (offMoveDt / 256) & 0xFF);
+    bwrite(patchAddr + 2, (offMoveDt / 65536) & 0xFF);
+    bwrite(patchAddr + 3, 0);
+
+    var prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", loc);
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+// 프레임 T: 비잠복 허용 저그 4종만 1틱 동안 다크 템플러(61)로 위장하고 ambushLoc으로 26 24를 큐잉한다.
+// 기잠복 개체, 드론(41), 디파일러(46), 실제 DT(61)/제라툴(74) 존재 시 즉시 0을 반환해 차단한다.
+function beginBindAmbushUnit(u, ambushLoc) {
+    if (ready == 0 && initBurrowAmbushTail() == 0) return 0;
+    if (isAliveUnit(u) == 0) return 0;
+    var origUid = wread(u + 0x64);
+    if (isAmbushZergUid(origUid) == 0) return 0;
+    if (isGroundUnburrowed(u) == 0) return 0;
+    var owner = bread(u + 0x4C);
+    if (owner >= 8) return 0;
+    if (hasRealDtOrZeratul(owner) != 0) return 0;
+
+    unlockBurrowTech(owner);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+    bwrite(u + 0x54, 15);
+    bwrite(u + 0x55, 15);
+    bwrite(u + 0x56, 15);
+    wwrite(u + 0x64, UID_DT);
+    return launchMoveDtAt(owner, ambushLoc);
+}
+
+// 프레임 T+1 초입: MilitaryAI 부착이 끝난 유닛을 원래 저그 종류로 복원하고 보호막 잔재(CUnit+0x60)를 소거한다.
+function finishBindAmbushUnit(u, origUid) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (isAmbushZergUid(origUid) == 0) return 0;
+    wwrite(u + 0x64, origUid);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & ST_CLEAR_INVINCIBLE);
+    dwwrite(u + 0x60, 0);
+    bwrite(u + 0x54, 0);
+    return 1;
+}
+
+// 이미 잠복한 매복 유닛(예: 럴커)을 새 길목으로 재결속하기 전, 표준 이동 명령으로 먼저 안전하게 잠복 해제한다.
+// 비잠복 확인(isGroundUnburrowed == 1) 뒤 beginBindAmbushUnit을 호출하면 기잠복 0x3D 스왑을 완전히 피할 수 있다.
+function requestSafeUnburrow(u, srcLoc, dstLoc) {
+    if (isAliveUnit(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (isAmbushZergUid(uid) == 0) return 0;
+    if (isBurrowedUnit(u) == 0) return 0;
+    var owner = bread(u + 0x4C);
+    if (owner >= 8) return 0;
+
+    var prevCp = getcurpl();
+    setcurpl(owner);
+    if (uid == UID_LURKER) Order(UID_LURKER, CurrentPlayer, srcLoc, Move, dstLoc);
+    else if (uid == UID_ZERGLING) Order(UID_ZERGLING, CurrentPlayer, srcLoc, Move, dstLoc);
+    else if (uid == UID_HYDRALISK) Order(UID_HYDRALISK, CurrentPlayer, srcLoc, Move, dstLoc);
+    else if (uid == UID_INFESTED_TERRAN) Order(UID_INFESTED_TERRAN, CurrentPlayer, srcLoc, Move, dstLoc);
+    setcurpl(prevCp);
+    return 1;
+}

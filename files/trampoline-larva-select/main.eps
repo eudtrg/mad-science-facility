@@ -1,0 +1,29 @@
+// Entry point: restore last tick's selection, read keys, fire, advance scene.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    T.initTrampoline();
+}
+
+function beforeTriggerExec() {
+    if (T.tickRestore() == 1) S.finishSelect();
+
+    if (S.pressedSquadScene() == 1) S.startScene(1);
+    if (S.pressedSnatchScene() == 1) S.startScene(2);
+    if (S.pressedReset() == 1) S.resetStage();
+
+    if (S.shouldFireSelect() == 1) {
+        const rep = S.getTriggerRep();
+        const row = T.getButtonSetRow(rep);
+        if (T.armForceSelect(0, row, rep, S.squad, 6) > 0) S.beginSelect();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

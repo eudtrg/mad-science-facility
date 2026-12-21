@@ -1,0 +1,49 @@
+// 비무장 센서 안개 관통 탐지(1막)와 인간 분대 전군 자동 소탕(2막) 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initHuntScript();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 직전 프레임에 요청한 스캔은 이번 프레임 시작에 처리되었으므로 결과를 회수하고 원복한다
+    if (S.hasPendingScan() == 1) {
+        T.finishSensorScan(S.getSensorUnit());
+        S.onScanResult(T.getLastScanX(), T.getLastScanY());
+    }
+
+    // [J] 1막: 다음 은닉 표적 배치 (2막에서는 1막 복귀)
+    if (S.pressedAct1Scan() == 1) {
+        S.prepareNextAct1Target();
+    }
+
+    // 표적 준비가 끝난 프레임에 전용 센서 슬롯으로 1프레임 스캔 요청
+    if (S.shouldFireSensorScan() == 1) {
+        if (T.requestSensorScan(S.getSensorPlayer(), S.getSensorUnit(), S.getScanTargetEnemy()) == 1) {
+            S.onScanRequested();
+        }
+    }
+
+    // [K] 1막이면 2막 전환, 2막이면 인간 P1 전군 자동 소탕
+    if (S.pressedAct2Hunt() == 1) {
+        if (S.isAct2() == 0) {
+            S.enterAct2();
+        } else if (T.triggerHunt(P1) == 1) {
+            S.onHumanHuntFired();
+        }
+    }
+
+    // [L] 현재 막 초기화
+    if (S.pressedReset() == 1) {
+        S.resetCurrentAct();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

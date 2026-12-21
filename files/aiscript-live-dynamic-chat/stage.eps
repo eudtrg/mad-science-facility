@@ -1,0 +1,476 @@
+// aiscript-live-dynamic-chat: 무대 배치, 키 입력, HUD, 0x640B60 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 상수 및 유틸 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT  = 0x628438;
+const MINERALS   = 0x57F0F0;
+const TEXT_CUR   = 0x640B58;
+const TEXT_BUF   = 0x640B60;
+const LINE_SIZE  = 218;
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 0x640B60 정식 채팅 검증용 패턴 (Db, STRx 미소비)
+const PAT_LIVE1    = Db(":\x07 [Live #1]");
+const PAT_LIVE2    = Db(":\x07 [Live #2]");
+const PAT_ORE      = Db("Ore 1250");
+const PAT_P1       = Db(":\x07 [P1]");
+const PAT_P2       = Db(":\x02 [P2]");
+const PAT_P3       = Db(":\x02 [P3]");
+const PAT_P4       = Db(":\x02 [P4]");
+const PAT_B1       = Db(":\x02 [Burst 1/3] \x07");
+const PAT_B2       = Db(":\x02 [Burst 2/3] \x1F한글");
+const PAT_PCT      = Db("%s%d%n");
+const PAT_B3       = Db(":\x02 [Burst 3/3]");
+
+// F12 스트레스 페이로드 및 검증 패턴 (Db, STRx 미소비)
+const ST_BADP      = Db("blocked");
+const ST_FMT       = Db("[FMT] %s%s%n%x%d%p%% 100%");
+const PAT_ST_FMT   = Db(":\x02 [FMT] %s%s%n%x%d%p%% 100%");
+const ST_LONG_PFX  = Db("[LONG]");
+const PAT_ST_LONG  = Db("[LONG]AAAA");
+const ST_INACT     = Db("[INACT-P7]");
+const PAT_ST_INACT = Db(":\x02 [INACT-P7]");
+const ST_RECOVER   = Db("[RECOVER-OK]");
+const PAT_ST_REC   = Db(":\x07 [RECOVER-OK]");
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 상단 4인 대표 분대 (screen_y = 67..69): 상단 리소스 바(0..24) 아래, 행 0 키 힌트(112) 및 채팅 영역(128..272) 위
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+const repUnitA = EUDArray(4);
+const repUnitB = EUDArray(4);
+
+var t           = 0;
+var seqNo       = 0;
+var kNext       = 1;  // [K] 첫 입력부터 P2(파랑) -> P3(청록) -> P4(보라) -> P1(빨강/본인) 순환
+var sentTotal   = 0;
+
+// 0x640B60 / 0x640B58 / PB3F 헤더 관측 상태
+var prevTextCur     = 0;
+var chatCurAdvances = 0;
+var pb3fEverCorrupt = 0;
+var jVerifyMask     = 0;
+var kVerifyMask     = 0;
+var lVerifyMask     = 0;
+var burstSlot1      = 99;
+var burstSlot2      = 99;
+var burstSlot3      = 99;
+
+// F12 스트레스 내부 상태 (Deaths P8 219 == 1 전용)
+var stTick         = 0;
+var stGuardMask    = 0;
+var stEdgeMask     = 0;
+var stBurstSent    = 0;
+var stRecoveryMask = 0;
+var stDone         = 0;
+var stPreCur       = 0;
+var stEmptyRc      = 0;
+var stFmtRc        = 0;
+var stLongOk       = 0;
+var stInactRc      = 0;
+var stRecRc        = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isPb3fRestored() {
+    if (T.ready == 0 || T.aiBase == 0 || T.pb3fEntry == 0) return 0;
+    const p = T.aiBase + T.pb3fEntry + 4;
+    if (bread(p + 0) != T.pb3fOrig0) return 0;
+    if (bread(p + 1) != T.pb3fOrig1) return 0;
+    if (bread(p + 2) != T.pb3fOrig2) return 0;
+    if (bread(p + 3) != T.pb3fOrig3) return 0;
+    return 1;
+}
+
+function lineHasSeq(slot, patAddr) {
+    if (slot >= 11) return 0;
+    const base = TEXT_BUF + slot * LINE_SIZE;
+    const p0 = bread(patAddr);
+    if (p0 == 0 || bread(base) == 0) return 0;
+    var i = 0;
+    var c = 0;
+    while (i < 216) {
+        c = bread(base + i);
+        if (c == 0) return 0;
+        if (c == p0) {
+            var j = 1;
+            var pb = 0;
+            var ok = 1;
+            while (i + j < 217) {
+                pb = bread(patAddr + j);
+                if (pb == 0) break;
+                if (bread(base + i + j) != pb) {
+                    ok = 0;
+                    break;
+                }
+                j += 1;
+            }
+            if (ok == 1 && bread(patAddr + j) == 0) return 1;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+function anySlotHasSeq(patAddr) {
+    for (var s = 0; s < 11; s++) {
+        if (lineHasSeq(s, patAddr) == 1) return 1;
+    }
+    return 0;
+}
+
+function scanNewChatSlot(slot) {
+    if (lineHasSeq(slot, PAT_LIVE1) == 1) jVerifyMask |= 1;
+    if (lineHasSeq(slot, PAT_LIVE2) == 1) jVerifyMask |= 2;
+    if (lineHasSeq(slot, PAT_ORE)   == 1) jVerifyMask |= 4;
+
+    if (lineHasSeq(slot, PAT_P1) == 1) kVerifyMask |= 1;
+    if (lineHasSeq(slot, PAT_P2) == 1) kVerifyMask |= 2;
+    if (lineHasSeq(slot, PAT_P3) == 1) kVerifyMask |= 4;
+    if (lineHasSeq(slot, PAT_P4) == 1) kVerifyMask |= 8;
+
+    if (lineHasSeq(slot, PAT_B1) == 1) {
+        lVerifyMask |= 1;
+        burstSlot1 = slot;
+    }
+    if (lineHasSeq(slot, PAT_B2) == 1 && lineHasSeq(slot, PAT_PCT) == 1) {
+        lVerifyMask |= 2;
+        burstSlot2 = slot;
+    }
+    if (lineHasSeq(slot, PAT_B3) == 1) {
+        lVerifyMask |= 4;
+        burstSlot3 = slot;
+    }
+    if (burstSlot1 < 11 && burstSlot2 < 11 && burstSlot3 < 11) {
+        const exp2 = (burstSlot1 + 1 < 11) ? (burstSlot1 + 1) : 0;
+        const exp3 = (burstSlot2 + 1 < 11) ? (burstSlot2 + 1) : 0;
+        if (burstSlot2 == exp2 && burstSlot3 == exp3) {
+            lVerifyMask |= 8;
+        }
+    }
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P4, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Ally);
+    setcurpl(cp0);
+
+    // 전장 시야 확보 및 P1 실시간 표시용 미네랄 설정
+    boxLoc($L("Location 1"), 832,  960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    SetResources(P1, SetTo, 1250, Ore);
+
+    // P1(빨강), P2(파랑), P3(청록), P4(보라) 대표 분대를 채팅 영역 위쪽(screen_y = 67..69)에 정렬 배치
+    repUnitA[0] = spawnPtr(0,  P1, 804,  870);
+    repUnitB[0] = spawnPtr(2,  P1, 846,  868);
+    repUnitA[1] = spawnPtr(38, P2, 944,  870);
+    repUnitB[1] = spawnPtr(38, P2, 986,  870);
+    repUnitA[2] = spawnPtr(66, P3, 1078, 868);
+    repUnitB[2] = spawnPtr(65, P3, 1120, 870);
+    repUnitA[3] = spawnPtr(2,  P4, 1216, 868);
+    repUnitB[3] = spawnPtr(32, P4, 1258, 870);
+
+    for (var i = 0; i < 4; i++) {
+        holdUnit(repUnitA[i]);
+        holdUnit(repUnitB[i]);
+    }
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+    prevTextCur = bread(TEXT_CUR);
+}
+
+function frameCount() {
+    return t;
+}
+
+function heroHp() {
+    var u = repUnitA[0];
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function playerMinerals(p) {
+    if (p >= 8) return 0;
+    return dwread(MINERALS + p * 4);
+}
+
+function repX(p) {
+    if (p >= 4) return 0;
+    var u = repUnitA[p];
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function repY(p) {
+    if (p >= 4) return 0;
+    var u = repUnitA[p];
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function repAliveCount(p) {
+    if (p >= 4) return 0;
+    return isAlive(repUnitA[p]) + isAlive(repUnitB[p]);
+}
+
+function nextSeq() {
+    seqNo += 1;
+    sentTotal += 1;
+    return seqNo;
+}
+
+function nextSender() {
+    var cur = kNext;
+    kNext = (kNext + 1) & 3;
+    sentTotal += 1;
+    return cur;
+}
+
+function pressedDynamicStats() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedCycleSender() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedBurst() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(2, KEY_L) == 1) {
+        sentTotal += 3;
+        return 1;
+    }
+    return 0;
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 1: player >= 8(P9, P12, 255) 차단 및 NULL/NUL 입력 방어 확인
+    if (stTick == 1) {
+        if (T.beginChat() == 1 && T.putStr(ST_BADP) > 0 && T.sendChat(8) == 0)   stGuardMask |= 1;
+        if (T.beginChat() == 1 && T.putStr(ST_BADP) > 0 && T.sendChat(11) == 0)  stGuardMask |= 2;
+        if (T.beginChat() == 1 && T.putStr(ST_BADP) > 0 && T.sendChat(255) == 0) stGuardMask |= 4;
+        if (T.beginChat() == 1 && T.putStr(0) == 0 && T.putByte(0) == 0 && isPb3fRestored() == 1) {
+            stGuardMask |= 8;
+        }
+        return;
+    }
+
+    // 스트레스 2a: 빈 문자열 송출 무크래시
+    if (stTick == 4) {
+        stPreCur = bread(TEXT_CUR);
+        stEmptyRc = 0;
+        if (T.beginChat() == 1) stEmptyRc = T.sendChat(P1);
+        return;
+    }
+
+    // 스트레스 2b: 포맷 스트링 공격 페이로드 무크래시 및 리터럴 보존
+    if (stTick == 7) {
+        if (stEmptyRc == 1 && bread(TEXT_CUR) != stPreCur && isPb3fRestored() == 1) stEdgeMask |= 1;
+        stFmtRc = T.sendStr(P2, ST_FMT);
+        return;
+    }
+
+    // 스트레스 2c: 280B 초과 입력 -> 250B 안전 절단 + NUL 종단 + 공백 없는 장문 강제 줄바꿈 무프리징
+    if (stTick == 10) {
+        if (stFmtRc == 1 && anySlotHasSeq(PAT_ST_FMT) == 1 && isPb3fRestored() == 1) stEdgeMask |= 2;
+        stLongOk = 0;
+        if (T.beginChat() == 1) {
+            T.putStr(ST_LONG_PFX);
+            for (var i = 0; i < 280; i++) {
+                T.putByte(65);
+            }
+            const extraRc  = T.putByte(66);
+            const nulAt250 = bread(T.aiBase + T.activeSlot + 3 + 250);
+            if (T.curLen == 250 && extraRc == 0 && nulAt250 == 0 && T.sendChat(P3) == 1) {
+                stLongOk = 1;
+            }
+        }
+        return;
+    }
+
+    // 스트레스 2d: 비활성 슬롯(P7, player=6) 송출 무크래시 및 출력 확인
+    if (stTick == 13) {
+        if (stLongOk == 1 && anySlotHasSeq(PAT_ST_LONG) == 1 && isPb3fRestored() == 1) stEdgeMask |= 4;
+        stInactRc = T.sendStr(6, ST_INACT);
+        return;
+    }
+
+    // 스트레스 3: 1프레임 110연발(32슬롯 링 3회전 + 100노드 CAIScript 풀 포화) 무크래시
+    if (stTick == 16) {
+        if (stInactRc == 1 && anySlotHasSeq(PAT_ST_INACT) == 1 && isPb3fRestored() == 1) stEdgeMask |= 8;
+        stBurstSent = 0;
+        for (var k = 0; k < 110; k++) {
+            if (T.beginChat() == 1) {
+                T.putByte(83);
+                T.putUInt(k);
+                if (T.sendChat(k & 7) == 1) stBurstSent += 1;
+            }
+        }
+        return;
+    }
+
+    // 풀 반납 후 정상 재송출 복귀 시도
+    if (stTick == 20) {
+        stPreCur = bread(TEXT_CUR);
+        stRecRc = T.sendStr(P1, ST_RECOVER);
+        return;
+    }
+
+    if (stTick == 24) {
+        if (stRecRc == 1 && bread(TEXT_CUR) != stPreCur) stRecoveryMask |= 1;
+        if (anySlotHasSeq(PAT_ST_REC) == 1) stRecoveryMask |= 2;
+        if (isPb3fRestored() == 1 && bread(T.aiBase + T.stopOff) == 0x24) stRecoveryMask |= 4;
+        stDone = 1;
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+}
+
+function observe() {
+    const restoredNow = isPb3fRestored();
+    if (T.ready == 1 && restoredNow == 0) pb3fEverCorrupt = 1;
+    const pb3fOk = (T.ready == 1 && pb3fEverCorrupt == 0 && restoredNow == 1) ? 1 : 0;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const curNow = bread(TEXT_CUR);
+        if (curNow < 11 && curNow != prevTextCur) {
+            var s = prevTextCur;
+            var guard = 0;
+            while (s != curNow && guard < 11) {
+                scanNewChatSlot(s);
+                chatCurAdvances += 1;
+                s += 1;
+                if (s >= 11) s = 0;
+                guard += 1;
+            }
+            prevTextCur = curNow;
+        }
+    }
+
+    SetDeaths(P8, SetTo, T.ready,         200);
+    SetDeaths(P8, SetTo, sentTotal,       201);
+    SetDeaths(P8, SetTo, chatCurAdvances, 202);
+    SetDeaths(P8, SetTo, pb3fOk,          203);
+    SetDeaths(P8, SetTo, jVerifyMask,     204);
+    SetDeaths(P8, SetTo, kVerifyMask,     205);
+    SetDeaths(P8, SetTo, lVerifyMask,     206);
+    SetDeaths(P8, SetTo, t,               207);
+    SetDeaths(P8, SetTo, stGuardMask,     208);
+    SetDeaths(P8, SetTo, stEdgeMask,      209);
+    SetDeaths(P8, SetTo, stBurstSent,     210);
+    SetDeaths(P8, SetTo, stRecoveryMask,  211);
+    SetDeaths(P8, SetTo, stDone,          212);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (kNext == P1)      eprintf("\x04Dynamic Chat  \x07Sent: {}  \x04|  Next [K]: \x03P1 Terran  \x04|  \x07STRx Slots: 0", sentTotal);
+        else if (kNext == P2) eprintf("\x04Dynamic Chat  \x07Sent: {}  \x04|  Next [K]: \x03P2 Zerg  \x04|  \x07STRx Slots: 0", sentTotal);
+        else if (kNext == P3) eprintf("\x04Dynamic Chat  \x07Sent: {}  \x04|  Next [K]: \x03P3 Protoss  \x04|  \x07STRx Slots: 0", sentTotal);
+        else                  eprintf("\x04Dynamic Chat  \x07Sent: {}  \x04|  Next [K]: \x03P4 Terran  \x04|  \x07STRx Slots: 0", sentTotal);
+
+        // 행 0(화면 최상단 텍스트 줄)에만 키 힌트를 고정해 행 1..10으로 스크롤되는 정식 채팅과 0% 충돌
+        if (keyFlashSlot == 0)      printAt(0, "\x07[J] Dynamic Stats\x04   [K] Switch Sender   [L] Multi-Color Burst");
+        else if (keyFlashSlot == 1) printAt(0, "\x04[J] Dynamic Stats   \x07[K] Switch Sender\x04   [L] Multi-Color Burst");
+        else if (keyFlashSlot == 2) printAt(0, "\x04[J] Dynamic Stats   [K] Switch Sender   \x07[L] Multi-Color Burst");
+        else                        printAt(0, "\x04[J] Dynamic Stats   [K] Switch Sender   [L] Multi-Color Burst");
+        setcurpl(cp);
+    }
+    observe();
+}

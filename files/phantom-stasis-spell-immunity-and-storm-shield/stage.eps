@@ -1,0 +1,369 @@
+// phantom-stasis-spell-immunity-and-storm-shield: 3-act stage, English HUD, [J]/[K]/[L], P8 telemetry
+import tech as T;
+
+const NEXT_UNIT     = 0x628438;
+const VK_ARRAY      = 0x596A18;
+const TECH_SC_AVAIL = 0x58CE24; // u8[12][24]: 1=Lockdown, 2=EMP, 7=Irradiate, 19=PsiStorm
+const TECH_SC_RES   = 0x58CF44; // u8[12][24]
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM   = $L("Location 3");
+const CAM_X = 1024;  const CAM_Y = 960;
+
+const UID_MARINE = 0;   const UID_GHOST = 1;   const UID_TANK = 5;
+const UID_SCV    = 7;   const UID_VESSEL = 9;  const UID_BC   = 12;
+const UID_ZEALOT = 65;  const UID_HT    = 67;  const UID_ARCHON = 68;
+const UID_REVEALER = 101;
+
+const ORDER_MOVE = 6;     const ORDER_ATTACK = 10;   const ORDER_NOTHING = 23;
+const ORDER_REPAIR = 34;  const ORDER_HOLD   = 107;  const ORDER_IRRADIATE = 143;
+const ORDER_LOCKDOWN = 115; const ORDER_EMP  = 122;  const ORDER_STORM   = 142;
+
+const _keyPrev = EUDArray(4);
+const hud      = StringBuffer(1024);
+const a1       = EUDArray(8);  // 0..2:VanMar 3..5:ShdMar 6:TopHT 7:BotHT
+const a2       = EUDArray(9);  // 0:RailArch 1:RailTank 2:VanArch 3..4:P3Mar 5:Ves 6:BC 7:Ghost 8:SCV
+const a3       = EUDArray(5);  // 0:InvZealot 1..4:P1Mar
+const obs      = EUDArray(20); // Deaths P8 200..218
+
+var tick = 0;  var act = 1;  var actTick = 0;  var pendingAct = 0;
+var a1TopCast = 0;  var a1BotCast = 0;  var a1StormCasts = 0;  var a1Moved = 0;
+var a2InjectX = 0;  var a2PreEmpShd = 0;  var a2EmpIssued = 0;  var a2EmpDone = 0;
+var a2BlockMask = 0;  var a2ReleaseX = 0;  var a2ReleaseTick = 0;  var a2MarineFrozen = 0;
+var a3StripTick = 0;  var a3Killed = 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SPAWN, x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SPAWN, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setAlliances(hostile) {
+    const cp = getcurpl();
+    setcurpl(P1);  if (hostile != 0) SetAllianceStatus(P3, Enemy); else SetAllianceStatus(P3, Ally);
+    setcurpl(P3);  if (hostile != 0) SetAllianceStatus(P1, Enemy); else SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+}
+
+function freezeUnit(u) {
+    if (T.isUnitAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x85, 0);  bwrite(u + 0x4D, ORDER_NOTHING);
+    const sub = dwread(u + 0x70);
+    if (T.isUnitAlive(sub) != 0) {
+        dwwrite(sub + 0x5C, 0);
+        bwrite(sub + 0x4E, 0);  bwrite(sub + 0x85, 0);  bwrite(sub + 0x4D, ORDER_NOTHING);
+    }
+}
+
+function orderGround(u, ord, tx, ty, mana) {
+    if (T.isUnitAlive(u) == 0) return;
+    if (mana != 0) wwrite(u + 0xA2, 200 * 256);
+    dwwrite(u + 0x5C, 0);
+    if (tx != 0 || ty != 0) { wwrite(u + 0x58, tx); wwrite(u + 0x5A, ty); }
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x4F, 0);  bwrite(u + 0x54, 0);
+    bwrite(u + 0x57, 0);  bwrite(u + 0x85, 0);  bwrite(u + 0x4D, ord);
+}
+
+function orderTarget(u, ord, tgt, mana) {
+    if (T.isUnitAlive(u) == 0 || T.isUnitAlive(tgt) == 0) return;
+    if (mana != 0) wwrite(u + 0xA2, 200 * 256);
+    wwrite(u + 0x58, wread(tgt + 0x28));  wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x57, 0);
+    if (ord == ORDER_ATTACK) { bwrite(u + 0x55, 0); bwrite(u + 0x56, 0); }
+    bwrite(u + 0x85, 0);  bwrite(u + 0x4D, ord);
+}
+
+function lockWeaponCd(u) {
+    if (T.isUnitAlive(u) == 0) return;
+    bwrite(u + 0x55, 200);  bwrite(u + 0x56, 200);
+    const sub = dwread(u + 0x70);
+    if (T.isUnitAlive(sub) != 0) {
+        bwrite(sub + 0x55, 200);  bwrite(sub + 0x56, 200);  bwrite(sub + 0x4D, ORDER_NOTHING);
+    }
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_MARINE, P1);  RemoveUnit(UID_ARCHON, P1);
+    RemoveUnit(UID_TANK,   P1);  RemoveUnit(UID_SCV,    P1);
+    RemoveUnit(UID_MARINE, P3);  RemoveUnit(UID_HT,     P3);
+    RemoveUnit(UID_VESSEL, P3);  RemoveUnit(UID_BC,     P3);
+    RemoveUnit(UID_GHOST,  P3);  RemoveUnit(UID_ZEALOT, P3);
+    for (var i = 0; i < 8; i++) a1[i] = 0;
+    for (var i = 0; i < 9; i++) a2[i] = 0;
+    for (var i = 0; i < 5; i++) a3[i] = 0;
+}
+
+function requestAct(n) { clearStageUnits(); pendingAct = n; }
+function consumeActReq() { var r = pendingAct; pendingAct = 0; return r; }
+function getAct1ShieldUnit(i) { return a1[3 + i]; }
+function getAct2Archon() { return a2[0]; }
+function getAct2Tank()   { return a2[1]; }
+function getAct3Zealot() { return a3[0]; }
+
+function verifySpawnedGuards() {
+    var ok = 1;
+    const u = spawnPtr(UID_MARINE, P1, 800, 800, 8);
+    if (u == 0) return 0;
+    if (T.applyPhantomStasis(u, 1)     != 0) ok = 0;
+    if (T.applyPhantomStasis(u, 0)     != 0) ok = 0;
+    if (T.releasePhantomStasis(u)      != 0) ok = 0;
+    if (T.stripTriggerInvincibility(u) != 0) ok = 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | T.STATUS_HALLUCINATION);
+    if (T.applyPhantomStasis(u, 20)    != 0) ok = 0;
+    RemoveUnit(UID_MARINE, P1);
+    return ok;
+}
+
+function unlockTech(p, tid) {
+    bwrite(TECH_SC_AVAIL + p * 24 + tid, 1);
+    bwrite(TECH_SC_RES   + p * 24 + tid, 1);
+}
+
+function initStage(guardOk) {
+    obs[2] = guardOk;
+    unlockTech(0, 1); unlockTech(0, 2); unlockTech(0, 7); unlockTech(0, 19);
+    unlockTech(2, 1); unlockTech(2, 2); unlockTech(2, 7); unlockTech(2, 19);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    spawnPtr(UID_REVEALER, P1, 864, 928, 8);  spawnPtr(UID_REVEALER, P1, 1184, 928, 8);
+    spawnPtr(UID_REVEALER, P3, 864, 928, 8);  spawnPtr(UID_REVEALER, P3, 1184, 928, 8);
+}
+
+function spawnAct1() {
+    act = 1; actTick = 0;
+    a1TopCast = 0; a1BotCast = 0; a1StormCasts = 0; a1Moved = 0;
+    for (var i = 3; i <= 8; i++) obs[i] = 0;
+    setAlliances(1);
+    for (var i = 0; i < 3; i++) {
+        a1[i]     = spawnPtr(UID_MARINE, P1, 896, 864 + i * 16, 4);
+        a1[3 + i] = spawnPtr(UID_MARINE, P1, 896, 992 + i * 16, 4);
+        orderGround(a1[i],     ORDER_HOLD, 0, 0, 0);
+        orderGround(a1[3 + i], ORDER_HOLD, 0, 0, 0);
+    }
+    a1[6] = spawnPtr(UID_HT, P3, 1064,  880, 8);
+    a1[7] = spawnPtr(UID_HT, P3, 1064, 1008, 8);
+    if (T.isUnitAlive(a1[6]) != 0) { wwrite(a1[6] + 0xA2, 200 * 256); bwrite(a1[6] + 0x21, 192); bwrite(a1[6] + 0x23, 192); }
+    if (T.isUnitAlive(a1[7]) != 0) { wwrite(a1[7] + 0xA2, 200 * 256); bwrite(a1[7] + 0x21, 192); bwrite(a1[7] + 0x23, 192); }
+    freezeUnit(a1[6]);  freezeUnit(a1[7]);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function spawnAct2() {
+    act = 2; actTick = 0;
+    a2InjectX = 0; a2PreEmpShd = 0; a2EmpIssued = 0; a2EmpDone = 0;
+    a2BlockMask = 0; a2ReleaseX = 0; a2ReleaseTick = 0; a2MarineFrozen = 0;
+    for (var i = 9; i <= 15; i++) obs[i] = 0;
+    setAlliances(1);
+    a2[0] = spawnPtr(UID_ARCHON, P1,  784,  932, 4);
+    a2[1] = spawnPtr(UID_TANK,   P1,  784,  996, 4);
+    a2[2] = spawnPtr(UID_ARCHON, P1, 1016,  884, 4);
+    a2[3] = spawnPtr(UID_MARINE, P3,  848,  868, 4);
+    a2[4] = spawnPtr(UID_MARINE, P3,  880,  868, 4);
+    a2[5] = spawnPtr(UID_VESSEL, P3, 1016,  860, 8);
+    a2[6] = spawnPtr(UID_VESSEL, P3, 1040,  868, 8);
+    a2[7] = spawnPtr(UID_GHOST,  P3,  980, 1052, 4);
+    a2[8] = spawnPtr(UID_SCV,    P1, 1144, 1044, 4);
+    if (T.isUnitAlive(a2[1]) != 0) { dwwrite(a2[1] + 0x08, 80 * 256); lockWeaponCd(a2[1]); }
+    for (var i = 2; i <= 8; i++) freezeUnit(a2[i]);
+    if (T.isUnitAlive(a2[5]) != 0) wwrite(a2[5] + 0xA2, 200 * 256);
+    if (T.isUnitAlive(a2[6]) != 0) { wwrite(a2[6] + 0xA2, 200 * 256); lockWeaponCd(a2[6]); }
+    if (T.isUnitAlive(a2[7]) != 0) { wwrite(a2[7] + 0xA2, 200 * 256); lockWeaponCd(a2[7]); }
+    orderGround(a2[0], ORDER_MOVE, 1248, 932, 0);
+    orderGround(a2[1], ORDER_MOVE, 1160, 996, 0);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function spawnAct3() {
+    act = 3; actTick = 0; a3StripTick = 0; a3Killed = 0;
+    obs[16] = 0; obs[17] = 0; obs[18] = 0;
+    setAlliances(1);
+    a3[0] = spawnPtr(UID_ZEALOT, P3, 992, 956, 4);
+    if (a3[0] != 0) {
+        boxLoc(LOC_SPAWN, 992, 956, 16);
+        SetInvincibility(Enable, UID_ZEALOT, P3, LOC_SPAWN);
+        freezeUnit(a3[0]);
+    }
+    for (var i = 0; i < 4; i++) a3[1 + i] = spawnPtr(UID_MARINE, P1, 896, 920 + i * 24, 4);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function nextTick() { tick += 1; actTick += 1; }
+
+function pollKeys() {
+    if (keyPressed(0, 0x4A) != 0) { requestAct(1); return; }
+    if (keyPressed(1, 0x4B) != 0) { requestAct(2); return; }
+    if (keyPressed(2, 0x4C) != 0) { requestAct(3); }
+}
+
+function updateAct1() {
+    const htTop = a1[6];  const htBot = a1[7];
+    if (actTick == 10 || actTick == 36 || actTick == 64) {
+        var topX = 896; var topY = 880;
+        for (var i = 0; i < 3; i++) {
+            if (T.isUnitAlive(a1[i]) != 0) { topX = wread(a1[i] + 0x28); topY = wread(a1[i] + 0x2A); break; }
+        }
+        var botX = 896; var botY = 1008;
+        if (T.isUnitAlive(a1[4]) != 0) { botX = wread(a1[4] + 0x28); botY = wread(a1[4] + 0x2A); }
+        if (T.isUnitAlive(htTop) != 0) { orderGround(htTop, ORDER_STORM, topX, topY, 1); a1TopCast = 1; }
+        if (T.isUnitAlive(htBot) != 0) { orderGround(htBot, ORDER_STORM, botX, botY, 1); a1BotCast = 1; }
+    }
+    if (a1TopCast != 0 && T.isUnitAlive(htTop) != 0 && wread(htTop + 0xA2) <= 150 * 256) {
+        a1TopCast = 0; freezeUnit(htTop);
+    } else if (a1TopCast == 0 && T.isUnitAlive(htTop) != 0 && bread(htTop + 0x4D) != ORDER_STORM) {
+        freezeUnit(htTop);
+    }
+    if (a1BotCast != 0 && T.isUnitAlive(htBot) != 0 && wread(htBot + 0xA2) <= 150 * 256) {
+        a1StormCasts += 1; a1BotCast = 0; freezeUnit(htBot);
+    } else if (a1BotCast == 0 && T.isUnitAlive(htBot) != 0 && bread(htBot + 0x4D) != ORDER_STORM) {
+        freezeUnit(htBot);
+    }
+    if (actTick == 44) {
+        for (var i = 0; i < 3; i++) { orderTarget(a1[i], ORDER_ATTACK, htTop, 0); orderTarget(a1[3 + i], ORDER_ATTACK, htBot, 0); }
+    }
+    var vanAlive = 0; var shdFull = 0;
+    for (var i = 0; i < 3; i++) {
+        if (T.isUnitAlive(a1[i]) != 0) vanAlive += 1;
+        if (T.isUnitAlive(a1[3 + i]) != 0 && dwread(a1[3 + i] + 0x08) == 40 * 256) shdFull += 1;
+    }
+    if (T.isUnitAlive(a1[4]) != 0 && wread(a1[4] + 0x28) >= 912) a1Moved = 1;
+    obs[3] = a1StormCasts;  obs[4] = vanAlive;  obs[5] = shdFull;
+    obs[6] = T.getStormShieldTicks(a1[4]);
+    if (a1Moved != 0 && T.isUnitAlive(htBot) == 0) obs[7] = 1;
+    if (actTick >= 156) obs[8] = 1;
+    return 0;
+}
+
+function updateAct2() {
+    var ev = 0;
+    const arch = a2[0]; const tank = a2[1]; const vanA = a2[2];
+    lockWeaponCd(tank); lockWeaponCd(a2[6]); lockWeaponCd(a2[7]); freezeUnit(vanA);
+    if (actTick == 2) {
+        orderGround(arch, ORDER_MOVE, 1248, 932, 0);  orderGround(tank, ORDER_MOVE, 1160, 996, 0);
+    } else if (actTick == 10 && T.isUnitAlive(arch) != 0) {
+        a2InjectX = wread(arch + 0x28);  ev = 21;
+    } else if (actTick == 14) {
+        orderTarget(a2[3], ORDER_ATTACK, arch, 0);  orderTarget(a2[4], ORDER_ATTACK, arch, 0);
+    }
+    if (a2MarineFrozen == 0 && actTick >= 15 && T.isUnitAlive(arch) != 0) {
+        if (dwread(arch + 0x60) <= 340 * 256 || actTick >= 36) {
+            if (dwread(arch + 0x60) < 348 * 256 && T.getPhantomStasisTicks(arch) > 0) obs[10] = 1;
+            freezeUnit(a2[3]);  freezeUnit(a2[4]);  a2MarineFrozen = 1;
+        }
+    }
+    if (a2EmpIssued == 0 && actTick >= 34 && T.isUnitAlive(arch) != 0 && wread(arch + 0x28) >= 976) {
+        freezeUnit(a2[3]);  freezeUnit(a2[4]);  a2MarineFrozen = 1;
+        a2EmpIssued = 1;  a2PreEmpShd = dwread(arch + 0x60) / 256;
+        orderGround(a2[5], ORDER_EMP, 1016, 908, 1);
+    }
+    if (a2EmpIssued != 0 && a2EmpDone == 0 && T.isUnitAlive(vanA) != 0 && dwread(vanA + 0x60) < 10 * 256) {
+        a2EmpDone = 1;  freezeUnit(a2[5]);
+        if (T.isUnitAlive(arch) != 0 && (dwread(arch + 0x60) / 256) >= a2PreEmpShd && a2PreEmpShd > 200) obs[11] = 1;
+    }
+    if (actTick == 32 || actTick == 58) {
+        orderTarget(a2[6], ORDER_IRRADIATE, arch, 1);  orderTarget(a2[7], ORDER_LOCKDOWN, tank, 1);
+    }
+    if (actTick == 48 || actTick == 74) {
+        if (T.isUnitAlive(a2[6]) != 0 && wread(a2[6] + 0xA2) >= 190 * 256 && bread(arch + 0x118) == 0 && bread(a2[6] + 0x4D) != ORDER_IRRADIATE) a2BlockMask |= 1;
+        if (T.isUnitAlive(a2[7]) != 0 && wread(a2[7] + 0xA2) >= 190 * 256 && bread(tank + 0x117) == 0 && bread(a2[7] + 0x4D) != ORDER_LOCKDOWN) a2BlockMask |= 2;
+        freezeUnit(a2[6]);  freezeUnit(a2[7]);
+    }
+    if (actTick == 58 || actTick == 86) orderTarget(a2[8], ORDER_REPAIR, tank, 0);
+    if (actTick == 62 || actTick == 90) {
+        if (T.isUnitAlive(tank) != 0 && dwread(tank + 0x08) == 80 * 256 && bread(a2[8] + 0x4D) != ORDER_REPAIR) a2BlockMask |= 4;
+        freezeUnit(a2[8]);
+    }
+    obs[12] = a2BlockMask;
+    if (actTick == 96 && T.isUnitAlive(arch) != 0) {
+        a2ReleaseX = wread(arch + 0x28);
+        if (a2ReleaseX > a2InjectX) obs[9] = a2ReleaseX - a2InjectX;
+        a2ReleaseTick = actTick;  ev = 22;
+    } else if (a2ReleaseTick != 0 && obs[13] == 0 && T.isUnitAlive(arch) != 0 && T.isUnitAlive(tank) != 0) {
+        if (T.getPhantomStasisTicks(arch) == 0 && T.getPhantomStasisTicks(tank) == 0) obs[13] = actTick - a2ReleaseTick;
+    }
+    if (actTick == 102) {
+        orderGround(arch, ORDER_MOVE, 1064, 932, 0);  orderTarget(a2[8], ORDER_REPAIR, tank, 0);
+    } else if (actTick > 102 && T.isUnitAlive(arch) != 0 && T.isUnitAlive(tank) != 0) {
+        if (wread(arch + 0x28) + 24 <= a2ReleaseX && dwread(tank + 0x08) > 80 * 256) obs[14] = 1;
+    }
+    if (actTick >= 164) obs[15] = 1;
+    return ev;
+}
+
+function updateAct3() {
+    const z = a3[0];
+    if (T.isUnitAlive(z) != 0) freezeUnit(z);
+    if (actTick == 32 && T.isUnitAlive(z) != 0) {
+        if (T.isInvincibleUnit(z) != 0 && dwread(z + 0x08) == 100 * 256 && dwread(z + 0x60) == 60 * 256) obs[16] = 1;
+    }
+    if (actTick == 34 && T.isUnitAlive(z) != 0) { a3StripTick = actTick; return 31; }
+    if (a3StripTick != 0 && obs[17] == 0 && T.isUnitAlive(z) != 0 && T.isInvincibleUnit(z) == 0) obs[17] = actTick - a3StripTick;
+    if (obs[17] != 0 && T.isUnitAlive(z) == 0) a3Killed = 1;
+    if (a3Killed != 0 && actTick >= 156) obs[18] = 1;
+    return 0;
+}
+
+function updateStage() {
+    if (act == 1) return updateAct1();
+    if (act == 2) return updateAct2();
+    return updateAct3();
+}
+
+function drawHud() {
+    obs[0] = tick; obs[1] = act;
+    SetDeaths(P8, SetTo, obs[0],  200); SetDeaths(P8, SetTo, obs[1],  201);
+    SetDeaths(P8, SetTo, obs[2],  202); SetDeaths(P8, SetTo, obs[3],  203);
+    SetDeaths(P8, SetTo, obs[4],  204); SetDeaths(P8, SetTo, obs[5],  205);
+    SetDeaths(P8, SetTo, obs[6],  206); SetDeaths(P8, SetTo, obs[7],  207);
+    SetDeaths(P8, SetTo, obs[8],  208); SetDeaths(P8, SetTo, obs[9],  209);
+    SetDeaths(P8, SetTo, obs[10], 210); SetDeaths(P8, SetTo, obs[11], 211);
+    SetDeaths(P8, SetTo, obs[12], 212); SetDeaths(P8, SetTo, obs[13], 213);
+    SetDeaths(P8, SetTo, obs[14], 214); SetDeaths(P8, SetTo, obs[15], 215);
+    SetDeaths(P8, SetTo, obs[16], 216); SetDeaths(P8, SetTo, obs[17], 217);
+    SetDeaths(P8, SetTo, obs[18], 218);
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        const htHp = (T.isUnitAlive(a1[7]) != 0) ? ((dwread(a1[7] + 0x08) + dwread(a1[7] + 0x60)) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 1/3] 85s Psionic Storm Shield (Zero Side Effects)");
+        hud.printfAt(9, "\x04Vanilla Alive: {}/3   Shielded Full HP: {}/3   Timer: {}   Enemy HT: {}", obs[4], obs[5], obs[6], htHp);
+        hud.printAt(10, "\x07[J] 85s Storm Shield   \x04[K] Phantom Stasis Rail   \x04[L] 1-Tick Strip and Reset");
+    } else if (act == 2) {
+        const aShd = (T.isUnitAlive(a2[0]) != 0) ? (dwread(a2[0] + 0x60) / 256) : 0;
+        const vShd = (T.isUnitAlive(a2[2]) != 0) ? (dwread(a2[2] + 0x60) / 256) : 0;
+        const tHp  = (T.isUnitAlive(a2[1]) != 0) ? (dwread(a2[1] + 0x08) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 2/3] Phantom Stasis Rail March and Spell Immunity");
+        hud.printfAt(9, "\x04Archon Shd: {} (Vanilla: {})   Tank HP: {}   Stasis: {}   EMP OK: {}", aShd, vShd, tHp, T.getPhantomStasisTicks(a2[0]), obs[11]);
+        hud.printAt(10, "\x04[J] 85s Storm Shield   \x07[K] Phantom Stasis Rail   \x04[L] 1-Tick Strip and Reset");
+    } else {
+        const z = a3[0];
+        const zHp  = (T.isUnitAlive(z) != 0) ? (dwread(z + 0x08) / 256) : 0;
+        const zShd = (T.isUnitAlive(z) != 0) ? (dwread(z + 0x60) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 3/3] 1-Tick Engine Trigger-Invincibility Strip");
+        hud.printfAt(9, "\x04Enemy Zealot Invincible: {}   HP: {} / Shd: {}   Strip Ticks: {}", T.isInvincibleUnit(z), zHp, zShd, obs[17]);
+        hud.printAt(10, "\x04[J] 85s Storm Shield   \x04[K] Phantom Stasis Rail   \x07[L] 1-Tick Strip and Reset");
+    }
+    setcurpl(cp);
+}

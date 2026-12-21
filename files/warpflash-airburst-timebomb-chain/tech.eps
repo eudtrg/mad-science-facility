@@ -1,0 +1,164 @@
+// warpflash-airburst-timebomb-chain: 10-address coupled WarpFlash dual-stage torpedo & 48f crater EMP time-bomb
+// Call order:
+//   1) initWarpFlashTorpedo(DEFAULT_SPEED, DEFAULT_SPLASH)
+//   2) Optional guarded tuning: setTorpedoSpeed(spd), setSplashRadius(rad), setCraterScript(scr, drawFn)
+//   3) Cleanup / vanilla revert: restoreAll()
+
+const WEP_FLINGY     = 0x656CA8; // weapons.dat[1] projectile flingy id (4B x 130)
+const WEP_BEHAVIOR   = 0x656670; // weapons.dat[8] bullet behavior (1B x 130, 1=homing)
+const WEP_LIFETIME   = 0x657040; // weapons.dat[9] remove_after ticks (1B x 130, < 96 prevents Stage-2 state-2 K1)
+const WEP_EXPLOSION  = 0x6566F8; // weapons.dat[10] explosion type (1B x 130, 3=enemy splash)
+const WEP_OUTER_SPL  = 0x657780; // weapons.dat[13] outer splash radius (2B x 130)
+const FLINGY_TOPSPD  = 0x6C9EF8; // flingy.dat[1] top speed (4B x 209, px/f x 256)
+const IMAGES_TURNS   = 0x66E860; // images.dat[1] graphic turns flag (1B x 999)
+const IMAGES_DRAWFN  = 0x669E28; // images.dat[5] draw function (1B x 999, 17=WarpFlash)
+const IMAGES_ISCRIPT = 0x66EC48; // images.dat[7] iscript id (4B x 999)
+
+const WEP_VULTURE    = 4;        // Vulture Fragmentation Grenade (unshared with Raynor W5)
+const FLINGY_TORPEDO = 158;      // sprite 350 -> img 541 (scr 247: imgol 544 + domissiledmg + end)
+const IMG_TORPEDO    = 541;      // Primary torpedo image (68 frames, scr 247)
+const IMG_CRATER     = 544;      // Secondary crater/orb image (14 frames -> scr 249)
+const SCR_CRATER_EMP = 249;      // Smoke loop (sprol 309) -> anim 1: imgol 556 EMP + domissiledmg + end
+const DRAW_WARPFLASH = 17;       // Native 48-frame brightening self-fuse (< 18 guard)
+
+const DEFAULT_SPEED  = 640;      // 2.5 px/f so > 120 px flight crosses 48f fuse in mid-air
+const DEFAULT_SPLASH = 96;       // Enemy splash radius in pixels
+const SAFE_LIFETIME  = 90;       // < 96f (48f + 48f) forces state 5 before Stage-2 WarpFlash empties CSprite in state 2
+
+// Vanilla backup slots for exact 10-address restoration
+var bakSaved      = 0;
+var bakWepFlingy  = 0;
+var bakWepBeh     = 0;
+var bakWepLife    = 0;
+var bakWepExp     = 0;
+var bakWepOuter   = 0;
+var bakFlingySpd  = 0;
+var bakImg1Turns  = 0;
+var bakImg1DrawFn = 0;
+var bakImg2DrawFn = 0;
+var bakImg2Iscr   = 0;
+
+// --- Technique-specific safety & leak guards ---
+
+// Only splash types (2, 3, 5) execute AoE independently of target pointer after primary death
+function isSafeSplashType(expType) {
+    if (expType == 2 || expType == 3 || expType == 5) return 1;
+    return 0;
+}
+
+// images.dat[5] 4-byte slot guard requires every byte in the aligned DWORD to stay < 18
+function isSafeDrawFunc(drawFn) {
+    if (drawFn < 18) return 1;
+    return 0;
+}
+
+// images.dat[7] slot guard requires a valid vanilla iscript id (< 411)
+function isSafeIscript(scrId) {
+    if (scrId < 411) return 1;
+    return 0;
+}
+
+function backupOnce() {
+    if (bakSaved != 0) return;
+    bakWepFlingy  = dwread(WEP_FLINGY + WEP_VULTURE * 4);
+    bakWepBeh     = bread(WEP_BEHAVIOR + WEP_VULTURE);
+    bakWepLife    = bread(WEP_LIFETIME + WEP_VULTURE);
+    bakWepExp     = bread(WEP_EXPLOSION + WEP_VULTURE);
+    bakWepOuter   = wread(WEP_OUTER_SPL + WEP_VULTURE * 2);
+    bakFlingySpd  = dwread(FLINGY_TOPSPD + FLINGY_TORPEDO * 4);
+    bakImg1Turns  = bread(IMAGES_TURNS + IMG_TORPEDO);
+    bakImg1DrawFn = bread(IMAGES_DRAWFN + IMG_TORPEDO);
+    bakImg2DrawFn = bread(IMAGES_DRAWFN + IMG_CRATER);
+    bakImg2Iscr   = dwread(IMAGES_ISCRIPT + IMG_CRATER * 4);
+    bakSaved      = 1;
+}
+
+// --- Core 10-address coupled engine chain ---
+// 1) weapons.dat[1][4]  = 158 (binds W4 to flingy 158 -> img 541, scr 247)
+// 2) weapons.dat[8][4]  = 1   (homing bullet state 2)
+// 3) weapons.dat[9][4]  = 90  (remove_after < 96f forces state 5 before Stage-2 WarpFlash empties CSprite)
+// 4) weapons.dat[10][4] = 3   (enemy splash independent of orderTarget.unit)
+// 5) weapons.dat[13][4] = 96  (outer splash search and damage radius)
+// 6) flingy.dat[1][158] = 640 (2.5 px/f so long-range shots cross 48f fuse mid-air)
+// 7) images.dat[1][541] = 0   (suppresses turn-reset of WarpFlash counter during homing curves)
+// 8) images.dat[5][541] = 17  (WarpFlash 48f mid-air self-fuse on img 541)
+// 9) images.dat[5][544] = 17  (WarpFlash 48f glowing crater fuse on img 544 + clean bullet free)
+// 10) images.dat[7][544] = 249 (infinite smoke loop -> anim 1: EMP imgol 556 + domissiledmg + end)
+function initWarpFlashTorpedo(topSpeed, outerSplash) {
+    if (topSpeed < 128 || topSpeed > 4096) return 0;
+    if (outerSplash < 16 || outerSplash > 256) return 0;
+    if (isSafeDrawFunc(DRAW_WARPFLASH) == 0) return 0;
+    if (isSafeIscript(SCR_CRATER_EMP) == 0) return 0;
+
+    backupOnce();
+
+    dwwrite(WEP_FLINGY + WEP_VULTURE * 4, FLINGY_TORPEDO);
+    bwrite(WEP_BEHAVIOR + WEP_VULTURE, 1);
+    bwrite(WEP_LIFETIME + WEP_VULTURE, SAFE_LIFETIME);
+    bwrite(WEP_EXPLOSION + WEP_VULTURE, 3);
+    wwrite(WEP_OUTER_SPL + WEP_VULTURE * 2, outerSplash);
+    dwwrite(FLINGY_TOPSPD + FLINGY_TORPEDO * 4, topSpeed);
+    bwrite(IMAGES_TURNS + IMG_TORPEDO, 0);
+    bwrite(IMAGES_DRAWFN + IMG_TORPEDO, DRAW_WARPFLASH);
+    bwrite(IMAGES_DRAWFN + IMG_CRATER, DRAW_WARPFLASH);
+    dwwrite(IMAGES_ISCRIPT + IMG_CRATER * 4, SCR_CRATER_EMP);
+    return 1;
+}
+
+// Guarded top-speed setter (keeps flight slow enough to cross 48f mid-air fuse)
+function setTorpedoSpeed(topSpeed) {
+    if (topSpeed < 128 || topSpeed > 4096) return 0;
+    backupOnce();
+    dwwrite(FLINGY_TOPSPD + FLINGY_TORPEDO * 4, topSpeed);
+    return 1;
+}
+
+// Guarded outer splash radius setter
+function setSplashRadius(outerSplash) {
+    if (outerSplash < 16 || outerSplash > 256) return 0;
+    backupOnce();
+    wwrite(WEP_OUTER_SPL + WEP_VULTURE * 2, outerSplash);
+    return 1;
+}
+
+// Guarded crater script + draw_func pairing: blocks scr 249 without draw_func 17 (prevents bullet pool leak)
+function setCraterScript(scrId, drawFn) {
+    if (isSafeIscript(scrId) == 0) return 0;
+    if (isSafeDrawFunc(drawFn) == 0) return 0;
+    if (scrId == SCR_CRATER_EMP && drawFn != DRAW_WARPFLASH) return 0;
+    backupOnce();
+    bwrite(IMAGES_DRAWFN + IMG_CRATER, drawFn);
+    dwwrite(IMAGES_ISCRIPT + IMG_CRATER * 4, scrId);
+    return 1;
+}
+
+// Verify all 10 coupled invariants and bullet-leak prevention guard
+function checkGuards() {
+    if (dwread(WEP_FLINGY + WEP_VULTURE * 4) != FLINGY_TORPEDO) return 0;
+    if (bread(WEP_BEHAVIOR + WEP_VULTURE) != 1) return 0;
+    if (bread(WEP_LIFETIME + WEP_VULTURE) >= 96) return 0;
+    if (isSafeSplashType(bread(WEP_EXPLOSION + WEP_VULTURE)) == 0) return 0;
+    if (wread(WEP_OUTER_SPL + WEP_VULTURE * 2) < 16) return 0;
+    if (dwread(FLINGY_TOPSPD + FLINGY_TORPEDO * 4) > 4096) return 0;
+    if (bread(IMAGES_TURNS + IMG_TORPEDO) != 0) return 0;
+    if (bread(IMAGES_DRAWFN + IMG_TORPEDO) != DRAW_WARPFLASH) return 0;
+    if (bread(IMAGES_DRAWFN + IMG_CRATER) != DRAW_WARPFLASH) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_CRATER * 4) != SCR_CRATER_EMP) return 0;
+    return 1;
+}
+
+// Restore all 10 global DAT entries back to their exact vanilla values
+function restoreAll() {
+    if (bakSaved == 0) return;
+    dwwrite(WEP_FLINGY + WEP_VULTURE * 4, bakWepFlingy);
+    bwrite(WEP_BEHAVIOR + WEP_VULTURE, bakWepBeh);
+    bwrite(WEP_LIFETIME + WEP_VULTURE, bakWepLife);
+    bwrite(WEP_EXPLOSION + WEP_VULTURE, bakWepExp);
+    wwrite(WEP_OUTER_SPL + WEP_VULTURE * 2, bakWepOuter);
+    dwwrite(FLINGY_TOPSPD + FLINGY_TORPEDO * 4, bakFlingySpd);
+    bwrite(IMAGES_TURNS + IMG_TORPEDO, bakImg1Turns);
+    bwrite(IMAGES_DRAWFN + IMG_TORPEDO, bakImg1DrawFn);
+    bwrite(IMAGES_DRAWFN + IMG_CRATER, bakImg2DrawFn);
+    dwwrite(IMAGES_ISCRIPT + IMG_CRATER * 4, bakImg2Iscr);
+    bakSaved = 0;
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-86","table":"orders","index":86,"name":"Can Harvest Minerals","does":"일꾼이 광물(CUnit+0x5C)을 캐려 함. 캘 수 없으면 그 광물의 대기 줄에 서고 Harvest 4 (Unknown)(89)를 대기열 앞에 넣음","ends":"대상이 광물이 아니면 Move to Harvest Minerals(85)로 넘어감","runs":"9프레임마다"}

@@ -1,0 +1,70 @@
+// fow-door-custom-graphic-desync-cure: 도어(205..208) · 건물형 커스텀 그래픽 안개 진입 멀티 방갈림 근본 치료
+// 핵심: 안개 진입 시 임시 CImage Init이 sprites.dat[S].image_id를 실행하므로,
+//       트랙 2(도어·잔상 유지)는 생성 1틱 순간에만 커스텀 image_id로 스왑 후 같은 패스에서 즉시 742(무-RNG)로 복원하고,
+//       트랙 1(일반 건물형)은 CUnit+0xDC 비트 1(0x02)을 해제해 안개 잔상 생성 호출 자체를 차단한다.
+
+const SPRITE_IMAGE_BASE = 0x666160; // sprites.dat[0] image_id (2B x 517, 정렬 DWORD 두 u16 모두 < 999 필수)
+const UNITS_AVAIL_FLAGS = 0x661518; // units.dat[53] 에디터/생성 플래그 (u16[228], 도어 CreateUnit에 비트 0x2 필수)
+const AVAIL_CREATABLE   = 0x1CF;
+const SPRITE_COUNT      = 517;
+const IMAGE_LIMIT       = 999;
+
+const SAFE_FOW_IMAGE    = 742;      // iscript 340 (playfram 0 -> wait 125: RNG 0, sprol 0, imgul 0)
+const SPR_DOOR_205      = 381;      // Left Upper Level Door(205) -> flingy 173 -> sprite 381
+const SPR_DEPOT_109     = 253;      // Terran Supply Depot(109) -> flingy 95 -> sprite 253
+const IMG_DEPOT_ORIG    = 278;
+
+const IMG_MARINE        = 239;      // iscript 78 (waitrand 보유 -> 미복원 시 안개 진입 즉시 방갈림!)
+const IMG_ZEALOT        = 151;      // Protoss Zealot 그래픽
+const IMG_HYDRA         = 29;       // Zerg Hydralisk 그래픽
+const IMG_BC            = 218;      // Terran Battlecruiser 그래픽
+const IMG_PYLON         = 189;      // Protoss Pylon (iscript 181: anim 16 Built 선언 + 0-waitrand)
+const IMG_CANNON        = 183;      // Protoss Photon Cannon (iscript 179: anim 16 Built 선언 + 0-waitrand)
+
+const NEXT_UNIT         = 0x628438;
+const ST_GROUNDED_BLDG  = 0x00000002;
+const ST_INVINCIBLE     = 0x04000000;
+
+// sprites.dat[0] 쓰기 가드: 정렬 DWORD 내 인접 u16과 기록값 모두 < 999일 때만 안전 기록한다.
+function setSpriteImageSafe(sprId, imgId) {
+    if (sprId >= SPRITE_COUNT || imgId >= IMAGE_LIMIT) return 0;
+    const neighborSpr = sprId ^ 1;
+    if (neighborSpr < SPRITE_COUNT && wread(SPRITE_IMAGE_BASE + neighborSpr * 2) >= IMAGE_LIMIT) return 0;
+    wwrite(SPRITE_IMAGE_BASE + sprId * 2, imgId);
+    return 1;
+}
+
+// 트랙 2: 도어(205..208)를 커스텀 그래픽으로 생성하되, 같은 트리거 패스 안에서 즉시 image_id=742(무-RNG)로 복원한다.
+// 결과: 실물 외형 + 안개 잔상 커스텀 그래픽 + unlimiter 호환을 모두 유지하면서 안개 진입 RNG 소비를 0으로 완치한다.
+function spawnDoorCustomCured(uidDoor, sprId, customImg, owner, loc) {
+    if (uidDoor < 205 || uidDoor > 208) return 0;
+    if ((wread(UNITS_AVAIL_FLAGS + uidDoor * 2) & 2) == 0) {
+        wwrite(UNITS_AVAIL_FLAGS + uidDoor * 2, AVAIL_CREATABLE);
+    }
+    if (setSpriteImageSafe(sprId, customImg) == 0) return 0;
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uidDoor, loc, owner);
+    setSpriteImageSafe(sprId, SAFE_FOW_IMAGE);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 트랙 1: 비도어 건물형(예: 보급고 109)은 커스텀 생성 뒤 CUnit+0xDC 비트 1(0x02)을 꺼서 안개 잔상 생성 경로 자체를 차단한다.
+// 주의: 건물 완공 시 anim 16 (Built)이 호출되므로 customImg는 anim 16 선언 건물 이미지(예: 189, 183)를 사용한다.
+function spawnBuildingNoGhostCured(uidBldg, sprId, customImg, origImg, owner, loc) {
+    if (uidBldg >= 203 && uidBldg <= 213) return 0;
+    if (setSpriteImageSafe(sprId, customImg) == 0) return 0;
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uidBldg, loc, owner);
+    setSpriteImageSafe(sprId, origImg);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFFFFFFFD) | ST_INVINCIBLE);
+    return u;
+}
+
+// 트랙 1 건물을 RemoveUnit으로 제거하기 직전에 비트 1(0x02)을 복원해 타일 점유가 정상 해제되게 한다.
+function prepareBuildingRemove(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_GROUNDED_BLDG);
+    return 1;
+}

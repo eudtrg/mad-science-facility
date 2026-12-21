@@ -1,0 +1,37 @@
+// khala-templar-hero-warp: 하이 템플러 파일론 차원 관문 워프인 및 영웅 피닉스 자체 훈련 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 핵심 7주소 결합 체인 1회 초기화 (가용성, 유닛/오더 요구 바이트코드, 전력 플래그, scr 173, HT/관문 버튼셋)
+    T.initKhalaWarpGate(0);
+    // 2) 시연 템포 조정(선택): 차원 관문 워프 48f(앵커 -> 홀로그램 -> 워프플래시 -> 완공), 피닉스 훈련 48f
+    T.setWarpTimings(48, 48);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // [J] 아레나 파일런 재소환 (정전된 차원 관문 즉시 복전 및 훈련 재개) + 적 저글링 재소환
+    if (S.pressedRespawn() == 1) {
+        S.respawnPylonAndZerglings();
+    }
+
+    // [K] 아레나 파일런 파괴 (차원 관문 즉시 정전 anim 24 + 훈련 일시정지 대조)
+    if (S.pressedDestroyPylon() == 1) {
+        S.destroyArenaPylon();
+    }
+
+    // [L] 전장 전체 초기화
+    if (S.pressedReset() == 1) {
+        S.resetArena();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

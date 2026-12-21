@@ -1,0 +1,978 @@
+// selection safe command scene logic.
+// Local input is relayed through a synced signal unit; every P8 death value
+// is derived from synced game memory only.
+
+import tech as T;
+
+// ---- Locations ----
+const L_WORK = 1;
+const L_SRC = 2;
+const L_DST = 3;
+
+// ---- Unit types and addresses ----
+const MARINE = 0;
+const DROPSHIP = 11;
+const SCOURGE = 47;
+const REVEALER = 101;
+const DEPOT = 109;
+const BARRACKS = 111;
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+// ---- Unit handles (synced) ----
+const barracks = EUDArray(2);
+const pet = EUDArray(2);
+const marinesP1 = EUDArray(6);
+const marinesP2 = EUDArray(6);
+var sigUnit = 0;
+var lastSigX = 0;
+var lastSigY = 0;
+
+// ---- General synced state ----
+var initDone = 0;
+var t = 0;
+var sceneId = 0;
+var sceneState = 0;
+var resetCount = 0;
+
+// ---- Scene J (synced) ----
+var jPhase = 0;
+var jTick = 0;
+var jInitRallyX = 0;
+var jInitRallyY = 0;
+var jLastTrainQ = 0;
+var jLastPetX = 0;
+var jLastPetY = 0;
+const jStartMX = EUDArray(6);
+const jStartMY = EUDArray(6);
+var liveJTrains = 0;
+var liveJPet = 0;
+var liveJMoved = 0;
+var jSafeArmed = 0;
+var jMarinesMoved = 0;
+var jTrainCount = 0;
+var jPetMoves = 0;
+var jSelDrops = 0;
+var jRallyClean = 0;
+
+// ---- Scene K (synced) ----
+var kPhase = 0;
+var kTick = 0;
+var kPhaseTick = 0;
+var kHijackHold = 0;
+var liveKOffStolen = 0;
+var liveKRallyHijack = 0;
+var liveKRecOk = 0;
+var kStolenRallyX = 0;
+var kStolenRallyY = 0;
+const kStolenMX = EUDArray(6);
+const kStolenMY = EUDArray(6);
+const kRecMX = EUDArray(6);
+const kRecMY = EUDArray(6);
+var kRecRallyX = 0;
+var kRecRallyY = 0;
+var kOffStolen = 0;
+var kOffRallyHijack = 0;
+var kRecRestored = 0;
+var kRecoveryOk = 0;
+var kOffMarineMoved = 0;
+
+// ---- P2 symmetric check (synced) ----
+var p2Armed = 0;
+var p2Tick = 0;
+var p2PetBaseX = 0;
+var p2PetBaseY = 0;
+const p2StartMX = EUDArray(6);
+const p2StartMY = EUDArray(6);
+var p2SafeOk = 0;
+
+// ---- Stress mode (synced) ----
+var stressMode = 0;
+var stressTick = 0;
+var stressMask = 0;
+var stressBurstOps = 0;
+var stressDone = 0;
+const snapGrp = EUDArray(120);
+var stGrp1Count = 0;
+var stBurstDrops = 0;
+var stBurstPetOps = 0;
+var stBurstTrainOps = 0;
+var stLastPetX = 0;
+var stLastPetY = 0;
+var stLastQ = 0;
+
+// ---- Local-only state (touched only under the local player id check) ----
+var locPrevKey = 0;
+var locSigSeq = 0;
+var locFlashKey = 0;
+var locFlashTimer = 0;
+var locP1PetDir = 0;
+var locP2PetDir = 0;
+
+// ================= Synced helpers =================
+
+function absDiff(a, b) {
+    if (a >= b) {
+        return a - b;
+    }
+    return b - a;
+}
+
+function posX(u) {
+    if (u == 0) {
+        return 0;
+    }
+    return wread(u + 0x28);
+}
+
+function posY(u) {
+    if (u == 0) {
+        return 0;
+    }
+    return wread(u + 0x2A);
+}
+
+function tgtX(u) {
+    if (u == 0) {
+        return 0;
+    }
+    return wread(u + 0x58);
+}
+
+function tgtY(u) {
+    if (u == 0) {
+        return 0;
+    }
+    return wread(u + 0x5A);
+}
+
+function rallyX(u) {
+    if (u == 0) {
+        return 0;
+    }
+    return wread(u + 0xF8);
+}
+
+function rallyY(u) {
+    if (u == 0) {
+        return 0;
+    }
+    return wread(u + 0xFA);
+}
+
+function getMarine(p, i) {
+    if (p == 0) {
+        return marinesP1[i];
+    }
+    return marinesP2[i];
+}
+
+function countSelectedMarines(p) {
+    var n = 0;
+    for (var i = 0; i < 6; i += 1) {
+        const m = getMarine(p, i);
+        if (m != 0) {
+            var found = 0;
+            for (var k = 0; k < 12; k += 1) {
+                if (found == 0) {
+                    if (dwread(T.SHARED_SEL_BASE + p * 48 + k * 4) == m) {
+                        found = 1;
+                    }
+                }
+            }
+            n += found;
+        }
+    }
+    return n;
+}
+
+function isBarracksSelected(p) {
+    const b = barracks[p];
+    if (b == 0) {
+        return 0;
+    }
+    if (dwread(T.SHARED_SEL_BASE + p * 48) == b) {
+        return 1;
+    }
+    return 0;
+}
+
+function countSlot17Marines(p) {
+    var n = 0;
+    const grpBase = T.HOTKEY_GRP_BASE + p * 0x360 + T.SAFE_SLOT * 0x30;
+    for (var i = 0; i < 6; i += 1) {
+        const m = getMarine(p, i);
+        if (m != 0) {
+            const tag = T.encodeUnitTag(m);
+            var found = 0;
+            for (var k = 0; k < 12; k += 1) {
+                if (found == 0) {
+                    if (dwread(grpBase + k * 4) == tag) {
+                        found = 1;
+                    }
+                }
+            }
+            n += found;
+        }
+    }
+    return n;
+}
+
+function resetP1MarinesFormation() {
+    for (var i = 0; i < 6; i += 1) {
+        const m = marinesP1[i];
+        if (m != 0) {
+            const fx = 1040 + (i % 3) * 32;
+            const fy = 1008 + (i / 3) * 32;
+            const cx = posX(m);
+            const cy = posY(m);
+            setloc(L_DST, fx - 8, fy - 8, fx + 8, fy + 8);
+            if (absDiff(cx, fx) > 8 || absDiff(cy, fy) > 8) {
+                setloc(L_SRC, cx - 8, cy - 8, cx + 8, cy + 8);
+                MoveUnit(1, MARINE, P1, L_SRC, L_DST);
+            }
+            Order(MARINE, P1, L_DST, Move, L_DST);
+        }
+    }
+}
+
+// ================= Local key edge detection =================
+
+// Called only from the local P1 branch.
+function keyPressed(keyBit, vk) {
+    var hit = 0;
+    if (bread(VK_ARRAY + vk) != 0) {
+        if ((locPrevKey & keyBit) == 0) {
+            locPrevKey += keyBit;
+            hit = 1;
+        }
+    } else {
+        if ((locPrevKey & keyBit) != 0) {
+            locPrevKey -= keyBit;
+        }
+    }
+    return hit;
+}
+
+// ================= Init =================
+
+function tickInit() {
+    if (initDone != 0) {
+        return;
+    }
+
+    var n0 = 0;
+    foreach (u0, e0 : EUDLoopPlayerUnit(0)) {
+        const ut0 = wread(u0 + 0x64);
+        if (ut0 == BARRACKS) {
+            if (barracks[0] == 0) {
+                barracks[0] = u0;
+            }
+        } else if (ut0 == SCOURGE) {
+            if (pet[0] == 0) {
+                pet[0] = u0;
+            }
+        } else if (ut0 == MARINE) {
+            if (n0 < 6) {
+                marinesP1[n0] = u0;
+                n0 += 1;
+            }
+        }
+    }
+
+    var n1 = 0;
+    foreach (u1, e1 : EUDLoopPlayerUnit(1)) {
+        const ut1 = wread(u1 + 0x64);
+        if (ut1 == BARRACKS) {
+            if (barracks[1] == 0) {
+                barracks[1] = u1;
+            }
+        } else if (ut1 == SCOURGE) {
+            if (pet[1] == 0) {
+                pet[1] = u1;
+            }
+        } else if (ut1 == MARINE) {
+            if (n1 < 6) {
+                marinesP2[n1] = u1;
+                n1 += 1;
+            }
+        }
+    }
+
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    if (barracks[1] != 0) {
+        SetResources(P2, SetTo, 5000, OreAndGas);
+    }
+
+    const prevPlA = getcurpl();
+    setcurpl(0);
+    SetAllianceStatus(AllPlayers, Ally);
+    if (barracks[1] != 0) {
+        setcurpl(1);
+        SetAllianceStatus(AllPlayers, Ally);
+    }
+    setcurpl(prevPlA);
+
+    // Off-screen supply depots.
+    setloc(L_WORK, 224, 160, 224, 160);
+    CreateUnit(1, DEPOT, L_WORK, P1);
+    if (barracks[1] != 0) {
+        setloc(L_WORK, 352, 160, 352, 160);
+        CreateUnit(1, DEPOT, L_WORK, P2);
+    }
+
+    // Off-screen synced signal relay unit.
+    setloc(L_WORK, 96, 96, 96, 96);
+    sigUnit = dwread(NEXT_UNIT);
+    CreateUnit(1, DROPSHIP, L_WORK, P1);
+    lastSigX = wread(sigUnit + 0x58);
+    lastSigY = wread(sigUnit + 0x5A);
+
+    // Vision for P2 over the shared test area.
+    if (barracks[1] != 0) {
+        setloc(L_WORK, 800, 1040, 800, 1040);
+        CreateUnit(1, REVEALER, L_WORK, P2);
+        setloc(L_WORK, 1120, 1040, 1120, 1040);
+        CreateUnit(1, REVEALER, L_WORK, P2);
+        setloc(L_WORK, 800, 1232, 800, 1232);
+        CreateUnit(1, REVEALER, L_WORK, P2);
+        setloc(L_WORK, 1120, 1232, 1120, 1232);
+        CreateUnit(1, REVEALER, L_WORK, P2);
+    }
+
+    // Camera for the local player.
+    setloc(L_WORK, 1024, 1120, 1056, 1152);
+    const prevPlB = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(prevPlB);
+
+    sceneId = 1;
+    jPhase = 0;
+    jTick = 0;
+    sceneState = 10;
+    stressMode = 0;
+    initDone = 1;
+}
+
+// ================= Local key -> synced relay =================
+
+function pollLocalControl() {
+    if (initDone == 0) {
+        return;
+    }
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+    if (me == 0) {
+        const kj = keyPressed(1, VK_J);
+        const kk = keyPressed(2, VK_K);
+        const kl = keyPressed(4, VK_L);
+        const kf = keyPressed(8, VK_F12);
+        if (t > 4) {
+            var code = 0;
+            if (kj == 1 && stressMode == 0) {
+                code = 1;
+            } else if (kk == 1 && stressMode == 0) {
+                code = 2;
+            } else if (kl == 1 && stressMode == 0) {
+                code = 3;
+            } else if (kf == 1 && stressMode == 0) {
+                code = 4;
+            }
+            if (code != 0) {
+                locSigSeq = (locSigSeq % 12) + 1;
+                T.sendMoveSafe(sigUnit, 256 + code * 32, 96 + locSigSeq * 24, T.SAFE_SLOT);
+                locFlashKey = code;
+                locFlashTimer = 24;
+            }
+        }
+    }
+}
+
+function consumeSyncCommand() {
+    if (initDone == 0) {
+        return 0;
+    }
+    if (T.isAliveUnit(sigUnit) == 0) {
+        return 0;
+    }
+    const sx = wread(sigUnit + 0x58);
+    const sy = wread(sigUnit + 0x5A);
+    if ((sx != lastSigX || sy != lastSigY) && sx >= 288 && sx <= 384 && sy >= 120) {
+        lastSigX = sx;
+        lastSigY = sy;
+        return (sx - 256) / 32;
+    }
+    return 0;
+}
+
+// ================= Scene entry points =================
+
+function startSafeScene() {
+    sceneId = 1;
+    jPhase = 0;
+    jTick = 0;
+    sceneState = 10;
+}
+
+function startCompareScene() {
+    resetP1MarinesFormation();
+    sceneId = 2;
+    kPhase = 0;
+    kTick = 0;
+    kPhaseTick = 0;
+    kHijackHold = 0;
+    liveKOffStolen = 0;
+    liveKRallyHijack = 0;
+    liveKRecOk = 0;
+    sceneState = 20;
+}
+
+function resetStage() {
+    resetCount += 1;
+    resetP1MarinesFormation();
+    if (pet[0] != 0) {
+        const px = posX(pet[0]);
+        const py = posY(pet[0]);
+        setloc(L_SRC, px - 8, py - 8, px + 8, py + 8);
+        setloc(L_DST, 1200, 1040, 1200, 1040);
+        MoveUnit(1, SCOURGE, P1, L_SRC, L_DST);
+    }
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+    if (me == 0) {
+        if (countSelectedMarines(0) != 6) {
+            T.restoreSelection(T.SAFE_SLOT);
+        } else if (T.getBuildQueueCount(barracks[0]) >= 4) {
+            T.sendCancelTrainSafe(barracks[0], T.CANCEL_LAST_SLOT, T.SAFE_SLOT);
+        }
+    }
+    sceneId = 1;
+    jPhase = 0;
+    jTick = 0;
+    sceneState = 10;
+}
+
+function enterStressMode() {
+    if (stressMode != 0) {
+        return;
+    }
+    stressMode = 1;
+    stressTick = 0;
+    stressMask = 0;
+    stressBurstOps = 0;
+    stressDone = 0;
+}
+
+// ================= Scene J =================
+
+function tickSceneJ() {
+    if (jPhase == 0) {
+        sceneState = 10;
+        if (countSelectedMarines(0) == 6) {
+            jPhase = 1;
+            jTick = 0;
+            jInitRallyX = rallyX(barracks[0]);
+            jInitRallyY = rallyY(barracks[0]);
+            jLastTrainQ = T.getBuildQueueCount(barracks[0]);
+            jLastPetX = tgtX(pet[0]);
+            jLastPetY = tgtY(pet[0]);
+            for (var i = 0; i < 6; i += 1) {
+                jStartMX[i] = posX(marinesP1[i]);
+                jStartMY[i] = posY(marinesP1[i]);
+            }
+            liveJTrains = 0;
+            liveJPet = 0;
+            liveJMoved = 0;
+        }
+        return;
+    }
+
+    jTick += 1;
+
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+    if (me == 0) {
+        if (jTick == 2 || (jTick > 2 && jTick % 24 == 2)) {
+            if (T.getBuildQueueCount(barracks[0]) < 4) {
+                T.sendTrainSafe(barracks[0], MARINE, T.SAFE_SLOT);
+            } else {
+                T.sendCancelTrainSafe(barracks[0], T.CANCEL_LAST_SLOT, T.SAFE_SLOT);
+            }
+        }
+        if (jTick == 8 || (jTick > 8 && jTick % 20 == 8)) {
+            locP1PetDir = 1 - locP1PetDir;
+            T.sendMoveSafe(pet[0], 1260, 1008 + locP1PetDir * 96, T.SAFE_SLOT);
+        }
+    }
+
+    // Synced checks.
+    const selN = countSelectedMarines(0);
+    if (selN != 6) {
+        jSelDrops += 1;
+    }
+    if (rallyX(barracks[0]) != jInitRallyX || rallyY(barracks[0]) != jInitRallyY) {
+        jRallyClean += 1;
+    }
+
+    const q = T.getBuildQueueCount(barracks[0]);
+    if (q > jLastTrainQ) {
+        jTrainCount += 1;
+        liveJTrains += 1;
+    }
+    jLastTrainQ = q;
+
+    const ptx = tgtX(pet[0]);
+    const pty = tgtY(pet[0]);
+    if (ptx != jLastPetX || pty != jLastPetY) {
+        jPetMoves += 1;
+        liveJPet += 1;
+        jLastPetX = ptx;
+        jLastPetY = pty;
+    }
+
+    if (jPhase == 1) {
+        if (liveJTrains >= 1 && liveJPet >= 1) {
+            if (countSlot17Marines(0) == 6 && selN == 6) {
+                jSafeArmed = 1;
+                jPhase = 2;
+            }
+        }
+    }
+
+    if (jPhase == 2) {
+        var mv = 0;
+        for (var i = 0; i < 6; i += 1) {
+            const m = marinesP1[i];
+            if (absDiff(posX(m), jStartMX[i]) + absDiff(posY(m), jStartMY[i]) >= 48) {
+                mv += 1;
+            }
+        }
+        liveJMoved = mv;
+        if (liveJMoved > jMarinesMoved) {
+            jMarinesMoved = liveJMoved;
+        }
+        sceneState = 11;
+    } else {
+        sceneState = 10;
+    }
+}
+
+// ================= Scene K =================
+
+function tickSceneK() {
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+
+    if (kPhase == 0) {
+        kTick += 1;
+        if (countSelectedMarines(0) == 6 && kTick >= 4) {
+            kPhase = 1;
+            kPhaseTick = 0;
+        }
+    } else if (kPhase == 1) {
+        // Wrapper OFF: the unsafe train steals the selection.
+        kPhaseTick += 1;
+        if (me == 0) {
+            if (kPhaseTick == 1) {
+                T.saveSelection(T.SAFE_SLOT);
+            }
+            if (kPhaseTick == 4) {
+                if (T.getBuildQueueCount(barracks[0]) >= 4) {
+                    T.sendCancelTrainSafe(barracks[0], T.CANCEL_LAST_SLOT, T.SAFE_SLOT);
+                }
+            }
+            if (kPhaseTick == 10) {
+                T.sendTrainUnsafe(barracks[0], MARINE);
+            }
+        }
+        if (kPhaseTick >= 11) {
+            if (liveKOffStolen == 0) {
+                if (isBarracksSelected(0) == 1 && countSelectedMarines(0) == 0) {
+                    liveKOffStolen = 1;
+                    kOffStolen = 1;
+                    kStolenRallyX = rallyX(barracks[0]);
+                    kStolenRallyY = rallyY(barracks[0]);
+                    for (var i = 0; i < 6; i += 1) {
+                        kStolenMX[i] = posX(marinesP1[i]);
+                        kStolenMY[i] = posY(marinesP1[i]);
+                    }
+                }
+            } else {
+                var anyMv = 0;
+                for (var i = 0; i < 6; i += 1) {
+                    const m = marinesP1[i];
+                    if (absDiff(posX(m), kStolenMX[i]) + absDiff(posY(m), kStolenMY[i]) >= 24) {
+                        anyMv = 1;
+                    }
+                }
+                if (anyMv == 1) {
+                    kOffMarineMoved += 1;
+                }
+                if (liveKRallyHijack == 0) {
+                    if (rallyX(barracks[0]) != kStolenRallyX || rallyY(barracks[0]) != kStolenRallyY) {
+                        liveKRallyHijack = 1;
+                        kOffRallyHijack = 1;
+                        kHijackHold = 0;
+                    }
+                } else {
+                    kHijackHold += 1;
+                    if (kHijackHold == 12) {
+                        kPhase = 2;
+                        kPhaseTick = 0;
+                    }
+                }
+            }
+        }
+    } else if (kPhase == 2) {
+        // Wrapper ON: restore the saved selection.
+        kPhaseTick += 1;
+        if (me == 0) {
+            if (kPhaseTick == 1 || kPhaseTick == 10) {
+                T.restoreSelection(T.SAFE_SLOT);
+            }
+        }
+        if (countSelectedMarines(0) == 6 && kPhaseTick >= 2) {
+            kPhase = 3;
+            kPhaseTick = 0;
+            kRecRestored = 1;
+            for (var i = 0; i < 6; i += 1) {
+                kRecMX[i] = posX(marinesP1[i]);
+                kRecMY[i] = posY(marinesP1[i]);
+            }
+            kRecRallyX = rallyX(barracks[0]);
+            kRecRallyY = rallyY(barracks[0]);
+        }
+    } else if (kPhase == 3) {
+        // Recovery armed: safe commands while the user moves the Marines.
+        kPhaseTick += 1;
+        if (me == 0) {
+            if (kPhaseTick == 1) {
+                if (T.getBuildQueueCount(barracks[0]) < 4) {
+                    T.sendTrainSafe(barracks[0], MARINE, T.SAFE_SLOT);
+                } else {
+                    T.sendCancelTrainSafe(barracks[0], T.CANCEL_LAST_SLOT, T.SAFE_SLOT);
+                }
+                T.sendMoveSafe(pet[0], 1260, 1024, T.SAFE_SLOT);
+            }
+        }
+        const selK = countSelectedMarines(0);
+        if (selK != 6) {
+            jSelDrops += 1;
+        }
+        var recMv = 0;
+        for (var i = 0; i < 6; i += 1) {
+            const m = marinesP1[i];
+            if (absDiff(posX(m), kRecMX[i]) + absDiff(posY(m), kRecMY[i]) >= 48) {
+                recMv += 1;
+            }
+        }
+        if (recMv == 6 && selK == 6) {
+            if (rallyX(barracks[0]) == kRecRallyX && rallyY(barracks[0]) == kRecRallyY) {
+                liveKRecOk = 1;
+                kRecoveryOk = 1;
+                kPhase = 4;
+            }
+        }
+    }
+
+    sceneState = 20 + kPhase;
+}
+
+// ================= P2 symmetric check =================
+
+function tickP2() {
+    if (barracks[1] == 0) {
+        return;
+    }
+    if (stressMode != 0) {
+        return;
+    }
+    if (p2Armed == 0) {
+        if (countSelectedMarines(1) == 6) {
+            p2Armed = 1;
+            p2Tick = 0;
+            for (var i = 0; i < 6; i += 1) {
+                p2StartMX[i] = posX(marinesP2[i]);
+                p2StartMY[i] = posY(marinesP2[i]);
+            }
+            p2PetBaseX = posX(pet[1]);
+            p2PetBaseY = posY(pet[1]);
+        }
+        return;
+    }
+
+    p2Tick += 1;
+
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+    if (me == 1) {
+        if (p2Tick % 24 == 2) {
+            if (T.getBuildQueueCount(barracks[1]) < 4) {
+                T.sendTrainSafe(barracks[1], MARINE, T.SAFE_SLOT);
+            }
+        }
+        if (p2Tick % 24 == 14) {
+            if (pet[1] != 0) {
+                locP2PetDir = 1 - locP2PetDir;
+                T.sendMoveSafe(pet[1], p2PetBaseX, p2PetBaseY + locP2PetDir * 64, T.SAFE_SLOT);
+            }
+        }
+    }
+
+    if (p2SafeOk == 0) {
+        var mv2 = 0;
+        for (var i = 0; i < 6; i += 1) {
+            const m = marinesP2[i];
+            if (absDiff(posX(m), p2StartMX[i]) + absDiff(posY(m), p2StartMY[i]) >= 40) {
+                mv2 += 1;
+            }
+        }
+        if (mv2 == 6 && countSelectedMarines(1) == 6) {
+            if (T.getBuildQueueCount(barracks[1]) >= 1 && countSlot17Marines(1) == 6) {
+                p2SafeOk = 1;
+            }
+        }
+    }
+}
+
+// ================= Stress =================
+
+function tickStress() {
+    if (stressTick < 100) {
+        stressTick += 1;
+    }
+    sceneState = 30 + stressDone;
+
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+
+    if (stressTick == 1) {
+        var okN = 0;
+        if (T.isAliveUnit(0) == 0) {
+            okN += 1;
+        }
+        if (T.isAliveUnit(T.CUNIT_BASE + 1) == 0) {
+            okN += 1;
+        }
+        if (T.encodeUnitTag(0) == 0) {
+            okN += 1;
+        }
+        if (T.sendTrainSafe(0, 0, 17) == 0) {
+            okN += 1;
+        }
+        if (T.sendTrainSafe(barracks[0], 106, 17) == 0) {
+            okN += 1;
+        }
+        if (T.sendTrainSafe(barracks[0], 0, 9) == 0) {
+            okN += 1;
+        }
+        if (T.sendTrainSafe(barracks[0], 0, 18) == 0) {
+            okN += 1;
+        }
+        if (T.sendMoveSafe(pet[0], 9000, 100, 17) == 0) {
+            okN += 1;
+        }
+        if (okN == 8) {
+            stressMask += 1;
+        }
+        if (me == 0) {
+            if (countSelectedMarines(0) != 6) {
+                T.restoreSelection(T.SAFE_SLOT);
+            }
+        }
+    }
+
+    if (stressTick == 4) {
+        if (me == 0) {
+            T.saveUserGroup(1);
+        }
+    }
+
+    if (stressTick == 12) {
+        for (var g = 0; g < 10; g += 1) {
+            for (var s = 0; s < 12; s += 1) {
+                snapGrp[g * 12 + s] = dwread(T.HOTKEY_GRP_BASE + g * 0x30 + s * 4);
+            }
+        }
+        var g1n = 0;
+        for (var s = 0; s < 12; s += 1) {
+            if (dwread(T.HOTKEY_GRP_BASE + 0x30 + s * 4) != 0) {
+                g1n += 1;
+            }
+        }
+        stGrp1Count = g1n;
+        stBurstDrops = 0;
+        stBurstPetOps = 0;
+        stBurstTrainOps = 0;
+        stLastPetX = tgtX(pet[0]);
+        stLastPetY = tgtY(pet[0]);
+        stLastQ = T.getBuildQueueCount(barracks[0]);
+    }
+
+    if (stressTick >= 14 && stressTick <= 41) {
+        if ((stressTick - 14) % 3 == 0) {
+            const idx = (stressTick - 14) / 3;
+            if (me == 0) {
+                if (idx % 2 == 0) {
+                    T.sendMoveSafe(pet[0], 1216 + idx * 14, 1000 + idx * 12, T.SAFE_SLOT);
+                } else {
+                    if (T.getBuildQueueCount(barracks[0]) < 4) {
+                        T.sendTrainSafe(barracks[0], MARINE, T.SAFE_SLOT);
+                    } else {
+                        T.sendCancelTrainSafe(barracks[0], T.CANCEL_LAST_SLOT, T.SAFE_SLOT);
+                    }
+                }
+            }
+        }
+    }
+
+    if (stressTick >= 14 && stressTick <= 55) {
+        if (countSelectedMarines(0) != 6) {
+            stBurstDrops += 1;
+        }
+        const spx = tgtX(pet[0]);
+        const spy = tgtY(pet[0]);
+        if (spx != stLastPetX || spy != stLastPetY) {
+            stBurstPetOps += 1;
+            stLastPetX = spx;
+            stLastPetY = spy;
+        }
+        const sq = T.getBuildQueueCount(barracks[0]);
+        if (sq != stLastQ) {
+            stBurstTrainOps += 1;
+            stLastQ = sq;
+        }
+        stressBurstOps = stBurstPetOps + stBurstTrainOps;
+    }
+
+    if (stressTick == 56) {
+        var same = 1;
+        for (var g = 0; g < 10; g += 1) {
+            for (var s = 0; s < 12; s += 1) {
+                if (dwread(T.HOTKEY_GRP_BASE + g * 0x30 + s * 4) != snapGrp[g * 12 + s]) {
+                    same = 0;
+                }
+            }
+        }
+        if (same == 1 && stGrp1Count == 6 && countSlot17Marines(0) == 6) {
+            stressMask += 2;
+        }
+        if (stBurstDrops == 0 && stBurstPetOps >= 4 && stBurstTrainOps >= 2) {
+            if (countSelectedMarines(0) == 6) {
+                stressMask += 4;
+            }
+        }
+        var alive = 0;
+        for (var i = 0; i < 6; i += 1) {
+            if (T.isAliveUnit(marinesP1[i]) != 0) {
+                alive += 1;
+            }
+        }
+        if (T.isAliveUnit(barracks[0]) != 0) {
+            alive += 1;
+        }
+        if (T.isAliveUnit(pet[0]) != 0) {
+            alive += 1;
+        }
+        if (alive == 8 && jSelDrops == 0 && jRallyClean == 0) {
+            if (kOffMarineMoved == 0 && stressBurstOps >= 6) {
+                stressMask += 8;
+            }
+        }
+        if (stressMask == 15) {
+            stressDone = 1;
+        }
+        sceneState = 30 + stressDone;
+    }
+}
+
+// ================= Per-tick step =================
+
+function stepScene() {
+    if (initDone == 0) {
+        return;
+    }
+    if (barracks[0] == 0 || pet[0] == 0) {
+        return;
+    }
+    if (stressMode == 1) {
+        tickStress();
+        return;
+    }
+    if (sceneId == 1) {
+        tickSceneJ();
+    } else if (sceneId == 2) {
+        tickSceneK();
+    }
+    if (barracks[1] != 0) {
+        tickP2();
+    }
+}
+
+// ================= HUD and P8 deaths =================
+
+function drawHud() {
+    t += 1;
+
+    // P8 deaths, synced values only.
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, jSafeArmed, 201);
+    SetDeaths(P8, SetTo, jMarinesMoved, 202);
+    SetDeaths(P8, SetTo, jTrainCount, 203);
+    SetDeaths(P8, SetTo, jPetMoves, 204);
+    SetDeaths(P8, SetTo, kOffStolen, 205);
+    SetDeaths(P8, SetTo, kOffRallyHijack, 206);
+    SetDeaths(P8, SetTo, sceneState, 207);
+    SetDeaths(P8, SetTo, kRecoveryOk, 208);
+    SetDeaths(P8, SetTo, jSelDrops, 209);
+    SetDeaths(P8, SetTo, jRallyClean, 210);
+    SetDeaths(P8, SetTo, kOffMarineMoved, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressBurstOps, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, p2SafeOk, 216);
+    SetDeaths(P8, SetTo, stressMode, 219);
+
+    // Local flash timer, display only.
+    var lFlash = 0;
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+    if (me == 0 || me == 1) {
+        if (locFlashTimer > 0) {
+            locFlashTimer -= 1;
+            if (locFlashKey == 3) {
+                lFlash = 1;
+            }
+        }
+    }
+
+    if (stressMode != 0) {
+        return;
+    }
+    if (initDone == 0) {
+        return;
+    }
+
+    const selNow = countSelectedMarines(0);
+    const prevPl = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (sceneId == 1) {
+        eprintf("\x03[Wrapper ON: Group 17]   \x07Selected:\x04{}/6   \x04Trains:\x07{}   \x04Remote:\x07{}   \x04Drops:\x07{}", selNow, jTrainCount, jPetMoves, jSelDrops);
+    } else if (kPhase == 1 && liveKOffStolen == 1) {
+        eprintf("\x08[Wrapper OFF: Stolen]   \x08Shared Sel:\x04Barracks   \x08Marines Moved:\x04{}   \x08Rally Hijack:\x04{}", kOffMarineMoved, liveKRallyHijack);
+    } else if (kPhase >= 2) {
+        eprintf("\x07[Wrapper ON: Restored]   \x07Selected:\x04{}/6   \x07Recovery:\x04{}   \x04Drops:\x07{}", selNow, liveKRecOk, jSelDrops);
+    } else {
+        eprintf("\x03[Control: OFF vs ON]   \x07Selected:\x04{}/6   \x04Firing Unwrapped Train...", selNow);
+    }
+
+    if (lFlash == 1) {
+        printAt(10, "\x04[J] Safe Wrapper   \x04[K] OFF vs ON   \x07[L] Reset");
+    } else if (sceneId == 2) {
+        printAt(10, "\x04[J] Safe Wrapper   \x07[K] OFF vs ON   \x04[L] Reset");
+    } else {
+        printAt(10, "\x07[J] Safe Wrapper   \x04[K] OFF vs ON   \x04[L] Reset");
+    }
+
+    setcurpl(prevPl);
+}

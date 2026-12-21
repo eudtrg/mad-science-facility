@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-629c90","name":"Sprite Row Visibility Hashes","ko":"스프라이트 줄별 시야 해시","address":"0x629C90","size":1,"count":256,"perm":"RW","writeNote":"쓰기 직후 반영 · 매 프레임 엔진이 재덮어씀","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

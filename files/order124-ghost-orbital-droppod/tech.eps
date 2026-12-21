@@ -1,0 +1,134 @@
+// order124-ghost-orbital-droppod: order:124 -> order:125 고스트 레이저 궤도 드롭포드 · 적군 강제 궤도 납치 · 600 DMG 핵 스파이더마인
+// 전역 DAT 0~1B(적군 납치 중 orders.dat[125][6]=0 1B만 일시 잠금 후 원복)로 사일로 수동 장전, case 3 스킵, 3모드 착탄을 제어한다.
+
+const UID_GHOST        = 1;   // Terran Ghost (바닐라 핵 조준기)
+const UID_MINE         = 13;  // Vulture Spider Mine (iscript 87 anim 13 castspell -> 600 DMG 진짜 핵폭발)
+const UID_SILO         = 108; // Terran Nuclear Silo (order:124 장전 컨테이너)
+const UID_ULTRA        = 39;  // Zerg Ultralisk (아군 생존 드롭포드 payload)
+const UID_ARCHON       = 68;  // Protoss Archon (적군 무적 강제 납치 / 궤도 즉사 payload)
+
+const ORDERS_INTERRUPT = 0x665040; // orders.dat[6] 중단 가능 1B (order 125 = +125)
+const ORDER_IDLE_GUARD = 2;
+const ORDER_NOTHING    = 23;
+const ORDER_NUKE_TRAIN = 124; // 사일로 장전 오더 (P+0xEC -> P+0xD0, P+0xD4=1)
+const ORDER_NUKE_LAUNCH = 125; // 궤도 이륙·은닉·수직 강하·착탄 오더
+const ORDER_NUKE_TRACK = 129; // 고스트 빨간 레이저 조준 유지 오더
+
+const ST_IN_AIR        = 0x00000004;
+const ST_NO_BREAK_CODE = 0x00001000;
+const ST_INVINCIBLE    = 0x04000000;
+
+function _isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 1) 아군 사일로(108)에 임의의 생존 유닛 Q(아군·적군·스파이더마인 무관)를 order:124로 장전한다. (2틱 완료)
+function armSiloWithUnit(silo, payload) {
+    if (_isAlive(silo) == 0 || _isAlive(payload) == 0) return 0;
+    if (wread(silo + 0x64) != UID_SILO || silo == payload) return 0;
+    if (bread(silo + 0x4C) >= 8 || bread(payload + 0x4C) >= 8) return 0;
+    // 스파이더마인(Order 20) 등이 남긴 중단 금지 비트(0x1000)와 중단 불가 오더를 항상 정리해야 Order 125가 즉시 접수된다.
+    dwwrite(payload + 0xDC, dwread(payload + 0xDC) & 0xFFFFEFFF);
+    const curOrd = bread(payload + 0x4D);
+    if (bread(ORDERS_INTERRUPT + curOrd) == 0) {
+        bwrite(payload + 0x4E, 0);
+        bwrite(payload + 0x4D, 107);
+    }
+    dwwrite(silo + 0xD0, 0);
+    dwwrite(silo + 0xD4, 0);
+    dwwrite(silo + 0xEC, payload);
+    bwrite(silo + 0x4E, 0);
+    bwrite(silo + 0x4D, ORDER_NUKE_TRAIN);
+    return 1;
+}
+
+// 2) [필수 가드 1 + 3] 장전 완료(P+0xD4==1) 즉시 P+0xEC=0 / Order 23 정리해 3틱 재장전 덮어쓰기를 막고,
+//    장전 대기 중 Q 선행 사망 시 사일로 +0xD0/+0xD4 댕글링을 즉시 청소한다.
+function guardSiloState(silo, armedPayload) {
+    if (_isAlive(silo) == 0 || wread(silo + 0x64) != UID_SILO) return 0;
+    const curD0 = dwread(silo + 0xD0);
+    const curD4 = dwread(silo + 0xD4);
+
+    // 가드 3: 장전된 Q가 선행 사망했으면 사일로 슬롯 즉시 해제
+    if (curD0 != 0 && armedPayload != 0 && curD0 == armedPayload && _isAlive(armedPayload) == 0) {
+        dwwrite(silo + 0xD0, 0);
+        dwwrite(silo + 0xD4, 0);
+        dwwrite(silo + 0xEC, 0);
+        bwrite(silo + 0x4E, 0);
+        bwrite(silo + 0x4D, ORDER_NOTHING);
+        return 2;
+    }
+
+    // 가드 1: 2틱 장전 완료(P+0xD4 == 1) 즉시 P+0xEC=0 + Order 23 전환 (발사 뒤 Q+0x80 덮어쓰기 차단)
+    if (curD4 != 0 && (dwread(silo + 0xEC) != 0 || bread(silo + 0x4D) == ORDER_NUKE_TRAIN)) {
+        dwwrite(silo + 0xEC, 0);
+        bwrite(silo + 0x4E, 0);
+        bwrite(silo + 0x4D, ORDER_NOTHING);
+        return 1;
+    }
+    return 0;
+}
+
+// 3) 적군 납치 중 수동 명령 취소 차단용 orders.dat[125][6] 잠금/복원 (1B)
+function setLaunchInterruptible(enabled) {
+    if (enabled != 0) bwrite(ORDERS_INTERRUPT + ORDER_NUKE_LAUNCH, 1);
+    else              bwrite(ORDERS_INTERRUPT + ORDER_NUKE_LAUNCH, 0);
+    return 1;
+}
+
+// 4) [필수 가드 2 + 3모드 비행·착탄 제어] order:125 실행 중인 payload를 매 프레임 추적한다.
+//    반환값: 0=비활성, 1=이륙/궤도/강하 중, 2=생존 드롭포드 착지 완료
+function tickOrbitalFlight(payload, isNuclearMine, isEnemyKidnap, origInAir) {
+    if (payload == 0 || bread(payload + 0x4D) != ORDER_NUKE_LAUNCH) return 0;
+
+    const st = bread(payload + 0x4E);
+
+    // 적군 납치 시 수동 취소 차단
+    if (isEnemyKidnap != 0) {
+        bwrite(ORDERS_INTERRUPT + ORDER_NUKE_LAUNCH, 0);
+    }
+
+    // 이륙(0..2)·강하(5) 동안 지상 유닛에 InAir(0x4) 임시 부여해 건물·절벽·유닛 통과
+    if (st <= 2 || st == 5) {
+        dwwrite(payload + 0xDC, dwread(payload + 0xDC) | ST_IN_AIR);
+    }
+
+    // [필수 가드 2] case 2 은닉 직후 state==3(또는 같은 프레임 hidden 순회로 state==4 진입) 포착 시
+    // 즉시 state=4, +0x4F|=2(sigorder 2)를 주입해 case 3 대기/고인돌을 스킵하고 수직 강하(case 4->5)를 개시한다.
+    if (st == 3 || st == 4) {
+        bwrite(payload + 0x4E, 4);
+        bwrite(payload + 0x4F, bread(payload + 0x4F) | 2);
+        return 1;
+    }
+
+    // [모드 A] 생존 드롭포드 / 적군 납치: case 5 수직 강하가 목표 36px 이내 접근(또는 고속 유닛이 case 6 진입) 시 착지 전환
+    if ((st == 5 || st == 6) && isNuclearMine == 0) {
+        const cx = wread(payload + 0x28);
+        const cy = wread(payload + 0x2A);
+        const tx = wread(payload + 0x58);
+        const ty = wread(payload + 0x5A);
+        const dx = (cx >= tx) ? (cx - tx) : (tx - cx);
+        const dy = (cy >= ty) ? (cy - ty) : (ty - cy);
+        if (st == 6 || (dx <= 36 && dy <= 36)) {
+            var stFlags = dwread(payload + 0xDC) & 0xFFFFEFFF; // orders.dat[125][6]=0으로 켜진 0x1000 해제
+            if (origInAir == 0) stFlags = stFlags & 0xFFFFFFFB;
+            dwwrite(payload + 0xDC, stFlags);
+            bwrite(ORDERS_INTERRUPT + ORDER_NUKE_LAUNCH, 1);
+            // 고스트 Order 129가 +0x80==0으로 즉시 빨간 점을 소거하고 [N] 명령 카드를 복원하게 정리
+            const g = dwread(payload + 0x80);
+            if (g != 0 && dwread(g + 0x80) == payload) {
+                dwwrite(g + 0x80, 0);
+            }
+            dwwrite(payload + 0x80, 0);
+            bwrite(payload + 0x4E, 0);
+            bwrite(payload + 0x4D, ORDER_IDLE_GUARD);
+            return 2;
+        }
+    }
+
+    return 1;
+}

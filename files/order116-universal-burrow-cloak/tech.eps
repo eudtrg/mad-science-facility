@@ -1,0 +1,102 @@
+// 전종족 즉발 잠복(Order 116 상태 3), 안전 지상 복귀(Order 118 상태 1 -> Order 150), 비아비터 광역 은폐장(보조 오더 131).
+// 전역 DAT 수정 없이 CUnit 오더·상태 칸만 기록하며, 비저그에 없는 Anim 25(Burrow)·Anim 26(UnBurrow) 호출을 건너뛴다.
+
+// 지상 유닛의 잠복 가능 여부를 검사한다.
+// 포탑 보유 본체(탱크·골리앗), 건물·보조유닛·파워업, 공중·탑승·환영·이미 잠복·마비·은폐 전환 중은 차단한다.
+function canBurrow(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 116 || order == 117 || order == 118) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if ((dwread(0x664080 + uid * 4) & 0x811) != 0) return 0;     // 건물(0x01)·보조유닛(0x10)·파워업/특수(0x800)
+    if (dwread(u + 0x70) != 0) return 0;                         // 포탑 보유 본체(차체만 잠복되고 포탑이 노출됨)
+    const flags = dwread(u + 0xDC);
+    if ((flags & 0x40001477) != 0x001) return 0;                 // 완성(0x1), 비건물(0x2), 지상(0x4), 비잠복(0x10), 비탑승(0x60), 비정지(0x400), 비차단불가(0x1000), 비환영(0x40000000)
+    const cloak = flags & 0x300;
+    if (cloak == 0x100 || cloak == 0x200) return 0;              // 은폐·해제 페이드 전환 도중 차단
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    return 1;
+}
+
+// Order 116 상태 3과 신호 비트 4로 Anim 25를 건너뛰고 즉시 잠복(Order 117)시킨다.
+// 완료 직전 Order 117 예약이 조기 소비되어 기본 오더로 덮이지 않도록 차단 불가(0x1000)를 켜고 공격 잠금(0x2000)을 비운다.
+function burrowUnit(u) {
+    if (canBurrow(u) == 0) return 0;
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFFFFDFFF) | 0x1000);
+    bwrite(u + 0x4E, 3);                     // orderState = 3 (Anim 25 Burrow 생략)
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);   // orderSignal |= 4 (즉시 잠복 완료 진입)
+    bwrite(u + 0x85, 0);                     // orderQueueTimer = 0 (이번 틱 main-slow 즉시 실행)
+    bwrite(u + 0x4D, 116);                   // Order 116 (Burrowing)
+    return 1;
+}
+
+// 잠복 중인 유닛의 지상 복귀를 시작한다. 1틱 먼저 보조 오더 23으로 잠복 상태 전용 은폐 해제를 마친다.
+// 이후 매 틱 pollUnburrow(u)를 호출해 Order 118 상태 1(Anim 26 생략) -> Order 150(고도·충돌 복구)으로 완료한다.
+function unburrowUnit(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) != 117) return 0;
+    if ((dwread(u + 0xDC) & 0x471) != 0x011) return 0;           // 완성(0x1), 잠복(0x10), 비탑승(0x60), 비정지(0x400)
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    bwrite(u + 0xA6, 23);                    // Secondary Order 23 (잠복 상태에서 0x300 동기 해제)
+    bwrite(u + 0x4E, 2);                     // 최소 1엔진 틱 대기 후 Order 118 상태 1 진입
+    return 1;
+}
+
+// 지상 복귀 후속 단계(대기 -> Order 118 상태 1 -> Order 150)와 재은폐 해제 잔류 비트(0x200) 정리를 처리한다.
+// unburrowUnit(u) 호출 위치(앞/뒤)와 무관하게 1틱 은폐 해제 뒤 안전하게 지상 복귀를 마친다.
+function pollUnburrow(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0) return 0;
+    const state = bread(u + 0x4E);
+    if (order == 117 && state == 1) {
+        if ((dwread(u + 0xDC) & 0x471) != 0x011) return 0;
+        if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+        bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+        bwrite(u + 0x85, 0);
+        bwrite(u + 0x4D, 118);               // Order 118 상태 1 -> 상태 2 관통 (Anim 26 생략)
+        return 1;
+    }
+    if (order == 117 && state == 2) {
+        bwrite(u + 0x4E, 1);                 // 이번 엔진 틱의 잠복 은폐 해제 완료 대기
+        return 1;
+    }
+    if (order == 118 && state == 3) {
+        if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+        bwrite(u + 0x4D, 150);               // Order 150 (ResetCollision1: 고도·충돌·겹침 밀어내기 복구)
+        return 2;
+    }
+    const flags = dwread(u + 0xDC);
+    if ((flags & 0x310) == 0x200) {
+        dwwrite(u + 0xDC, flags & 0xFFFFFDFF);  // 잠복 이력 유닛의 비잠복 은폐 해제 잔류 비트 동기 정리
+    }
+    return 0;
+}
+
+// 보조 오더 131(CloakNearbyUnits) 광역 은폐장 부여 가능 여부를 검사한다.
+// 생산·연구·업그레이드·점막·환영 만료 같은 다른 보조 오더를 덮어쓰지 않도록 차단한다.
+function canGrantCloakField(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (wread(u + 0x64) >= 228) return 0;
+    if ((dwread(u + 0xDC) & 0x461) != 0x001) return 0;           // 완성(0x1), 비탑승(0x60), 비정지(0x400)
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    const sec = bread(u + 0xA6);
+    if (sec != 23 && sec != 109 && sec != 110 && sec != 131) return 0;
+    return 1;
+}
+
+// 대상 유닛에 보조 오더 131 광역 은폐장을 켜거나(enable=1) 끈다(enable=0).
+// 탐색 반경은 시전자의 공중 무기 최대 사거리(units.dat[19])이며, 비아비터 시전자는 자신도 은폐된다.
+function setCloakField(u, enable) {
+    if (canGrantCloakField(u) == 0) return 0;
+    if (enable != 0) {
+        bwrite(u + 0xA6, 131);               // Secondary Order 131 (CloakNearbyUnits)
+    } else if ((dwread(u + 0xDC) & 0x10) != 0) {
+        bwrite(u + 0xA6, 109);               // 잠복 중이면 자가 잠복 은폐(109) 유지
+    } else {
+        bwrite(u + 0xA6, 23);                // Secondary Order 23 (Nothing)
+    }
+    return 1;
+}

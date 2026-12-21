@@ -1,0 +1,8 @@
+[main]
+input: attack-order16-squad-cocast-dispatch-base.scx
+output: attack-order16-squad-cocast-dispatch.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

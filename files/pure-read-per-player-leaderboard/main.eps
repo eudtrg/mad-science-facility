@@ -1,0 +1,30 @@
+// 플레이어별 로컬 리더보드 탭 전환 시연 (무대와 HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 무대 상태 갱신(동기 프레임, 이 창의 스위치 건물 선택 감시)
+    S.stepFrame();
+
+    // 이 창에서 새로 고른 스위치 번호(1..4)만 받아 이 창의 리더보드 칸만 바꾼다.
+    const tab = S.pollLocalTabRequest();
+    if (tab == 1) {
+        T.setLocalLeaderboard(T.LB_RESOURCES, T.RES_ORE, 0, S.getTabLabel(1), 0);
+    } else if (tab == 2) {
+        T.setLocalLeaderboard(T.LB_KILLS, T.UNIT_ANY, 0, S.getTabLabel(2), 0);
+    } else if (tab == 3) {
+        T.setLocalLeaderboard(T.LB_SCORE, T.SCORE_CUSTOM, 0, S.getTabLabel(3), 0);
+    } else if (tab == 4) {
+        T.hideLocalLeaderboard();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

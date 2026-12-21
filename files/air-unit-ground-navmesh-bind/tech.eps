@@ -1,0 +1,123 @@
+// 원판 공중 유닛의 InAir 고도, 그림자, 대공 피격 규칙을 유지한 채
+// 전역 DAT 수정과 매 프레임 보정 루프 없이 지상 A* 길찾기와 지상 충돌에 귀속하고 복귀한다.
+// 0x6D5CD8 포인터 숫자는 클라이언트마다 달라질 수 있으므로 0 검사와 역참조 베이스로만 쓴다.
+// 고도 판별은 units.dat[9] 배열(0x663150 + uid)을 읽는다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const UNITS_ELEVATION = 0x663150;
+const UNITS_SPECIAL_FLAGS = 0x664080;
+const REPULSE_PTR = 0x6D5CD8;
+
+const GRID_STRIDE = 171;
+const PARK_CELL = 170;
+
+const UID_INTERCEPTOR = 73;
+const ORDER_RESET_COLLISION = 151;
+
+const FLAG_IN_AIR = 0x00000004;
+const FLAG_DISABLED = 0x00000400;
+const FLAG_CAN_MOVE = 0x00020000;
+const FLAG_GROUND_NAV = 0x00100000;
+const FLAG_GROUND_NAV_CLR = 0xFFEFFFFF;
+const FLAG_GHOST_UNITS = 0x00800000;
+const FLAG_GHOST_UNITS_CLR = 0xFF7FFFFF;
+const MOVEFLAG_BRAKE_CLR = 0xFB;
+
+const MSTATE_AIR_FREE = 7;
+const MSTATE_GROUND_ENTRY = 11;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isDisabledUnit(u) {
+    if ((dwread(u + 0xDC) & FLAG_DISABLED) != 0) return 1;
+    if (bread(u + 0x117) != 0) return 1;
+    if (bread(u + 0x119) != 0) return 1;
+    if (bread(u + 0x124) != 0) return 1;
+    return 0;
+}
+
+function isBindableAirUnit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (isDisabledUnit(u) != 0) return 0;
+    const flags = dwread(u + 0xDC);
+    if ((flags & FLAG_IN_AIR) == 0) return 0;
+    if ((flags & FLAG_CAN_MOVE) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228 || uid == UID_INTERCEPTOR) return 0;
+    if (bread(UNITS_ELEVATION + uid) < 12) return 0;
+    if ((dwread(UNITS_SPECIAL_FLAGS + uid * 4) & 1) != 0) return 0;
+    return 1;
+}
+
+function isBoundToGroundNav(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const flags = dwread(u + 0xDC);
+    if ((flags & FLAG_IN_AIR) == 0) return 0;
+    if ((flags & FLAG_GROUND_NAV) == 0) return 0;
+    return 1;
+}
+
+function readParkCell() {
+    const repBase = dwread(REPULSE_PTR);
+    if (repBase == 0) return 0;
+    return bread(repBase + PARK_CELL * GRID_STRIDE + PARK_CELL);
+}
+
+// 공중 반발 격자의 현재 셀 카운트를 끝 셀 (170, 170)로 안전 파킹한다 (동시 상한 255기).
+// 사망 시 감산과 복귀 시 재등록이 끝 셀을 정확히 -1 처리해 격자 누수가 남지 않는다.
+function parkRepulseToken(u) {
+    const repBase = dwread(REPULSE_PTR);
+    if (repBase == 0) return 0;
+    const oldX = bread(u + 0x14E);
+    const oldY = bread(u + 0x14F);
+    if (oldX == PARK_CELL && oldY == PARK_CELL) return 1;
+    if (oldX >= GRID_STRIDE || oldY >= GRID_STRIDE) return 1;
+    const parkAddr = repBase + PARK_CELL * GRID_STRIDE + PARK_CELL;
+    const p = bread(parkAddr);
+    if (p >= 255) return 0;
+    const oldAddr = repBase + oldY * GRID_STRIDE + oldX;
+    const c = bread(oldAddr);
+    if (c > 0) bwrite(oldAddr, c - 1);
+    bwrite(parkAddr, p + 1);
+    bwrite(u + 0x14E, PARK_CELL);
+    bwrite(u + 0x14F, PARK_CELL);
+    return 1;
+}
+
+// 보행 평지 위의 공중 유닛을 지상 A*와 지상 충돌에 1회 귀속한다.
+// ghostPassGroundUnits != 0: 모드 A (지상군 위로 활공 통과, 물/절벽/건물 우회)
+// ghostPassGroundUnits == 0: 모드 B (동종 공중 유닛 겹침 봉쇄 실체 편대, 지상군과도 상호 충돌)
+function bindAirToGroundNav(u, ghostPassGroundUnits) {
+    if (isBindableAirUnit(u) == 0) return 0;
+    if (parkRepulseToken(u) == 0) return 0;
+
+    var flags = dwread(u + 0xDC) | FLAG_GROUND_NAV;
+    if (ghostPassGroundUnits != 0) {
+        flags = flags | FLAG_GHOST_UNITS;
+    } else {
+        flags = flags & FLAG_GHOST_UNITS_CLR;
+    }
+    dwwrite(u + 0xDC, flags);
+    bwrite(u + 0x105, bread(u + 0x105) | 1);
+    bwrite(u + 0x20, bread(u + 0x20) & MOVEFLAG_BRAKE_CLR);
+    bwrite(u + 0x97, MSTATE_GROUND_ENTRY);
+    return 1;
+}
+
+// 지상 내비메시 귀속을 1틱 만에 무누수 해제하고 자유 비행(상태 7)으로 원복한다.
+// Order 151은 bit 20을 끄지 않으므로 반드시 bit 20을 먼저 끈 뒤 Order 151을 넣는다.
+// 호출 직후 같은 프레임에서 Move 등 다른 오더로 덮어쓰지 않고 최소 2프레임 뒤에 명령한다.
+function unbindAirFromGroundNav(u) {
+    if (isBindableAirUnit(u) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & FLAG_GROUND_NAV_CLR);
+    bwrite(u + 0x4D, ORDER_RESET_COLLISION);
+    bwrite(u + 0x4E, 0);
+    return 1;
+}

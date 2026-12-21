@@ -1,0 +1,219 @@
+// 분대 시너지 명령 카드용 공용 라이브러리
+// 모든 함수는 잘못된 인자를 받으면 0을, 성공하면 1을 돌려준다.
+
+// 유닛 구조체 범위와 다음 빈 유닛 자리
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+
+// 명령 카드 표와 현재 카드 번호 자리
+const S_BUTTON = 0x5187E8;
+const ARR_SYN = 0x517AB8;
+const CUR_BTNSET = 0x68C14C;
+
+// 기술 사용 조건 표와 기술별 조건 시작 위치 표
+const TECH_REQ = 0x514A48;
+const TECH_REQ_OFF = 0x6562F8;
+
+// 플레이어별 기술 사용 가능 및 연구 완료 표
+const TECH_SC_AVL = 0x58CE24;
+const TECH_SC_RES = 0x58CF44;
+const TECH_BW_AVL = 0x58F050;
+const TECH_BW_RES = 0x58F140;
+
+// 유닛 종류별 특성 깃발 표
+const UNIT_FLAGS = 0x664080;
+
+// 유닛 번호
+const UID_MARINE = 0;
+const UID_FIREBAT = 32;
+const UID_MEDIC = 34;
+const HUB_FIREBAT = 32;
+
+// 회복 기술 오더 번호
+const ORDER_RESTORATION = 180;
+
+// 버튼 조건 함수
+const REQ_ALWAYS = 0x004282D0;
+const REQ_ATK = 0x00428F30;
+const REQ_ANY12 = 0x00429470;
+const REQ_SQUAD2 = 0x004296B0;
+
+// 버튼 동작 함수
+const ACT_MOVE = 0x00424440;
+const ACT_STOP = 0x004233F0;
+const ACT_ATK = 0x00424380;
+const ACT_HOLD = 0x00423370;
+const ACT_STIM = 0x004234D0;
+const ACT_USE_TECH = 0x00423F70;
+
+// 기술 44개의 조건 시작 위치. 0xFFFF를 하나도 두지 않아 지연 초기화가 덮어쓰지 못하게 한다.
+const TECH_REQ_INIT = [
+    2, 18, 68, 37, 48, 52, 78, 85, 95, 111,
+    121, 152, 183, 190, 207, 215, 226, 243, 200, 257,
+    270, 281, 285, 279, 143, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 148, 0, 0, 0, 0, 0,
+    0, 0, 0, 0
+];
+
+// 허브 카드 원래 값 백업
+var bkSaved = 0;
+var bkHubUid = 0xFFFF;
+var bkHubCnt = 0;
+var bkHubArr = 0;
+var bkHubConn = 0;
+var bkHubFlags = 0;
+
+// 로케이션을 (x, y) 중심, 반지름 r 상자로 옮긴다
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+    return 1;
+}
+
+// 살아 있는 유닛 구조체인지 본다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 명령 카드를 다시 그리게 한다
+function refreshCommandCard() {
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 버튼 하나(20바이트)를 쓴다
+function setButtonEntry(base, idx, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    if (base == 0) return 0;
+    if (idx >= 64) return 0;
+    if (pos < 1 || pos > 9) return 0;
+    if (icon >= 65536) return 0;
+    if (reqFn == 0 || actFn == 0) return 0;
+    if (reqVar >= 65536 || actVar >= 65536) return 0;
+    if (enaStr >= 65536 || disStr >= 65536) return 0;
+    const p = base + idx * 20;
+    dwwrite(p, pos + icon * 65536);
+    dwwrite(p + 4, reqFn);
+    dwwrite(p + 8, actFn);
+    dwwrite(p + 12, reqVar + actVar * 65536);
+    dwwrite(p + 16, enaStr + disStr * 65536);
+    return 1;
+}
+
+// 분대 구성 판정용 기술 조건 표를 깔고 기술을 켠다
+function installSquadTechReq(player) {
+    if (player >= 12) return 0;
+    const b = TECH_REQ + 0x22C;
+    // 기술 23: 늘 참 (분대 2기 이상 조건)
+    wwrite(b + 0, 0x0017);
+    wwrite(b + 2, 0xFFFF);
+    // 기술 21: 현재 유닛이 마린
+    wwrite(b + 4, 0x0015);
+    wwrite(b + 6, 0xFF02);
+    wwrite(b + 8, 0);
+    wwrite(b + 10, 0xFFFF);
+    // 기술 22: 현재 유닛이 메딕
+    wwrite(b + 12, 0x0016);
+    wwrite(b + 14, 0xFF02);
+    wwrite(b + 16, 34);
+    wwrite(b + 18, 0xFFFF);
+    // 표 끝
+    wwrite(b + 20, 0xFFFF);
+    // 기술 44개 시작 위치를 모두 채운다
+    for (var i = 0; i < 44; i++) {
+        wwrite(TECH_REQ_OFF + i * 2, TECH_REQ_INIT[i]);
+    }
+    // 사용 가능 및 연구 완료
+    bwrite(TECH_SC_AVL + player * 24 + 0, 1);
+    bwrite(TECH_SC_AVL + player * 24 + 21, 1);
+    bwrite(TECH_SC_AVL + player * 24 + 22, 1);
+    bwrite(TECH_SC_AVL + player * 24 + 23, 1);
+    bwrite(TECH_SC_RES + player * 24 + 0, 1);
+    bwrite(TECH_BW_AVL + player * 20 + 0, 1);
+    bwrite(TECH_BW_RES + player * 20 + 0, 1);
+    return 1;
+}
+
+// 허브 유닛에 6버튼 시너지 카드를 단다
+function initSquadSynergyCard(player, hubUid) {
+    if (player >= 12) return 0;
+    if (hubUid >= 228) return 0;
+    installSquadTechReq(player);
+
+    setButtonEntry(ARR_SYN, 0, 1, 228, REQ_ALWAYS, ACT_MOVE, 0, 0, 664, 0);
+    setButtonEntry(ARR_SYN, 1, 2, 229, REQ_ALWAYS, ACT_STOP, 0, 0, 665, 0);
+    setButtonEntry(ARR_SYN, 2, 3, 230, REQ_ATK, ACT_ATK, 0, 0, 666, 0);
+    setButtonEntry(ARR_SYN, 3, 4, 255, REQ_SQUAD2, ACT_HOLD, 0, 0, 668, 668);
+    setButtonEntry(ARR_SYN, 4, 5, 237, REQ_ANY12, ACT_STIM, 21, 0, 334, 346);
+    setButtonEntry(ARR_SYN, 5, 6, 365, REQ_ANY12, ACT_USE_TECH, 22, 24, 1248, 1250);
+
+    const row = S_BUTTON + hubUid * 12;
+    const flagPtr = UNIT_FLAGS + hubUid * 4;
+    if (bkSaved == 0) {
+        bkHubUid = hubUid;
+        bkHubCnt = dwread(row);
+        bkHubArr = dwread(row + 4);
+        bkHubConn = dwread(row + 8);
+        bkHubFlags = dwread(flagPtr);
+        bkSaved = 1;
+    }
+
+    dwwrite(row, 6);
+    dwwrite(row + 4, ARR_SYN);
+    dwwrite(row + 8, 0xFFFF);
+
+    // 은폐와 잠복 가능 깃발을 지워 섞인 선택에서도 허브 카드가 밀리지 않게 한다
+    dwwrite(flagPtr, dwread(flagPtr) & 0xFFEBFFFF);
+
+    refreshCommandCard();
+    return 1;
+}
+
+// 분대원 카드를 허브 카드로 잇는다
+function linkSquadMember(memberUid, hubUid) {
+    if (memberUid >= 228) return 0;
+    if (hubUid >= 228) return 0;
+    if (memberUid == hubUid) return 0;
+    dwwrite(S_BUTTON + memberUid * 12 + 8, hubUid);
+    refreshCommandCard();
+    return 1;
+}
+
+// 분대원 연결을 끊는다
+function unlinkSquadMember(memberUid) {
+    if (memberUid >= 228) return 0;
+    dwwrite(S_BUTTON + memberUid * 12 + 8, 0xFFFF);
+    refreshCommandCard();
+    return 1;
+}
+
+// 허브 카드를 백업해 둔 원래 값으로 되돌린다
+function restoreHubCard(hubUid) {
+    if (hubUid >= 228) return 0;
+    if (bkSaved != 1) return 0;
+    if (hubUid != bkHubUid) return 0;
+    const row = S_BUTTON + hubUid * 12;
+    dwwrite(row, bkHubCnt);
+    dwwrite(row + 4, bkHubArr);
+    dwwrite(row + 8, bkHubConn);
+    dwwrite(UNIT_FLAGS + hubUid * 4, bkHubFlags);
+    refreshCommandCard();
+    return 1;
+}
+
+// 분대원이 가리키는 허브 번호
+function getConnectedHub(memberUid) {
+    if (memberUid >= 228) return 0xFFFF;
+    return wread(S_BUTTON + memberUid * 12 + 8);
+}
+
+// 허브에 시너지 카드가 달려 있는지
+function isHubCardActive(hubUid) {
+    if (hubUid >= 228) return 0;
+    if (dwread(S_BUTTON + hubUid * 12) != 6) return 0;
+    if (dwread(S_BUTTON + hubUid * 12 + 4) != ARR_SYN) return 0;
+    return 1;
+}

@@ -1,0 +1,8 @@
+[main]
+input: wall-slam-elastic-bounce-base.scx
+output: wall-slam-elastic-bounce.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

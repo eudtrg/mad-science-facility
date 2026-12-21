@@ -1,0 +1,1197 @@
+// carrier-hangar-triage-remote-nanite: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT     = 0x628438;
+const SHARED_VIS    = 0x57F1EC;
+const FOG_TICK      = 0x51CE98;
+const VK_ARRAY      = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+const P1_MINERALS   = 0x57F0F0;
+const P1_GAS        = 0x57F120;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE    = 0;
+const UID_SCV       = 7;
+const UID_DRAGOON   = 66;
+const UID_CARRIER   = 72;
+const UID_REAVER    = 83;
+const UID_REVEALER  = 101;
+const UID_CC        = 106;
+const UID_DEPOT     = 109;
+const UID_ENGBAY    = 122;
+const UID_BUNKER    = 125;
+const UID_PYLON     = 156;
+const UID_PBEACON   = 196;
+const UID_TBEACON   = 195;
+
+const HP_DRAG_MAX   = 100 * 256;
+const HP_BUNKER_MAX = 350 * 256;
+const HP_DEPOT_MAX  = 500 * 256;
+const HP_ENGBAY_MAX = 850 * 256;
+
+const CAM_X = 992;
+const CAM_Y = 928;
+
+const _keyPrev = EUDArray(4);
+
+// 공용 체인 버퍼 (main.eps가 매 프레임 T.syncTriageChain으로 동기화)
+const _carriers = EUDArray(8);
+const _nodes    = EUDArray(16);
+
+// 막 1..3 무대 개체 배열
+const a1Carriers = EUDArray(6);
+const a1Bldgs    = EUDArray(3);
+const a1FullA7   = EUDArray(3);
+const a1MaxHp    = EUDArray(3);
+const a1SawSmoke = EUDArray(3);
+const a1ExtDone  = EUDArray(3);
+
+const a2Carriers = EUDArray(4);
+const a2Drags    = EUDArray(6);
+const a2InitHp   = EUDArray(6);
+
+const a3Hid      = EUDArray(3);
+const a3Hosts    = EUDArray(3);
+const a3Drags    = EUDArray(2);
+
+// 숨김 캐리어 추적 풀 (재시연/점검 시 조용히 분리해 간섭 0 보장)
+const _allHidden = EUDArray(16);
+var allHiddenCnt = 0;
+
+// ---- 전역 무대 상태 ----
+var t       = 0;
+var act     = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT    = 0;
+var replay  = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- main.eps 기법 요청 슬롯 ----
+var reqThresholdHp    = 0;
+var reqThresholdRest  = 0;
+var reqHideCarrier    = 0;
+var reqHideHost       = 0;
+var reqFinHideCarrier = 0;
+var reqFinHideHost    = 0;
+
+var chainActive       = 0;
+var chainCarrierCnt   = 0;
+var chainNodeCnt      = 0;
+var chainAutoUnlinkF  = 1;
+
+// ---- 불변식 감시 ----
+var tripleLockBroken = 0;
+
+// ---- 막 1 상태 및 관측 ----
+var a1Step              = 0;
+var a1WaitT             = 0;
+var a1SampleHp0         = 0;
+var a1EndHold           = 0;
+var act1SingleRateOk    = 0;
+var act1ExtinguishCount = 0;
+var act1ZeroResOk       = 0;
+
+// ---- 막 2 상태 및 관측 ----
+var a2Step        = 0;
+var a2WaitT       = 0;
+var a2EndHold     = 0;
+var a2Stable50Ok  = 1;
+var act2Triage50Ok = 0;
+var act2Full100Ok  = 0;
+
+// ---- 막 3 상태 및 관측 ----
+var a3Step           = 0;
+var a3HideIdx        = 0;
+var a3WaitT          = 0;
+var a3KillC          = 0;
+var a3GiveC          = 0;
+var a3Bunker         = 0;
+var a3BunkerFullA7   = 0;
+var a3EndHold        = 0;
+var act3HiddenListOk = 0;
+var act3TripleLockOk = 0;
+var act3HiddenHealOk = 0;
+var allActsComplete  = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask         = 0;
+var stressDone         = 0;
+var stPhase            = 0;
+var stWaitT            = 0;
+var stBit0Ok           = 0;
+var stBit1Ok           = 0;
+var stBit2Ok           = 0;
+var stBit3Ok           = 0;
+var h1VanillaFailOk    = 0;
+var h1StarveAndFixOk   = 0;
+var h2EngBaySafeOk     = 0;
+var h2MidDeathAndHidOk = 0;
+
+const stC    = EUDArray(4);
+const stDrag = EUDArray(3);
+var stDep        = 0;
+var stDepFullA7  = 0;
+var stMar        = 0;
+var stEb         = 0;
+var stHpSnap     = 0;
+var stH1StarveOk = 0;
+var stH2MidOk    = 0;
+var stB3TripleOk = 0;
+var stHidC       = 0;
+var stHostC      = 0;
+var stKillC      = 0;
+var stGiveC      = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | T.ST_INVINCIBLE);
+}
+
+function clearInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & T.ST_CLEAR_INVINCIBLE);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function trackHiddenCarrier(c) {
+    if (c == 0) return;
+    if (allHiddenCnt < 16) {
+        _allHidden[allHiddenCnt] = c;
+        allHiddenCnt += 1;
+    }
+}
+
+function silenceAllHiddenCarriers() {
+    for (var i = 0; i < allHiddenCnt; i++) {
+        var hc = _allHidden[i];
+        if (hc != 0) {
+            T.detachCarrier(hc);
+        }
+    }
+}
+
+function stopActiveChain() {
+    if (chainActive == 1) {
+        T.clearChainNodes(_carriers, chainCarrierCnt, _nodes, chainNodeCnt);
+    }
+    chainActive = 0;
+    chainCarrierCnt = 0;
+    chainNodeCnt = 0;
+}
+
+function clearStageUnits() {
+    stopActiveChain();
+    silenceAllHiddenCarriers();
+    reqHideCarrier = 0;
+    reqHideHost = 0;
+    reqFinHideCarrier = 0;
+    reqFinHideHost = 0;
+
+    RemoveUnit(UID_CARRIER, P1);
+    RemoveUnit(UID_CARRIER, P2);
+    RemoveUnit(UID_DEPOT, P1);
+    RemoveUnit(UID_BUNKER, P1);
+    RemoveUnit(UID_ENGBAY, P1);
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_SCV, P1);
+    RemoveUnit(UID_REAVER, P1);
+    RemoveUnit(UID_PYLON, P1);
+
+    for (var i = 0; i < 6; i++) a1Carriers[i] = 0;
+    for (var j = 0; j < 3; j++) a1Bldgs[j] = 0;
+    for (var k = 0; k < 4; k++) a2Carriers[k] = 0;
+    for (var d = 0; d < 6; d++) a2Drags[d] = 0;
+    for (var h = 0; h < 3; h++) {
+        a3Hid[h] = 0;
+        a3Hosts[h] = 0;
+    }
+    a3Drags[0] = 0;
+    a3Drags[1] = 0;
+    a3KillC = 0;
+    a3GiveC = 0;
+    a3Bunker = 0;
+}
+
+function countPlayerScvs() {
+    var cnt = 0;
+    var u = dwread(T.FIRST_ACTIVE_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (T.isAliveUnit(u) == 1 && bread(u + 0x4C) == P1 && wread(u + 0x64) == UID_SCV) {
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+function checkInvariants() {
+    if (tripleLockBroken == 1) return 0;
+    if (chainActive == 1) {
+        for (var i = 0; i < chainCarrierCnt; i++) {
+            var c = _carriers[i];
+            if (T.isRepairCarrier(c) == 1) {
+                if (bread(c + 0xC8) != 0 || bread(c + 0xC9) != 0) return 0;
+            }
+        }
+    }
+    if (act >= 4 && Deaths(P8, Exactly, 0, 219)) {
+        if (T.isTriageThresholdRestored() == 0) return 0;
+    }
+    if (stressDone == 1) {
+        if (T.isTriageThresholdRestored() == 0) return 0;
+    }
+    return 1;
+}
+
+function enterSandbox() {
+    stopActiveChain();
+    silenceAllHiddenCarriers();
+    reqThresholdHp = 0;
+    reqThresholdRest = 1;
+    act = 4;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    SetResources(P1, SetTo, 0, OreAndGas);
+    clearStageUnits();
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1SampleHp0 = 0;
+        a1EndHold = 0;
+        for (var i = 0; i < 3; i++) {
+            a1SawSmoke[i] = 0;
+            a1ExtDone[i] = 0;
+        }
+        if (replay == 1) {
+            act1SingleRateOk = 0;
+            act1ExtinguishCount = 0;
+            act1ZeroResOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2EndHold = 0;
+        a2Stable50Ok = 1;
+        if (replay == 1) {
+            act2Triage50Ok = 0;
+            act2Full100Ok = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3HideIdx = 0;
+        a3WaitT = 0;
+        a3EndHold = 0;
+        if (replay == 1) {
+            act3HiddenListOk = 0;
+            act3TripleLockOk = 0;
+            act3HiddenHealOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 0, OreAndGas);
+
+    // 화면 밖 북서쪽 승패 방지 무적 커맨드 센터 (무대 정리 대상 유닛 종류와 완전히 분리)
+    makeInvincible(spawnBldgPtr(UID_CC, P1, 160, 160));
+    makeInvincible(spawnBldgPtr(UID_CC, P2, 320, 160));
+    makeInvincible(spawnBldgPtr(UID_CC, P3, 480, 160));
+
+    // P1/P2 전 무대 시야 리빌러
+    spawnPtr(UID_REVEALER, P1, 800, 768);
+    spawnPtr(UID_REVEALER, P1, 1120, 768);
+    spawnPtr(UID_REVEALER, P1, 800, 1088);
+    spawnPtr(UID_REVEALER, P1, 1120, 1088);
+    spawnPtr(UID_REVEALER, P2, 800, 768);
+    spawnPtr(UID_REVEALER, P2, 1120, 768);
+    spawnPtr(UID_REVEALER, P2, 800, 1088);
+    spawnPtr(UID_REVEALER, P2, 1120, 1088);
+
+    // 중립(P12) 시각용 비컨: 서쪽 캐리어 베이 / 동쪽 수리 구역 표시 (건물 배치 영역 밖)
+    var bp = spawnBldgPtr(UID_PBEACON, P1, 816, 1056);
+    makeInvincible(bp);
+    boxLoc(LOC_SRC, 816, 1056, 48);
+    GiveUnits(1, UID_PBEACON, P1, LOC_SRC, P12);
+
+    var bt = spawnBldgPtr(UID_TBEACON, P1, 1104, 1056);
+    makeInvincible(bt);
+    boxLoc(LOC_SRC, 1104, 1056, 48);
+    GiveUnits(1, UID_TBEACON, P1, LOC_SRC, P12);
+
+    a1MaxHp[0] = HP_DEPOT_MAX;
+    a1MaxHp[1] = HP_DEPOT_MAX;
+    a1MaxHp[2] = HP_BUNKER_MAX;
+
+    a2InitHp[0] = 25 * 256;
+    a2InitHp[1] = 35 * 256;
+    a2InitHp[2] = 65 * 256;
+    a2InitHp[3] = 75 * 256;
+    a2InitHp[4] = 90 * 256;
+    a2InitHp[5] = 100 * 256;
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1 ([J]): 자원 0, SCV 0 상태에서 불타는 서플 2채 + 벙커 1채 원격 2단계 소화 (화염 -> 연기 -> 완치) ----
+function runAct1() {
+    if (a1Step == 0) {
+        SetResources(P1, SetTo, 0, OreAndGas);
+
+        // 서쪽 원격 수리 캐리어 편대 6기 (인터셉터 0기, 삼중 잠금)
+        a1Carriers[0] = spawnPtr(UID_CARRIER, P1, 784, 832);
+        a1Carriers[1] = spawnPtr(UID_CARRIER, P1, 856, 832);
+        a1Carriers[2] = spawnPtr(UID_CARRIER, P1, 784, 912);
+        a1Carriers[3] = spawnPtr(UID_CARRIER, P1, 856, 912);
+        a1Carriers[4] = spawnPtr(UID_CARRIER, P1, 784, 992);
+        a1Carriers[5] = spawnPtr(UID_CARRIER, P1, 856, 992);
+        for (var c = 0; c < 6; c++) {
+            T.initRepairCarrier(a1Carriers[c]);
+            makeInvincible(a1Carriers[c]);
+        }
+
+        // 동쪽 불타는 테란 건물 3채 (서플 2 + 벙커 1)
+        a1Bldgs[0] = spawnBldgPtr(UID_DEPOT, P1, 1040, 848);
+        a1Bldgs[1] = spawnBldgPtr(UID_DEPOT, P1, 1168, 848);
+        a1Bldgs[2] = spawnBldgPtr(UID_BUNKER, P1, 1104, 960);
+
+        for (var i = 0; i < 3; i++) {
+            a1FullA7[i] = bread(a1Bldgs[i] + 0xA7);
+        }
+
+        // 표준 ModifyUnitHitPoints(30%)로 정품 화염 오버레이(CUnit+0xA7 == 0) 및 자연 연소(-20/256 HP/틱) 점화
+        boxLoc(LOC_SRC, 1104, 904, 160);
+        ModifyUnitHitPoints(All, UID_DEPOT, P1, LOC_SRC, 30);
+        ModifyUnitHitPoints(All, UID_BUNKER, P1, LOC_SRC, 30);
+
+        a1WaitT = 0;
+        a1Step = 1;
+    } else if (a1Step == 1) {
+        // 16프레임 동안 불타는 건물과 0/0 자원 상태를 먼저 보여 준 뒤 1기 단독 수리 개시
+        a1WaitT += 1;
+        if (a1WaitT >= 16) {
+            reqThresholdHp = 500;
+            _carriers[0] = a1Carriers[0];
+            chainCarrierCnt = 1;
+            _nodes[0] = a1Bldgs[0];
+            _nodes[1] = a1Bldgs[1];
+            _nodes[2] = a1Bldgs[2];
+            chainNodeCnt = 3;
+            chainAutoUnlinkF = 1;
+            chainActive = 1;
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+    } else if (a1Step == 2) {
+        // Phase 1A: 1기 단독(+0.5 HP/틱)이 테란 연소(-20/256 HP/틱)를 이기고 순증함을 24프레임 구간으로 계측
+        a1WaitT += 1;
+        if (a1WaitT == 4) {
+            a1SampleHp0 = dwread(a1Bldgs[0] + 0x08);
+        } else if (a1WaitT >= 28) {
+            var curHp = dwread(a1Bldgs[0] + 0x08);
+            if (curHp > a1SampleHp0 + 2000) {
+                act1SingleRateOk = 1;
+            }
+            // Phase 1B: 편대 6기 전원 병렬 투입(+3.0 HP/틱)으로 3채 순차 2단계 완전 소화
+            for (var c = 0; c < 6; c++) {
+                _carriers[c] = a1Carriers[c];
+            }
+            chainCarrierCnt = 6;
+            a1Step = 3;
+        }
+    } else if (a1Step == 3) {
+        for (var i = 0; i < 3; i++) {
+            var b = a1Bldgs[i];
+            if (T.isAliveUnit(b) == 1) {
+                var a7 = bread(b + 0xA7);
+                var fullA7 = a1FullA7[i];
+                if (a7 > 0 && a7 * 2 >= fullA7) {
+                    a1SawSmoke[i] = 1;
+                }
+                if (a1ExtDone[i] == 0 && a1SawSmoke[i] == 1 && a7 >= fullA7 && dwread(b + 0x08) >= a1MaxHp[i]) {
+                    a1ExtDone[i] = 1;
+                    act1ExtinguishCount += 1;
+                }
+            }
+        }
+        if (act1ExtinguishCount == 3) {
+            if (dwread(P1_MINERALS) == 0 && dwread(P1_GAS) == 0 && countPlayerScvs() == 0) {
+                act1ZeroResOk = 1;
+            }
+            a1EndHold += 1;
+            if (isMulti != 0 && a1EndHold >= 24) startAct(2);
+        } else if (isMulti != 0 && actT >= 520) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2 ([K]): 0x662474 트리아지 다이얼 50% <-> 100% 전환으로 프로토스 드라군 6기 응급 선별 회복 ----
+function runAct2() {
+    if (a2Step == 0) {
+        // 서쪽 수리 캐리어 4기 (+2.0 HP/틱)
+        a2Carriers[0] = spawnPtr(UID_CARRIER, P1, 800, 848);
+        a2Carriers[1] = spawnPtr(UID_CARRIER, P1, 864, 848);
+        a2Carriers[2] = spawnPtr(UID_CARRIER, P1, 800, 960);
+        a2Carriers[3] = spawnPtr(UID_CARRIER, P1, 864, 960);
+        for (var c = 0; c < 4; c++) {
+            T.initRepairCarrier(a2Carriers[c]);
+            makeInvincible(a2Carriers[c]);
+            _carriers[c] = a2Carriers[c];
+        }
+
+        // 동쪽 드라군 6기 (중상 25/35, 경상 65/75, 경미 90, 정상 100 HP)
+        a2Drags[0] = spawnPtr(UID_DRAGOON, P1, 1040, 848);
+        a2Drags[1] = spawnPtr(UID_DRAGOON, P1, 1040, 928);
+        a2Drags[2] = spawnPtr(UID_DRAGOON, P1, 1040, 1008);
+        a2Drags[3] = spawnPtr(UID_DRAGOON, P1, 1136, 848);
+        a2Drags[4] = spawnPtr(UID_DRAGOON, P1, 1136, 928);
+        a2Drags[5] = spawnPtr(UID_DRAGOON, P1, 1136, 1008);
+
+        for (var i = 0; i < 6; i++) {
+            dwwrite(a2Drags[i] + 0x08, a2InitHp[i]);
+            dwwrite(a2Drags[i] + 0x60, 0);
+            _nodes[i] = a2Drags[i];
+        }
+
+        // Phase 2A: 임계치 50 HP(50%) 설정, 전원 체인 유지(autoUnlink=0)해 엔진 선별 확인
+        reqThresholdHp = 50;
+        chainCarrierCnt = 4;
+        chainNodeCnt = 6;
+        chainAutoUnlinkF = 0;
+        chainActive = 1;
+        a2WaitT = 0;
+        a2Stable50Ok = 1;
+        a2Step = 1;
+    } else if (a2Step == 1) {
+        a2WaitT += 1;
+        // 경상/정상 4기(65, 75, 90, 100 HP)는 50% 다이얼 동안 단 1 raw HP도 변하지 않아야 함
+        for (var i = 2; i < 6; i++) {
+            if (dwread(a2Drags[i] + 0x08) != a2InitHp[i]) {
+                a2Stable50Ok = 0;
+            }
+        }
+        var crit0 = dwread(a2Drags[0] + 0x08);
+        var crit1 = dwread(a2Drags[1] + 0x08);
+        if (a2WaitT >= 64) {
+            if (a2Stable50Ok == 1 && crit0 == 50 * 256 && crit1 == 50 * 256) {
+                act2Triage50Ok = 1;
+            }
+            // Phase 2B: 다이얼 100 HP(100%)로 즉시 전환 -> 전원 순차 완치
+            reqThresholdHp = 100;
+            a2WaitT = 0;
+            a2Step = 2;
+        }
+    } else if (a2Step == 2) {
+        a2WaitT += 1;
+        var fullCnt = 0;
+        for (var i = 0; i < 6; i++) {
+            if (T.isAliveUnit(a2Drags[i]) == 1 && dwread(a2Drags[i] + 0x08) >= HP_DRAG_MAX) {
+                fullCnt += 1;
+            }
+        }
+        if (fullCnt == 6) {
+            act2Full100Ok = 1;
+            a2EndHold += 1;
+            if (isMulti != 0 && a2EndHold >= 24) startAct(3);
+        } else if (isMulti != 0 && actT >= 280) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3 ([L]): 숨김 목록 은닉 캐리어 무중단 원격 수리 + 가시 모선 폭사/GiveUnits 삼중 잠금 무손상 ----
+function runAct3() {
+    if (a3Step == 0) {
+        // 은닉 예정 캐리어 3기(x=848) + 폭사/이관 검증용 가시 캐리어 2기(x=752)
+        a3Hid[0] = spawnPtr(UID_CARRIER, P1, 848, 832);
+        a3Hid[1] = spawnPtr(UID_CARRIER, P1, 848, 912);
+        a3Hid[2] = spawnPtr(UID_CARRIER, P1, 848, 992);
+        for (var h = 0; h < 3; h++) {
+            T.initRepairCarrier(a3Hid[h]);
+            makeInvincible(a3Hid[h]);
+        }
+
+        a3KillC = spawnPtr(UID_CARRIER, P1, 752, 848);
+        a3GiveC = spawnPtr(UID_CARRIER, P1, 752, 976);
+        T.initRepairCarrier(a3KillC);
+        T.initRepairCarrier(a3GiveC);
+
+        // 동쪽 원격 수리 대상: 드라군 2기(40/50 HP) + 불타는 벙커 1채(30% 연소 중)
+        a3Drags[0] = spawnPtr(UID_DRAGOON, P1, 1056, 976);
+        a3Drags[1] = spawnPtr(UID_DRAGOON, P1, 1152, 976);
+        dwwrite(a3Drags[0] + 0x08, 40 * 256);
+        dwwrite(a3Drags[1] + 0x08, 50 * 256);
+        dwwrite(a3Drags[0] + 0x60, 0);
+        dwwrite(a3Drags[1] + 0x60, 0);
+
+        a3Bunker = spawnBldgPtr(UID_BUNKER, P1, 1104, 864);
+        a3BunkerFullA7 = bread(a3Bunker + 0xA7);
+        boxLoc(LOC_SRC, 1104, 864, 96);
+        ModifyUnitHitPoints(All, UID_BUNKER, P1, LOC_SRC, 30);
+
+        a3WaitT = 0;
+        a3HideIdx = 0;
+        a3Step = 1;
+    } else if (a3Step == 1) {
+        // 20프레임 동안 5기 캐리어가 화면에 보인 뒤 은닉 3기를 순차 격납 은닉
+        a3WaitT += 1;
+        if (a3WaitT >= 20) {
+            a3Step = 2;
+        }
+    } else if (a3Step == 2) {
+        // 은닉 캐리어 a3HideIdx를 임시 호스트 캐리어 오더 69로 숨김 목록 진입 개시
+        if (reqHideCarrier == 0 && reqFinHideCarrier == 0) {
+            if (a3HideIdx < 3) {
+                var cx = wread(a3Hid[a3HideIdx] + 0x28);
+                var cy = wread(a3Hid[a3HideIdx] + 0x2A);
+                a3Hosts[a3HideIdx] = spawnPtr(UID_CARRIER, P1, cx, cy);
+                reqHideCarrier = a3Hid[a3HideIdx];
+                reqHideHost = a3Hosts[a3HideIdx];
+                a3Step = 3;
+            } else {
+                // 3기 전부 숨김 목록(0x628428) 진입 및 활성 목록(0x628430) 이탈 확인
+                var hidAll = 1;
+                for (var h = 0; h < 3; h++) {
+                    if (T.isUnitInHiddenList(a3Hid[h]) == 0 || T.isUnitInActiveList(a3Hid[h]) != 0) {
+                        hidAll = 0;
+                    }
+                    trackHiddenCarrier(a3Hid[h]);
+                }
+                if (hidAll == 1) act3HiddenListOk = 1;
+
+                // 숨김 3기 + 가시 폭사/이관 2기 전원 체인 연결 후 수리 개시
+                reqThresholdHp = 350;
+                _carriers[0] = a3Hid[0];
+                _carriers[1] = a3Hid[1];
+                _carriers[2] = a3Hid[2];
+                _carriers[3] = a3KillC;
+                _carriers[4] = a3GiveC;
+                chainCarrierCnt = 5;
+                _nodes[0] = a3Drags[0];
+                _nodes[1] = a3Drags[1];
+                _nodes[2] = a3Bunker;
+                chainNodeCnt = 3;
+                chainAutoUnlinkF = 1;
+                chainActive = 1;
+                a3WaitT = 0;
+                a3Step = 4;
+            }
+        }
+    } else if (a3Step == 3) {
+        if (reqHideCarrier == 0 && reqFinHideCarrier == 0) {
+            a3HideIdx += 1;
+            a3Step = 2;
+        }
+    } else if (a3Step == 4) {
+        // 24프레임 가동 후 가시 모선 1기 폭사 + 1기 P2 GiveUnits 동시 실행 (체인 연결 상태 그대로!)
+        a3WaitT += 1;
+        if (a3WaitT >= 24) {
+            if (T.isAliveUnit(a3KillC) == 1) {
+                clearInvincible(a3KillC);
+                boxLoc(LOC_SRC, wread(a3KillC + 0x28), wread(a3KillC + 0x2A), 24);
+                KillUnitAt(1, UID_CARRIER, LOC_SRC, P1);
+            }
+            if (T.isAliveUnit(a3GiveC) == 1) {
+                boxLoc(LOC_SRC, wread(a3GiveC + 0x28), wread(a3GiveC + 0x2A), 24);
+                GiveUnits(1, UID_CARRIER, P1, LOC_SRC, P2);
+            }
+            // 이후 체인 관리는 숨김 3기만 유지
+            _carriers[3] = 0;
+            _carriers[4] = 0;
+            chainCarrierCnt = 3;
+            a3WaitT = 0;
+            a3Step = 5;
+        }
+    } else if (a3Step == 5) {
+        a3WaitT += 1;
+        if (a3WaitT >= 16) {
+            var safe = 1;
+            if (T.isAliveUnit(a3KillC) != 0) safe = 0;
+            if (T.isAliveUnit(a3GiveC) == 0 || bread(a3GiveC + 0x4C) != P2) safe = 0;
+            if (T.isAliveUnit(a3Drags[0]) == 0 || bread(a3Drags[0] + 0x4C) != P1) safe = 0;
+            if (T.isAliveUnit(a3Drags[1]) == 0 || bread(a3Drags[1] + 0x4C) != P1) safe = 0;
+            if (T.isAliveUnit(a3Bunker) == 0 || bread(a3Bunker + 0x4C) != P1) safe = 0;
+            if (safe == 1) act3TripleLockOk = 1;
+
+            // P2 이관 캐리어까지 제거해 맵 위 가시 캐리어 0기 상태 완성
+            T.detachCarrier(a3GiveC);
+            RemoveUnit(UID_CARRIER, P2);
+            a3GiveC = 0;
+            a3Step = 6;
+        }
+    } else if (a3Step == 6) {
+        // 맵 위 가시 캐리어 0기 상태에서 숨김 목록 3기만으로 드라군 2기 + 불타는 벙커 완전 회복 및 소화
+        var allFull = 0;
+        if (T.isAliveUnit(a3Drags[0]) == 1 && dwread(a3Drags[0] + 0x08) >= HP_DRAG_MAX &&
+            T.isAliveUnit(a3Drags[1]) == 1 && dwread(a3Drags[1] + 0x08) >= HP_DRAG_MAX &&
+            T.isAliveUnit(a3Bunker) == 1 && dwread(a3Bunker + 0x08) >= HP_BUNKER_MAX &&
+            bread(a3Bunker + 0xA7) >= a3BunkerFullA7) {
+            allFull = 1;
+        }
+        if (allFull == 1) {
+            act3HiddenHealOk = 1;
+            allActsComplete = 1;
+            if (syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+            a3EndHold += 1;
+            if (isMulti != 0 && a3EndHold >= 24) enterSandbox();
+        } else if (isMulti != 0 && actT >= 640) {
+            if (act3HiddenListOk == 1 && act3TripleLockOk == 1 && act3HiddenHealOk == 1) allActsComplete = 1;
+            enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 파괴 및 대조 검증 모드 (Bit 0..3) ----
+function actsPassed() {
+    if (act1SingleRateOk != 1 || act1ExtinguishCount < 3 || act1ZeroResOk != 1) return 0;
+    if (act2Triage50Ok != 1 || act2Full100Ok != 1) return 0;
+    if (act3HiddenListOk != 1 || act3TripleLockOk != 1 || act3HiddenHealOk != 1) return 0;
+    return 1;
+}
+
+function finalizeStress() {
+    stopActiveChain();
+    silenceAllHiddenCarriers();
+    T.restoreTriageThreshold();
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1 && T.isTriageThresholdRestored() == 1 && checkInvariants() == 1) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressDone = 1;
+    else stressDone = 2;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone != 0) return;
+
+    // Bit 0 (1): 3막 통과 + 0x662474 원복 확인 + API 거부 가드 (일꾼/캐리어/리버/파일런/연구건물 다중사슬 거부)
+    if (stPhase == 0) {
+        clearStageUnits();
+        SetResources(P1, SetTo, 0, OreAndGas);
+        T.restoreTriageThreshold();
+
+        var gOk = 1;
+        if (actsPassed() != 1) gOk = 0;
+        if (T.isTriageThresholdRestored() != 1) gOk = 0;
+
+        var uScv  = spawnPtr(UID_SCV, P1, 864, 912);
+        var uCar  = spawnPtr(UID_CARRIER, P1, 928, 912);
+        var uReav = spawnPtr(UID_REAVER, P1, 992, 912);
+        var uPyl  = spawnBldgPtr(UID_PYLON, P1, 1056, 912);
+        var uEb   = spawnBldgPtr(UID_ENGBAY, P1, 1184, 912);
+        var uDrag = spawnPtr(UID_DRAGOON, P1, 800, 912);
+
+        if (T.isSafeMultiChainNode(uScv) != 0 || T.isEligibleTailOnly(uScv) != 0) gOk = 0;
+        if (T.isSafeMultiChainNode(uCar) != 0 || T.isEligibleTailOnly(uCar) != 0) gOk = 0;
+        if (T.isSafeMultiChainNode(uReav) != 0 || T.isEligibleTailOnly(uReav) != 0) gOk = 0;
+        if (T.isSafeMultiChainNode(uPyl) != 0 || T.isEligibleTailOnly(uPyl) != 0) gOk = 0;
+        if (T.isSafeMultiChainNode(uEb) != 0 || T.isEligibleTailOnly(uEb) != 1) gOk = 0;
+        if (T.initRepairCarrier(uDrag) != 0) gOk = 0;
+
+        clearStageUnits();
+        if (gOk == 1) stBit0Ok = 1;
+
+        // Bit 1 (H1) 준비: 캐리어 4기 + 불타는 서플 1채(29%) + 완치 마린 1기(40/40)
+        stC[0] = spawnPtr(UID_CARRIER, P1, 800, 848);
+        stC[1] = spawnPtr(UID_CARRIER, P1, 800, 912);
+        stC[2] = spawnPtr(UID_CARRIER, P1, 800, 976);
+        stC[3] = spawnPtr(UID_CARRIER, P1, 864, 912);
+        for (var i = 0; i < 4; i++) {
+            T.initRepairCarrier(stC[i]);
+            makeInvincible(stC[i]);
+        }
+
+        stDep = spawnBldgPtr(UID_DEPOT, P1, 1104, 912);
+        stDepFullA7 = bread(stDep + 0xA7);
+        boxLoc(LOC_SRC, 1104, 912, 96);
+        ModifyUnitHitPoints(All, UID_DEPOT, P1, LOC_SRC, 29);
+
+        stMar = spawnPtr(UID_MARINE, P1, 1008, 912);
+
+        // H1-A: 원판 40 HP(10240) 임계치로 불타는 서플 연결 -> 48프레임 회복 0 & 소화 실패 확인
+        reqThresholdRest = 1;
+        _carriers[0] = stC[0];
+        chainCarrierCnt = 1;
+        _nodes[0] = stDep;
+        chainNodeCnt = 1;
+        chainAutoUnlinkF = 0;
+        chainActive = 1;
+        stWaitT = 0;
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1A: 원판 40HP 실패 측정
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (stWaitT == 4) {
+            stHpSnap = dwread(stDep + 0x08);
+        } else if (stWaitT >= 52) {
+            if (T.isAliveUnit(stDep) == 1 && dwread(stDep + 0x08) < stHpSnap && bread(stDep + 0xA7) == 0) {
+                h1VanillaFailOk = 1;
+            }
+            // H1-B: 500 HP 상향 + [마린(40/40) -> 서플] autoUnlink=0 -> 선두 기아 48프레임 정체 확인
+            reqThresholdHp = 500;
+            _nodes[0] = stMar;
+            _nodes[1] = stDep;
+            chainNodeCnt = 2;
+            chainAutoUnlinkF = 0;
+            stWaitT = 0;
+            stPhase = 11;
+        }
+        return;
+    }
+
+    // Bit 1B: 선두 마린 기아 대조 측정
+    if (stPhase == 11) {
+        stWaitT += 1;
+        if (stWaitT == 4) {
+            stHpSnap = dwread(stDep + 0x08);
+        } else if (stWaitT >= 52) {
+            if (T.isAliveUnit(stDep) == 1 && dwread(stDep + 0x08) < stHpSnap && bread(stDep + 0xA7) == 0) {
+                stH1StarveOk = 1;
+            }
+            // H1-C: 완치 자동 언링크(autoUnlink=1) 켜고 4기 병렬 투입 -> 마린 즉시 이탈, 서플 완전 소화
+            for (var i = 0; i < 4; i++) _carriers[i] = stC[i];
+            chainCarrierCnt = 4;
+            chainAutoUnlinkF = 1;
+            stWaitT = 0;
+            stPhase = 12;
+        }
+        return;
+    }
+
+    // Bit 1C: 완치 자동 언링크 소화 검증 완료
+    if (stPhase == 12) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stDep) == 1 && dwread(stDep + 0x08) >= HP_DEPOT_MAX && bread(stDep + 0xA7) >= stDepFullA7) {
+            if (stH1StarveOk == 1) h1StarveAndFixOk = 1;
+            if (h1VanillaFailOk == 1 && h1StarveAndFixOk == 1) stBit1Ok = 1;
+
+            // Bit 2A (H2-EngBay) 준비: 서플 + 꼬리 단독 엔지니어링 베이(780/850 HP)
+            clearStageUnits();
+            stC[0] = spawnPtr(UID_CARRIER, P1, 800, 848);
+            stC[1] = spawnPtr(UID_CARRIER, P1, 800, 912);
+            stC[2] = spawnPtr(UID_CARRIER, P1, 800, 976);
+            stC[3] = spawnPtr(UID_CARRIER, P1, 864, 912);
+            for (var i = 0; i < 4; i++) {
+                T.initRepairCarrier(stC[i]);
+                makeInvincible(stC[i]);
+                _carriers[i] = stC[i];
+            }
+            stDep = spawnBldgPtr(UID_DEPOT, P1, 1024, 912);
+            dwwrite(stDep + 0x08, 490 * 256);
+            stEb = spawnBldgPtr(UID_ENGBAY, P1, 1168, 912);
+            dwwrite(stEb + 0x08, 780 * 256);
+
+            reqThresholdHp = 850;
+            chainCarrierCnt = 4;
+            _nodes[0] = stDep;
+            _nodes[1] = stEb;
+            chainNodeCnt = 2;
+            chainAutoUnlinkF = 1;
+            chainActive = 1;
+            stWaitT = 0;
+            stPhase = 20;
+        } else if (stWaitT >= 320) {
+            finalizeStress();
+            stPhase = 40;
+        }
+        return;
+    }
+
+    // Bit 2A: 엔지니어링 베이 꼬리 단독 회복 -> detachBeforeResearch -> 업그레이드 오더 76 착공 무크래시
+    if (stPhase == 20) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stEb) == 1 && dwread(stEb + 0x08) >= 810 * 256) {
+            // 업그레이드 착공 전 반드시 체인에서 언링크
+            T.detachBeforeResearch(_carriers, chainCarrierCnt, _nodes, chainNodeCnt, stEb);
+            dwwrite(stDep + 0x08, 440 * 256);
+            // 업그레이드(오더 76) 실전 착공: +0xC6(상위 +0xC4)이 600에서 카운트다운되도록 24프레임 관측 후 정리
+            bwrite(stEb + 0xC9, 7);
+            bwrite(stEb + 0xCD, 1);
+            wwrite(stEb + 0xC6, 600);
+            bwrite(stEb + 0x4D, T.ORDER_UPGRADE);
+            stWaitT = 0;
+            stPhase = 21;
+        } else if (stWaitT >= 120) {
+            finalizeStress();
+            stPhase = 40;
+        }
+        return;
+    }
+
+    if (stPhase == 21) {
+        stWaitT += 1;
+        if (stWaitT >= 24) {
+            var upgTicked = 0;
+            if (T.isAliveUnit(stEb) == 1 && wread(stEb + 0xC6) < 600 && wread(stEb + 0xC6) > 500) {
+                upgTicked = 1;
+            }
+            // 완료 전 안전 정지 (+0xC6이 0에 닿지 않게 즉시 원복)
+            if (T.isAliveUnit(stEb) == 1) {
+                bwrite(stEb + 0xC9, 0x3D);
+                bwrite(stEb + 0xCD, 0);
+                wwrite(stEb + 0xC6, 0);
+                bwrite(stEb + 0x4D, T.ORDER_NOTHING);
+            }
+            if (upgTicked == 1 && T.isAliveUnit(stDep) == 1 && dwread(stDep + 0x08) >= 470 * 256) {
+                h2EngBaySafeOk = 1;
+            }
+
+            // Bit 2B: 체인 중간 자식 사망 즉시 자동 언링크 후 앞/뒤 노드 완치 검증
+            clearStageUnits();
+            stC[0] = spawnPtr(UID_CARRIER, P1, 800, 848);
+            stC[1] = spawnPtr(UID_CARRIER, P1, 800, 912);
+            stC[2] = spawnPtr(UID_CARRIER, P1, 800, 976);
+            stC[3] = spawnPtr(UID_CARRIER, P1, 864, 912);
+            for (var i = 0; i < 4; i++) {
+                T.initRepairCarrier(stC[i]);
+                makeInvincible(stC[i]);
+                _carriers[i] = stC[i];
+            }
+            stDrag[0] = spawnPtr(UID_DRAGOON, P1, 1040, 864);
+            stDrag[1] = spawnPtr(UID_DRAGOON, P1, 1104, 912);
+            stDrag[2] = spawnPtr(UID_DRAGOON, P1, 1168, 960);
+            dwwrite(stDrag[0] + 0x08, 50 * 256);
+            dwwrite(stDrag[1] + 0x08, 40 * 256);
+            dwwrite(stDrag[2] + 0x08, 40 * 256);
+
+            reqThresholdHp = 100;
+            chainCarrierCnt = 4;
+            _nodes[0] = stDrag[0];
+            _nodes[1] = stDrag[1];
+            _nodes[2] = stDrag[2];
+            chainNodeCnt = 3;
+            chainAutoUnlinkF = 1;
+            chainActive = 1;
+            stWaitT = 0;
+            stPhase = 22;
+        }
+        return;
+    }
+
+    if (stPhase == 22) {
+        stWaitT += 1;
+        if (stWaitT == 8) {
+            // 중간 노드 stDrag[1] 즉시 사살 -> main.eps syncTriageChain이 같은 프레임에 자동 언링크
+            if (T.isAliveUnit(stDrag[1]) == 1) {
+                boxLoc(LOC_SRC, wread(stDrag[1] + 0x28), wread(stDrag[1] + 0x2A), 20);
+                KillUnitAt(1, UID_DRAGOON, LOC_SRC, P1);
+            }
+        } else if (stWaitT > 12) {
+            if (T.isAliveUnit(stDrag[1]) == 0 &&
+                T.isAliveUnit(stDrag[0]) == 1 && dwread(stDrag[0] + 0x08) >= HP_DRAG_MAX &&
+                T.isAliveUnit(stDrag[2]) == 1 && dwread(stDrag[2] + 0x08) >= HP_DRAG_MAX) {
+                stH2MidOk = 1;
+                if (h2EngBaySafeOk == 1) stBit2Ok = 1;
+
+                // Bit 3 준비: 신규 숨김 캐리어 은닉 + 가시 캐리어 폭사/GiveUnits 삼중 잠금 + 최종 원복
+                clearStageUnits();
+                stHidC  = spawnPtr(UID_CARRIER, P1, 848, 912);
+                stHostC = spawnPtr(UID_CARRIER, P1, 848, 912);
+                T.initRepairCarrier(stHidC);
+                T.initRepairCarrier(stHostC);
+                reqHideCarrier = stHidC;
+                reqHideHost = stHostC;
+                stWaitT = 0;
+                stPhase = 30;
+            } else if (stWaitT >= 160) {
+                finalizeStress();
+                stPhase = 40;
+            }
+        }
+        return;
+    }
+
+    // Bit 3: 숨김 목록 캐리어 단독 원격 완치 + 모선 폭사/GiveUnits 삼중 잠금 생존
+    if (stPhase == 30) {
+        stWaitT += 1;
+        if (reqHideCarrier == 0 && reqFinHideCarrier == 0) {
+            if (T.isUnitInHiddenList(stHidC) == 1 && T.isUnitInActiveList(stHidC) == 0) {
+                trackHiddenCarrier(stHidC);
+                stKillC = spawnPtr(UID_CARRIER, P1, 752, 848);
+                stGiveC = spawnPtr(UID_CARRIER, P1, 752, 976);
+                T.initRepairCarrier(stKillC);
+                T.initRepairCarrier(stGiveC);
+                stDrag[0] = spawnPtr(UID_DRAGOON, P1, 1088, 912);
+                dwwrite(stDrag[0] + 0x08, 45 * 256);
+
+                reqThresholdHp = 100;
+                _carriers[0] = stHidC;
+                _carriers[1] = stKillC;
+                _carriers[2] = stGiveC;
+                chainCarrierCnt = 3;
+                _nodes[0] = stDrag[0];
+                chainNodeCnt = 1;
+                chainAutoUnlinkF = 1;
+                chainActive = 1;
+                stB3TripleOk = 0;
+                stWaitT = 0;
+                stPhase = 31;
+            } else {
+                finalizeStress();
+                stPhase = 40;
+            }
+        } else if (stWaitT >= 90) {
+            finalizeStress();
+            stPhase = 40;
+        }
+        return;
+    }
+
+    if (stPhase == 31) {
+        stWaitT += 1;
+        if (stWaitT == 6) {
+            boxLoc(LOC_SRC, wread(stKillC + 0x28), wread(stKillC + 0x2A), 24);
+            KillUnitAt(1, UID_CARRIER, LOC_SRC, P1);
+            boxLoc(LOC_SRC, wread(stGiveC + 0x28), wread(stGiveC + 0x2A), 24);
+            GiveUnits(1, UID_CARRIER, P1, LOC_SRC, P2);
+            _carriers[1] = 0;
+            _carriers[2] = 0;
+            chainCarrierCnt = 1;
+        } else if (stWaitT == 16) {
+            if (T.isAliveUnit(stKillC) == 0 && T.isAliveUnit(stGiveC) == 1 && bread(stGiveC + 0x4C) == P2 &&
+                T.isAliveUnit(stDrag[0]) == 1 && bread(stDrag[0] + 0x4C) == P1) {
+                stB3TripleOk = 1;
+            }
+            T.detachCarrier(stGiveC);
+            RemoveUnit(UID_CARRIER, P2);
+            stGiveC = 0;
+        } else if (stWaitT > 20) {
+            if (stB3TripleOk == 1 && T.isAliveUnit(stDrag[0]) == 1 && bread(stDrag[0] + 0x4C) == P1 &&
+                dwread(stDrag[0] + 0x08) >= HP_DRAG_MAX) {
+                if (stH2MidOk == 1) h2MidDeathAndHidOk = 1;
+                stBit3Ok = 1;
+                finalizeStress();
+                stPhase = 40;
+            } else if (stWaitT >= 220) {
+                finalizeStress();
+                stPhase = 40;
+            }
+        }
+        return;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingThresholdHp() { return reqThresholdHp; }
+function onThresholdApplied() { reqThresholdHp = 0; }
+function wantsThresholdRestore() { return reqThresholdRest; }
+function onThresholdRestored() { reqThresholdRest = 0; }
+
+function pendingHideCarrier() { return reqHideCarrier; }
+function pendingHideHost() { return reqHideHost; }
+function onHideBegun() {
+    reqFinHideCarrier = reqHideCarrier;
+    reqFinHideHost = reqHideHost;
+    reqHideCarrier = 0;
+    reqHideHost = 0;
+}
+
+function pendingFinishHideCarrier() { return reqFinHideCarrier; }
+function pendingFinishHideHost() { return reqFinHideHost; }
+function tempLocation() { return LOC_DST; }
+function onHideFinished() {
+    reqFinHideCarrier = 0;
+    reqFinHideHost = 0;
+}
+
+function hasActiveChain() { return chainActive; }
+function chainCarriers() { return _carriers; }
+function chainCarrierCount() { return chainCarrierCnt; }
+function chainNodes() { return _nodes; }
+function chainNodeCount() { return chainNodeCnt; }
+function chainAutoUnlink() { return chainAutoUnlinkF; }
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+
+    if (chainActive == 1) {
+        for (var i = 0; i < chainCarrierCnt; i++) {
+            var c = _carriers[i];
+            if (T.isRepairCarrier(c) == 1) {
+                if (bread(c + 0xC8) != 0 || bread(c + 0xC9) != 0) tripleLockBroken = 1;
+            }
+        }
+    }
+
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1SingleRateOk, 202);
+    SetDeaths(P8, SetTo, act1ExtinguishCount, 203);
+    SetDeaths(P8, SetTo, act1ZeroResOk, 204);
+    SetDeaths(P8, SetTo, act2Triage50Ok, 205);
+    SetDeaths(P8, SetTo, act2Full100Ok, 206);
+    SetDeaths(P8, SetTo, act3HiddenListOk, 207);
+    SetDeaths(P8, SetTo, act3TripleLockOk, 208);
+    SetDeaths(P8, SetTo, act3HiddenHealOk, 209);
+    SetDeaths(P8, SetTo, checkInvariants(), 210);
+    SetDeaths(P8, SetTo, h1VanillaFailOk, 211);
+    SetDeaths(P8, SetTo, h1StarveAndFixOk, 212);
+    SetDeaths(P8, SetTo, h2EngBaySafeOk, 213);
+    SetDeaths(P8, SetTo, h2MidDeathAndHidOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04H1 threshold and starvation checks, H2 research and hidden checks  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Verifying vanilla threshold failure, head starvation, upgrade detach, and hidden list");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing Carrier hangar remote triage bay");
+        printAt(9, "\x04Zero minerals, zero gas, zero SCVs, unlimited remote range");
+        printAt(10, "\x07[J] Terran Extinguish   \x04[K] Triage Dial 50-100   [L] Hidden Carrier");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Zero-Resource Terran Remote Extinguish  \x07Extinguished: {}/3  RateOK:{}", act1ExtinguishCount, act1SingleRateOk);
+        printAt(9, "\x04Burning Depots and Bunker drop flame to smoke to clean with zero SCVs or resources");
+        printAt(10, "\x07[J] Terran Extinguish   \x04[K] Triage Dial 50-100   [L] Hidden Carrier");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Protoss Squad Triage Dial (50% -> 100%)  \x07Triage50:{}  Full100:{}", act2Triage50Ok, act2Full100Ok);
+        printAt(9, "\x04Critical Dragoons heal to 50 HP first while moderate units hold, then dial flips to 100%");
+        printAt(10, "\x04[J] Terran Extinguish   \x07[K] Triage Dial 50-100   \x04[L] Hidden Carrier");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Hidden List Remote Repair & Triple-Lock  \x07Hidden:{}  Lock:{}  Heal:{}", act3HiddenListOk, act3TripleLockOk, act3HiddenHealOk);
+        printAt(9, "\x04Carriers hide off-map yet keep healing; killing or giving linked Carriers harms zero allies");
+        printAt(10, "\x04[J] Terran Extinguish   [K] Triage Dial 50-100   \x07[L] Hidden Carrier");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete and global threshold restored  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Remote hangar triage works across races and burning Terran buildings with zero triggers");
+        printAt(10, "\x07[J] Terran Extinguish   \x04[K] Triage Dial 50-100   [L] Hidden Carrier");
+    }
+    setcurpl(cp);
+}

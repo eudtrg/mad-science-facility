@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-98","table":"orders","index":98,"name":"Siege Mode","does":"Siege Tank(Tank Mode) · Edmund Duke가 멈춰 몸통과 터렛을 정해진 방향으로 돌린 뒤 시즈 모드 종류로 바뀜. 터렛은 Nothing 3 (Unused)(24)를 받음","ends":"시즈 동작이 끝나면 다음 오더로 넘어감. Tank Mode 종류가 아니면 바로 다음 오더로 넘어감","runs":"프레임마다"}

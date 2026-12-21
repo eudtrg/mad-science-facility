@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-129","table":"orders","index":129,"name":"Nuke Track (Ghost)","does":"Plays the nuke aiming animation and creates a targeting dot at the target position, keeping it until the missile comes down","ends":"When the missile enters its falling stage or disappears, removes the targeting dot and goes on to the next order","runs":"once"}

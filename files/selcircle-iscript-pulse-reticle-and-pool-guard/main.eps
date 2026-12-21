@@ -1,0 +1,32 @@
+// selcircle-iscript-pulse-reticle-and-pool-guard: 선택원 10티어 자율 펄스 및 풀 오염 치유 시연
+// 무대 배치, 3막 흐름, 1인 체험 키, 영문 HUD, P8 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const cmd = S.nextTick();
+    if (cmd == 1) {
+        T.applyTierOrchestraLocal(0);
+    } else if (cmd == 2) {
+        T.applyAllTiersLocal(0, T.SCR_CURE);
+    } else if (cmd == 3) {
+        T.applyAllTiersLocal(0, T.SCR_PULSE_15F);
+    } else if (cmd == 4) {
+        T.applyAllTiersLocal(0, T.SCR_STROBE_2F);
+    } else if (cmd == 5) {
+        T.cureAllSelCirclesLocal(0);
+    } else if (cmd == 6) {
+        T.applyAllTiersLocal(0, T.SCR_VANILLA);
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

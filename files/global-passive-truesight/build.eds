@@ -1,0 +1,8 @@
+[main]
+input: global-passive-truesight-base.scx
+output: global-passive-truesight.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

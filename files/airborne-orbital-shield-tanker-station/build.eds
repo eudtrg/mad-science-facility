@@ -1,0 +1,8 @@
+[main]
+input: airborne-orbital-shield-tanker-station-base.scx
+output: airborne-orbital-shield-tanker-station.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

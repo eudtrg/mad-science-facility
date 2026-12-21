@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-135","table":"orders","index":135,"name":"Attack Ground (Infested Terran)","does":"Infested Terran이 대상 좌표(CUnit+0x58)로 가서 닿으면 자폭 동작을 걺","ends":"자폭 동작이 끝나면 자폭 표시를 켜고 Die(0)으로 넘어감. 사거리 밖에서 멈추면 다음 오더로 넘어감","runs":"9프레임마다"}

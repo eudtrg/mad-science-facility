@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-175","table":"orders","index":175,"name":"Idle (Medic)","does":"Idle for Medics. Goes to a unit to heal when it finds one","ends":"Goes on to Use Ability (Heal)(176) when it finds a unit to heal. AI units go on to Script (Computer)(156) or Return To Base (Computer)(163) in some cases","runs":"every 9 frames"}

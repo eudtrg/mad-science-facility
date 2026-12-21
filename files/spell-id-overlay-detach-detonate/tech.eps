@@ -1,0 +1,194 @@
+// 스펠 오버레이 대역 1틱 외과적 제거와 원격 사망 애니메이션 기폭.
+// 오더 15 일시 감염 경로로 스펠 ID 대역 오버레이를 부착하거나 폭발 스크립트를 1틱 장전하고,
+// 스펠 만료 타이머 1과 카운터 7 기록으로 다음 프레임에 개별 제거 또는 원격 기폭을 실행한다.
+
+const SPRITE_BASE = 0x629D98; // 논리 스프라이트 배열 시작 (2,500칸 x 36B)
+const SPRITE_END  = 0x63FD28; // 논리 스프라이트 배열 끝 (배타적)
+const SPRITE_IMG  = 0x666160; // sprites.dat[0]: 주 이미지 번호 (2B x 517)
+const IMG_ISCRIPT = 0x66EC48; // images.dat[7]: iscript 번호 (4B x 999)
+
+var pendingUnit      = 0;
+var savedUid         = 0;
+var savedImgId       = 0;
+var savedHp          = 0;
+var savedHallucBit   = 0;
+var savedAc          = 0;
+var savedInfest      = 0;
+var savedConstr      = 0;
+var savedFullIscript = 0;
+
+var armImg           = 0;
+var armOrigScr       = 0;
+
+// 오더 15를 안전하게 통과하고 공용 포인터, 보조유닛, 착지 건물 함정을 피하는 유닛만 허용한다.
+function canAttachOverlay(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 76) return 0;
+    if ((dwread(u + 0xDC) & 0x463) != 0x001) return 0;
+    if (bread(u + 0x117) != 0) return 0;                     // 락다운
+    if (bread(u + 0x119) != 0) return 0;                     // 스테이시스
+    if (bread(u + 0x124) != 0) return 0;                     // 마엘스트롬
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if ((dwread(0x664080 + uid * 4) & 0x10) != 0) return 0;  // 포탑 보조유닛 제외
+    if (dwread(u + 0xC0) != 0) return 0;                     // 마인, 격납고, 운반체 공용 포인터 보호
+    if (wread(u + 0x98) != 228) return 0;                    // 생산, 변태 큐 진행 중 제외
+    return 1;
+}
+
+// 대상 유닛 u 위에 imgId(0..998) 오버레이 1겹 부착을 예약한다. 성공 시 1, 대기 중이거나 불가면 0.
+function attachOverlay(u, imgId) {
+    if (pendingUnit != 0 || imgId >= 999) return 0;
+    if (canAttachOverlay(u) == 0) return 0;
+    const ccMaxHp = dwread(0x662350 + 106 * 4);
+    if (ccMaxHp < 768) return 0;
+
+    const uid = wread(u + 0x64);
+    const hp = dwread(u + 0x08);
+    const dc = dwread(u + 0xDC);
+
+    pendingUnit = u;
+    savedUid = uid;
+    savedImgId = imgId;
+    savedHp = hp;
+    savedHallucBit = dc & 0x40000000;
+    savedAc = wread(u + 0xAC);
+    savedInfest = wread(0x664980);
+    savedConstr = dwread(0x6610B0 + uid * 4);
+    savedFullIscript = bread(0x66D4D8 + imgId);
+
+    wwrite(0x664980, uid);                  // units.dat[3][0]: 감염 완료 시 원래 종류로 복귀
+    dwwrite(0x6610B0 + uid * 4, imgId);     // units.dat[4][uid]: 부착할 바닐라 오버레이 이미지
+    bwrite(0x66D4D8 + imgId, 0);            // images.dat[3][imgId]: 전체 스크립트 비활성 각인
+
+    wwrite(u + 0x64, 106);                  // 1틱 커맨드 센터 위장
+    if (hp + 512 >= ccMaxHp / 2) {
+        var tempHp = ccMaxHp / 4;
+        if (tempHp < 256) tempHp = 256;
+        dwwrite(u + 0x08, tempHp);          // 체력 50% 미만 조건 통과용 임시 감산
+    }
+    dwwrite(u + 0xDC, dc | 0x40000000);     // 환영 비트 방패: 보급, 점수, 유닛수 집계 차단
+    dwwrite(u + 0x5C, u);                   // 자기 자신 표적: 소유권, 색상 변경 경로 우회
+    wwrite(u + 0xAC, 0);                    // 감염 카운트다운 0: 같은 프레임 즉시 완료
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 15);
+    return 1;
+}
+
+// 부착 또는 기폭 장전 원복 대기 중이면 1, 유휴면 0을 반환한다.
+function isPending() {
+    if (pendingUnit != 0 || armImg != 0) return 1;
+    return 0;
+}
+
+// attachOverlay() 다음 프레임에 전역 DAT 3칸과 유닛 상태를 원복한다.
+function finishAttachOverlay() {
+    if (pendingUnit == 0) return 0;
+    var u = pendingUnit;
+    pendingUnit = 0;
+
+    wwrite(0x664980, savedInfest);
+    dwwrite(0x6610B0 + savedUid * 4, savedConstr);
+    bwrite(0x66D4D8 + savedImgId, savedFullIscript);
+
+    if (dwread(u + 0x0C) != 0 && bread(u + 0x4D) != 0) {
+        wwrite(u + 0x64, savedUid);
+        dwwrite(u + 0x08, savedHp);
+        dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xBFFFFFFF) | savedHallucBit);
+        wwrite(u + 0xAC, savedAc);
+        if (bread(u + 0x4D) == 15) {
+            dwwrite(u + 0x5C, 0);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, bread(0x664898 + savedUid));
+        }
+    }
+    return 1;
+}
+
+// 기폭 채널(361 락다운, 982 마엘스트롬)에 검증된 폭발 스크립트(160 플라즈마, 207 화염, 131 소형폭발)를 1틱 장전해 부착한다.
+function armDetonateOverlay(u, slotImg, boomScr) {
+    if (armImg != 0 || pendingUnit != 0) return 0;
+    if (slotImg != 361 && slotImg != 982) return 0;
+    if (boomScr != 160 && boomScr != 207 && boomScr != 131) return 0;
+    if (canAttachOverlay(u) == 0) return 0;
+
+    const origScr = dwread(IMG_ISCRIPT + slotImg * 4);
+    dwwrite(IMG_ISCRIPT + slotImg * 4, boomScr);
+    if (attachOverlay(u, slotImg) == 0) {
+        dwwrite(IMG_ISCRIPT + slotImg * 4, origScr);
+        return 0;
+    }
+    armImg = slotImg;
+    armOrigScr = origScr;
+    return 1;
+}
+
+// armDetonateOverlay() 다음 프레임에 오버레이 상태와 images.dat[7]을 원복한다.
+function finishArmOverlay() {
+    if (armImg == 0) return 0;
+    finishAttachOverlay();
+    dwwrite(IMG_ISCRIPT + armImg * 4, armOrigScr);
+    armImg = 0;
+    return 1;
+}
+
+// 생존 유닛이며 본체 주 이미지가 대상 스펠 ID 대역에 속하지 않을 때만 1을 반환한다.
+// 본체 주 이미지가 스펠 ID 대역이면 주 이미지가 해제되어 치명 오류가 발생하므로 차단한다.
+function canControlSpellOverlay(u, minImg, maxImg) {
+    if (u == 0 || dwread(u + 0x08) == 0 || bread(u + 0x4D) == 0) return 0;
+    const sp = dwread(u + 0x0C);
+    if (sp < SPRITE_BASE || sp >= SPRITE_END) return 0;
+    const sprId = wread(sp + 0x08);
+    if (sprId >= 517) return 0;
+    const mainImg = wread(SPRITE_IMG + sprId * 2);
+    if (mainImg >= minImg && mainImg <= maxImg) return 0;
+    return 1;
+}
+
+// 디펜시브 매트릭스 대역(371..376) 오버레이를 1틱 만에 무피해 제거한다.
+function detachDMatrix(u) {
+    if (canControlSpellOverlay(u, 371, 376) == 0) return 0;
+    if (bread(u + 0x114) != 0) return 0;
+    wwrite(u + 0x112, 0);
+    bwrite(u + 0x114, 1);
+    bwrite(u + 0x122, 7);
+    return 1;
+}
+
+// 인스네어 대역(384..386) 오버레이를 1틱 만에 무피해 제거한다.
+function detachEnsnare(u) {
+    if (canControlSpellOverlay(u, 384, 386) == 0) return 0;
+    if (bread(u + 0x116) != 0) return 0;
+    bwrite(u + 0x116, 1);
+    bwrite(u + 0x122, 7);
+    return 1;
+}
+
+// 애시드 스포어 대역(986..997) 오버레이를 1틱 만에 무피해 제거한다.
+function detachAcid(u) {
+    if (canControlSpellOverlay(u, 986, 997) == 0) return 0;
+    if (wread(u + 0x126) != 0 || dwread(u + 0x128) != 0 || dwread(u + 0x12C) != 0) return 0;
+    wwrite(u + 0x126, 0x0101);
+    bwrite(u + 0x122, 7);
+    return 1;
+}
+
+// 락다운 대역(361..363) 오버레이의 사망 애니메이션을 1틱 만에 원격 기폭한다.
+function detonateLock(u) {
+    if (canControlSpellOverlay(u, 361, 363) == 0) return 0;
+    if (bread(u + 0x117) != 0) return 0;
+    bwrite(u + 0x117, 1);
+    bwrite(u + 0x122, 7);
+    return 1;
+}
+
+// 마엘스트롬 대역(982..984) 오버레이의 사망 애니메이션을 1틱 만에 원격 기폭한다.
+function detonateMael(u) {
+    if (canControlSpellOverlay(u, 982, 984) == 0) return 0;
+    if (bread(u + 0x124) != 0) return 0;
+    bwrite(u + 0x124, 1);
+    bwrite(u + 0x122, 7);
+    return 1;
+}

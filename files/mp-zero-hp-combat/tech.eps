@@ -1,0 +1,90 @@
+// 멀티 생존 치트 비트와 슬롯 유형 7을 조합한 체력 피해 0 비살상전 라이브러리
+// 치트 플래그 0x6D5A6C 비트 0x4는 멀티플레이에서도 매 프레임 유지되며,
+// 이 비트가 켜진 상태에서 Player+0x8(0x57EEE8 + 36*p)이 2(사람)가 아닌 공격자는
+// 대상 보호막만 0.50씩 깎고 체력 피해는 0.50 하한까지 무시한 0/256으로 고정된다.
+// 슬롯 유형 7(중립)은 트리거, 수동 조작, 시야를 유지하면서 1바이트만 2로 되돌려
+// 즉시 정상 살상전으로 복귀할 수 있다.
+
+const CHEAT_FLAGS = 0x6D5A6C;
+const CHEAT_POWER_OVERWHELMING = 0x4;
+const MASK_CLEAR_PO = 0xFFFFFFFB;
+
+const PLAYER_SLOT_TYPE = 0x57EEE8;
+const PLAYER_STRIDE = 36;
+const MAX_ACTIVE_PLAYER = 8;
+
+const SLOT_HUMAN = 2;
+const SLOT_NEUTRAL = 7;
+
+// 치트 비트 0x4를 켠다 (다른 치트 비트는 유지)
+function enableZeroHpMode() {
+    dwwrite(CHEAT_FLAGS, dwread(CHEAT_FLAGS) | CHEAT_POWER_OVERWHELMING);
+    return 1;
+}
+
+// 치트 비트 0x4를 끈다 (다른 치트 비트는 유지)
+function disableZeroHpMode() {
+    dwwrite(CHEAT_FLAGS, dwread(CHEAT_FLAGS) & MASK_CLEAR_PO);
+    return 1;
+}
+
+// 치트 비트 0x4가 켜져 있으면 1
+function isZeroHpModeEnabled() {
+    if ((dwread(CHEAT_FLAGS) & CHEAT_POWER_OVERWHELMING) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+// 플레이어 슬롯 유형을 읽는다 (0..7 범위 밖이면 255)
+function getPlayerSlotType(playerId) {
+    if (playerId >= MAX_ACTIVE_PLAYER) {
+        return 255;
+    }
+    return bread(PLAYER_SLOT_TYPE + playerId * PLAYER_STRIDE);
+}
+
+// 슬롯 유형 7(중립): 치트 비트 0x4가 켜진 동안 체력 피해 0/256 비살상 공격자로 전환
+function setNonLethalAttacker(playerId) {
+    if (playerId >= MAX_ACTIVE_PLAYER) {
+        return 0;
+    }
+    bwrite(PLAYER_SLOT_TYPE + playerId * PLAYER_STRIDE, SLOT_NEUTRAL);
+    return 1;
+}
+
+// 슬롯 유형 2(사람): 1바이트 복원으로 즉시 정상 살상 공격자로 되돌린다
+function setLethalAttacker(playerId) {
+    if (playerId >= MAX_ACTIVE_PLAYER) {
+        return 0;
+    }
+    bwrite(PLAYER_SLOT_TYPE + playerId * PLAYER_STRIDE, SLOT_HUMAN);
+    return 1;
+}
+
+// 수동 조작과 트리거가 안전한 값(2 또는 7)만 허용한다
+// 1(컴퓨터)은 AI 간섭, 3·4(구조)는 소유 변질, 0·5·6은 트리거 정지를 막기 위해 거부한다
+function setSafeCombatSlot(playerId, slotType) {
+    if (playerId >= MAX_ACTIVE_PLAYER) {
+        return 0;
+    }
+    if (slotType == SLOT_HUMAN || slotType == SLOT_NEUTRAL) {
+        bwrite(PLAYER_SLOT_TYPE + playerId * PLAYER_STRIDE, slotType);
+        return 1;
+    }
+    return 0;
+}
+
+// 치트 비트 0x4가 켜져 있고 해당 플레이어가 비살상 공격 상태이면 1
+function isNonLethalAttacker(playerId) {
+    if (playerId >= MAX_ACTIVE_PLAYER) {
+        return 0;
+    }
+    if (isZeroHpModeEnabled() == 0) {
+        return 0;
+    }
+    if (getPlayerSlotType(playerId) == SLOT_HUMAN) {
+        return 0;
+    }
+    return 1;
+}

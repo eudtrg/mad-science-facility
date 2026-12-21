@@ -1,0 +1,202 @@
+// nonselect-floor-decal: 3막 무대 배치, 풀 배열 관리, 보행 연출, HUD, P8 관측 격리 모듈
+import tech as T;
+
+const IMG_ROCK    = 605;
+const IMG_LAVA    = 600;
+const IMG_CRYSTAL = 347;
+const IMG_STONE   = 210;
+
+const L_MAKE = 1;
+const L_FROM = 2;
+const L_TO   = 3;
+const L_ALL  = 4;
+const L_VIEW = 5;
+
+const X0 = 704;
+const Y0 = 800;
+
+const piece   = EUDArray(28);
+const pieceX  = EUDArray(28);
+const pieceY  = EUDArray(28);
+const coming  = EUDArray(28);
+const roadX   = [64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 384, 384, 416, 448, 480];
+const roadY   = [230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 262, 294, 294, 294, 294];
+const discX   = [48, 96, 0, 48, 96, 144, 0, 48, 96, 144, 48, 96];
+const discY   = [0, 0, 48, 48, 48, 48, 96, 96, 96, 96, 144, 144];
+const letterX = [0, 64, 0, 64, 0, 32, 64, 0, 64, 0, 64];
+const letterY = [0, 0, 32, 32, 64, 64, 64, 96, 96, 128, 128];
+
+var t = 0;
+var phase = 1;
+var placedPool = 0;
+var recalledDisc = 0;
+var depotBuilt = 0;
+var p1Beacons = 0;
+
+function at(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function homeX(k) { return 72 + (k % 14) * 32; }
+function homeY(k) { return 1720 + (k / 14) * 32; }
+
+function makePool(first, last, image) {
+    T.beginDecalLook(T.UID_POOL, T.SPR_POOL, image, 89, 0, 0);
+    for (var k = first; k < last; k++) {
+        pieceX[k] = homeX(k);
+        pieceY[k] = homeY(k);
+        at(L_MAKE, pieceX[k], pieceY[k], 4);
+        piece[k] = dwread_epd(EPD(0x628438));
+        CreateUnit(1, "Terran Beacon", L_MAKE, P1);
+        GiveUnits(1, "Terran Beacon", P1, L_MAKE, P12);
+    }
+    T.endDecalLook(T.UID_POOL, T.SPR_POOL, image);
+}
+
+function putPiece(k, x, y) {
+    at(L_FROM, pieceX[k], pieceY[k], 2);
+    at(L_TO, x, y, 2);
+    T.placeDecalMove(T.UID_POOL, P12, L_FROM, L_TO);
+    pieceX[k] = x;
+    pieceY[k] = y;
+}
+
+function deployDisc(left, top) {
+    for (var i = 0; i < 12; i++) {
+        putPiece(16 + i, X0 + left + discX[i] + 1, Y0 + top + discY[i] + 39);
+    }
+}
+
+function walk(fromX, fromY, toX, toY) {
+    at(L_FROM, X0 + fromX, Y0 + fromY, 60);
+    at(L_TO, X0 + toX, Y0 + toY, 2);
+    Order("Terran Marine", P1, L_FROM, Move, L_TO);
+}
+
+// --- main.eps 공개 무대 제어 API ---
+
+function initStage() {
+    setloc(L_ALL, 0, 0, 2048, 2048);
+    makePool(0, 16, IMG_ROCK);
+    makePool(16, 28, IMG_LAVA);
+
+    // 바닥 그림 위 건설 확인용 SCV와 자원 지급
+    SetResources(P1, SetTo, 500, Ore);
+    at(L_MAKE, X0 + 280, Y0 + 140, 8);
+    CreateUnit(1, "Terran SCV", L_MAKE, P1);
+
+    at(L_VIEW, X0 + 320, Y0 + 191, 0);
+    setcurpl(P1);
+    CenterView(L_VIEW);
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+function enterPhase(p) {
+    phase = p;
+}
+
+function prepRoadMove(k) {
+    var nx = X0 + roadX[k] - 6;
+    var ny = Y0 + roadY[k] + 19;
+    at(L_FROM, pieceX[k], pieceY[k], 2);
+    at(L_TO, nx, ny, 2);
+    pieceX[k] = nx;
+    pieceY[k] = ny;
+    placedPool += 1;
+}
+
+function deployInitialDisc(left, top) {
+    deployDisc(left, top);
+    placedPool += 12;
+}
+
+function spawnLetterPieces(left, top) {
+    for (var i = 0; i < 11; i++) {
+        at(L_MAKE, X0 + left + letterX[i], Y0 + top + letterY[i] + 4, 4);
+        CreateUnit(1, "Protoss Beacon", L_MAKE, P1);
+    }
+}
+
+function spawnStonePieces(left, top) {
+    for (var i = 0; i < 2; i++) {
+        at(L_MAKE, X0 + left + i * 190, Y0 + top, 4);
+        CreateUnit(1, "Zerg Scourge", L_MAKE, P1);
+    }
+}
+
+function prepareRecall(k) {
+    pieceX[k] = homeX(k);
+    pieceY[k] = homeY(k);
+    coming[k] = 1;
+}
+
+function recallDisc() {
+    for (var i = 0; i < 12; i++) {
+        prepareRecall(16 + i);
+        T.recallDecalHome(piece[16 + i], pieceX[16 + i], pieceY[16 + i]);
+    }
+}
+
+function checkAndRedeployDisc(left, top) {
+    // 12장 모두 구석(y >= 1600) 복귀 후 중앙으로 재배치 검증
+    var ok = 0;
+    for (var i = 0; i < 12; i++) {
+        if (wread(piece[16 + i] + 0x2A) >= 1600) ok += 1;
+    }
+    recalledDisc = ok;
+    deployDisc(left, top);
+}
+
+function drawHud() {
+    setcurpl(P1);
+    if (phase == 1) {
+        printAt(0, "\x03[1/3] \x04Dynamic Floor Decals (Height 0 + 0x10)  \x07Placed: {}/28", placedPool);
+        printAt(9, "\x04Units walk freely over dynamically placed rock, lava & crystal decals");
+    } else if (phase == 2) {
+        printAt(0, "\x03[2/3] \x04Zero Selection & Build Interference  \x07Supply Depot on Decal: {}", depotBuilt);
+        printAt(9, "\x04Drag Box selects \x07Units Only \x04| SCV builds \x07Supply Depot \x04right on Lava Decal");
+    } else {
+        printAt(0, "\x03[3/3] \x04Order 155 Pool Recall & Relocate  \x07Recycled: {}/12", recalledDisc);
+        printAt(9, "\x04Same pool pieces recalled off-screen and re-deployed to new position");
+    }
+}
+
+function updateStage() {
+    if (t == 86) {
+        walk(64, 226, 384, 226);
+        walk(470, 226, 470, 10);
+    }
+    if (t == 125) phase = 2;
+    if (t == 445) {
+        RemoveUnit("Zerg Scourge", P1);
+        RemoveUnit("Protoss Beacon", P1);
+    }
+
+    // P1 보급고 건설 여부 및 테란 신호소 누수 집계
+    var depots = 0;
+    var p1b = 0;
+    foreach (u : EUDLoopCUnit()) {
+        if (u.owner == P1) {
+            if (u.unitType == 109) depots += 1;
+            else if (u.unitType == T.UID_POOL) p1b += 1;
+        }
+    }
+    if (depots > depotBuilt) depotBuilt = depots;
+    p1Beacons = p1b;
+
+    drawHud();
+}
+
+function flushFrame() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, placedPool, 201);
+    SetDeaths(P8, SetTo, depotBuilt, 202);
+    SetDeaths(P8, SetTo, recalledDisc, 203);
+    var zeroLeak = 0;
+    if (p1Beacons == 0) zeroLeak = 1;
+    SetDeaths(P8, SetTo, zeroLeak, 204);
+}

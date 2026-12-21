@@ -1,0 +1,8 @@
+[main]
+input: flying-attack-turrets-base.scx
+output: flying-attack-turrets.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

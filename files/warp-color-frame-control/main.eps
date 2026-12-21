@@ -1,0 +1,87 @@
+// warp-color-frame-control: 워프 실루엣 3색 고정 및 임의 프레임 실시간 제어 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initColorPft();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // [1/2] 1유닛 3색 고정(age 0 노랑, 1 빨강, 2 검정) -> 16프레임 교체 -> 360도 회전 -> 독립 포즈
+    if (t == 1) {
+        S.spawnAct1();
+        T.requestColorFrame(S.staticY, 85);
+    } else if (t == 2) {
+        T.requestColorHold(S.staticY);
+        T.requestColorFrame(S.staticR, 85);
+    } else if (t == 3) {
+        T.requestColorHold(S.staticR);
+        T.requestColorFrame(S.staticB, 85);
+    } else if (t == 4) {
+        T.requestColorHold(S.staticB); T.restoreTileset();
+    } else if (t >= 43 && t <= 106) {
+        const dt = t - 43;
+        if ((dt & 3) == 0) {
+            const fr = S.pickSweepFrame(dt / 4);
+            T.requestColorFrame(S.staticY, fr); T.requestColorFrame(S.staticR, fr); T.requestColorFrame(S.staticB, fr);
+        } else if ((dt & 3) == 1) {
+            T.requestColorHold(S.staticY); T.requestColorHold(S.staticR); T.requestColorHold(S.staticB);
+            T.restoreTileset();
+        }
+    } else if (t == 107) {
+        S.beginAct1Spin();
+        T.requestColorFrame(S.staticY, 68); T.requestColorFrame(S.staticR, 68); T.requestColorFrame(S.staticB, 68);
+    } else if (t == 108) {
+        T.requestColorHold(S.staticY); T.requestColorHold(S.staticR); T.requestColorHold(S.staticB);
+        T.restoreTileset();
+    } else if (t >= 109 && t <= 152 && (t & 1) == 0) {
+        const dir = S.stepAct1SpinDir();
+        T.syncColorDir(S.staticY, dir); T.syncColorDir(S.staticR, dir); T.syncColorDir(S.staticB, dir);
+    } else if (t == 153) {
+        S.beginAct1PoseLock();
+        T.syncColorDir(S.staticY, 96); T.syncColorDir(S.staticR, 96); T.syncColorDir(S.staticB, 96);
+        T.requestColorFrame(S.staticY, 68);
+    } else if (t == 154) {
+        T.requestColorHold(S.staticY);
+        T.requestColorFrame(S.staticR, 153);
+    } else if (t == 155) {
+        T.requestColorHold(S.staticR);
+        T.requestColorFrame(S.staticB, 85);
+    } else if (t == 156) {
+        T.requestColorHold(S.staticB); T.restoreTileset();
+    }
+
+    // [2/2] 투명 본체 + 색상 팔로워 2유닛 실전 이동, 전투, 처치, 복귀 (종료 후 무대 개방 유지)
+    if (t == 180) {
+        S.spawnAct2();
+        T.requestColorFrame(S.folY, 85);
+    } else if (t == 181) {
+        S.keepEnemiesStill();
+        T.requestColorHold(S.folY);
+        T.requestColorFrame(S.folR, 85);
+    } else if (t == 182) {
+        S.keepEnemiesStill();
+        T.requestColorHold(S.folR); T.restoreTileset();
+        S.startAct2Advance();
+    } else if (t >= 183) {
+        S.syncAct2Actors();
+        if (T.isAliveUnit(S.bodyY) == 1) T.syncColorDir(S.folY, bread(S.bodyY + 0x21));
+        if (T.isAliveUnit(S.bodyR) == 1) T.syncColorDir(S.folR, bread(S.bodyR + 0x21));
+        const mask = S.planAct2Frames();
+        if ((mask & 1) != 0) T.requestColorFrame(S.folY, S.planYFrame);
+        if ((mask & 2) != 0) T.requestColorFrame(S.folR, S.planRFrame);
+        if ((mask & 4) != 0) T.requestColorHold(S.folY);
+        if ((mask & 8) != 0) T.requestColorHold(S.folR);
+        if ((mask & 3) == 0) T.restoreTileset();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0); // 매 프레임 실행 (하이퍼 트리거)
+}

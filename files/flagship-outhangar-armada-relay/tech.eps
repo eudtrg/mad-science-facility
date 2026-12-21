@@ -1,0 +1,375 @@
+// flagship-outhangar-armada-relay:
+// 기함 캐리어의 바깥 격납고 사슬(+0xC4)에 무제한 혼성 함대를 엮어
+// Order 53/56으로 1틱 전 맵 일점사, 영웅 슬롯 미연구 스펠 합동 발사, 0-APM 자동 연쇄를 수행한다.
+// 5대 안전 가드(매 프레임 사망 언링크 및 공용체 거부, 지상 기함 높이 5 가드, 기함 폭사 U_0 구명 및 GiveUnits 해제,
+// 자동 연쇄 비트 제어, 영웅 전용 units.dat[15] 한정 및 복원)를 기본 내장한다.
+
+const NEXT_UNIT_PTR    = 0x628438;
+const DAT_ELEVATION    = 0x663150; // units.dat[9]  (1B, 높이)
+const DAT_ATTACK_ORDER = 0x663320; // units.dat[15] (1B, 대상 공격 명령)
+const DAT_SPECIAL      = 0x664080; // units.dat[22] (4B, 특수 능력 플래그)
+const TECH_RESEARCHED  = 0x58CF44; // 플레이어별 오리지널 기술 연구 여부 (player*24 + techId)
+
+const UID_CARRIER      = 72;
+const UID_INTERCEPTOR  = 73;
+const UID_WARBRINGER   = 81;
+const UID_GANTRITHOR   = 82;
+const UID_REAVER       = 83;
+const UID_SCARAB       = 85;
+const UID_NUKE         = 14;
+const UID_LARVA        = 35;
+const UID_EGG          = 36;
+const UID_COCOON       = 59;
+const UID_LURKER_EGG   = 97;
+const UID_PYLON        = 156;
+const UID_HYPERION     = 28;
+const UID_TASSADAR     = 79;
+
+const ORDER_ATTACK_UNIT    = 10;
+const ORDER_CARRIER_ATTACK = 53;
+const ORDER_CARRIER_FIGHT  = 56;
+const ORDER_YAMATO         = 113;
+const ORDER_LOCKDOWN       = 115;
+const ORDER_PSI_STORM      = 142;
+const ORDER_IRRADIATE      = 144;
+
+const TECH_LOCKDOWN    = 1;
+const TECH_YAMATO      = 8;
+const TECH_IRRADIATE   = 15;
+const TECH_PSI_STORM   = 19;
+
+const SA_BUILDING      = 0x00000001;
+const SA_WORKER        = 0x00000008;
+const SA_HERO          = 0x00000040;
+const ST_AUTO_TARGET   = 0x08000000;
+const ST_CLEAR_AUTO    = 0xF7FFFFFF;
+
+const MAX_ARMADA       = 64;
+
+const members          = EUDArray(MAX_ARMADA);
+const savedOrder15     = EUDArray(228);
+
+var flagship           = 0;
+var memberCount        = 0;
+var defaultsReady      = 0;
+var savedCarrierElev   = 16;
+var lastRescuedTimer   = 0;
+var totalPruned        = 0;
+var deadHandledCount   = 0;
+
+function initRelayDefaults() {
+    if (defaultsReady == 1) return 1;
+    savedCarrierElev = bread(DAT_ELEVATION + UID_CARRIER);
+    for (var i = 0; i < 228; i++) {
+        savedOrder15[i] = bread(DAT_ATTACK_ORDER + i);
+    }
+    defaultsReady = 1;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isEligibleFlagship(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid == UID_CARRIER || uid == UID_GANTRITHOR) return 1;
+    return 0;
+}
+
+// 가드 1: +0xC4 공용체 충돌 유닛(일꾼, 건물, 캐리어, 리버, 인터셉터, 스캐럽, 파일런, 알, 핵) 편입 원천 거부
+function isEligibleFollower(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (u == flagship) return 0;
+    var uid = wread(u + 0x64);
+    var sa = dwread(DAT_SPECIAL + uid * 4);
+    if ((sa & (SA_BUILDING | SA_WORKER)) != 0) return 0;
+    if (uid == UID_CARRIER || uid == UID_GANTRITHOR || uid == UID_REAVER || uid == UID_WARBRINGER) return 0;
+    if (uid == UID_INTERCEPTOR || uid == UID_SCARAB || uid == UID_PYLON) return 0;
+    if (uid == UID_NUKE || uid == UID_LARVA || uid == UID_EGG || uid == UID_COCOON || uid == UID_LURKER_EGG) return 0;
+    for (var i = 0; i < memberCount; i++) {
+        if (members[i] == u) return 0;
+    }
+    return 1;
+}
+
+// 0틱 인터셉터(73) 종류 스왑으로 팔로워 +0xC4 다음 포인터 기록 후 즉시 원복
+function writeChainNext(u, nextPtr) {
+    if (isAliveUnit(u) == 0) return 0;
+    var origUid = wread(u + 0x64);
+    wwrite(u + 0x64, UID_INTERCEPTOR);
+    dwwrite(u + 0xC4, nextPtr);
+    wwrite(u + 0x64, origUid);
+    return 1;
+}
+
+function clearCarrierBuildQueue(m) {
+    if (isAliveUnit(m) == 0) return;
+    wwrite(m + 0x98, 0xE4);
+    wwrite(m + 0x9A, 0xE4);
+    wwrite(m + 0x9C, 0xE4);
+    wwrite(m + 0x9E, 0xE4);
+    wwrite(m + 0xA0, 0xE4);
+}
+
+// 가드 2: 지상 군단용 기함 생성 시 units.dat[9][72]=5로 생성해 자식 높이를 4(<12)로 제한하고 같은 틱에 16 원복
+function setFlagshipGroundElev(enable) {
+    if (defaultsReady == 0) initRelayDefaults();
+    if (enable != 0) {
+        bwrite(DAT_ELEVATION + UID_CARRIER, 5);
+    } else {
+        bwrite(DAT_ELEVATION + UID_CARRIER, savedCarrierElev);
+    }
+}
+
+function spawnFlagship(loc, owner, groundSafe) {
+    if (defaultsReady == 0) initRelayDefaults();
+    if (groundSafe != 0) {
+        bwrite(DAT_ELEVATION + UID_CARRIER, 5);
+    } else {
+        bwrite(DAT_ELEVATION + UID_CARRIER, savedCarrierElev);
+    }
+    var ptr = dwread(NEXT_UNIT_PTR);
+    CreateUnit(1, UID_CARRIER, loc, owner);
+    bwrite(DAT_ELEVATION + UID_CARRIER, savedCarrierElev);
+    if (dwread(NEXT_UNIT_PTR) == ptr) return 0;
+    dwwrite(ptr + 0xC0, 0);
+    dwwrite(ptr + 0xC4, 0);
+    bwrite(ptr + 0xC8, 0);
+    bwrite(ptr + 0xC9, 0);
+    clearCarrierBuildQueue(ptr);
+    return ptr;
+}
+
+function rebuildArmadaLinks() {
+    if (isEligibleFlagship(flagship) == 0) return 0;
+    dwwrite(flagship + 0xC0, 0);
+    bwrite(flagship + 0xC8, 0);
+    clearCarrierBuildQueue(flagship);
+    if (memberCount == 0) {
+        dwwrite(flagship + 0xC4, 0);
+        bwrite(flagship + 0xC9, 0);
+        return 0;
+    }
+    for (var i = 0; i < memberCount; i++) {
+        var cur = members[i];
+        var nxt = (i + 1 < memberCount) ? members[i + 1] : 0;
+        writeChainNext(cur, nxt);
+    }
+    dwwrite(flagship + 0xC4, members[0]);
+    bwrite(flagship + 0xC9, 1);
+    return memberCount;
+}
+
+// 가드 3: 기함 GiveUnits 전 또는 체인 해제 시 +0xC9=0과 모든 팔로워 +0xC4=0 정리
+function detachBeforeGive(m) {
+    for (var i = 0; i < memberCount; i++) {
+        var u = members[i];
+        if (isAliveUnit(u) == 1) {
+            writeChainNext(u, 0);
+        }
+        members[i] = 0;
+    }
+    memberCount = 0;
+    if (m != 0 && dwread(m + 0x0C) != 0) {
+        dwwrite(m + 0xC0, 0);
+        dwwrite(m + 0xC4, 0);
+        bwrite(m + 0xC8, 0);
+        bwrite(m + 0xC9, 0);
+    }
+    if (m == flagship) flagship = 0;
+    return 1;
+}
+
+function clearArmada() {
+    detachBeforeGive(flagship);
+    flagship = 0;
+}
+
+function bindFlagship(m) {
+    if (isEligibleFlagship(m) == 0) return 0;
+    clearArmada();
+    flagship = m;
+    dwwrite(m + 0xC0, 0);
+    dwwrite(m + 0xC4, 0);
+    bwrite(m + 0xC8, 0);
+    bwrite(m + 0xC9, 0);
+    clearCarrierBuildQueue(m);
+    return 1;
+}
+
+function enrollFollower(u) {
+    if (isEligibleFlagship(flagship) == 0) return 0;
+    if (memberCount >= MAX_ARMADA) return 0;
+    if (isEligibleFollower(u) == 0) return 0;
+    if (memberCount == 0) {
+        writeChainNext(u, 0);
+        dwwrite(flagship + 0xC4, u);
+        bwrite(flagship + 0xC9, 1);
+    } else {
+        var prev = members[memberCount - 1];
+        writeChainNext(u, 0);
+        writeChainNext(prev, u);
+    }
+    members[memberCount] = u;
+    memberCount += 1;
+    return 1;
+}
+
+// 가드 3: 기함 사망 감지 프레임에 선두 팔로워(U_0)의 자폭 타이머(+0x110) 소거 및 전체 +0xC4 정리
+function onFlagshipDead() {
+    if (flagship != 0 && dwread(flagship + 0x0C) != 0) {
+        dwwrite(flagship + 0xC4, 0);
+        bwrite(flagship + 0xC9, 0);
+    }
+    for (var i = 0; i < memberCount; i++) {
+        var u = members[i];
+        if (isAliveUnit(u) == 1) {
+            var rt = wread(u + 0x110);
+            if (rt != 0) {
+                lastRescuedTimer = rt;
+                wwrite(u + 0x110, 0);
+            }
+            writeChainNext(u, 0);
+        }
+        members[i] = 0;
+    }
+    memberCount = 0;
+    flagship = 0;
+    deadHandledCount += 1;
+    return 1;
+}
+
+// 가드 1+3: 매 프레임 사망 팔로워 자동 언링크 및 기함 폭사 처리
+function pruneArmadaChain() {
+    if (flagship == 0) return 0;
+    if (isAliveUnit(flagship) == 0) {
+        onFlagshipDead();
+        return 2;
+    }
+    dwwrite(flagship + 0xC0, 0);
+    bwrite(flagship + 0xC8, 0);
+    clearCarrierBuildQueue(flagship);
+
+    var writeIdx = 0;
+    var removed = 0;
+    for (var i = 0; i < memberCount; i++) {
+        var u = members[i];
+        if (isAliveUnit(u) == 1) {
+            members[writeIdx] = u;
+            writeIdx += 1;
+        } else {
+            removed += 1;
+        }
+    }
+    for (var k = writeIdx; k < memberCount; k++) {
+        members[k] = 0;
+    }
+    if (removed > 0) {
+        memberCount = writeIdx;
+        totalPruned += removed;
+        rebuildArmadaLinks();
+    } else if (memberCount == 0) {
+        dwwrite(flagship + 0xC4, 0);
+        bwrite(flagship + 0xC9, 0);
+    }
+    return 1;
+}
+
+// 가드 4: Order 53 1틱 중계 발령 및 자동 연쇄 플래그(0x08000000) 명시 제어
+function issueArmadaAttack(target, autoChain) {
+    if (isEligibleFlagship(flagship) == 0) return 0;
+    if (isAliveUnit(target) == 0) return 0;
+    if (memberCount == 0) return 0;
+    var tx = wread(target + 0x28);
+    var ty = wread(target + 0x2A);
+    var st = dwread(flagship + 0xDC);
+    if (autoChain != 0) {
+        dwwrite(flagship + 0xDC, st | ST_AUTO_TARGET);
+    } else {
+        dwwrite(flagship + 0xDC, st & ST_CLEAR_AUTO);
+    }
+    dwwrite(flagship + 0x5C, target);
+    wwrite(flagship + 0x58, tx);
+    wwrite(flagship + 0x5A, ty);
+    bwrite(flagship + 0x4E, 0);
+    bwrite(flagship + 0x54, 0);
+    bwrite(flagship + 0x85, 0);
+    bwrite(flagship + 0x4D, ORDER_CARRIER_ATTACK);
+    return 1;
+}
+
+// 가드 5: 전역 units.dat[15] 오염 방지를 위해 영웅 슬롯에만 스펠 오더 배정 허용 및 원복 제공
+function setHeroSpellOrder(uid, orderId) {
+    if (defaultsReady == 0) initRelayDefaults();
+    if (uid >= 228) return 0;
+    var sa = dwread(DAT_SPECIAL + uid * 4);
+    if ((sa & SA_HERO) == 0) return 0;
+    bwrite(DAT_ATTACK_ORDER + uid, orderId);
+    return 1;
+}
+
+function restoreHeroSpellOrder(uid) {
+    if (defaultsReady == 0 || uid >= 228) return 0;
+    bwrite(DAT_ATTACK_ORDER + uid, savedOrder15[uid]);
+    return 1;
+}
+
+function restoreAllHeroSpellOrders() {
+    if (defaultsReady == 0) return 0;
+    bwrite(DAT_ELEVATION + UID_CARRIER, savedCarrierElev);
+    for (var i = 0; i < 228; i++) {
+        bwrite(DAT_ATTACK_ORDER + i, savedOrder15[i]);
+    }
+    return 1;
+}
+
+// ---- 상태 및 불변식 조회 ----
+function getFlagship() { return flagship; }
+function getMemberCount() { return memberCount; }
+function getMemberAt(idx) {
+    if (idx >= memberCount) return 0;
+    return members[idx];
+}
+function getLastRescuedTimer() { return lastRescuedTimer; }
+function resetRescueDiag() { lastRescuedTimer = 0; }
+function getTotalPruned() { return totalPruned; }
+
+function isTechUnresearched(player, techId) {
+    if (player >= 12 || techId >= 24) return 0;
+    return (bread(TECH_RESEARCHED + player * 24 + techId) == 0) ? 1 : 0;
+}
+
+function isElevRestored() {
+    if (defaultsReady == 0) return 0;
+    return (bread(DAT_ELEVATION + UID_CARRIER) == savedCarrierElev) ? 1 : 0;
+}
+
+function isAllOrder15Restored() {
+    if (defaultsReady == 0) return 0;
+    for (var i = 0; i < 228; i++) {
+        if (bread(DAT_ATTACK_ORDER + i) != savedOrder15[i]) return 0;
+    }
+    return 1;
+}
+
+function isNonHeroOrder15Clean() {
+    if (defaultsReady == 0) return 0;
+    for (var i = 0; i < 228; i++) {
+        var sa = dwread(DAT_SPECIAL + i * 4);
+        if ((sa & SA_HERO) == 0 && bread(DAT_ATTACK_ORDER + i) != savedOrder15[i]) return 0;
+    }
+    return 1;
+}
+
+function isC9InvariantOk() {
+    if (flagship == 0) return 1;
+    if (isAliveUnit(flagship) == 0) return 1;
+    var c9 = bread(flagship + 0xC9);
+    if (c9 > memberCount) return 0;
+    return 1;
+}

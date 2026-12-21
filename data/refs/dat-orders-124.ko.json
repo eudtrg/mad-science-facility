@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-124","table":"orders","index":124,"name":"Idle (Nuclear Silo)","does":"Nuclear Silo가 만들고 있는 Nuclear Missile을 자기와 이어 두고, 미사일이 완성되면 쏠 준비가 된 것으로 표시함","ends":"미사일이 완성되면 AI 유닛은 Script (Computer)(156)으로 넘어감. 그 밖은 머묾","runs":"프레임마다"}

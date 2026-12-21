@@ -1,0 +1,46 @@
+// plague-true-hp-step-drain-and-irradiate-burst: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function applyActMode(req) {
+    if (req == 1) {
+        T.restoreAll();
+        T.setPlagueStepHp(100);          // weapons.dat[14][60] = 7600 (100 HP modular step)
+        S.spawnAct1();
+    } else if (req == 2) {
+        T.restoreAll();
+        T.setIrradiateBurst(65535, 1);   // weapons.dat[14][34] = 65535, [16][34] = 1 (>= 1 guard)
+        S.spawnAct2();
+    } else if (req == 3) {
+        T.restoreAll();
+        S.spawnAct3();
+    }
+}
+
+function onPluginStart() {
+    var guardOk = 1;
+    T.setIrradiateBurst(65535, 0);       // Must clamp cd=0 -> 1 to prevent DIV-0 crash
+    if (bread(T.WEP_IRR_CD) != 1) guardOk = 0;
+    if (T.setPlagueStepHp(0) != 0) guardOk = 0;
+    if (T.setPlagueStepHp(863) != 0) guardOk = 0;
+    if (T.predictPlagueFloorHp(201, 100) != 1) guardOk = 0;
+    if (T.predictPlagueFloorHp(250, 100) != 50) guardOk = 0;
+    T.restoreAll();
+    S.initStage(guardOk);
+    applyActMode(1);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.pollKeys();
+    var req = S.consumeActReq();
+    if (req != 0) applyActMode(req);
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

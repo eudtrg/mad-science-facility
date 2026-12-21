@@ -1,0 +1,8 @@
+[main]
+input: hotkey-cooldown-fallthrough-base.scx
+output: hotkey-cooldown-fallthrough.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

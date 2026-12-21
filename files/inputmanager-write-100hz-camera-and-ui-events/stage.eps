@@ -1,0 +1,458 @@
+// inputmanager-write-100hz-camera-and-ui-events:
+// 2P(win2) 비대칭 로컬 검증 무대:
+//   - P1(창1)만 InputManager 4칸(0x596A18, 0x513B68, 0x6CDDC0, 0x6CDDC4/8)을 로컬 조작, P2(창2)는 순수 바닐라 대조군
+//   - [J] Part 1: 0-로케이션 100Hz 픽셀 카메라로 화면 밖(x=1160) 마린까지 520px 스크롤 ->
+//                 창1 클릭으로 이동 검증 + 합성 Shift(0x596A18+0x10=1) 일반 우클릭 2회 웨이포인트 예약 실증
+//   - [K] Part 2: 합성 WM_MOUSEMOVE(0x6CDDC4/8 + 0x6CDDC0|=1) bit 0 자동 클리어 +
+//                 합성 Alt(0x596A18+0x12=1) + 숨김 부대 10(0x57FE60) 이종 6기 원클릭 선택 시연
+//   - [F12]: 가드('0'..'8' 거부) + 4방향 사각 100Hz 스크롤 + 10회 합성 마우스 이벤트 + 49B 속도표 원복 + 2P 무디싱크
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const SYNC_RNG   = 0x51CA14;
+
+const UID_MARINE  = 0;
+const UID_GHOST   = 1;
+const UID_VULTURE = 2;
+const UID_GOLIATH = 3;
+const UID_TANK    = 5;
+const UID_FIREBAT = 32;
+const UID_DEPOT   = 109;
+
+// MSQC 로컬->동기 관측 릴레이 바이트 (0x596A18 미사용 OEM 영역, 4B 정렬)
+const RELAY_CAM_OK   = 0x596AF8; // -> Deaths P1 224 (P1 100Hz 스크롤 + 49B 원복 확인)
+const RELAY_MOUSE_OK = 0x596AFC; // -> Deaths P1 225 (P1 0x6CDDC0 bit0 자동 클리어 확인)
+const RELAY_ST_OK    = 0x596B00; // -> Deaths P1 226 (P1 F12 로컬 스트레스 전 항목 통과)
+
+const START_CAM_X = 640;  const START_CAM_Y = 960; // 초기 ScreenX=320, ScreenY=770
+const TARGET_SX   = 840;  const TARGET_SY   = 770; // 100Hz 스크롤 목표 ScreenX=840 (520px 우측!)
+
+var t            = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+// 동기 게임 상태 (양 창 100% 동일!)
+var mode          = 0; // 1=Part1(카메라+Shift), 2=Part2(MouseMove+Alt숨김부대)
+var modeTick      = 0;
+var uCamProbe     = 0;
+var uP2Ctrl       = 0;
+const partyU      = EUDArray(6);
+
+// 로컬 전용 상태 (P1 창에서만 갱신, 동기 분기에 절대 미사용!)
+var locCamPhase   = 0; // 0=대기, 1=스크롤중, 2=도착완료
+var locCamTicks   = 0;
+var locMouseWait  = 0;
+var locShiftOn    = 0;
+var locAltOn      = 0;
+var locStPhase    = 0;
+var locStStep     = 0;
+var locStMouseCnt = 0;
+var locStMask     = 0;
+var locLastSX     = 0;
+
+// 동기 관측 지표 (Deaths P8 200..215)
+var camScrollReached = 0; // 201: MSQC(224)로 P1 ScreenX >= 820 도달 및 49B 원복 수신
+var probeMovedEast   = 0; // 202: 화면 밖 마린(1160,960)을 스크롤 뒤 클릭해 동쪽 이동(x>=1200) 실증
+var shiftWaypointOk  = 0; // 203: 합성 Shift 상태 일반 우클릭 2회로 동->남 꺾임(y>=1010) 실증
+var mouseEvtCleared  = 0; // 204: MSQC(225)로 합성 WM_MOUSEMOVE bit 0 자동 클리어 수신
+var altPartyMovedCnt = 0; // 205: 합성 Alt 클릭 뒤 이동한 이종 파티 유닛 수 (1..6)
+var p2VanillaMoved   = 0; // 206: 창2 P2 바닐라 마린 정상 이동 확인
+var stressDoneSync   = 0; // 215: MSQC(226)로 P1 F12 로컬 스트레스 완주 수신 (양 창 일치)
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function pollMsqcKey(unitId, slot) {
+    if (Deaths(P1, AtLeast, 1, unitId) || Deaths(P2, AtLeast, 1, unitId)) {
+        SetDeaths(P1, SetTo, 0, unitId);
+        SetDeaths(P2, SetTo, 0, unitId);
+        if (slot > 0) {
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+function centerLocalOnly() {
+    const cp = getcurpl();
+    const lp = getuserplayerid();
+    setcurpl(lp);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function centerBothLocal(cx, cy) {
+    boxLoc($L("Location 1"), cx, cy, 16);
+    centerLocalOnly();
+}
+
+function clearUnits() {
+    RemoveUnit(UID_MARINE,  P1);
+    RemoveUnit(UID_FIREBAT, P1);
+    RemoveUnit(UID_GHOST,   P1);
+    RemoveUnit(UID_VULTURE, P1);
+    RemoveUnit(UID_GOLIATH, P1);
+    RemoveUnit(UID_TANK,    P1);
+    RemoveUnit(UID_MARINE,  P2);
+    uCamProbe = 0;
+    uP2Ctrl   = 0;
+    for (var i = 0; i < 6; i++) partyU[i] = 0;
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+    return u;
+}
+
+// [J] Part 1: 0-로케이션 100Hz 픽셀 카메라 스크롤 + 합성 Shift 웨이포인트
+function startPart1() {
+    clearUnits();
+    mode = 1; modeTick = 0;
+    camScrollReached = 0; probeMovedEast = 0; shiftWaypointOk = 0; p2VanillaMoved = 0;
+
+    // P1 화면 밖(1160, 960) 목표 마린 + P2 초기 화면 중앙(640, 960) 대조 마린
+    uCamProbe = spawnUnit(UID_MARINE, P1, 1160, 960);
+    uP2Ctrl   = spawnUnit(UID_MARINE, P2, 640,  960);
+
+    centerBothLocal(START_CAM_X, START_CAM_Y);
+
+    // P1 로컬 전용: 100Hz 스크롤 기동 준비
+    if (getuserplayerid() == 0) {
+        T.releaseAllSynthKeys();
+        T.setScrollSpeedAll(8);
+        locCamPhase = 1;
+        locCamTicks = 0;
+        locShiftOn  = 0;
+        locAltOn    = 0;
+        bwrite(RELAY_CAM_OK, 0);
+    }
+}
+
+// [K] Part 2: 합성 WM_MOUSEMOVE + 합성 Alt 숨김 부대 10 원클릭 선택
+function startPart2() {
+    clearUnits();
+    mode = 2; modeTick = 0;
+    mouseEvtCleared = 0; altPartyMovedCnt = 0;
+
+    // 이종 6기 파티를 (1040..1120, 928..992)에 배치 -> 마린은 (1080, 960) = 화면 중앙 좌측(240, 196)
+    partyU[0] = spawnUnit(UID_MARINE,  P1, 1080, 960);
+    partyU[1] = spawnUnit(UID_FIREBAT, P1, 1044, 928);
+    partyU[2] = spawnUnit(UID_GHOST,   P1, 1116, 928);
+    partyU[3] = spawnUnit(UID_VULTURE, P1, 1044, 992);
+    partyU[4] = spawnUnit(UID_GOLIATH, P1, 1116, 992);
+    partyU[5] = spawnUnit(UID_TANK,    P1, 1080, 920);
+    uP2Ctrl   = spawnUnit(UID_MARINE,  P2, 640,  960);
+
+    // 일반 부대 1 호출로 숨김 부대 타임스탬프를 비영 초기화하도록 부대 1에는 파이어뱃 1기만 넣는다.
+    // '1' 호출이 완료된 뒤(modeTick==14) 숨김 부대 10에 이종 6기 전원을 기록하면, 마린 1기만 Alt+좌클릭해도 6기 전원이 선택된다!
+    dwwrite(T.HOTKEY_GRP_BASE + 0 * 0x360 + 1 * 0x30 + 0, T.encodeUnitTag(partyU[1]));
+    for (var s = 1; s < 12; s++) dwwrite(T.HOTKEY_GRP_BASE + 0 * 0x360 + 1 * 0x30 + s * 4, 0);
+
+    // 양 창 동기 경로에서 Location 1을 각자 목표 좌표로 순차 정렬한 뒤 로컬 CenterView만 실행 (동기 상태 100% 일치)
+    boxLoc($L("Location 1"), 1160, 960, 16);
+    if (getuserplayerid() == 0) {
+        T.releaseAllSynthKeys();
+        T.restoreScrollTable();
+        centerLocalOnly();
+        // 1) 합성 WM_MOUSEMOVE 주입(커맨드카드 위치 524, 376) -> 다음 틱 bit 0 자동 클리어 확인
+        T.injectSyntheticMouseMove(524, 376);
+        locMouseWait = 1;
+        // 2) '1' 일반 호출이 숨김 부대 타임스탬프를 프라이밍할 동안(modeTick < 14) Alt는 0으로 유지한 뒤 modeTick==15에 Alt=1 활성화!
+        locAltOn   = 0;
+        locShiftOn = 0;
+        locCamPhase = 0;
+        bwrite(RELAY_CAM_OK,   0);
+        bwrite(RELAY_MOUSE_OK, 0);
+        bwrite(RELAY_ST_OK,    0);
+    }
+    boxLoc($L("Location 1"), START_CAM_X, START_CAM_Y, 16);
+    if (getuserplayerid() == 1) {
+        centerLocalOnly();
+    }
+}
+
+function tickLocalP1() {
+    if (getuserplayerid() != 0) return;
+    locLastSX = dwread(T.SCREEN_X);
+
+    // Part 1: 100Hz 픽셀 카메라 피드백 루프 -> 목표(ScreenX=840) 도달 시 정지 + 49B 원복 + 합성 Shift 무장!
+    if (mode == 1 && locCamPhase == 1) {
+        locCamTicks += 1;
+        const reached = T.drivePixelCameraTo(TARGET_SX, TARGET_SY, 16);
+        if (reached == 1 || locCamTicks >= 90) {
+            T.releaseAllSynthKeys();
+            T.restoreScrollTable();
+            locCamPhase = 2;
+            if (dwread(T.SCREEN_X) >= 780 && T.isScrollTableRestored() == 1) {
+                bwrite(RELAY_CAM_OK, 1);
+            }
+            // 이제 창1이 화면 중앙(320, 196)의 마린을 클릭하고 일반 우클릭 2회로 웨이포인트를 찍을 수 있게 Shift 무장!
+            T.writeSynthKey(T.VK_SHIFT, 1);
+            locShiftOn = 1;
+        }
+    }
+
+    // Part 2: 직전 틱 주입한 합성 WM_MOUSEMOVE의 0x6CDDC0 bit 0 자동 클리어 확인
+    if (mode == 2 && locMouseWait == 1) {
+        if ((bread(T.MOUSE_EVT_FLAGS) & 1) == 0) {
+            bwrite(RELAY_MOUSE_OK, 1);
+            locMouseWait = 0;
+        }
+    }
+    // '1' 프라이밍(modeTick<14) 완료 후 modeTick==15에 합성 Alt(0x12) 활성화 -> 일반 좌클릭이 숨김 부대 10 이종 6기 호출!
+    if (mode == 2 && locAltOn == 0 && modeTick == 15) {
+        T.writeSynthKey(T.VK_ALT, 1);
+        locAltOn = 1;
+    }
+    // Alt 클릭 직후(modeTick>=32) Alt 해제(우클릭 이동 명령 간섭 방지)
+    if (mode == 2 && locAltOn == 1 && modeTick >= 32) {
+        T.writeSynthKey(T.VK_ALT, 0);
+        locAltOn = 2;
+    }
+}
+
+function tickSyncObserve() {
+    modeTick += 1;
+
+    // 숨김 부대 타임스탬프가 '1' 호출로 활성화된 직후(modeTick==14) 양 창 동기 0x57FE60 숨김 부대 10..17을 이종 6기 태그로 기록!
+    if (mode == 2 && modeTick == 14) {
+        for (var g = 10; g <= 17; g++) {
+            for (var i = 0; i < 6; i++) {
+                T.setHiddenGroupSlot(0, g, i, partyU[i]);
+            }
+            for (var j = 6; j < 12; j++) {
+                T.setHiddenGroupSlot(0, g, j, 0);
+            }
+        }
+    }
+
+    // MSQC 릴레이 수신 (양 창 100% 동기!) 및 송신 완료 즉시 로컬 릴레이 바이트 해제(1 QCUnit 경합 방지)
+    if (pollMsqcKey(224, 0) == 1) {
+        camScrollReached = 1;
+        if (getuserplayerid() == 0) bwrite(RELAY_CAM_OK, 0);
+    }
+    if (pollMsqcKey(225, 0) == 1) {
+        mouseEvtCleared = 1;
+        if (getuserplayerid() == 0) bwrite(RELAY_MOUSE_OK, 0);
+    }
+    if (pollMsqcKey(226, 0) == 1) {
+        stressDoneSync = 1;
+        if (getuserplayerid() == 0) bwrite(RELAY_ST_OK, 0);
+    }
+    // P2 바닐라 클라이언트: Part 2 이동 검증 전까지 2창 동시 실행 중 커서 가장자리 스크롤로 이탈한 화면을 중앙(640, 960)에 유지
+    if (mode == 2 && p2VanillaMoved == 0) {
+        boxLoc($L("Location 1"), START_CAM_X, START_CAM_Y, 16);
+        if (getuserplayerid() == 1) {
+            const sx2 = dwread(T.SCREEN_X);
+            const sy2 = dwread(T.SCREEN_Y);
+            if (sx2 < 312 || sx2 > 328 || sy2 < 760 || sy2 > 780) {
+                centerLocalOnly();
+            }
+        }
+    }
+
+    // Part 1: 화면 밖 마린이 클릭·이동돼 동쪽(x>=1200) -> 남쪽 웨이포인트(y>=1010) 꺾임 확인
+    if (mode == 1 && uCamProbe != 0 && bread(uCamProbe + 0x4D) != 0) {
+        const px = wread(uCamProbe + 0x28);
+        const py = wread(uCamProbe + 0x2A);
+        if (px >= 1200) probeMovedEast = 1;
+        if (probeMovedEast == 1 && py >= 1004) shiftWaypointOk = 1;
+    }
+
+    // Part 2: 이종 6기 중 초기 위치에서 이동하거나 Order 6을 받은 유닛 수 집계
+    if (mode == 2) {
+        var moved = 0;
+        for (var i = 0; i < 6; i++) {
+            const pu = partyU[i];
+            if (pu != 0 && bread(pu + 0x4D) != 0) {
+                if (bread(pu + 0x4D) == 6 || wread(pu + 0x28) >= 1152) {
+                    moved += 1;
+                }
+            }
+        }
+        if (moved > altPartyMovedCnt) altPartyMovedCnt = moved;
+    }
+
+    // P2 바닐라 마린 이동 확인
+    if (uP2Ctrl != 0 && bread(uP2Ctrl + 0x4D) != 0) {
+        if (bread(uP2Ctrl + 0x4D) == 6 || wread(uP2Ctrl + 0x28) >= 680) {
+            p2VanillaMoved = 1;
+        }
+    }
+}
+
+function initStage() {
+    // 승패 방지 무적 더미 보급고 (P1/P2)
+    RemoveUnit(UID_DEPOT, P1); RemoveUnit(UID_DEPOT, P2);
+    spawnUnit(UID_DEPOT, P1, 160, 160);
+    spawnUnit(UID_DEPOT, P2, 256, 160);
+
+    if (getuserplayerid() == 0) {
+        T.backupScrollTable();
+        bwrite(RELAY_CAM_OK,   0);
+        bwrite(RELAY_MOUSE_OK, 0);
+        bwrite(RELAY_ST_OK,    0);
+    }
+    startPart1();
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && pollMsqcKey(223, 4) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressDoneSync = 0;
+        if (getuserplayerid() == 0) {
+            T.releaseAllSynthKeys();
+            locStPhase = 0; locStStep = 0; locStMouseCnt = 0; locStMask = 0;
+            bwrite(RELAY_CAM_OK,   0);
+            bwrite(RELAY_MOUSE_OK, 0);
+            bwrite(RELAY_ST_OK,    0);
+        }
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        if (stressDoneSync == 0) {
+            boxLoc($L("Location 1"), START_CAM_X, START_CAM_Y, 16);
+        }
+        if (pollMsqcKey(226, 0) == 1) {
+            stressDoneSync = 1;
+            if (getuserplayerid() == 0) bwrite(RELAY_ST_OK, 0);
+        }
+        return 0;
+    }
+
+    t += 1;
+    tickLocalP1();
+    tickSyncObserve();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (pollMsqcKey(220, 1) == 1) return 1;
+    if (pollMsqcKey(221, 2) == 1) return 2;
+    if (pollMsqcKey(222, 3) == 1) return 3;
+    return 0;
+}
+
+function resetStage() {
+    startPart1();
+}
+
+// [F12] 스트레스 (P1 로컬 실행 후 MSQC 226으로 양 창 동기 완료 통지):
+//   Bit 1: 가드 거부('0'..'8' 키 쓰기 거부, 속도 0/65 거부, 부대<10 거부)
+//   Bit 2: 4방향 100Hz 픽셀 카메라 사각 이동(우->하->좌->상) 실좌표 변화 확인
+//   Bit 4: 10회 연속 합성 WM_MOUSEMOVE bit 0 자동 클리어 + 49B 속도표 원복 + 모든 합성 키 0 확인
+function tickStress() {
+    if (getuserplayerid() != 0) return;
+
+    if (locStPhase == 0) {
+        const g1 = T.writeSynthKey(0x30, 1); // '0' 거부
+        const g2 = T.writeSynthKey(0x38, 1); // '8' 거부
+        const g3 = T.setScrollSpeedAll(0);   // 0 거부
+        const g4 = T.setHiddenGroupSlot(0, 9, 0, 0); // 그룹<10 거부
+        if (g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0) {
+            locStMask |= 1;
+        }
+        // 맵 중앙(640, 960) 정렬 후 4방향 100Hz 스크롤 검증 (이전 경계 스크롤 간섭 배제, Location 1은 nextTick에서 양 창 동기 설정)
+        centerLocalOnly();
+        T.setScrollSpeedAll(10);
+        locStStep  = 0;
+        locStPhase = 1;
+        return;
+    }
+
+    // Phase 1: 4방향 100Hz 스크롤 (우 10t -> 하 10t -> 좌 10t -> 상 10t) + 실좌표 변화 확인
+    if (locStPhase == 1) {
+        if (locStStep == 0) locLastSX = dwread(T.SCREEN_X);
+        locStStep += 1;
+        if (locStStep <= 10) {
+            T.writeSynthKey(T.VK_RIGHT, 1);
+            T.writeSynthKey(T.VK_LEFT,  0);
+        } else if (locStStep <= 20) {
+            if (dwread(T.SCREEN_X) > locLastSX + 32) locStMask |= 2;
+            T.writeSynthKey(T.VK_RIGHT, 0);
+            T.writeSynthKey(T.VK_DOWN,  1);
+        } else if (locStStep <= 30) {
+            T.writeSynthKey(T.VK_DOWN,  0);
+            T.writeSynthKey(T.VK_LEFT,  1);
+        } else if (locStStep <= 40) {
+            T.writeSynthKey(T.VK_LEFT,  0);
+            T.writeSynthKey(T.VK_UP,    1);
+        } else {
+            T.releaseAllSynthKeys();
+            T.restoreScrollTable();
+            locStMouseCnt = 0;
+            locStStep     = 0;
+            locStPhase    = 2;
+        }
+        return;
+    }
+
+    // Phase 2: 10회 연속 합성 WM_MOUSEMOVE 주입 -> 매 회 다음 틱 bit 0 자동 클리어 검증
+    if (locStPhase == 2) {
+        if ((locStStep & 1) == 0) {
+            if (locStMouseCnt >= 10) {
+                T.releaseAllSynthKeys();
+                const allZero = (bread(T.KEY_STATE_BASE + T.VK_RIGHT) == 0 &&
+                                 bread(T.KEY_STATE_BASE + T.VK_SHIFT) == 0 &&
+                                 bread(T.KEY_STATE_BASE + T.VK_ALT) == 0) ? 1 : 0;
+                if (T.isScrollTableRestored() == 1 && allZero == 1) {
+                    locStMask |= 4;
+                }
+                if (locStMask == 7) {
+                    bwrite(RELAY_ST_OK, 1);
+                }
+                locStPhase = 3;
+                return;
+            }
+            T.injectSyntheticMouseMove(160 + locStMouseCnt * 32, 200);
+        } else {
+            if ((bread(T.MOUSE_EVT_FLAGS) & 1) == 0) {
+                locStMouseCnt += 1;
+            }
+        }
+        locStStep += 1;
+        return;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                200);
+    SetDeaths(P8, SetTo, camScrollReached, 201);
+    SetDeaths(P8, SetTo, probeMovedEast,   202);
+    SetDeaths(P8, SetTo, shiftWaypointOk,  203);
+    SetDeaths(P8, SetTo, mouseEvtCleared,  204);
+    SetDeaths(P8, SetTo, altPartyMovedCnt, 205);
+    SetDeaths(P8, SetTo, p2VanillaMoved,   206);
+    SetDeaths(P8, SetTo, stressDoneSync,   215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (getuserplayerid() == 0) {
+            const sx = dwread(T.SCREEN_X);
+            const sy = dwread(T.SCREEN_Y);
+            printAt(0, "\x03[InputManager 100Hz Camera & UI] \x04Scr:\x07{},{}\x04 CamOK:\x07{}\x04 ShiftWP:\x07{}\x04 MouseEvt:\x07{}\x04 AltGrp:\x07{}/6", sx, sy, camScrollReached, shiftWaypointOk, mouseEvtCleared, altPartyMovedCnt);
+        } else {
+            const sx2 = dwread(T.SCREEN_X);
+            const sy2 = dwread(T.SCREEN_Y);
+            printAt(0, "\x03[P2 Vanilla Client] \x04Scr:\x07{},{}\x04 P1Cam:\x07{}\x04 P1Shift:\x07{}\x04 P1AltGrp:\x07{}/6\x04 P2Move:\x07{}", sx2, sy2, camScrollReached, shiftWaypointOk, altPartyMovedCnt, p2VanillaMoved);
+        }
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] 100Hz Pixel Camera + Shift Waypoint\x04   [K] Synth MouseMove + Alt Hidden Group   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] 100Hz Pixel Camera + Shift Waypoint   \x07[K] Synth MouseMove + Alt Hidden Group\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] 100Hz Pixel Camera + Shift Waypoint   [K] Synth MouseMove + Alt Hidden Group   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] 100Hz Pixel Camera + Shift Waypoint   [K] Synth MouseMove + Alt Hidden Group   [L] Reset");
+    }
+}

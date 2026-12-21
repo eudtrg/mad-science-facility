@@ -1,0 +1,322 @@
+// moving-warp-prism: 시연 무대, HUD, P8 관측, 스트레스 검증
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_WORK  = $L("Location 2");
+const LOC_ALL   = $L("Anywhere");
+
+const NEXT_UNIT  = 0x628438;
+const ZEALOT_UID = 65;
+
+const ANCHOR_X = 96;   const ANCHOR_Y = 96;
+const SAC_X    = 96;   const SAC_Y    = 256;
+const FORGE_X  = 256;  const FORGE_Y  = 96;
+
+const HOME_X  = 960;   const HOME_Y  = 968;
+const LEFT_X  = 864;   const LEFT_Y  = 976;
+const RIGHT_X = 1088;  const RIGHT_Y = 968;
+
+var t = 0;
+var phase = 1; // 1: 기준 정전, 2: 좌측 전개, 3: 위상 해제 후 이동, 4: 우측 전개·교전, 5: 회수·귀환
+var prism = 0;
+var gate = 0;
+var cannon = 0;
+var probe = 0;
+var anchor = 0;
+
+var s2Arrived = 0;
+var s3Arrived = 0;
+var zealotBuilt = 0;
+var zealotMoved = 0;
+var gateOffBeforeMove = 0;
+var demoStageDone = 0;
+
+var spr1 = 0;
+var spr2 = 0;
+
+// 머리 자리(prev==0) 안전 분리 및 스트레스 검증 상태
+var headGuardHit = 0;
+var normalGuardHit = 0;
+var stressTick = 0;
+var stressHeadSeen = 0;
+var stressPassed = 0;
+
+function at(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function initStage() {
+    SetResources(P1, SetTo, 1000, Ore);
+    wwrite(0x660428 + ZEALOT_UID * 2, 54); // 시연용 질럿 빠른 생산
+
+    // 화면 밖 도우미: P5 포지(전력 갱신), P1 넥서스(인구 공급), P1 포지(캐논 건설 해금)
+    at(LOC_SPAWN, FORGE_X, FORGE_Y, 8);
+    CreateUnit(1, "Protoss Forge", LOC_SPAWN, P5);
+    at(LOC_SPAWN, 416, 96, 8);
+    CreateUnit(1, "Protoss Nexus", LOC_SPAWN, P1);
+    at(LOC_SPAWN, 256, 256, 8);
+    CreateUnit(1, "Protoss Forge", LOC_SPAWN, P1);
+
+    // 시연장 (P1 파일런 0기)
+    at(LOC_SPAWN, 768, 976, 8);
+    gate = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Gateway", LOC_SPAWN, P1);
+
+    at(LOC_SPAWN, HOME_X, HOME_Y, 8);
+    prism = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Shuttle", LOC_SPAWN, P1);
+
+    at(LOC_SPAWN, 912, 1056, 8);
+    probe = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Probe", LOC_SPAWN, P1);
+
+    at(LOC_SPAWN, 1152, 968, 8);
+    cannon = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Photon Cannon", LOC_SPAWN, P1);
+
+    // 정전 캐논 옆 적 저글링 2기 (P2 컴퓨터)
+    at(LOC_SPAWN, 1208, 952, 8);
+    CreateUnit(1, "Zerg Zergling", LOC_SPAWN, P2);
+    at(LOC_SPAWN, 1208, 984, 8);
+    CreateUnit(1, "Zerg Zergling", LOC_SPAWN, P2);
+
+    // P1, P3 모두 동일 시야 확보
+    at(LOC_SPAWN, 768, 960, 8);  CreateUnit(1, "Map Revealer", LOC_SPAWN, P1); CreateUnit(1, "Map Revealer", LOC_SPAWN, P3);
+    at(LOC_SPAWN, 960, 960, 8);  CreateUnit(1, "Map Revealer", LOC_SPAWN, P1); CreateUnit(1, "Map Revealer", LOC_SPAWN, P3);
+    at(LOC_SPAWN, 1152, 960, 8); CreateUnit(1, "Map Revealer", LOC_SPAWN, P1); CreateUnit(1, "Map Revealer", LOC_SPAWN, P3);
+
+    at(LOC_SPAWN, 960, 944, 8);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SPAWN);
+    setcurpl(cp);
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+function setAnchor(a) {
+    if (a != 0) anchor = a;
+}
+
+function recordSprite(slot, spr) {
+    if (slot == 1) spr1 = spr;
+    else spr2 = spr;
+}
+
+function recordHeadGuard() {
+    headGuardHit += 1;
+}
+
+function recordNormalGuard() {
+    normalGuardHit += 1;
+}
+
+function sendPrismHome() {
+    at(LOC_WORK, HOME_X, HOME_Y, 8);
+    Order("Protoss Shuttle", P1, LOC_ALL, Move, LOC_WORK);
+}
+
+// 스트레스 검증: prev==0 머리 사망, prev!=0 일반 사망, 반복 전개/회수 풀 유지 확인
+function runStressTest() {
+    stressTick += 1;
+    if (stressTick == 1) {
+        T.deployPsiField(prism);
+    }
+    if (stressTick == 2) {
+        if (T.isPsiLinked(prism) == 1 && T.readPsiPrev(prism) == 0) stressHeadSeen = 1;
+        KillUnit("Protoss Shuttle", P1); // 전개 직후 머리 자리(prev==0) 즉사 테스트
+    }
+    if (stressTick == 12) {
+        at(LOC_SPAWN, HOME_X, HOME_Y, 8);
+        prism = dwread(NEXT_UNIT);
+        CreateUnit(1, "Protoss Shuttle", LOC_SPAWN, P1);
+        T.deployPsiField(prism);
+    }
+    if (stressTick == 14) {
+        setAnchor(T.reAnchorConfiguredHead());
+    }
+    if (stressTick == 18) {
+        KillUnit("Protoss Shuttle", P1); // 앵커 복구 뒤(prev!=0) 일반 사망 테스트
+    }
+    if (stressTick == 26) {
+        at(LOC_SPAWN, RIGHT_X, RIGHT_Y, 8);
+        prism = dwread(NEXT_UNIT);
+        CreateUnit(1, "Protoss Shuttle", LOC_SPAWN, P1);
+    }
+    if (stressTick >= 28 && stressTick < 68) {
+        var sub = (stressTick - 28) % 8;
+        if (sub == 0) {
+            T.deployPsiField(prism);
+        } else if (sub == 2) {
+            setAnchor(T.reAnchorConfiguredHead());
+        } else if (sub == 5) {
+            T.safeUndeployPsi(prism);
+        }
+    }
+    if (stressTick == 76) {
+        if (stressHeadSeen == 1 && headGuardHit >= 1 && normalGuardHit >= 1 && T.getFreedSpriteCount() >= 9) {
+            stressPassed = 1;
+        }
+    }
+}
+
+// 반환값: 0=없음, 1=좌측 전개, 2=좌측 앵커 재고정, 3=좌측 안전 해제, 4=우측 전개, 5=우측 앵커 재고정, 6=우측 안전 해제+귀환
+function stepStage() {
+    // 스트레스 검증 발동 감지 (테스트 전용: 시연 완료 후 셔틀 구석 이동 명령)
+    if (demoStageDone == 1 && Deaths(P8, Exactly, 0, 219) && prism != 0 && bread(prism + 0x4D) == 6) {
+        if (wread(prism + 0x58) < 256 && wread(prism + 0x5A) < 256) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+
+    if (Deaths(P8, Exactly, 1, 219)) {
+        runStressTest();
+        return 0;
+    }
+
+    // 정전 포톤 캐논이 저글링에 파괴되지 않도록 최대 체력 이내 유지 (100/100)
+    if (T.isUnpowered(cannon) == 1) {
+        dwwrite(cannon + 0x08, 100 * 256);
+        dwwrite(cannon + 0x60, 100 * 256);
+    }
+
+    // 생산된 질럿을 게이트웨이 옆으로 이동해 캐논 교전과 분리
+    if (zealotBuilt == 0 && Command(P1, AtLeast, 1, "Protoss Zealot")) {
+        zealotBuilt = 1;
+    }
+    if (zealotBuilt == 1 && zealotMoved == 0) {
+        at(LOC_WORK, 752, 1064, 16);
+        Order("Protoss Zealot", P1, LOC_ALL, Move, LOC_WORK);
+        zealotMoved = 1;
+    }
+
+    var mx = wread(prism + 0x28);
+    var my = wread(prism + 0x2A);
+    var act = 0;
+
+    // 1단계: 기준 정전 대조 (P1 파일런 0기 -> 게이트웨이·캐논 모두 정전)
+    if (t == 36) SetDeaths(P1, SetTo, 1, 204);
+
+    // 2단계: 좌측 게이트웨이로 이동 -> Order 164 전개 -> 질럿 생산 및 프로브 건설 UI
+    if (t == 46) {
+        phase = 2;
+        at(LOC_WORK, LEFT_X, LEFT_Y, 8);
+        Order("Protoss Shuttle", P1, LOC_ALL, Move, LOC_WORK);
+    }
+    if (phase == 2 && s2Arrived == 0 && t >= 56 && mx >= LEFT_X - 8 && mx <= LEFT_X + 8 && my >= LEFT_Y - 8 && my <= LEFT_Y + 8) {
+        s2Arrived = t;
+    }
+    if (s2Arrived != 0) {
+        if (t == s2Arrived + 4) {
+            SetDeaths(P1, SetTo, 2, 204); // 셔틀 선택 후 전개 시 파란 동력장 즉시 표시
+        }
+        if (t == s2Arrived + 12 && bread(prism + 0x4D) != 0) {
+            act = 1;
+        }
+        if (t == s2Arrived + 14 && bread(prism + 0x4D) != 0) {
+            act = 2;
+        }
+        if (t == s2Arrived + 20) {
+            SetDeaths(P1, SetTo, 3, 204); // 게이트웨이 선택 후 질럿 생산 클릭
+        }
+        if (t == s2Arrived + 88) {
+            SetDeaths(P1, SetTo, 5, 204); // 질럿 출현 후 프로브 건설 UI 고스트 확인
+        }
+        if (t == s2Arrived + 132) {
+            SetDeaths(P1, SetTo, 6, 204); // 건설 UI 닫기(Escape)
+        }
+        if (t == s2Arrived + 140) {
+            // 이동 전 위상 해제: 허공 오라 제거 + 게이트웨이 즉시 정전
+            phase = 3;
+            act = 3;
+        }
+        if (t == s2Arrived + 144) {
+            if (T.isUnpowered(gate) == 1 && T.isPsiLinked(prism) == 0) gateOffBeforeMove = 1;
+        }
+        if (t == s2Arrived + 148) {
+            at(LOC_WORK, RIGHT_X, RIGHT_Y, 8);
+            Order("Protoss Shuttle", P1, LOC_ALL, Move, LOC_WORK);
+        }
+    }
+
+    // 3단계: 우측 캐논 도착 -> 재전개 -> 캐논 포격·처치 -> 위상 해제 후 중앙 귀환
+    if (phase == 3 && s3Arrived == 0 && s2Arrived != 0 && t >= s2Arrived + 170 && mx >= RIGHT_X - 8 && mx <= RIGHT_X + 8 && my >= RIGHT_Y - 8 && my <= RIGHT_Y + 8) {
+        s3Arrived = t;
+    }
+    if (s3Arrived != 0) {
+        if (t == s3Arrived + 4) {
+            SetDeaths(P1, SetTo, 7, 204); // 우측 셔틀 선택
+        }
+        if (t == s3Arrived + 12 && bread(prism + 0x4D) != 0) {
+            phase = 4;
+            act = 4;
+        }
+        if (t == s3Arrived + 14 && bread(prism + 0x4D) != 0) {
+            act = 5;
+        }
+        if (t == s3Arrived + 95) {
+            // 위상 해제 후 새 저글링 1기 투입: 캐논 재정전 및 중앙 귀환 확인
+            at(LOC_WORK, 1208, 968, 8);
+            CreateUnit(1, "Zerg Zergling", LOC_WORK, P2);
+            phase = 5;
+            act = 6;
+        }
+        if (t == s3Arrived + 145) {
+            if (zealotBuilt == 1 && bread(cannon + 0x8F) >= 2 && T.getFreedSpriteCount() == 2 && T.isUnpowered(gate) == 1 && T.isUnpowered(cannon) == 1 && T.isPsiLinked(prism) == 0 && gateOffBeforeMove == 1) {
+                demoStageDone = 1;
+            }
+            SetDeaths(P1, SetTo, 9, 204);
+        }
+    }
+
+    return act;
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 1, 219)) return;
+    var lnk = T.isPsiLinked(prism);
+    var kills = bread(cannon + 0x8F);
+    var freed = T.getFreedSpriteCount();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (phase == 1) {
+        printAt(0, "\x04Moving Psi Field (0 Pylons)  \x07Transport  \x03Gate: OFF  Cannon: OFF");
+    } else if (phase == 2) {
+        if (lnk == 0) {
+            printAt(0, "\x04Moving Psi Field (0 Pylons)  \x07Moving to Gate  \x03Gate: OFF  Cannon: OFF");
+        } else {
+            printAt(0, "\x04Moving Psi Field (0 Pylons)  \x07Phasing (Order 164)  \x03Gate: ON  Cannon: OFF");
+        }
+    } else if (phase == 3) {
+        printAt(0, "\x04Moving Psi Field (0 Pylons)  \x07Undeployed -> Moving  \x03Gate: OFF  Cannon: OFF");
+    } else if (phase == 4) {
+        printAt(0, "\x04Moving Psi Field (0 Pylons)  \x07Phasing (Order 164)  \x03Gate: OFF  Cannon: ON  Kills: {}/2", kills);
+    } else {
+        printAt(0, "\x04Moving Psi Field (0 Pylons)  \x07Undeployed (Freed {}/2)  \x03Gate: OFF  Cannon: OFF", freed);
+    }
+
+    // 입력 조작 시점에만 하단 힌트 표기 (조작 외 구간은 비움)
+    if (s2Arrived != 0 && t >= s2Arrived + 20 && t < s2Arrived + 44) {
+        printAt(9, " ");
+        printAt(10, "\x07Left Click \x04-> \x03Train Zealot");
+    } else if (s2Arrived != 0 && t >= s2Arrived + 88 && t < s2Arrived + 132) {
+        printAt(9, " ");
+        printAt(10, "\x07Left Click Probe \x04-> \x03[B] \x04-> \x03[C]");
+    } else if (s2Arrived != 0 && (t == s2Arrived + 44 || t == s2Arrived + 132)) {
+        printAt(9, " ");
+        printAt(10, " ");
+    }
+    setcurpl(cp);
+}
+
+function publishStatus() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, zealotBuilt, 201);
+    SetDeaths(P8, SetTo, bread(cannon + 0x8F), 202);
+    SetDeaths(P8, SetTo, T.getFreedSpriteCount(), 203);
+    SetDeaths(P8, SetTo, demoStageDone, 204);
+    SetDeaths(P8, SetTo, stressPassed, 205);
+}

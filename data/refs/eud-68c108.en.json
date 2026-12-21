@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-68c108","name":"BWScript pointer","ko":"","address":"0x68C108","size":4,"count":1,"perm":"RO","writeNote":"Returns the real mapped address · a write to this 4B pointer field changes only the cache (edit inside the target buffer instead)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

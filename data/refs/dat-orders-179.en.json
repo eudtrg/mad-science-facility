@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-179","table":"orders","index":179,"name":"Return To Idle After Heal","does":"If not moving, starts the return-to-idle animation","ends":"Goes on to the next order right away","runs":"every frame"}

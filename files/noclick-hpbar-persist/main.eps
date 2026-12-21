@@ -1,0 +1,39 @@
+// 무클릭 선택원 없는 상시 체력바와 개체별 적 선택원 각인 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 아군 무클릭 선택원 없는 상시 체력바 장면
+    if (S.pressedFriendlyScene() == 1) S.startScene(1);
+
+    // [K] 적 개체별 빨강·노랑 선택원 각인 장면
+    if (S.pressedEnemyScene() == 1) S.startScene(2);
+
+    // [L] 처음부터 다시
+    if (S.pressedReset() == 1) S.resetStage();
+
+    // 아군 4프레임 선택원 없는 체력바 부착 시퀀스
+    if (S.hasFriendlyJob() == 1) {
+        T.stepFriendlyRinglessHpBar(S.getJobStep(), P1, S.getJobUnit(), S.getJobUnitType(), P1, S.getWorkLoc());
+        S.advanceFriendlyJob();
+    }
+
+    // 적 3기 중 왼쪽(빨강)·가운데(노랑) 1프레임 각인 후 적 동맹 즉시 복구
+    if (S.shouldStampEnemies() == 1) {
+        T.stampEnemyUnitRing(P1, S.getEnemyLeft(), P2, T.ALLY_ENEMY);
+        T.stampEnemyUnitRing(P1, S.getEnemyMid(), P2, T.ALLY_ALLY);
+        T.finishEnemyRingBatch(P1, P2, T.ALLY_ENEMY);
+        S.completeEnemyStamp();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

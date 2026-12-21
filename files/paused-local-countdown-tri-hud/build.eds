@@ -1,0 +1,8 @@
+[main]
+input: paused-local-countdown-tri-hud-base.scx
+output: paused-local-countdown-tri-hud.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

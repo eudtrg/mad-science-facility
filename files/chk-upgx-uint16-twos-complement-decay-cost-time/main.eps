@@ -1,0 +1,26 @@
+// chk-upgx-uint16-twos-complement-decay-cost-time: 0-EUD CHK UPGx 16비트 2의 보수 체감 비용과 연구 시간 가속 시연
+// 무대 배치, 3막 흐름, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    const contractOk = T.verifyUpgxContract();
+    S.initStage(contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const contractOk = T.verifyUpgxContract();
+    const eb = S.activeBay();
+    const upgId = T.readBuildingUpgradingId(eb);
+    const upgTimer = T.readBuildingUpgradeTimer(eb);
+    const upg7Lvl = T.readUpgradeLevel(P1, T.UPG_INF_WEAPONS);
+    const upg0Lvl = T.readUpgradeLevel(P1, T.UPG_INF_ARMOR);
+    S.updateStage(contractOk, upgId, upgTimer, upg7Lvl, upg0Lvl);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

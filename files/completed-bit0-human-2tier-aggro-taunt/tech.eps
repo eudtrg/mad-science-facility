@@ -1,0 +1,105 @@
+// completed-bit0-human-2tier-aggro-taunt:
+// 전역 DAT 0바이트 수정으로 CUnit+0xDC bit 0(Completed)만 제어해
+// 무장 적군 2단계 어그로 분리와 교전 중 0-루프 즉발 도발을 수행하는 순수 기법 모듈
+
+const DAT_UNIT_FLAGS   = 0x664080; // units.dat[22] Prototype Flags (4B x 228, 읽기 전용)
+const COMPLETED_COUNTS = 0x584DE4; // completedUnitsCount[uid * 12 + player] (4B, 읽기 전용)
+
+const BIT_COMPLETED        = 0x00000001; // CUnit+0xDC bit 0
+const MASK_CLEAR_COMPLETED = 0xFFFFFFFE; // CUnit+0xDC bit 0 해제 마스크
+const MASK_REJECT_UNIT_DAT = 0x00000401; // Building(0x1) | TwoUnitsIn1Egg(0x400: 저글링 37, 스커지 47)
+
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 대상 화이트리스트 가드:
+// 비아군(적군) + 보조유닛 포탑 없음(u+0x70 == 0) + 비건물 & 비TwoUnitsIn1Egg(units.dat[22] & 0x401 == 0)
+function canSetLowAggro(u, friendlyMask) {
+    if (isAliveUnit(u) == 0) return 0;
+    var owner = bread(u + 0x4C);
+    if (owner >= 12) return 0;
+    var ownerBit = 1 << owner;
+    if ((friendlyMask & ownerBit) != 0) return 0;
+    if (dwread(u + 0x70) != 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    var uFlags = dwread(DAT_UNIT_FLAGS + uid * 4);
+    if ((uFlags & MASK_REJECT_UNIT_DAT) != 0) return 0;
+    return 1;
+}
+
+// 1줄 어그로 강등 (Tier 0 -> Tier 1): 정상 이동·사격 유지, 인간 자동공격 후순위 강등
+function setLowAggro(u) {
+    if (u == 0) return;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl & MASK_CLEAR_COMPLETED);
+}
+
+// 화이트리스트 통과 대상에만 안전하게 Tier 1 어그로 강등 적용
+function applyLowAggro(u, friendlyMask) {
+    if (canSetLowAggro(u, friendlyMask) == 0) return 0;
+    setLowAggro(u);
+    return 1;
+}
+
+// 1줄 즉발 도발 (Tier 1 -> Tier 0): 보스 1기만 기록해도 교전 중인 인간 부대가 루프 없이 즉시 타깃 전환
+function setHighAggroTaunt(u) {
+    if (u == 0) return;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl | BIT_COMPLETED);
+}
+
+// 현재 도발(Tier 0, Completed=1) 상태 조회
+function isTaunting(u) {
+    if (u == 0) return 0;
+    var fl = dwread(u + 0xDC);
+    return (fl & BIT_COMPLETED);
+}
+
+// 사망 전 복원 가드 (원거리 탄환 처치용): 사망 오더 진입 직후 Completed |= 1 선복원으로 완성 집계 누수 차단
+function guardDeathRestore(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    var fl = dwread(u + 0xDC);
+    if ((fl & BIT_COMPLETED) == 0 && bread(u + 0x4D) == 0 && bread(u + 0x4E) == 0) {
+        dwwrite(u + 0xDC, fl | BIT_COMPLETED);
+        return 1;
+    }
+    return 0;
+}
+
+// 근접 동틱 처치 보강 복원 가드: 체력이 최대 단타 임계치(hpThresholdRaw) 이하가 되면 선제 복원
+function guardDeathRestoreMelee(u, hpThresholdRaw) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    var fl = dwread(u + 0xDC);
+    if ((fl & BIT_COMPLETED) == 0) {
+        if ((bread(u + 0x4D) == 0 && bread(u + 0x4E) == 0) || dwread(u + 0x08) <= hpThresholdRaw) {
+            dwwrite(u + 0xDC, fl | BIT_COMPLETED);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// RemoveUnit 직전 Completed |= 1 선복원 (제거 시 완성 집계 영구 +1 누수 방지)
+function safeRemoveLowAggro(u) {
+    if (u == 0) return;
+    if (dwread(u + 0x0C) == 0) return;
+    if (bread(u + 0x4D) == 0 && bread(u + 0x4E) != 0) return;
+    var fl = dwread(u + 0xDC);
+    if ((fl & BIT_COMPLETED) == 0) {
+        dwwrite(u + 0xDC, fl | BIT_COMPLETED);
+    }
+}
+
+// 플레이어별 유닛 완성 집계 읽기 전용 조회 (누수 측정 전용, 쓰기 금지)
+function readCompletedCount(player, uid) {
+    return dwread(COMPLETED_COUNTS + (uid * 12 + player) * 4);
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-116","table":"orders","index":116,"name":"Burrow","does":"그 자리에 멈추고 정해진 방향으로 돈 뒤 땅속으로 파고드는 동작을 함. 끝나면 잠복 · 은폐 상태가 되고 보조 오더가 Cloak(109)가 됨","ends":"파고드는 동작이 끝나면 Idle (Burrowed)(117)로 넘어감","runs":"9프레임마다"}

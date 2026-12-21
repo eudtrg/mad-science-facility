@@ -1,0 +1,41 @@
+// 분대 시너지 카드 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 두 번째 틱에 시너지 카드와 분대원 연결을 적용한다
+    const initDue = S.nextTick();
+    if (initDue == 1) {
+        T.initSquadSynergyCard(0, T.HUB_FIREBAT);
+        T.linkSquadMember(T.UID_MARINE, T.HUB_FIREBAT);
+        T.linkSquadMember(T.UID_MEDIC, T.HUB_FIREBAT);
+        S.onCardReady();
+    }
+
+    // [J] 단독 대 2기 승격 장면
+    if (S.pressedScene1() == 1) {
+        S.startScene(1);
+    }
+    // [K] 3기 조합 해금 및 동기 시전 장면
+    if (S.pressedScene2() == 1) {
+        S.startScene(2);
+    }
+    // [L] 처음으로
+    if (S.pressedReset() == 1) {
+        T.initSquadSynergyCard(0, T.HUB_FIREBAT);
+        T.linkSquadMember(T.UID_MARINE, T.HUB_FIREBAT);
+        T.linkSquadMember(T.UID_MEDIC, T.HUB_FIREBAT);
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

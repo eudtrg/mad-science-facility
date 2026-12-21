@@ -1,0 +1,127 @@
+// asymmetric-subunit-dag-movingshot-gunner-bullet-hijack:
+// 1) 본체-포탑 순환 링크(U <-> T)를 단 1 DWORD(T+0x70 = D)로 끊어 U -> T -> D 비대칭 DAG로 변환:
+//    - 트리거 0줄 360도 무빙샷 공중전함(LO* .lol 보유 3종: 배틀크루저 12, 레이스 8, 베슬 9 + 포탑 4/6)
+//    - 사거리 측정은 T+0x70(D)의 바운딩 박스에서 계산되므로 D를 교전 구역에 고정 배치
+//    - 2인 다중승무원 포수(공유 선택 0x6284E8+48*p = [U, 0] -> 포수 우클릭이 본체 이동 끊지 않고 포탑 타깃만 전환)
+// 2) 독립 사수 S(드라군 66, 공격 발사 대기 k=8)의 Order-23 IsSubunit 윈도우 CBullet+0x64 하이재킹:
+//    - F틱(IsSubunit=0): 거리 검증/쿨다운 진입 완료 -> F+1틱(Order 23 + IsSubunit=1 + S+0x70=src) -> F+7틱 attackwith 발사 -> 즉시 원복
+//    - S+0x70 = V + weapons.dat[8] = 6(자폭): S 생존 + 맵 건너 무적 영웅 V 즉사(데스노트)
+//    - S+0x70 = 0(NULL) + weapons.dat[8] = 6: NULL 역참조 크래시 0% + 비자폭 무한 연사 + 다크스웜 100% 필중 + 무어그로 스텔스
+//    - S+0x70 = V + weapons.dat[10] = 14: 거리 무관 원격 Consume 마나 +50 주유
+
+const NEXT_UNIT       = 0x628438;
+const SYNC_SEL_BASE   = 0x6284E8; // 플레이어별 동기 선택 배열 (48B x 8: P1=0x6284E8, P2=0x628518)
+const UNITS_SUBUNIT1  = 0x6607C0; // units.dat[1]  보조유닛 (2B x 228)
+const UNITS_GND_WPN   = 0x6636B8; // units.dat[17] 지상 무기 (1B x 228)
+const UNITS_AIR_WPN   = 0x6616E0; // units.dat[19] 공중 무기 (1B x 228)
+const UNITS_FLAGS     = 0x664080; // units.dat[22] 특성 플래그 (4B x 228, bit 0x10 = IsSubunit)
+const WEAPONS_BEHAV   = 0x656670; // weapons.dat[8]  탄환 동작 (1B x 130, 6=자폭)
+const WEAPONS_EXPL    = 0x6566F8; // weapons.dat[10] 폭발 종류 (1B x 130, 14=Consume)
+
+const UID_GOLIATH_TUR = 4;
+const UID_TANK_TUR    = 6;
+const UID_WRAITH      = 8;
+const UID_VESSEL      = 9;
+const UID_BATTLE      = 12;
+const UID_OVERLORD    = 42;
+
+const FLAG_IS_FLYER   = 0x00000004;
+const FLAG_IS_SUBUNIT = 0x00000010;
+const FLAG_INVINCIBLE = 0x04000000;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+// 공중 본체 LO* (.lol) 화이트리스트: 배틀크루저(12), 레이스(8), 사이언스 베슬(9)만 허용
+function isAllowedAirHost(uid) {
+    if (uid == UID_BATTLE || uid == UID_WRAITH || uid == UID_VESSEL) return 1;
+    return 0;
+}
+
+// 안전 포탑 화이트리스트: Walking(11)이 유효한 골리앗 포탑(4) 또는 탱크 포탑(6)만 허용 (시즈 포탑 31 금지)
+function isAllowedTurret(turUid) {
+    if (turUid == UID_GOLIATH_TUR || turUid == UID_TANK_TUR) return 1;
+    return 0;
+}
+
+// 공용 정지·무적·공중·비서브유닛 더미 D 유효성 검사 (T+0x70==0 NULL 금지!)
+function isValidSharedDummyD(dummyD) {
+    if (isAliveUnit(dummyD) == 0) return 0;
+    if ((dwread(dummyD + 0xDC) & FLAG_IS_FLYER) == 0) return 0; // 공중 필수(언덕 47% 미스 차단)
+    const uid = wread(dummyD + 0x64);
+    if (uid >= 228 || (dwread(UNITS_FLAGS + uid * 4) & FLAG_IS_SUBUNIT) != 0) return 0;
+    return 1;
+}
+
+// 교전 구역 중심에 공용 정지·무적·공중 더미 D 1기를 생성한다(오버로드 42).
+function spawnSharedDummyD(owner, loc) {
+    const d = dwread(NEXT_UNIT);
+    if (d == 0) return 0;
+    CreateUnit(1, UID_OVERLORD, loc, owner);
+    if (dwread(NEXT_UNIT) == d) return 0;
+    dwwrite(d + 0xDC, (dwread(d + 0xDC) & 0xF7FDFFFF) | FLAG_INVINCIBLE);
+    bwrite(d + 0x20, bread(d + 0x20) & 0xFD); // 정지 비트 보장
+    bwrite(d + 0x4E, 0);
+    bwrite(d + 0x4D, 107);
+    return d;
+}
+
+// 0틱 브래킷으로 LO* 공중전함 U + 안전 포탑 T(4/6)를 생성하고 T+0x70 = D로 단 1 DWORD 절단해 U -> T -> D DAG를 완성한다.
+function spawnMovingShotAirship(hostUid, turUid, dummyD, owner, loc) {
+    if (isAllowedAirHost(hostUid) == 0 || isAllowedTurret(turUid) == 0) return 0;
+    if (isValidSharedDummyD(dummyD) == 0) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const origSub = wread(UNITS_SUBUNIT1 + hostUid * 2);
+    wwrite(UNITS_SUBUNIT1 + hostUid * 2, turUid);
+    CreateUnit(1, hostUid, loc, owner);
+    wwrite(UNITS_SUBUNIT1 + hostUid * 2, origSub);
+
+    if (dwread(NEXT_UNIT) == u) return 0;
+    const tPtr = dwread(u + 0x70);
+    if (tPtr == 0 || wread(tPtr + 0x64) != turUid) return 0;
+
+    // 핵심 1 DWORD 절단: T+0x70 = D (U -> T -> D 비대칭 DAG 완성!)
+    dwwrite(tPtr + 0x70, dummyD);
+    return u;
+}
+
+// 2인 다중승무원 포수 바인딩: 포수 플레이어(gunnerP: 0..7)의 공유 선택 배열(0x6284E8+48*p)에 [hostU, 0]을 기록한다.
+function bindGunnerSelection(gunnerP, hostU) {
+    if (gunnerP >= 8 || isAliveUnit(hostU) == 0) return 0;
+    if (dwread(hostU + 0x70) == 0) return 0;
+    const base = SYNC_SEL_BASE + gunnerP * 48;
+    dwwrite(base + 0, hostU);
+    for (var i = 1; i < 12; i++) {
+        dwwrite(base + i * 4, 0);
+    }
+    return 1;
+}
+
+// Order-23 IsSubunit 윈도우 진입: 공격 애니메이션(S+0x20 & 8 != 0)이 이미 시작된 독립 사수 S에만
+// Order 23(Nothing) 전환 -> IsSubunit(0x10) 설정 -> S+0x70 = srcPtr을 기록해 거리 계산 NULL 역참조를 100% 차단한다.
+function enterHijackWindow(shooterS, uid, origFlags, srcPtr) {
+    if (isAliveUnit(shooterS) == 0 || uid >= 228) return 0;
+    if ((bread(shooterS + 0x20) & 8) == 0) return 0; // 공격 애니메이션 진행 중이 아니면 거부!
+    bwrite(shooterS + 0x4E, 0);
+    bwrite(shooterS + 0x4D, 23); // Order 23 Nothing: 사거리 측정 함수 미호출 보장
+    dwwrite(UNITS_FLAGS + uid * 4, origFlags | FLAG_IS_SUBUNIT);
+    dwwrite(shooterS + 0x70, srcPtr);
+    return 1;
+}
+
+// Order-23 IsSubunit 윈도우 종료: 공격 애니메이션 종료 직후 즉시 IsSubunit 플래그와 S+0x70을 0으로 원복한다.
+function exitHijackWindow(shooterS, uid, origFlags) {
+    if (uid < 228) {
+        dwwrite(UNITS_FLAGS + uid * 4, origFlags);
+    }
+    if (shooterS != 0) {
+        dwwrite(shooterS + 0x70, 0);
+    }
+    return 1;
+}

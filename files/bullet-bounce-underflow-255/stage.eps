@@ -1,0 +1,723 @@
+// bullet-bounce-underflow-255 시연 무대: 표적과 사수 배치, 1발 감지, J K L 장면, 키 입력, 추가 점검, 관측, HUD
+// 무기 DAT 쓰기는 main.eps가 tech.eps로 실행하고, 여기서는 요청 값과 장면 상태만 바꾼다.
+// 장면 진행은 사수 쿨다운과 표적 체력 같은 동기 상태로 판정하고, 키 입력만 1인 체험 전용이다.
+import tech as T;
+
+const VK_ARRAY = 0x596A18;      // 로컬 키 상태 (1인 체험 키 감지 전용)
+const UNIT_MAX_HP = 0x662350;   // units.dat[8], 4B (시연 표적 체력만 올린다)
+
+const UID_MARINE = 0;
+const UID_VULTURE = 2;
+const UID_MUTA = 43;
+const UID_KUKULZA = 55;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+
+const VULTURE_HP_VANILLA = 20480;  // 80 x 256
+const TARGET_HP = 5120000;         // 20000 x 256
+const REFILL_BELOW = 1536000;      // 6000 x 256
+const FULL_HIT_256 = 4608;         // 피해 18 x 256
+
+const CAM_X = 992;
+const CAM_Y = 1024;
+const SHOOT_Y = 960;
+const MUTA_X = 968;
+const KUKULZA_X = 904;
+const MUTA_REST_X = 872;
+const KUKULZA_REST_X = 712;
+
+const L_WORK = $L("Location 1");
+const L_SHOOTER = $L("Location 2");
+
+const SETTLE_FRAMES = 2;
+const CHARGE_FRAMES = 64;
+const ORDER_DELAY = 2;
+const IDLE_END_VANILLA = 16;
+const IDLE_END_BOUNCE = 18;
+const HOLD_COOLDOWN = 90;
+const VANILLA_HOLD_COOLDOWN = 120;
+const SHOT_TIMEOUT = 600;
+const STRESS_LIMIT = 550;
+
+// main.eps가 받는 무기 동작 요청
+const REQ_NONE = 0;
+const REQ_VANILLA = 1;
+const REQ_UNDERFLOW_FULL = 2;
+const REQ_UNDERFLOW_RESONANCE = 3;
+const REQ_ARM_SHOT = 4;
+const REQ_IGNITE_BOUNCE = 5;
+
+// 표적 3기 (main.eps가 T.sampleTargetsDamage에 넘긴다)
+const TARGET_CNT = 3;
+const targetPtr = EUDArray(3);
+const targetPrevHp = EUDArray(3);
+const hitOut = EUDArray(3);
+
+// 진행
+var t = 0;
+var phase = 0;
+var pendingReq = 0;
+var settleUntil = 0;
+
+// 경기장 단계: 0 비어 있음, 1 정리 대기, 2 DAT 적용 대기, 3 공격 명령 대기, 4 진행
+var arenaStep = 0;
+var arenaMode = 0;
+var arenaKukulza = 0;
+var arenaTimer = 0;
+var targetsOn = 0;
+var shooter = 0;
+
+// 지금 추적 중인 1발
+var shotFired = 0;
+var fireTick = 0;
+var chainDone = 0;
+var chainEnded = 0;
+var hitStarted = 0;
+var idleTicks = 0;
+var hits = 0;
+var totalDmg256 = 0;
+var lastDmg256 = 0;
+var resPeaks = 0;
+
+// 장면 결과 (마지막으로 끝난 연쇄)
+var act1Hits = 0;
+var act1TotalDmg = 0;
+var act1Done = 0;
+var act2Hits = 0;
+var act2TotalDmg = 0;
+var act2Done = 0;
+var act3Hits = 0;
+var act3ResPeaks = 0;
+var act3TotalDmg = 0;
+var act3Done = 0;
+var guardOk = 0;
+
+// 키 표시
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+const keyPrev = EUDArray(4);
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stOk = 0;
+var stBaseUsed = 0;
+var stressMask = 0;
+var stressAct2Hits = 0;
+var stressDone = 0;
+var stressAct3Peaks = 0;
+var datRestoreOk = 0;
+var slotLeaks = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (T.isCUnitPtr(u) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// CreateUnit 직전의 빈 목록 머리 before에 uid 유닛이 들어갔으면 그 주소, 아니면 0
+function createdAt(before, uid) {
+    if (T.isCUnitPtr(before) == 0) return 0;
+    if (dwread(before + 0x0C) == 0) return 0;
+    if (wread(before + 0x64) != uid) return 0;
+    return before;
+}
+
+// --- main.eps와 주고받는 요청 ---
+
+function request(req) {
+    pendingReq = req;
+}
+
+function pollAction() {
+    var req = pendingReq;
+    pendingReq = REQ_NONE;
+    return req;
+}
+
+function hasTargets() {
+    return targetsOn;
+}
+
+// --- 경기장 ---
+
+function resetShot() {
+    chainDone = 0;
+    chainEnded = 0;
+    hitStarted = 0;
+    idleTicks = 0;
+    hits = 0;
+    totalDmg256 = 0;
+    lastDmg256 = 0;
+    resPeaks = 0;
+}
+
+// 사수와 표적을 지운다. 충전 중인 탄환이 남아 있으면 점화가 끝날 때까지 DAT 전환을 미룬다
+function clearArenaUnits() {
+    RemoveUnit(UID_MUTA, P1);
+    RemoveUnit(UID_KUKULZA, P1);
+    RemoveUnit(UID_VULTURE, P2);
+    targetsOn = 0;
+    shooter = 0;
+    for (var i = 0; i < TARGET_CNT; i++) {
+        targetPtr[i] = 0;
+        targetPrevHp[i] = 0;
+    }
+    settleUntil = t + SETTLE_FRAMES;
+    if (shotFired == 1 && chainDone == 0) {
+        var ignite = fireTick + CHARGE_FRAMES + 8;
+        if (ignite > settleUntil) settleUntil = ignite;
+    }
+    resetShot();
+    shotFired = 0;
+    arenaStep = 0;
+    pendingReq = REQ_NONE;
+}
+
+// 정리가 끝나면 mode를 요청하고, main.eps가 DAT를 바꾼 같은 프레임에 표적과 사수를 놓는다
+function prepareArena(mode, useKukulza) {
+    arenaMode = mode;
+    arenaKukulza = useKukulza;
+    arenaStep = 1;
+    arenaTimer = 0;
+}
+
+function spawnVulture(i, x, y) {
+    boxLoc(L_WORK, x, y, 4);
+    var before = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_VULTURE, L_WORK, P2);
+    var v = createdAt(before, UID_VULTURE);
+    if (v != 0) {
+        dwwrite(v + 0x08, TARGET_HP);
+        // 이동 속도 0과 Hold Position(107): 피격돼도 도주나 선회 없이 삼각 대형에 고정된다
+        dwwrite(v + 0x34, 0);
+        dwwrite(v + 0x58, dwread(v + 0x28));
+        dwwrite(v + 0x5C, 0);
+        bwrite(v + 0x4E, 0);
+        bwrite(v + 0x54, 0);
+        bwrite(v + 0x4D, 107);
+    }
+    targetPtr[i] = v;
+    targetPrevHp[i] = TARGET_HP;
+}
+
+function spawnShooter() {
+    var before = dwread(T.NEXT_UNIT);
+    if (arenaKukulza == 1) {
+        boxLoc(L_SHOOTER, KUKULZA_X, SHOOT_Y, 4);
+        CreateUnit(1, UID_KUKULZA, L_SHOOTER, P1);
+        shooter = createdAt(before, UID_KUKULZA);
+    } else {
+        boxLoc(L_SHOOTER, MUTA_X, SHOOT_Y, 4);
+        CreateUnit(1, UID_MUTA, L_SHOOTER, P1);
+        shooter = createdAt(before, UID_MUTA);
+    }
+}
+
+// 표적을 직접 지정한 Attack Unit(10). 공격 이동처럼 다가가며 표적을 찾지 않아 쿠쿨자가 최소 사거리 안으로 들어가지 않는다
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    dwwrite(sh + 0x58, dwread(tgt + 0x28));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+// main.eps가 DAT를 바꾼 직후 부른다: 표적 3기(변 약 56px 삼각)와 사수 1기
+function onModeApplied() {
+    if (arenaStep != 2) return;
+    dwwrite(UNIT_MAX_HP + 4 * 2, TARGET_HP);
+    spawnVulture(0, 1056, 960);
+    spawnVulture(1, 1104, 932);
+    spawnVulture(2, 1104, 988);
+    targetsOn = 1;
+    spawnShooter();
+    if (stressOn == 1 && stStage == 2) {
+        if (T.checkSafetyGuards() == 1) stressMask = stressMask | 1;
+    }
+    arenaStep = 3;
+    arenaTimer = 0;
+}
+
+function tickArena() {
+    if (arenaStep == 1) {
+        if (t < settleUntil) return;
+        request(arenaMode);
+        arenaStep = 2;
+    } else if (arenaStep == 3) {
+        arenaTimer += 1;
+        if (arenaTimer < ORDER_DELAY) return;
+        attackTarget(shooter, targetPtr[0]);
+        arenaStep = 4;
+    }
+}
+
+// --- 1발 추적 ---
+
+// 자유 체험 재발사 때 많이 깎인 표적 체력을 채운다
+function refillTargets() {
+    for (var i = 0; i < TARGET_CNT; i++) {
+        var v = targetPtr[i];
+        if (isAlive(v) == 1) {
+            if (dwread(v + 0x08) < REFILL_BELOW) {
+                dwwrite(v + 0x08, TARGET_HP);
+                targetPrevHp[i] = TARGET_HP;
+            }
+        }
+    }
+}
+
+function beginShot() {
+    if (shotFired == 1) refillTargets();
+    resetShot();
+    shotFired = 1;
+    fireTick = t;
+    if (arenaKukulza == 1) {
+        request(REQ_IGNITE_BOUNCE);
+        bwrite(shooter + 0x55, HOLD_COOLDOWN);
+    } else {
+        bwrite(shooter + 0x55, VANILLA_HOLD_COOLDOWN);
+    }
+}
+
+// 사거리 밖 휴식 지점으로 물려 자동 재공격을 막고, 다음 발사는 유저가 직접 명령한다
+function sendShooterToRest() {
+    boxLoc(L_SHOOTER, wread(shooter + 0x28), wread(shooter + 0x2A), 24);
+    if (arenaKukulza == 1) {
+        boxLoc(L_WORK, KUKULZA_REST_X, SHOOT_Y, 8);
+        Order(UID_KUKULZA, P1, L_SHOOTER, Move, L_WORK);
+    } else {
+        boxLoc(L_WORK, MUTA_REST_X, SHOOT_Y, 8);
+        Order(UID_MUTA, P1, L_SHOOTER, Move, L_WORK);
+    }
+}
+
+function recordActResult() {
+    var dmg = totalDmg256 / 256;
+    if (phase == 1) {
+        act1Hits = hits;
+        act1TotalDmg = dmg;
+        act1Done = 1;
+    } else if (phase == 2) {
+        act2Hits = hits;
+        act2TotalDmg = dmg;
+        act2Done = 1;
+    } else if (phase == 3) {
+        act3Hits = hits;
+        act3ResPeaks = resPeaks;
+        act3TotalDmg = dmg;
+        act3Done = 1;
+    }
+}
+
+// natural: 타격이 멈춰 끝났으면 1, 시간 초과면 0
+function finishChain(natural) {
+    chainDone = 1;
+    chainEnded = natural;
+    if (stressOn == 0) recordActResult();
+    if (arenaKukulza == 1) request(REQ_ARM_SHOT);
+    if (isAlive(shooter) == 1) {
+        bwrite(shooter + 0x55, 0);
+        sendShooterToRest();
+    }
+}
+
+// 사수 쿨다운이 0에서 오르는 첫 프레임이 발사 다음 프레임이다. 연쇄가 끝날 때까지 2발째를 막는다
+function watchShooter() {
+    if (arenaStep < 3) return;
+    if (isAlive(shooter) == 0) return;
+    var cd = T.readShooterCooldown(shooter);
+    if (shotFired == 0 || chainDone == 1) {
+        if (cd > 0) beginShot();
+        return;
+    }
+    if (arenaKukulza == 1) bwrite(shooter + 0x55, HOLD_COOLDOWN);
+    if (t - fireTick > SHOT_TIMEOUT) finishChain(0);
+}
+
+// main.eps가 T.sampleTargetsDamage로 hitOut을 채운 직후 부른다
+function onDamageSampled() {
+    if (shotFired == 0 || chainDone == 1) return;
+    var n = hitOut[0];
+    if (n > 0) {
+        hits += n;
+        totalDmg256 += hitOut[1];
+        lastDmg256 = hitOut[2];
+        if (lastDmg256 >= FULL_HIT_256) resPeaks += 1;
+        hitStarted = 1;
+        idleTicks = 0;
+    } else if (hitStarted == 1) {
+        idleTicks += 1;
+        var limit = IDLE_END_BOUNCE;
+        if (arenaKukulza == 0) limit = IDLE_END_VANILLA;
+        if (idleTicks >= limit) finishChain(1);
+    }
+}
+
+// --- 장면 J, K, L ---
+
+function startAct(n) {
+    clearArenaUnits();
+    phase = n;
+    centerCam();
+    if (n == 1) {
+        act1Hits = 0;
+        act1TotalDmg = 0;
+        act1Done = 0;
+        prepareArena(REQ_VANILLA, 0);
+    } else if (n == 2) {
+        act2Hits = 0;
+        act2TotalDmg = 0;
+        act2Done = 0;
+        prepareArena(REQ_UNDERFLOW_FULL, 1);
+    } else {
+        act3Hits = 0;
+        act3ResPeaks = 0;
+        act3TotalDmg = 0;
+        act3Done = 0;
+        prepareArena(REQ_UNDERFLOW_RESONANCE, 1);
+    }
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStressStage(n) {
+    stStage = n;
+    stStep = 0;
+    stTimer = 0;
+}
+
+// 1단계: 원판 복원 뒤 뮤탈리스크 1발이 3타, 합 13이면 비트 2
+function stressVanilla() {
+    if (stStep == 0) {
+        prepareArena(REQ_VANILLA, 0);
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (shotFired == 0 || chainDone == 0) return;
+        if (T.isAllVanilla(T.WPN_KUKULZA) == 1 && hits == 3 && totalDmg256 / 256 == 13) stressMask = stressMask | 2;
+        clearArenaUnits();
+        nextStressStage(2);
+    }
+}
+
+// 2단계: 무감쇠 256타. 가드 네 칸은 onModeApplied에서 비트 1, 연쇄와 정리 뒤 유닛 수 복귀면 비트 4
+function stressNoDecay() {
+    if (stStep == 0) {
+        prepareArena(REQ_UNDERFLOW_FULL, 1);
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (shotFired == 0 || chainDone == 0) return;
+        stressAct2Hits = hits;
+        stOk = 0;
+        if (chainEnded == 1 && hits >= 250 && totalDmg256 / 256 >= 4500) stOk = 1;
+        clearArenaUnits();
+        stStep = 2;
+    } else if (stStep == 2) {
+        if (t < settleUntil + 3) return;
+        if (dwread(T.USED_UNITS) == stBaseUsed) {
+            if (stOk == 1) stressMask = stressMask | 4;
+        } else {
+            slotLeaks += 1;
+        }
+        nextStressStage(3);
+    }
+}
+
+// 3단계: 64타 주기 공명. 피크 3회 이상, 합 150..400이면 비트 8
+function stressResonance() {
+    if (stStep == 0) {
+        prepareArena(REQ_UNDERFLOW_RESONANCE, 1);
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (shotFired == 0 || chainDone == 0) return;
+        stressAct3Peaks = resPeaks;
+        var dmg = totalDmg256 / 256;
+        if (chainEnded == 1 && hits >= 250 && resPeaks >= 3 && dmg >= 150 && dmg <= 400) stressMask = stressMask | 8;
+        nextStressStage(4);
+    }
+}
+
+// 4단계: 경기장을 비우고 전부 원판으로 되돌린 뒤 값과 유닛 수를 확인하면 비트 16
+function stressRestore() {
+    if (stStep == 0) {
+        clearArenaUnits();
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (t < settleUntil + 3) return;
+        T.restoreAllVanilla(T.WPN_KUKULZA);
+        dwwrite(UNIT_MAX_HP + 4 * 2, VULTURE_HP_VANILLA);
+        if (T.isAllVanilla(T.WPN_KUKULZA) == 1 && dwread(UNIT_MAX_HP + 4 * 2) == VULTURE_HP_VANILLA) {
+            if (dwread(T.USED_UNITS) == stBaseUsed) {
+                datRestoreOk = 1;
+                stressMask = stressMask | 16;
+            }
+        }
+        stressDone = 1;
+        nextStressStage(5);
+    }
+}
+
+function tickStress() {
+    stTimer += 1;
+    if (stStage == 0) {
+        if (t < settleUntil + 3) return;
+        dwwrite(UNIT_MAX_HP + 4 * 2, TARGET_HP);
+        stBaseUsed = dwread(T.USED_UNITS);
+        nextStressStage(1);
+    } else if (stStage == 1) {
+        stressVanilla();
+    } else if (stStage == 2) {
+        stressNoDecay();
+    } else if (stStage == 3) {
+        stressResonance();
+    } else if (stStage == 4) {
+        stressRestore();
+    }
+    if (stStage >= 1 && stStage <= 3 && stTimer > STRESS_LIMIT) {
+        // 끝나지 않는 단계는 그 비트 없이 원판 복원 단계로 넘어간다
+        nextStressStage(4);
+    }
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) { res = 1; }
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollStressKey() {
+    var f12 = keyPressed(3, 0x7B);
+    if (f12 == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressOn = 1;
+        clearArenaUnits();
+        nextStressStage(0);
+        stOk = 0;
+        stBaseUsed = 0;
+        stressMask = 0;
+        stressAct2Hits = 0;
+        stressDone = 0;
+        stressAct3Peaks = 0;
+        datRestoreOk = 0;
+        slotLeaks = 0;
+    }
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, 0x4A);
+    var kK = keyPressed(1, 0x4B);
+    var kL = keyPressed(2, 0x4C);
+    if (kJ == 1) {
+        stopStress();
+        startAct(1);
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        startAct(2);
+        flashKey(1);
+    } else if (kL == 1) {
+        stopStress();
+        startAct(3);
+        flashKey(2);
+    }
+}
+
+// --- 무대 ---
+
+function initStage() {
+    // 패배 방지용 화면 밖 무적 앵커 (건물이 타일에 맞춰 밀려도 잡히게 넓은 상자로 무적을 건다)
+    boxLoc(L_WORK, 480, 384, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 480, 384, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    boxLoc(L_WORK, 544, 384, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    boxLoc(L_WORK, 544, 384, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // base.scx에 미리 놓인 P12 비콘과 양쪽 마린을 지운다
+    RemoveUnit("(any unit)", P12);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+
+    // P1과 P2 서로 적
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // 경기장 시야
+    boxLoc(L_WORK, CAM_X, CAM_Y, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+
+    startAct(1);
+    flashKey(0);
+}
+
+function stepFrame() {
+    t += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollKeys();
+    pollStressKey();
+    tickArena();
+    watchShooter();
+    if (stressOn == 1) tickStress();
+    guardOk = T.checkSafetyGuards();
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, act1Hits, 202);
+    SetDeaths(P8, SetTo, act1TotalDmg, 203);
+    SetDeaths(P8, SetTo, act1Done, 204);
+    SetDeaths(P8, SetTo, act2Hits, 205);
+    SetDeaths(P8, SetTo, act2TotalDmg, 206);
+    SetDeaths(P8, SetTo, act2Done, 207);
+    SetDeaths(P8, SetTo, act3Hits, 208);
+    SetDeaths(P8, SetTo, act3ResPeaks, 209);
+    SetDeaths(P8, SetTo, act3TotalDmg, 210);
+    SetDeaths(P8, SetTo, act3Done, 211);
+    SetDeaths(P8, SetTo, guardOk, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressAct2Hits, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressAct3Peaks, 216);
+    SetDeaths(P8, SetTo, datRestoreOk, 217);
+    SetDeaths(P8, SetTo, slotLeaks, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+// --- HUD (하단 3줄) ---
+
+// 0 조준, 1 충전, 2 연쇄, 3 끝
+function shotState() {
+    if (shotFired == 0) return 0;
+    if (chainDone == 1) return 3;
+    if (hitStarted == 0 && arenaKukulza == 1) return 1;
+    return 2;
+}
+
+function drawTitle() {
+    var st = shotState();
+    var charge = t - fireTick;
+    if (charge > CHARGE_FRAMES) charge = CHARGE_FRAMES;
+    if (phase == 1) {
+        if (st == 0) {
+            printAt(8, "\x03[1/3 Vanilla Glave] \x04Mutalisk: \x07AIMING");
+        } else if (st == 3) {
+            printAt(8, "\x03[1/3 Vanilla Glave] \x04Chain: \x07DONE  \x04Free Control: \x07right-click a Vulture");
+        } else {
+            printAt(8, "\x03[1/3 Vanilla Glave] \x04Glave: \x07BOUNCING");
+        }
+    } else if (phase == 2) {
+        if (st == 0) {
+            printAt(8, "\x03[2/3 Bounce 0 to 255] \x04Kukulza: \x07AIMING");
+        } else if (st == 1) {
+            printAt(8, "\x03[2/3 Bounce 0 to 255] \x04Glave: \x07CHARGING {}/64", charge);
+        } else if (st == 2) {
+            printAt(8, "\x03[2/3 Bounce 0 to 255] \x04Glave: \x07BOUNCING");
+        } else {
+            printAt(8, "\x03[2/3 Bounce 0 to 255] \x04Chain: \x07DONE  \x04Free Control: \x07right-click a Vulture");
+        }
+    } else if (phase == 3) {
+        if (st == 0) {
+            printAt(8, "\x03[3/3 64-Cycle Resonance] \x04Kukulza: \x07AIMING");
+        } else if (st == 1) {
+            printAt(8, "\x03[3/3 64-Cycle Resonance] \x04Glave: \x07CHARGING {}/64", charge);
+        } else if (st == 2) {
+            printAt(8, "\x03[3/3 64-Cycle Resonance] \x04Glave: \x07BOUNCING");
+        } else {
+            printAt(8, "\x03[3/3 64-Cycle Resonance] \x04Chain: \x07DONE  \x04Free Control: \x07right-click a Vulture");
+        }
+    }
+}
+
+// 1타 피해가 1 미만이면 <1, 3막에서 18이 다시 나오면 FULL로 표시한다
+function drawStats() {
+    var whole = lastDmg256 / 256;
+    var total = totalDmg256 / 256;
+    if (phase == 3) {
+        if (lastDmg256 >= FULL_HIT_256) {
+            printAt(9, "\x04Hits:\x07{}/256  \x04Last Dmg:\x0718 FULL  \x04Total:\x07{}  \x04Resonance Peaks:\x07{}/4", hits, total, resPeaks);
+        } else if (lastDmg256 > 0 && lastDmg256 < 256) {
+            printAt(9, "\x04Hits:\x07{}/256  \x04Last Dmg:\x07<1  \x04Total:\x07{}  \x04Resonance Peaks:\x07{}/4", hits, total, resPeaks);
+        } else {
+            printAt(9, "\x04Hits:\x07{}/256  \x04Last Dmg:\x07{}  \x04Total:\x07{}  \x04Resonance Peaks:\x07{}/4", hits, whole, total, resPeaks);
+        }
+    } else {
+        var cap = 256;
+        if (phase == 1) cap = 3;
+        if (lastDmg256 > 0 && lastDmg256 < 256) {
+            printAt(9, "\x04Hits:\x07{}/{}  \x04Last Dmg:\x07<1  \x04Total Dmg:\x07{}", hits, cap, total);
+        } else {
+            printAt(9, "\x04Hits:\x07{}/{}  \x04Last Dmg:\x07{}  \x04Total Dmg:\x07{}", hits, cap, whole, total);
+        }
+    }
+}
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Vanilla 3-Hit   \x04[K] 256-Hit Full Dmg   \x04[L] 64-Cycle Resonance");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Vanilla 3-Hit   \x07[K] 256-Hit Full Dmg   \x04[L] 64-Cycle Resonance");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Vanilla 3-Hit   \x04[K] 256-Hit Full Dmg   \x07[L] 64-Cycle Resonance");
+    } else {
+        printAt(10, "\x04[J] Vanilla 3-Hit   [K] 256-Hit Full Dmg   [L] 64-Cycle Resonance");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawTitle();
+        drawStats();
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

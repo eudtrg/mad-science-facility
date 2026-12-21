@@ -1,0 +1,245 @@
+// warp-color-frame-control: 워프 실루엣 3색(노랑/빨강/검정) 고정 및 임의 프레임 실시간 제어
+// 호출 순서:
+//   1) 초기화 1회: initColorPft()
+//      - 원판 타일셋(0x57F1DC)과 오더 119/181의 기술 및 애니메이션 슬롯을 백업하고
+//        오더 119 -> anim 208(playframtile 0; wait 3), 오더 181 -> anim 115(wait 125 무한 대기)로 설정
+//   2) 색상 유닛 생성(0틱 DAT 복원):
+//      - beginColorSpawn(carrierUid, carrierSpr, targetImg, noSelect) == 1 확인 -> CreateUnit -> endColorSpawn(...)
+//      - 생성 직후 configureColorUnit(u)로 충돌 무시 및 정지 오더(23) 지정
+//      - 주의: 색상 껍데기 유닛에는 Move/Attack 오더를 직접 주지 않고 MoveUnit 위치 이동과 오더 23/119/181만 사용
+//   3) 색상 고정(생성 후 경과 틱 k = 0 노랑, 1 빨강, 2 검정; 3 이상 비결정적 영역 금지):
+//      - age == k     : requestColorFrame(u, initFrame)  (0x57F1DC 반영 + anim 208 진입, 색상 진행 정지)
+//      - age == k + 1 : requestColorHold(u)              (wait 3 만료 전 anim 115 무한 대기로 잠금)
+//   4) 실시간 프레임/방향 갱신:
+//      - 프레임 변경 틱: requestColorFrame(u, frame) + syncColorDir(u, dir)
+//      - 다음 틱에 연속 변경하지 않으면 반드시 requestColorHold(u) 호출 (wait 3 만료 차단)
+//      - 유휴 틱에는 restoreTileset()으로 0x57F1DC 원복, 완전 해제 시 restoreColorOrders() 호출
+const TILESET_ADDR     = 0x57F1DC; // Game+0xEC 타일셋 번호 (2B, playframtile 읽기)
+const UNITS_FLAGS      = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+const ORDERS_ANIM      = 0x664D40; // orders.dat[15] 시전 iscript 애니메이션 (1B x 189)
+const ORDERS_TECH      = 0x664E00; // orders.dat[14] 시전 기술 번호 (1B x 189, 44=없음)
+const SPRITES_IMAGE_ID = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517, 0..998 유효)
+const IMAGES_DRAW_FUNC = 0x669E28; // images.dat[5] 그리기 방식 (1B x 999, 13=워프 실루엣)
+const IMAGES_CLICKABLE = 0x66C150; // images.dat[2] 클릭 가능 (1B x 999)
+const IMAGES_ISCRIPT   = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999, 0..410 유효)
+
+const UNIT_COUNT    = 228;
+const SPRITE_COUNT  = 517;
+const IMAGE_COUNT   = 999;
+const ISCRIPT_COUNT = 411;
+
+const ORDER_NOTHING2 = 23;  // 초기 색상 진행 대기용 정지 오더
+const ORDER_PFT      = 119; // 지면 타깃 스펠 슬롯 A (Dark Swarm) -> anim 208 (playframtile 0)
+const ORDER_HOLD     = 181; // 지면 타깃 스펠 슬롯 B (Disruption Web) -> anim 115 (wait 125 무한 유지)
+const TECH_NONE      = 44;  // 기술 검사 및 에너지 차감 생략
+
+const ISCRIPT_WARP_PFT = 193; // warpoverlay(anim 0) + playframtile 0(anim 208) + wait 125(anim 115)
+const ANIM_PFT         = 208; // playframtile 0 -> wait 3
+const ANIM_HOLD        = 115; // wait 125 -> goto (영구 유지)
+
+const DRAW_WARP   = 13; // 워프 단색 실루엣 (0=초록, 1=노랑, 2=빨강, 3=검정)
+const DRAW_SHADOW = 10; // 그림자 셰이더 (투명 본체 보조)
+
+const COLOR_YELLOW = 0; // 생성 같은 틱(age=0)에 anim 208 진입
+const COLOR_RED    = 1; // 생성 +1틱(age=1)에 anim 208 진입
+const COLOR_BLACK  = 2; // 생성 +2틱(age=2)에 anim 208 진입
+
+const FLAG_DISABLED   = 0x0400;   // CUnit+0xDC 비활성 상태 (오더 실행 차단)
+const FLAG_NOBRK      = 0x2000;   // CUnit+0xDC 공격 중단 불가 구간 (호출 측 공격 감지 참고용)
+const FLAG_NO_COLLIDE = 0x200000; // CUnit+0xDC 충돌 무시
+const PATH_STUCK      = 0x02;     // CUnit+0x105 경로 대기 비트 (시전 판정 차단)
+const UFLAG_UNSELECT  = 0x10;     // units.dat[22] 선택 및 파인더 제외 (정적 장식 전용)
+
+// 검증된 대표 유닛/스프라이트/이미지 ID
+const UID_ZEALOT     = 65;
+const SPR_ZEALOT     = 201;
+const IMG_ZEALOT     = 151;
+const ISCRIPT_ZEALOT = 163;
+const IMG_BLANK_1F   = 290; // 1프레임 소형 GRP (프레임 >= 1에서 0픽셀 비표시)
+
+const UID_CARRIER_Y = 69; const SPR_CARRIER_Y = 196; // 셔틀 (공중/비은폐/무무기)
+const UID_CARRIER_R = 11; const SPR_CARRIER_R = 227; // 드랍쉽 (공중/비은폐/무무기)
+const UID_CARRIER_B = 45; const SPR_CARRIER_B = 155; // 퀸 (공중/비은폐/무무기)
+
+var ordersInitialized = 0;
+var origTileset  = 0;
+var origTechPft  = 0;
+var origAnimPft  = 0;
+var origTechHold = 0;
+var origAnimHold = 0;
+
+var _colorSpawnActive = 0;
+var _bakSprImg   = 0;
+var _bakImgDraw  = 0;
+var _bakImgIscr  = 0;
+var _bakImgClick = 0;
+var _bakUFlags   = 0;
+
+var _bodySpawnActive = 0;
+var _bakBodySpr  = 0;
+var _bakBodyIscr = 0;
+var _bakBodyDraw = 0;
+
+// --- 1) 생존 및 시전 준비 가드 ---
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function isColorCastReady(u) {
+    if (ordersInitialized == 0) return 0;
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_DISABLED) != 0) return 0;
+    if (bread(u + 0x117) != 0) return 0; // 락다운
+    if (bread(u + 0x119) != 0) return 0; // 정지장
+    if (bread(u + 0x124) != 0) return 0; // 마엘스트롬
+    if ((bread(u + 0x105) & PATH_STUCK) != 0) return 0;
+    return 1;
+}
+
+// --- 2) 오더 슬롯(119/181) 및 타일셋 초기화/복원 ---
+function initColorPft() {
+    if (ordersInitialized == 0) {
+        origTileset  = wread(TILESET_ADDR);
+        origTechPft  = bread(ORDERS_TECH + ORDER_PFT);
+        origAnimPft  = bread(ORDERS_ANIM + ORDER_PFT);
+        origTechHold = bread(ORDERS_TECH + ORDER_HOLD);
+        origAnimHold = bread(ORDERS_ANIM + ORDER_HOLD);
+        ordersInitialized = 1;
+    }
+
+    bwrite(ORDERS_TECH + ORDER_PFT, TECH_NONE);
+    bwrite(ORDERS_ANIM + ORDER_PFT, ANIM_PFT);
+    bwrite(ORDERS_TECH + ORDER_HOLD, TECH_NONE);
+    bwrite(ORDERS_ANIM + ORDER_HOLD, ANIM_HOLD);
+}
+
+function restoreColorOrders() {
+    if (ordersInitialized == 0) return;
+    wwrite(TILESET_ADDR, origTileset);
+    bwrite(ORDERS_TECH + ORDER_PFT, origTechPft);
+    bwrite(ORDERS_ANIM + ORDER_PFT, origAnimPft);
+    bwrite(ORDERS_TECH + ORDER_HOLD, origTechHold);
+    bwrite(ORDERS_ANIM + ORDER_HOLD, origAnimHold);
+    ordersInitialized = 0;
+}
+
+function restoreTileset() {
+    if (ordersInitialized == 0) return;
+    if (wread(TILESET_ADDR) != origTileset) {
+        wwrite(TILESET_ADDR, origTileset);
+    }
+}
+
+// --- 3) 0틱 DAT 브래킷: 색상 껍데기(Script 193 + draw_mode 13) 생성 직전/직후 ---
+function beginColorSpawn(carrierUid, carrierSpr, targetImg, noSelect) {
+    if (_colorSpawnActive != 0) return 0;
+    if (carrierUid >= UNIT_COUNT) return 0;
+    if (carrierSpr >= SPRITE_COUNT) return 0;
+    if (targetImg >= IMAGE_COUNT) return 0;
+
+    _bakSprImg   = wread(SPRITES_IMAGE_ID + carrierSpr * 2);
+    _bakImgDraw  = bread(IMAGES_DRAW_FUNC + targetImg);
+    _bakImgIscr  = dwread(IMAGES_ISCRIPT + targetImg * 4);
+    _bakImgClick = bread(IMAGES_CLICKABLE + targetImg);
+    _bakUFlags   = dwread(UNITS_FLAGS + carrierUid * 4);
+    _colorSpawnActive = 1;
+
+    wwrite(SPRITES_IMAGE_ID + carrierSpr * 2, targetImg);
+    bwrite(IMAGES_DRAW_FUNC + targetImg, DRAW_WARP);
+    dwwrite(IMAGES_ISCRIPT + targetImg * 4, ISCRIPT_WARP_PFT);
+    bwrite(IMAGES_CLICKABLE + targetImg, 0);
+    if (noSelect == 1) {
+        dwwrite(UNITS_FLAGS + carrierUid * 4, _bakUFlags | UFLAG_UNSELECT);
+    }
+    return 1;
+}
+
+function endColorSpawn(carrierUid, carrierSpr, targetImg) {
+    if (_colorSpawnActive == 0) return;
+    if (carrierSpr < SPRITE_COUNT) {
+        wwrite(SPRITES_IMAGE_ID + carrierSpr * 2, _bakSprImg);
+    }
+    if (targetImg < IMAGE_COUNT) {
+        bwrite(IMAGES_DRAW_FUNC + targetImg, _bakImgDraw);
+        dwwrite(IMAGES_ISCRIPT + targetImg * 4, _bakImgIscr);
+        bwrite(IMAGES_CLICKABLE + targetImg, _bakImgClick);
+    }
+    if (carrierUid < UNIT_COUNT) {
+        dwwrite(UNITS_FLAGS + carrierUid * 4, _bakUFlags);
+    }
+    _colorSpawnActive = 0;
+}
+
+function configureColorUnit(u) {
+    if (isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_NO_COLLIDE);
+    bwrite(u + 0x4D, ORDER_NOTHING2);
+    bwrite(u + 0x4E, 0);
+}
+
+// --- 4) 0틱 DAT 브래킷: 투명 본체(원판 iscript 유지 + 1프레임 소형 GRP) 생성 직전/직후 ---
+function beginHiddenBodySpawn(bodySpr, origScript) {
+    if (_bodySpawnActive != 0) return 0;
+    if (bodySpr >= SPRITE_COUNT) return 0;
+    if (origScript >= ISCRIPT_COUNT) return 0;
+
+    _bakBodySpr  = wread(SPRITES_IMAGE_ID + bodySpr * 2);
+    _bakBodyIscr = dwread(IMAGES_ISCRIPT + IMG_BLANK_1F * 4);
+    _bakBodyDraw = bread(IMAGES_DRAW_FUNC + IMG_BLANK_1F);
+    _bodySpawnActive = 1;
+
+    wwrite(SPRITES_IMAGE_ID + bodySpr * 2, IMG_BLANK_1F);
+    dwwrite(IMAGES_ISCRIPT + IMG_BLANK_1F * 4, origScript);
+    bwrite(IMAGES_DRAW_FUNC + IMG_BLANK_1F, DRAW_SHADOW);
+    return 1;
+}
+
+function endHiddenBodySpawn(bodySpr) {
+    if (_bodySpawnActive == 0) return;
+    if (bodySpr < SPRITE_COUNT) {
+        wwrite(SPRITES_IMAGE_ID + bodySpr * 2, _bakBodySpr);
+    }
+    dwwrite(IMAGES_ISCRIPT + IMG_BLANK_1F * 4, _bakBodyIscr);
+    bwrite(IMAGES_DRAW_FUNC + IMG_BLANK_1F, _bakBodyDraw);
+    _bodySpawnActive = 0;
+}
+
+// --- 5) 지면 타깃 스펠 1틱 즉시 발사 및 프레임/방향 제어 ---
+// 자기 좌표 조준으로 회전/이동/에너지/표적유닛 검사 없이 같은 틱에 지정 anim을 호출한다.
+function _fireSelfSpellAnim(u, orderId) {
+    if (isColorCastReady(u) == 0) return 0;
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x58, pos);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4D, orderId);
+    return 1;
+}
+
+function requestColorFrame(u, frameIdx) {
+    if (frameIdx > 0xFFFF) return 0;
+    if (isColorCastReady(u) == 0) return 0;
+    wwrite(TILESET_ADDR, frameIdx);
+    return _fireSelfSpellAnim(u, ORDER_PFT);
+}
+
+function requestColorHold(u) {
+    return _fireSelfSpellAnim(u, ORDER_HOLD);
+}
+
+function syncColorDir(u, dir) {
+    if (isAliveUnit(u) == 0) return;
+    const d = dir & 0xFF;
+    bwrite(u + 0x21, d);
+    bwrite(u + 0x23, d);
+    bwrite(u + 0x4A, d);
+}

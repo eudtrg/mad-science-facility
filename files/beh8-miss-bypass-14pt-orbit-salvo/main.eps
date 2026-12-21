@@ -1,0 +1,45 @@
+// beh8-miss-bypass-14pt-orbit-salvo: 비발키리 탄 행동 8 명중 우회 관통과 14지점 원형 결계진 실행 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 2: 탄 행동 8 + 직격(1) 전환으로 다크스웜과 언덕 빗나감 100% 관통
+    if (S.wantsAct2Arm() == 1) {
+        const ok = T.armBeh8DirectPierce(T.WEP_PHASE_DISRUPTOR);
+        S.onAct2Armed(ok);
+    }
+
+    // 막 3A: 탄 행동 8 + EMP(8) 14지점 원형 결계진 전개
+    if (S.wantsAct3Emp() == 1) {
+        const ok = T.armBeh8OrbitRing(T.WEP_PHASE_DISRUPTOR, T.EXP_EMP);
+        if (ok == 1) T.setBeh8Cooldown(T.WEP_PHASE_DISRUPTOR, 6);
+        S.onAct3EmpArmed(ok);
+    }
+
+    // 막 3B: 탄 행동 8 + 인스네어(10) 14지점 원형 결계진 전환
+    if (S.wantsAct3Ensnare() == 1) {
+        const ok = T.armBeh8OrbitRing(T.WEP_PHASE_DISRUPTOR, T.EXP_ENSNARE);
+        if (ok == 1) T.setBeh8Cooldown(T.WEP_PHASE_DISRUPTOR, 6);
+        S.onAct3EnsnareArmed(ok);
+    }
+
+    // 막 3 종료: 수정한 무기 표 6칸 100% 원복 후 샌드박스 진입
+    if (S.wantsAct3Restore() == 1) {
+        T.restoreBeh8();
+        S.onAct3Restored();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

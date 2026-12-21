@@ -1,0 +1,41 @@
+// 엔진 A* 전체 웨이포인트 추출 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    T.spawnHelper($L("Location 1"), S.PARK_X, S.PARK_Y);
+}
+
+function beforeTriggerExec() {
+    const tick = S.nextTick();
+
+    // 시작 직후 남쪽 통로 경로 추출
+    if (tick == 4) {
+        T.startQuery($L("Location 1"), S.START_X, S.START_Y, S.GOAL_X, S.GOAL_Y, T.MAX_WAYPOINTS);
+    } else if (S.pressedSouthOpen() == 1) {
+        // [J] 남쪽 통로 개방 후 우회 경로 재추출
+        S.openSouthGap();
+    } else if (S.pressedNorthOpen() == 1) {
+        // [K] 남쪽 봉쇄 + 북쪽 통로 개방 후 실시간 재계산
+        S.openNorthGap();
+    } else if (S.pressedReset() == 1) {
+        // [L] 초기 상태로 복귀 후 재추출
+        S.resetStage();
+    } else if (tick != 0 && S.pollPendingQuery() == 1) {
+        // 벽 정리·재배치 직후 엔진 A* 경로 추출 시작
+        T.startQuery($L("Location 1"), S.START_X, S.START_Y, S.GOAL_X, S.GOAL_Y, T.MAX_WAYPOINTS);
+    } else if (tick != 0 && T.getQueryState() == T.STATE_RUNNING) {
+        // 진행 중인 질의를 1단계씩 진행하고 완료 시 마린을 출발시킨다
+        const st = T.stepQuery($L("Location 1"));
+        S.syncMarkers();
+        if (st != T.STATE_RUNNING) S.launchRunner(st);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

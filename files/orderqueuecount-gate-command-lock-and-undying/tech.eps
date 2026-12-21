@@ -1,0 +1,119 @@
+// orderqueuecount-gate-command-lock-and-undying:
+// 전역 DAT 0B. 단일 유닛 CUnit+0x84(orderQueueCount) 1바이트만 조작해
+// 명령 잠금(Command Lock), 0-HP 비무적 불사, 무한 컨슘·브루들링 생존,
+// 안전 해제 후 정상 처치를 제어한다. 금지 칸(CUnit+0x74/+0x134, CSprite+0xD/+0xE) 미접근.
+
+const FIRST_ACTIVE_UNIT = 0x628430; // 활성 CUnit 연결 리스트 헤드 (+0x04 next)
+const LOCK_VALUE        = 20;       // 권장 잠금값 (>= 16: 기존 Shift-큐 최대 8개 팝 감산 대비)
+const LOCK_GATE         = 8;        // 엔진 오더 삽입 거부 문턱값
+const SAFE_LOCK_MIN     = 16;       // 일괄 해제 시 잠금 상태로 판별할 최소값
+
+// 유닛 실존 여부 확인 (0-HP 불사 유닛도 생존으로 인정하므로 +0x08 == 0을 배제하지 않음)
+function isUnitPresent(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 명령 큐 게이트 잠금: CUnit+0x84 = 20 (유저 명령·killUnit·Consume·Broodling 거부)
+function lockOrderQueue(u) {
+    if (isUnitPresent(u) == 0) return 0;
+    bwrite(u + 0x84, 20);
+    return 1;
+}
+
+// 명령 큐 게이트 해제: CUnit+0x84 = 0 (정상 처치·회수 전 필수 선행 호출)
+function unlockOrderQueue(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0) return 0;
+    bwrite(u + 0x84, 0);
+    return 1;
+}
+
+// 현재 0-HP 불사 언데드 상태 판별 (생존 + 스프라이트 활성 + HP == 0)
+function isZeroHpUndying(u) {
+    if (isUnitPresent(u) == 0) return 0;
+    if (dwread(u + 0x08) != 0) return 0;
+    return 1;
+}
+
+// 명령 큐 잠금 상태 조회 (1=잠금 활성, 0=해제)
+function isOrderQueueLocked(u) {
+    if (isUnitPresent(u) == 0) return 0;
+    if (bread(u + 0x84) >= LOCK_GATE) return 1;
+    return 0;
+}
+
+// 명령 큐 잠금 토글 (20 <-> 0; 반환값 1=잠금됨, 0=해제됨)
+function toggleOrderQueueLock(u) {
+    if (isUnitPresent(u) == 0) return 0;
+    if (bread(u + 0x84) >= LOCK_GATE) {
+        bwrite(u + 0x84, 0);
+        return 0;
+    }
+    bwrite(u + 0x84, LOCK_VALUE);
+    return 1;
+}
+
+// 좌표 언더플로 방지용 32x32 로케이션 배치
+function moveLocToUnit(u, loc) {
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    const x1 = (x > 16) ? (x - 16) : 0;
+    const y1 = (y > 16) ? (y - 16) : 0;
+    setloc(loc, x1, y1, x + 16, y + 16);
+}
+
+// 안전 정상 처치: +0x84 = 0 선행 해제 후 KillUnitAt 실행 (미해제 시 유령 숨김 방지)
+function safeKillLocked(u, loc) {
+    if (isUnitPresent(u) == 0) return 0;
+    bwrite(u + 0x84, 0);
+    const owner = bread(u + 0x4C);
+    const uid = wread(u + 0x64);
+    moveLocToUnit(u, loc);
+    if (owner == 0) KillUnitAt(1, uid, loc, P1);
+    else if (owner == 1) KillUnitAt(1, uid, loc, P2);
+    else if (owner == 2) KillUnitAt(1, uid, loc, P3);
+    else if (owner == 3) KillUnitAt(1, uid, loc, P4);
+    else if (owner == 4) KillUnitAt(1, uid, loc, P5);
+    else if (owner == 5) KillUnitAt(1, uid, loc, P6);
+    else if (owner == 6) KillUnitAt(1, uid, loc, P7);
+    else if (owner == 7) KillUnitAt(1, uid, loc, P8);
+    else return 0;
+    return 1;
+}
+
+// 안전 유닛 제거: +0x84 = 0 선행 해제 후 RemoveUnitAt 실행
+function safeRemoveLocked(u, loc) {
+    if (isUnitPresent(u) == 0) return 0;
+    bwrite(u + 0x84, 0);
+    const owner = bread(u + 0x4C);
+    const uid = wread(u + 0x64);
+    moveLocToUnit(u, loc);
+    if (owner == 0) RemoveUnitAt(1, uid, loc, P1);
+    else if (owner == 1) RemoveUnitAt(1, uid, loc, P2);
+    else if (owner == 2) RemoveUnitAt(1, uid, loc, P3);
+    else if (owner == 3) RemoveUnitAt(1, uid, loc, P4);
+    else if (owner == 4) RemoveUnitAt(1, uid, loc, P5);
+    else if (owner == 5) RemoveUnitAt(1, uid, loc, P6);
+    else if (owner == 6) RemoveUnitAt(1, uid, loc, P7);
+    else if (owner == 7) RemoveUnitAt(1, uid, loc, P8);
+    else return 0;
+    return 1;
+}
+
+// 라운드 정리용 일괄 해제: 활성 유닛 리스트에서 +0x84 >= 16인 잠금 개체를 모두 0으로 복원
+function unlockAllLocked() {
+    var u = dwread(FIRST_ACTIVE_UNIT);
+    var step = 0;
+    var cnt = 0;
+    while (u != 0 && step < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x84) >= SAFE_LOCK_MIN) {
+            bwrite(u + 0x84, 0);
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        step += 1;
+    }
+    return cnt;
+}

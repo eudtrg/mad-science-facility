@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-125","table":"orders","index":125,"name":"Attack (Nuke)","does":"Nuclear Missile이 Silo에서 솟아올라 사라진 뒤 대상 좌표(CUnit+0x58) 위 320에서 다시 나타나 내려옴. 발사 때 핵 발사 문구를 띄우고, 10 안에 닿으면 터지는 동작을 걺","ends":"터지는 동작이 끝나면 Die(0)으로 넘어감. 내려오기 전에 쏜 유닛과의 연결이 없으면 Die(0)으로 넘어감","runs":"9프레임마다"}

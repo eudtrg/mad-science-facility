@@ -1,0 +1,37 @@
+// parallel-multibay-upgrade-pipeline:
+// 업그레이드 진행 뮤텍스 비트 해제와 건물별 목표 단계 스태거 배정만으로
+// 전역 DAT와 버튼셋을 0바이트 수정한 채 엔지니어링 베이 3채를 동시 병렬 가동하는 3막 시연
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initPipeline();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 매 프레임 병렬 베이 상태(신규 착수, 완료, 취소, 파괴)와 뮤텍스 재잠금을 동기화
+    const mode = S.pipelineMode();
+    const guardOn = S.guardEnabled();
+    T.stepParallelPipeline(
+        P1,
+        T.UPG_INF_WEAPONS,
+        mode,
+        guardOn,
+        S.paceTicks1(),
+        S.paceTicks2(),
+        S.paceTicks3()
+    );
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

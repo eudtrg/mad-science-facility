@@ -1,0 +1,8 @@
+[main]
+input: cimage-tmprm-clickable-flicker-base.scx
+output: cimage-tmprm-clickable-flicker.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

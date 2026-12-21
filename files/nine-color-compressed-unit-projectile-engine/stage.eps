@@ -1,0 +1,724 @@
+// nine-color-compressed-unit-projectile-engine:
+// 2P(win2) 비대칭 시야 무대:
+//   - 상단: 9색 초압축 질럿 횡렬 (+3 CUnit/9기 세트: +0 6색[0,16,13[0],6,12[16],17] + +1 3색[13[1..3]])
+//   - 중좌: 실전 메딕 Optical Flare(185)/Restoration(180) +0x85=1 인터록 동시 시전
+//   - 하단 [J]: Track 1 5색 직출 드라군 투사체(0,16,13[0],6,17, R=46)
+//   - 중하 [K]: Track 2 5색 0-CUnit 고아(13[1..3], 12[16], df=17 야마토 543) P12 조종기 P1<->P2 비대칭 시야 경계 횡단
+//   - [F12]: 50회 고아 생성·분리·P12 이동·Pylon+0xD0 회수 무누수 + W84 R=42 + Order 48 프로브 + 2P 0x51CA14 동기 검증
+import tech as T;
+
+const SHARED_VIS  = 0x57F1EC;
+const FOG_TICK    = 0x51CE98;
+const TECH_RES    = 0x58CF44; // u8[12][24] (0..23 SC)
+const BW_TECH_RES = 0x58F140; // u8[12][20] (24..43 BW: 24=Restoration, 30=Optical Flare -> idx 0, 6)
+
+const UID_MARINE   = 0;
+const UID_DROPSHIP = 11;  const SPR_DROPSHIP = 227;
+const UID_MEDIC    = 34;
+const UID_DRONE    = 41;  const SPR_DRONE    = 140;
+const UID_OVERLORD = 42;
+const UID_QUEEN    = 45;  const SPR_QUEEN    = 155;
+const UID_ZEALOT   = 65;  const SPR_ZEALOT   = 201; const IMG_ZEALOT = 151; const ISC_ZEALOT = 163;
+const UID_DRAGOON  = 66;  const WPN_DRAGOON  = 66;  const IMG_DRAGOON_PROJ = 523;
+const UID_TEMPLAR  = 67;  const WPN_STORM    = 84;  const IMG_STORM        = 525;
+const UID_SHUTTLE  = 69;  const SPR_SHUTTLE  = 196;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+
+// 2P 비대칭 카메라·시야 (P1 좌측·9색 전경, P2 우측·안개 경계 횡단)
+const P1_CAM_X = 960;  const P1_CAM_Y = 960;
+const P2_CAM_X = 1144; const P2_CAM_Y = 960;
+const CTRL_HOME_X = 640; const CTRL_HOME_Y = 640;
+const REAP_X = 640;      const REAP_Y = 768;
+
+const lineupU    = EUDArray(9); // 9색 본체 CUnit
+const shellU     = EUDArray(3); // 13[1..3] 껍데기 운반체 3기 (+3 CUnit/9기 세트)
+const shellAge   = EUDArray(3);
+const shellState = EUDArray(3); // 0=미잠금, 1=PFT요청됨, 2=홀드잠금됨
+
+const dragU      = EUDArray(5); // Track 1 5색 직출 드라군
+const dragColors = EUDArray(5);
+
+// Track 2 0-CUnit 고아 5기: 0=노랑13[1], 1=빨강13[2], 2=검정13[3], 3=남색12[16], 4=순백df17 야마토(543)
+const orpHostU   = EUDArray(5);
+const orpSp      = EUDArray(5);
+const orpPhase   = EUDArray(5); // 0=없음, 1=워밍업, 2=PFT잠금, 3=Kill대기, 4=분리+구조대기, 5=활성비행(0-CUnit)
+const orpAge     = EUDArray(5);
+const orpX       = EUDArray(5);
+const orpY       = EUDArray(5);
+
+var t             = 0;
+var keyFlashSlot  = 0;
+var keyFlashTick  = 0;
+
+var uCtrlP12      = 0;
+var spCtrlP12     = 0;
+var ctrlRescueOn  = 0;
+
+var uMedic        = 0;
+var uMedicTgt     = 0;
+var uDragTgt      = 0;
+var warp12Age     = 0;
+var warp12Locked  = 0;
+var poseStep      = 0;
+var dragTurn      = 0;
+var dragShots     = 0;
+
+// 관측 지표 (Deaths P8 200..215)
+var lineupReady      = 0; // 9색 본체 + 3껍데기 = 12기 생성 완료(1)
+var medicInterlockOk = 0; // 실전 메딕 Optical Flare(+0x85=1 인터록 중) 실명 적중(1)
+var direct5ColorOk   = 0; // Track 1 5색 직출 투사체 발사(5)
+var orphanActiveCnt  = 0; // Track 2 0-CUnit 활성 고아 수(5)
+var orphanZeroCunit  = 0; // 고아 5기 분리 후 usedUnits 원복 확인(1)
+var orphanCrossFow   = 0; // P12 조종기로 P1->P2 비대칭 안개 경계(x>=1220) 횡단 완료(1)
+var p12CtrlOk        = 0; // P12 소유권(11) 및 NoCollide 확인(1)
+var datCleanOk       = 0; // 전역 DAT 무오염(1)
+
+// F12 스트레스 상태
+var stPhase       = 0;
+var stWait        = 0;
+var stIter        = 0;
+var stBaseUnits   = 0;
+var stReap50Cnt   = 0;
+var stHostU       = 0;
+var stHostSp      = 0;
+var stHostState   = 0;
+var stTemplarU    = 0;
+var stOrd48U      = 0;
+var stMask        = 0;
+var stDone        = 0;
+var syncHashSnap  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAtLocal() {
+    const cp = getcurpl();
+    const lp = getuserplayerid();
+    setcurpl(lp);
+    if (lp == 0) boxLoc($L("Location 1"), P1_CAM_X, P1_CAM_Y, 16);
+    else         boxLoc($L("Location 1"), P2_CAM_X, P2_CAM_Y, 16);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function pollMsqcKey(unitId, slot) {
+    if (Deaths(P1, AtLeast, 1, unitId) || Deaths(P2, AtLeast, 1, unitId)) {
+        SetDeaths(P1, SetTo, 0, unitId);
+        SetDeaths(P2, SetTo, 0, unitId);
+        keyFlashSlot = slot;
+        keyFlashTick = 18;
+        return 1;
+    }
+    return 0;
+}
+
+function pinHold(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FDFFFF);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function clearOrphans() {
+    // 진행 중 호스트는 RemoveUnit으로 정리, 이미 분리된 고아 스프라이트는 Pylon+0xD0으로 무누수 회수
+    RemoveUnit(UID_DRONE, P1);
+    for (var i = 0; i < 5; i++) {
+        if (orpPhase[i] == 5 && orpSp[i] != 0) {
+            if (T.reapOrphanPylon(orpSp[i], $L("Location 1"), P1, REAP_X, REAP_Y) == 1) {
+                orpSp[i] = 0;
+            }
+        }
+        orpHostU[i] = 0;
+        orpSp[i]    = 0;
+        orpPhase[i] = 0;
+        orpAge[i]   = 0;
+    }
+    orphanActiveCnt = 0;
+}
+
+function clearLineupAndTrack1() {
+    // 껍데기 운반체는 반드시 RemoveUnit으로 삭제해 Script 193 Death imgol 332 스킵!
+    RemoveUnit(UID_SHUTTLE,  P1);
+    RemoveUnit(UID_DROPSHIP, P1);
+    RemoveUnit(UID_QUEEN,    P1);
+    RemoveUnit(UID_ZEALOT,   P1);
+    RemoveUnit(UID_DRAGOON,  P1);
+    RemoveUnit(UID_MEDIC,    P1);
+    RemoveUnit(UID_TEMPLAR,  P1);
+    RemoveUnit(UID_MARINE,   P3);
+    RemoveUnit(UID_OVERLORD, P3);
+    for (var i = 0; i < 9; i++) lineupU[i] = 0;
+    for (var k = 0; k < 3; k++) { shellU[k] = 0; shellAge[k] = 0; shellState[k] = 0; }
+    for (var d = 0; d < 5; d++) dragU[d] = 0;
+    uMedic = 0; uMedicTgt = 0; uDragTgt = 0;
+    warp12Age = 0; warp12Locked = 0;
+}
+
+// [J] 9색 초압축 라인업 + 실전 메딕 인터록 + Track 1 5색 직출 투사체 시작
+function startNineColorShowcase() {
+    T.endTickBrackets();
+    T.endDirectProjBracket();
+    clearOrphans();
+    clearLineupAndTrack1();
+
+    // P1 메딕 기술 활성화 (Restoration=BW 0, Optical Flare=BW 6) + 스톰(SC 1) + 드라군 사업(BW upg 47 -> 0x58F32C + 0*15 + 1)
+    bwrite(BW_TECH_RES + 0 * 20 + 0, 1);
+    bwrite(BW_TECH_RES + 0 * 20 + 6, 1);
+    bwrite(TECH_RES    + 0 * 24 + 1, 1);
+    bwrite(0x58F32C    + 0 * 15 + 1, 1);
+
+    // 1) +0 CUnit 6색 본체 (0:원판, 1:환영16, 2:초록13[0], 3:반투명6, 4:남색12[16], 5:순백17)
+    // 상단 HUD(y~888)와 완전히 분리된 y=932 행에 배치해 9색 전원이 가림 없이 보이도록 정렬
+    const yRow = 932;
+    boxLoc($L("Location 1"), 760, yRow, 8); lineupU[0] = T.spawnDirectColorUnit(UID_ZEALOT, IMG_ZEALOT, T.DF_NORMAL,   P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 808, yRow, 8); lineupU[1] = T.spawnDirectColorUnit(UID_ZEALOT, IMG_ZEALOT, T.DF_HOLO,     P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 856, yRow, 8); lineupU[2] = T.spawnDirectColorUnit(UID_ZEALOT, IMG_ZEALOT, T.DF_WARP_PAL, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 904, yRow, 8); lineupU[3] = T.spawnDirectColorUnit(UID_ZEALOT, IMG_ZEALOT, T.DF_CLOAK50,  P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 952, yRow, 8); lineupU[4] = T.spawnWarp12Unit     (UID_ZEALOT, IMG_ZEALOT,                P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 1000, yRow, 8); lineupU[5] = T.spawnDirectColorUnit(UID_ZEALOT, IMG_ZEALOT, T.DF_RADIANT, P1, $L("Location 1"));
+
+    // 2) +1 CUnit 3색 껍데기 (6:노랑13[1], 7:빨강13[2], 8:검정13[3] -> 9기 세트당 총 +3 CUnit!)
+    boxLoc($L("Location 1"), 1048, yRow, 8);
+    lineupU[6] = T.spawnHiddenBody0px(UID_ZEALOT, SPR_ZEALOT, ISC_ZEALOT, P1, $L("Location 1"));
+    shellU[0]  = T.spawnShellCarrier13(UID_SHUTTLE,  SPR_SHUTTLE,  IMG_ZEALOT, P1, $L("Location 1"));
+
+    boxLoc($L("Location 1"), 1096, yRow, 8);
+    lineupU[7] = T.spawnHiddenBody0px(UID_ZEALOT, SPR_ZEALOT, ISC_ZEALOT, P1, $L("Location 1"));
+    shellU[1]  = T.spawnShellCarrier13(UID_DROPSHIP, SPR_DROPSHIP, IMG_ZEALOT, P1, $L("Location 1"));
+
+    boxLoc($L("Location 1"), 1144, yRow, 8);
+    lineupU[8] = T.spawnHiddenBody0px(UID_ZEALOT, SPR_ZEALOT, ISC_ZEALOT, P1, $L("Location 1"));
+    shellU[2]  = T.spawnShellCarrier13(UID_QUEEN,    SPR_QUEEN,    IMG_ZEALOT, P1, $L("Location 1"));
+
+    for (var i = 0; i < 9; i++) {
+        if (lineupU[i] != 0 && i != 4) {
+            pinHold(lineupU[i]);
+            dwwrite(lineupU[i] + 0xDC, dwread(lineupU[i] + 0xDC) | T.FLAG_INVINCIBLE);
+        }
+    }
+    if (lineupU[4] != 0) dwwrite(lineupU[4] + 0xDC, dwread(lineupU[4] + 0xDC) | T.FLAG_INVINCIBLE);
+
+    // 실전 메딕 인터록 대조: P1 메딕이 적 P3 마린에 Optical Flare(Order 185) 실제 시전!
+    boxLoc($L("Location 1"), 744, 992, 16);
+    uMedic = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_MEDIC, $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == uMedic) uMedic = 0;
+    if (uMedic != 0) {
+        wwrite(uMedic + 0xA2, 200 * 256); // 에너지 200
+        dwwrite(uMedic + 0xDC, dwread(uMedic + 0xDC) | T.FLAG_INVINCIBLE);
+    }
+
+    boxLoc($L("Location 1"), 824, 992, 16);
+    uMedicTgt = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_MARINE, $L("Location 1"), P3);
+    if (dwread(T.NEXT_UNIT) == uMedicTgt) uMedicTgt = 0;
+    if (uMedicTgt != 0) {
+        pinHold(uMedicTgt);
+        dwwrite(uMedicTgt + 0x08, 500 * 256);
+        bwrite(uMedicTgt + 0x123, 0); // 실명 0 초기화
+    }
+
+    // Track 1: 5색 직출(0, 16, 13[0], 6, 17) 드라군 5기 + 표적 P3 오버로드(2000 HP)
+    dragColors[0] = T.DF_NORMAL;
+    dragColors[1] = T.DF_HOLO;
+    dragColors[2] = T.DF_WARP_PAL;
+    dragColors[3] = T.DF_CLOAK50;
+    dragColors[4] = T.DF_RADIANT;
+    for (var d = 0; d < 5; d++) {
+        boxLoc($L("Location 1"), 816 + d * 32, 1044, 12);
+        const du = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_DRAGOON, $L("Location 1"), P1);
+        dragU[d] = (dwread(T.NEXT_UNIT) != du) ? du : 0;
+        if (dragU[d] != 0) {
+            dwwrite(dragU[d] + 0xDC, dwread(dragU[d] + 0xDC) | T.FLAG_INVINCIBLE);
+            bwrite(dragU[d] + 0x55, 1); // 능동 홀드 시작
+            bwrite(dragU[d] + 0x56, 1);
+        }
+    }
+    boxLoc($L("Location 1"), 988, 1044, 16);
+    uDragTgt = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_OVERLORD, $L("Location 1"), P3);
+    if (dwread(T.NEXT_UNIT) == uDragTgt) uDragTgt = 0;
+    if (uDragTgt != 0) {
+        pinHold(uDragTgt);
+        dwwrite(uDragTgt + 0x08, 2000 * 256);
+    }
+
+    // 생성 직후 age=0 노랑(shellU[0]) 즉시 1틱 Order 185(anim 208) 프레임 고정 예약!
+    if (shellU[0] != 0) {
+        T.requestPft185(shellU[0], 85, uMedic);
+        shellState[0] = 1;
+    }
+
+    var okCnt = 0;
+    for (var j = 0; j < 9; j++) { if (lineupU[j] != 0) okCnt += 1; }
+    for (var m = 0; m < 3; m++) { if (shellU[m] != 0) okCnt += 1; }
+    lineupReady = (okCnt == 12) ? 1 : 0;
+    warp12Age = 0;
+    warp12Locked = 0;
+    poseStep = 0;
+    dragTurn = 0;
+    dragShots = 0;
+    direct5ColorOk = 0;
+    medicInterlockOk = 0;
+}
+
+// [K] Track 2: 0-CUnit 5색 고아(13[1..3], 12[16], df=17 야마토 543) 베이킹·분리·P12 비대칭 안개 횡단 시작
+function startOrphanTrack2() {
+    clearOrphans();
+    orphanZeroCunit = 0;
+    orphanCrossFow  = 0;
+
+    // 5기 호스트를 지상 유닛과 겹치지 않는 상단 평지(y=832, 48px 간격)에 동시 생성(32방향 units.dat[5] 동쪽 8 베이킹!)
+    // 0: 노랑 13[1], 1: 빨강 13[2], 2: 검정 13[3], 3: 남색 12[16], 4: 순백 df=17 야마토(img 543, iscript 289)
+    const baseUsed = dwread(T.USED_UNIT_COUNT);
+    stBaseUnits = baseUsed;
+
+    boxLoc($L("Location 1"), 768, 832, 8);
+    orpHostU[0] = T.spawnOrphanHostBaked(UID_DRONE, SPR_DRONE, IMG_ZEALOT, T.DF_WARP_PAL, T.ISC_WARP_PFT, 8, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 816, 832, 8);
+    orpHostU[1] = T.spawnOrphanHostBaked(UID_DRONE, SPR_DRONE, IMG_ZEALOT, T.DF_WARP_PAL, T.ISC_WARP_PFT, 8, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 864, 832, 8);
+    orpHostU[2] = T.spawnOrphanHostBaked(UID_DRONE, SPR_DRONE, IMG_ZEALOT, T.DF_WARP_PAL, T.ISC_WARP_PFT, 8, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 912, 832, 8);
+    orpHostU[3] = T.spawnOrphanHostBaked(UID_DRONE, SPR_DRONE, IMG_ZEALOT, T.DF_WARP_IN,  T.ISC_WARP_PFT, 8, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 960, 832, 8);
+    orpHostU[4] = T.spawnOrphanHostBaked(UID_DRONE, SPR_DRONE, T.IMG_YAMATO_CHG, T.DF_RADIANT, T.ISC_STOPPED, 8, P1, $L("Location 1"));
+
+    for (var i = 0; i < 5; i++) {
+        if (orpHostU[i] != 0) {
+            orpSp[i]    = dwread(orpHostU[i] + 0x0C);
+            orpPhase[i] = 1;
+            orpAge[i]   = 0;
+            orpX[i]     = 840;
+            orpY[i]     = 966 + i * 18;
+        }
+    }
+    // age=0 노랑(orpHostU[0]) 즉시 프레임 고정
+    if (orpHostU[0] != 0) {
+        T.requestPft185(orpHostU[0], 85, uMedic);
+        orpPhase[0] = 2;
+    }
+    // 야마토 df=17(iscript 289)는 즉시 KillUnit 준비
+    if (orpHostU[4] != 0) {
+        orpPhase[4] = 3;
+    }
+}
+
+function tickLineupAndMedic() {
+    // 1) 남색 워프(lineupU[4]) k=16틱 진행 후 Order 180(anim 115) 영구 잠금
+    if (warp12Locked == 0 && T.isAliveUnit(lineupU[4]) == 1) {
+        warp12Age += 1;
+        if (warp12Age >= 16) {
+            T.requestHold180(lineupU[4], uMedic);
+            warp12Locked = 1;
+        }
+    }
+
+    // 2) 순백 df=17 본체(lineupU[5]) 32틱마다 미세 회전 재점화 (48틱 자폭 원천 방지)
+    if (T.isAliveUnit(lineupU[5]) == 1 && (t & 31) == 16) {
+        T.pulseWhitePhantom(lineupU[5]);
+    }
+
+    // 3) 3색 껍데기(노/빨/검) 초기 색 잠금(age 0/1/2) 및 실시간 포즈 순환 (Order 185/180 1틱 동적 브래킷!)
+    for (var k = 0; k < 3; k++) {
+        const su = shellU[k];
+        if (T.isAliveUnit(su) == 0) continue;
+        shellAge[k] += 1;
+        if (shellState[k] == 0 && shellAge[k] == k) {
+            T.requestPft185(su, 85, uMedic);
+            shellState[k] = 1;
+        } else if (shellState[k] == 1) {
+            T.requestHold180(su, uMedic);
+            shellState[k] = 2;
+        }
+    }
+
+    // 24틱마다 3색 껍데기 포즈 동시 교체 (85 대기 -> 68 공격 -> 153 걷기) + 다음 틱 즉시 anim 115 홀드
+    if (t > 24 && (t % 24) == 0) {
+        poseStep = (poseStep + 1) % 3;
+        const fr = (poseStep == 0) ? 85 : ((poseStep == 1) ? 68 : 153);
+        for (var m = 0; m < 3; m++) {
+            if (shellState[m] == 2 && T.isAliveUnit(shellU[m]) == 1) {
+                T.requestPft185(shellU[m], fr, uMedic);
+                shellState[m] = 1;
+            }
+        }
+    }
+
+    // 4) 실전 메딕 Optical Flare(Order 185) 동시 시전 검증 (+0x85=1 인터록과 공존!)
+    if (T.isAliveUnit(uMedic) == 1 && T.isAliveUnit(uMedicTgt) == 1) {
+        if (medicInterlockOk == 0 && (t == 22 || (t > 24 && (t % 48) == 22))) {
+            bwrite(uMedicTgt + 0x123, 0);
+            wwrite(uMedic + 0xA2, 200 * 256);
+            wwrite(uMedic + 0x58, wread(uMedicTgt + 0x28));
+            wwrite(uMedic + 0x5A, wread(uMedicTgt + 0x2A));
+            dwwrite(uMedic + 0x5C, uMedicTgt);
+            bwrite(uMedic + 0x4E, 0);
+            bwrite(uMedic + 0x4D, T.ORD_OPTICAL);
+        }
+        if (bread(uMedicTgt + 0x123) != 0) {
+            medicInterlockOk = 1;
+        }
+    }
+}
+
+// Track 1: 5색 직출 드라군 능동 쿨다운 홀드(+0x55/+0x56=1) -> 16틱 윈도우마다 1색씩 해방(+0x85=0) + 0틱 투사체 색 브래킷!
+function tickTrack1DirectBullets() {
+    if (T.isAliveUnit(uDragTgt) == 0) {
+        T.endDirectProjBracket();
+        return;
+    }
+    if (dwread(uDragTgt + 0x08) < 1000 * 256) dwwrite(uDragTgt + 0x08, 2000 * 256);
+
+    const tx = wread(uDragTgt + 0x28);
+    const ty = wread(uDragTgt + 0x2A);
+
+    for (var d = 0; d < 5; d++) {
+        const du = dragU[d];
+        if (T.isAliveUnit(du) == 0) continue;
+        if (bread(du + 0x55) < 2) bwrite(du + 0x55, 1);
+        if (bread(du + 0x56) < 2) bwrite(du + 0x56, 1);
+    }
+
+    if (t < 16) return;
+    const sub = (t - 16) % 16;
+    if (sub == 0) {
+        T.endDirectProjBracket();
+        const idx = dragTurn % 5;
+        const shooter = dragU[idx];
+        if (T.isAliveUnit(shooter) == 1) {
+            const df = dragColors[idx];
+            T.beginDirectProjBracket(IMG_DRAGOON_PROJ, df, WPN_DRAGOON, 46);
+            bwrite(shooter + 0x55, 0);
+            bwrite(shooter + 0x56, 0);
+            bwrite(shooter + 0x85, 0);
+            wwrite(shooter + 0x58, tx);
+            wwrite(shooter + 0x5A, ty);
+            dwwrite(shooter + 0x5C, uDragTgt);
+            bwrite(shooter + 0x4E, 0);
+            bwrite(shooter + 0x4D, 10);
+            dragTurn += 1;
+        }
+    } else if (sub == 13) {
+        // 드라군 투사체 발사 완료(선딜 ~9틱) 후 전역 투사체 DAT 즉시 원복!
+        T.endDirectProjBracket();
+        if (dragShots < 5) dragShots += 1;
+        direct5ColorOk = dragShots;
+    }
+}
+
+// Track 2: 0-CUnit 고아 5기 워밍업 -> Script 250 분리 -> Order 180 구조 -> P12 단일 조종기 안개 경계 횡단!
+function tickTrack2Orphans() {
+    // 직전 틱에 P12 조종기로 구조(Order 180 anim 115)를 걸었으면 지금 복원!
+    if (ctrlRescueOn != 0 && uCtrlP12 != 0) {
+        T.finishP12Move(uCtrlP12, spCtrlP12, UID_OVERLORD, $L("Anywhere"), $L("Location 1"), CTRL_HOME_X, CTRL_HOME_Y);
+        ctrlRescueOn = 0;
+    }
+
+    var rescueUsedThisTick = 0;
+    var activeNow = 0;
+    var anyPendingHost = 0;
+
+    for (var i = 0; i < 5; i++) {
+        const ph = orpPhase[i];
+        if (ph == 0) continue;
+
+        if (ph == 1) {
+            anyPendingHost = 1;
+            orpAge[i] += 1;
+            if (i < 3 && orpAge[i] == i) {
+                T.requestPft185(orpHostU[i], 85, uMedic);
+                orpPhase[i] = 2;
+            } else if (i == 3 && orpAge[i] >= 16) {
+                T.requestHold180(orpHostU[i], uMedic);
+                orpPhase[i] = 3;
+            }
+        } else if (ph == 2) {
+            anyPendingHost = 1;
+            T.requestHold180(orpHostU[i], uMedic);
+            orpPhase[i] = 3;
+        } else if (ph == 3) {
+            anyPendingHost = 1;
+            // 한 번에 1기씩 순차 KillUnit -> T_kill+1 분리+구조 충돌 0 보장!
+            if (rescueUsedThisTick == 0 && orpHostU[i] != 0) {
+                const hx = wread(orpHostU[i] + 0x28);
+                const hy = wread(orpHostU[i] + 0x2A);
+                boxLoc($L("Location 1"), hx, hy, 8);
+                if (i < 4) T.killOrphanHostWith250(UID_DRONE, P1, $L("Location 1"));
+                else       KillUnitAt(1, UID_DRONE, $L("Location 1"), P1);
+                orpPhase[i] = 4;
+                rescueUsedThisTick = 1;
+            }
+        } else if (ph == 4) {
+            anyPendingHost = 1;
+            if (rescueUsedThisTick == 0 && T.tryDetachOrphanHost(orpHostU[i], orpSp[i], UID_DRONE) == 1) {
+                orpHostU[i] = 0;
+                if (i < 4) {
+                    // Script 193 고아: wait 3; end 만료 전 Order 180(anim 115) 구조!
+                    T.beginRescue193OnCtrl(uCtrlP12, orpSp[i], uMedic);
+                    ctrlRescueOn = 1;
+                    rescueUsedThisTick = 1;
+                }
+                orpPhase[i] = 5;
+            }
+        } else if (ph == 5) {
+            activeNow += 1;
+        }
+    }
+
+    orphanActiveCnt = activeNow;
+    if (activeNow == 5 && anyPendingHost == 0 && dwread(T.USED_UNIT_COUNT) <= stBaseUnits) {
+        orphanZeroCunit = 1;
+    }
+
+    // 5기 전원 분리·구조 완료 후 단일 P12 조종기로 편대 전체를 P1(좌) -> P2(우) 안개 경계 너머로 동시 비행!
+    if (activeNow == 5 && ctrlRescueOn == 0 && uCtrlP12 != 0) {
+        var movedAny = 0;
+        for (var j = 0; j < 5; j++) {
+            if (orpPhase[j] != 5 || orpSp[j] == 0) continue;
+            orpX[j] += 6;
+            if (orpX[j] >= 1240) orphanCrossFow = 1;
+            if (orpX[j] > 1340)  orpX[j] = 840;
+            T.moveOrphanViaP12(uCtrlP12, UID_OVERLORD, $L("Anywhere"), $L("Location 1"), orpSp[j], orpX[j], orpY[j]);
+            movedAny = 1;
+        }
+        if (movedAny != 0) {
+            T.finishP12Move(uCtrlP12, spCtrlP12, UID_OVERLORD, $L("Anywhere"), $L("Location 1"), CTRL_HOME_X, CTRL_HOME_Y);
+        }
+    }
+}
+
+function initStage() {
+    T.initEngineDefaults();
+
+    // 2P 비대칭 시야 구성 (P1/P2 상호 시야 공유 끔 + 각자 다른 구역 리빌러)
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy); RunAIScript("Turn OFF Shared Vision for Player 2");
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy); RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(FOG_TICK, 1);
+
+    // P1 좌측 시야(x~612..1188), P2 우측 시야(x~992..1568) -> x~992에 진정한 비대칭 안개 경계 형성!
+    RemoveUnit(UID_REVEALER, P1);
+    RemoveUnit(UID_REVEALER, P2);
+    boxLoc($L("Location 1"), 900, 960, 16);  CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1280, 960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P2);
+
+    // 승리/패배 방지 무적 더미 보급고 (P1/P2/P3)
+    RemoveUnit(UID_DEPOT, P1); RemoveUnit(UID_DEPOT, P2); RemoveUnit(UID_DEPOT, P3);
+    boxLoc($L("Location 1"), 160, 160, 32); const k1 = dwread(T.NEXT_UNIT); CreateUnit(1, UID_DEPOT, $L("Location 1"), P1); if (dwread(T.NEXT_UNIT) != k1) dwwrite(k1 + 0xDC, dwread(k1 + 0xDC) | T.FLAG_INVINCIBLE);
+    boxLoc($L("Location 1"), 256, 160, 32); const k2 = dwread(T.NEXT_UNIT); CreateUnit(1, UID_DEPOT, $L("Location 1"), P2); if (dwread(T.NEXT_UNIT) != k2) dwwrite(k2 + 0xDC, dwread(k2 + 0xDC) | T.FLAG_INVINCIBLE);
+    boxLoc($L("Location 1"), 352, 160, 32); const k3 = dwread(T.NEXT_UNIT); CreateUnit(1, UID_DEPOT, $L("Location 1"), P3); if (dwread(T.NEXT_UNIT) != k3) dwwrite(k3 + 0xDC, dwread(k3 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    // 단일 P12 공용 NoCollide 비행 조종기 생성 (P3 생성 -> GiveUnits P12 이관)
+    RemoveUnit(UID_OVERLORD, P12);
+    uCtrlP12  = T.spawnP12Controller(UID_OVERLORD, $L("Location 1"), CTRL_HOME_X, CTRL_HOME_Y);
+    spCtrlP12 = (uCtrlP12 != 0) ? dwread(uCtrlP12 + 0x0C) : 0;
+    p12CtrlOk = (uCtrlP12 != 0 && bread(uCtrlP12 + 0x4C) == 11 && (dwread(uCtrlP12 + 0xDC) & T.FLAG_NO_COLLIDE) != 0) ? 1 : 0;
+
+    // 9색 라인업은 첫 트리거 프레임(t==1)에서 생성해 껍데기 3색(노/빨/검)의 age=0/1/2 진행을 Track 2 고아와 100% 일치시킨다.
+    lookAtLocal();
+}
+
+function nextTick() {
+    T.endTickBrackets();
+
+    if (Deaths(P8, Exactly, 0, 219) && pollMsqcKey(223, 4) == 1) {
+        T.endDirectProjBracket();
+        SetDeaths(P8, SetTo, 1, 219);
+        stPhase = 0; stWait = 0; stIter = 0; stReap50Cnt = 0;
+        stHostU = 0; stHostSp = 0; stHostState = 0;
+        stTemplarU = 0; stOrd48U = 0; stMask = 0; stDone = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+
+    t += 1;
+    if (t == 1) {
+        startNineColorShowcase();
+        lookAtLocal();
+        datCleanOk = T.isGlobalDatClean();
+        return t;
+    }
+    tickLineupAndMedic();
+    tickTrack1DirectBullets();
+    tickTrack2Orphans();
+    datCleanOk = T.isGlobalDatClean();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (pollMsqcKey(220, 1) == 1) return 1;
+    if (pollMsqcKey(221, 2) == 1) return 2;
+    if (pollMsqcKey(222, 3) == 1) return 3;
+    return 0;
+}
+
+function resetStage() {
+    startNineColorShowcase();
+    lookAtLocal();
+}
+
+// [F12] 스트레스:
+//   Bit 1: Order 48 case 1 -> T+1 Order 23 프로브 + Psionic Storm W84 R=42(df=17) 무크래시 + 0x51CA14 동기 스냅샷
+//   Bit 2: 50회 연속 고아 생성 -> 13[1..3] 잠금 -> Script 250 분리+Order 180 구조 -> P12 이동 -> Pylon+0xD0 회수 무누수(CUnit 델타 0!)
+//   Bit 4: 전역 DAT 100% 원복 일치(0x57F1DC, orders.dat[1/14/15], images.dat[7][332])
+function tickStress() {
+    if (ctrlRescueOn != 0 && uCtrlP12 != 0) {
+        T.finishP12Move(uCtrlP12, spCtrlP12, UID_OVERLORD, $L("Anywhere"), $L("Location 1"), CTRL_HOME_X, CTRL_HOME_Y);
+        ctrlRescueOn = 0;
+    }
+
+    // Phase 0: Order 48 case 1 + W84 R=42 df=17 스톰 무크래시 프로브 시작
+    if (stPhase == 0) {
+        clearOrphans();
+        boxLoc($L("Location 1"), 900, 960, 16);
+        stOrd48U = T.spawnDirectColorUnit(UID_ZEALOT, IMG_ZEALOT, T.DF_NORMAL, P1, $L("Location 1"));
+        if (stOrd48U != 0) T.triggerOrder48Case1(stOrd48U);
+
+        boxLoc($L("Location 1"), 960, 960, 16);
+        const htu = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_TEMPLAR, $L("Location 1"), P1);
+        stTemplarU = (dwread(T.NEXT_UNIT) != htu) ? htu : 0;
+        if (stTemplarU != 0) {
+            wwrite(stTemplarU + 0xA2, 200 * 256);
+            T.beginDirectProjBracket(IMG_STORM, T.DF_RADIANT, WPN_STORM, 42);
+            wwrite(stTemplarU + 0x58, 960);
+            wwrite(stTemplarU + 0x5A, 960);
+            dwwrite(stTemplarU + 0x5C, 0);
+            bwrite(stTemplarU + 0x4E, 0);
+            bwrite(stTemplarU + 0x85, 0);
+            bwrite(stTemplarU + 0x4D, 142); // Psionic Storm (W84, R=42 <= 42)
+        }
+        stWait = 0;
+        stPhase = 1;
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        // T+1: Order 48 case 2 차단 -> Order 23, W84 스톰 브래킷 원복
+        if (stWait == 1) {
+            T.endDirectProjBracket();
+            if (T.isAliveUnit(stOrd48U) == 1) {
+                bwrite(stOrd48U + 0x4E, 0);
+                bwrite(stOrd48U + 0x4D, T.ORD_NOTHING2);
+            }
+        }
+        if (stWait >= 52) {
+            // W84 R=42 df=17 스톰 전 수명 완주 + Order 48 프로브 무크래시 통과!
+            RemoveUnit(UID_TEMPLAR, P1);
+            if (stOrd48U != 0) {
+                boxLoc($L("Location 1"), wread(stOrd48U + 0x28), wread(stOrd48U + 0x2A), 24);
+                RemoveUnitAt(1, UID_ZEALOT, $L("Location 1"), P1);
+                stOrd48U = 0;
+            }
+            stMask |= 1;
+            stBaseUnits = dwread(T.USED_UNIT_COUNT);
+            stIter = 0;
+            stReap50Cnt = 0;
+            stHostState = 0;
+            stPhase = 2;
+        }
+        return;
+    }
+
+    // Phase 2: 50회 연속 고아 생성 -> 13[1] 잠금 -> Script 250 분리 -> Order 180 구조 -> P12 이동 -> Pylon+0xD0 회수!
+    if (stPhase == 2) {
+        if (stHostState == 0) {
+            if (stIter >= 50) {
+                if (stReap50Cnt == 50 && dwread(T.USED_UNIT_COUNT) <= stBaseUnits) {
+                    stMask |= 2;
+                }
+                T.endTickBrackets();
+                if (T.isGlobalDatClean() == 1) {
+                    stMask |= 4;
+                }
+                syncHashSnap = dwread(T.SYNC_RNG_ADDR) & 0x7FFFFFFF;
+                stDone = 1;
+                stPhase = 3;
+                return;
+            }
+            boxLoc($L("Location 1"), 864, 960, 8);
+            stHostU = T.spawnOrphanHostBaked(UID_DRONE, SPR_DRONE, IMG_ZEALOT, T.DF_WARP_PAL, T.ISC_WARP_PFT, stIter & 31, P1, $L("Location 1"));
+            if (stHostU != 0) {
+                stHostSp = dwread(stHostU + 0x0C);
+                T.requestPft185(stHostU, 85, 0);
+                stHostState = 1;
+            }
+            return;
+        }
+        if (stHostState == 1) {
+            T.requestHold180(stHostU, 0);
+            stHostState = 2;
+            return;
+        }
+        if (stHostState == 2) {
+            boxLoc($L("Location 1"), 864, 960, 24);
+            T.killOrphanHostWith250(UID_DRONE, P1, $L("Location 1"));
+            stHostState = 3;
+            return;
+        }
+        if (stHostState == 3) {
+            if (T.tryDetachOrphanHost(stHostU, stHostSp, UID_DRONE) == 1) {
+                stHostU = 0;
+                T.beginRescue193OnCtrl(uCtrlP12, stHostSp, 0);
+                ctrlRescueOn = 1;
+                stHostState = 4;
+            }
+            return;
+        }
+        if (stHostState == 4) {
+            // P12 조종기로 P2 시야 영역 이동 후 Pylon+0xD0 무누수 회수!
+            T.moveOrphanViaP12(uCtrlP12, UID_OVERLORD, $L("Anywhere"), $L("Location 1"), stHostSp, 1248, 960);
+            T.finishP12Move(uCtrlP12, spCtrlP12, UID_OVERLORD, $L("Anywhere"), $L("Location 1"), CTRL_HOME_X, CTRL_HOME_Y);
+            if (T.reapOrphanPylon(stHostSp, $L("Location 1"), P1, REAP_X, REAP_Y) == 1) {
+                stReap50Cnt += 1;
+            }
+            stHostSp = 0;
+            stIter += 1;
+            stHostState = 0;
+            return;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                200);
+    SetDeaths(P8, SetTo, lineupReady,      201);
+    SetDeaths(P8, SetTo, warp12Locked,     202);
+    SetDeaths(P8, SetTo, medicInterlockOk, 203);
+    SetDeaths(P8, SetTo, direct5ColorOk,   204);
+    SetDeaths(P8, SetTo, orphanActiveCnt,  205);
+    SetDeaths(P8, SetTo, orphanZeroCunit,  206);
+    SetDeaths(P8, SetTo, orphanCrossFow,   207);
+    SetDeaths(P8, SetTo, p12CtrlOk,        208);
+    SetDeaths(P8, SetTo, datCleanOk,       209);
+    SetDeaths(P8, SetTo, stReap50Cnt,      210);
+    SetDeaths(P8, SetTo, stMask,           213);
+    SetDeaths(P8, SetTo, syncHashSnap,     214);
+    SetDeaths(P8, SetTo, stDone,           215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const usedU = dwread(T.USED_UNIT_COUNT);
+        printAt(0, "\x03[9-Color Hybrid Engine +3 CUnit/9] \x049-Set:\x07{}\x04 Medic185:\x07{}\x04 Dir5:\x07{}\x04 Orp0U:\x07{}/5\x04 FoW:\x07{}\x04 UsedU:\x07{}", lineupReady, medicInterlockOk, direct5ColorOk, orphanActiveCnt, orphanCrossFow, usedU);
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] 9-Color Lineup + Direct 5-Color Bullets\x04   [K] 0-CUnit Orphans P12 FoW   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] 9-Color Lineup + Direct 5-Color Bullets   \x07[K] 0-CUnit Orphans P12 FoW\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] 9-Color Lineup + Direct 5-Color Bullets   [K] 0-CUnit Orphans P12 FoW   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] 9-Color Lineup + Direct 5-Color Bullets   [K] 0-CUnit Orphans P12 FoW   [L] Reset");
+    }
+}

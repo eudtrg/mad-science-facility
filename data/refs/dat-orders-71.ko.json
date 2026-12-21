@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-71","table":"orders","index":71,"name":"Land (Building)","does":"떠 있는 Terran 건물이 대상 좌표(CUnit+0x58)로 날아가 자리를 검사하고 내려앉음. 내려앉은 자리에 겹친 유닛 일부는 Die(0)을 받고, 곁에 애드온이 있으면 이어 붙임","ends":"다 내려앉으면 다음 오더로 넘어감(예약 오더는 Place Add-On(36)만 남김). 자리가 막혔으면 다음 오더로 넘어감. 이미 앉아 있으면 Lift Off (Building)(72)로 바뀌고 71이 예약됨","runs":"프레임마다"}

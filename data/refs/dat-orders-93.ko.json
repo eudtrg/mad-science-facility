@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-93","table":"orders","index":93,"name":"Idle (Transport)","does":"수송 유닛의 대기. 대상(CUnit+0x5C)이 태울 수 있는 유닛이면 태우러 감","ends":"태울 대상이 있으면 Load Unit (Mobile Transport)(94)로 넘어감. 없으면 머묾(AI 유닛은 Script (Computer)(156))","runs":"9프레임마다"}

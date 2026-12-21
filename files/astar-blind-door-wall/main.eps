@@ -1,0 +1,41 @@
+// 문 유닛(205) 길찾기 맹점 장벽과 파괴형 바리케이드 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const DOOR_HALF_W = 28;
+const DOOR_HALF_H = 30;
+const DOOR_HP     = 120;
+
+function onPluginStart() {
+    T.initDoorWall(0, DOOR_HALF_W, DOOR_HALF_H, DOOR_HP);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 하단 문 205 개방/폐쇄 전환: 충돌 무시 비트 1개로 갇힌 마린을 즉시 통과시킨다.
+    if (S.pressedToggleDoor() == 1) {
+        const nextOpen = S.nextDoorToggleState();
+        T.setDoorOpen(S.getDoor(0), nextOpen);
+        T.setDoorOpen(S.getDoor(1), nextOpen);
+        S.onDoorToggled(nextOpen);
+    }
+
+    // [K] 파괴형 바리케이드 모드: 적 P2 파괴 가능 문 205 배치 + 마린 어택땅 정면 돌파.
+    if (S.pressedDestructibleMode() == 1) {
+        T.initDoorWall(1, DOOR_HALF_W, DOOR_HALF_H, DOOR_HP);
+        S.startDestructibleDemo();
+    }
+
+    // [L] 원판 대조 경주 재시작: 무적 문 205 폐쇄 상태로 복귀해 상하단 동시 재출발.
+    if (S.pressedResetRace() == 1) {
+        T.initDoorWall(0, DOOR_HALF_W, DOOR_HALF_H, DOOR_HP);
+        S.resetRace();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

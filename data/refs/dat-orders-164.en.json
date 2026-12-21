@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-164","table":"orders","index":164,"name":"Script (PSI Provider)","does":"Adds itself to the power-supplying unit list and attaches the power range graphic at its position","ends":"Goes on to the units.dat Idle Order right away","runs":"every 9 frames"}

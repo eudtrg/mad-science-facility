@@ -1,0 +1,137 @@
+// destructible-disruption-web: 플레이어 소유 파괴 가능 디스럽션 웹 라이브러리
+// 구석 무적 P12 센티널 뒤에 적(P1..P8) 소유 uid 105를 이식해 오라와 전투 파괴를 동시에 성립시킨다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const FIRST_PLAYER_UNIT = 0x6283F8;
+const UNITS_FLAGS = 0x664080;
+const UNITS_SIZE = 0x662180;
+const UNITS_EDITOR = 0x661518;
+
+const UID_DWEB = 105;
+const PLAYER_NEUTRAL = 11;
+const FLAG_FLYER = 0x00000004;
+const FLAG_INVINCIBLE = 0x04000000;
+const FLAG_UNDER_DWEB = 0x00008000;
+const SIZE_LARGE = 3;
+const DWEB_MAX_HP = 800;
+
+var datReady = 0;
+var origEditor = 0;
+var origFlags = 0;
+var origSize = 0;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// uid 105를 생성 가능, 공중, 무적 해제, 대형 크기(100% 피해)로 초기화
+function initDestructibleWebDat() {
+    if (datReady == 0) {
+        origEditor = wread(UNITS_EDITOR + UID_DWEB * 2);
+        origFlags = dwread(UNITS_FLAGS + UID_DWEB * 4);
+        origSize = bread(UNITS_SIZE + UID_DWEB);
+    }
+    wwrite(UNITS_EDITOR + UID_DWEB * 2, 0x1CF);
+    dwwrite(UNITS_FLAGS + UID_DWEB * 4, FLAG_FLYER);
+    bwrite(UNITS_SIZE + UID_DWEB, SIZE_LARGE);
+    datReady = 1;
+    return 1;
+}
+
+// 전역 DAT를 원래 값으로 복원
+function restoreDestructibleWebDat() {
+    if (datReady == 0) return 0;
+    wwrite(UNITS_EDITOR + UID_DWEB * 2, origEditor);
+    dwwrite(UNITS_FLAGS + UID_DWEB * 4, origFlags);
+    bwrite(UNITS_SIZE + UID_DWEB, origSize);
+    datReady = 0;
+    return 1;
+}
+
+// 화면 밖 P12 디스럽션 웹 센티널을 무적·영구 상태로 잠근다
+function initWebSentinel(sent) {
+    if (isAliveUnit(sent) == 0) return 0;
+    if (wread(sent + 0x64) != UID_DWEB) return 0;
+    if (bread(sent + 0x4C) != PLAYER_NEUTRAL) return 0;
+    dwwrite(sent + 0xDC, dwread(sent + 0xDC) | FLAG_INVINCIBLE);
+    wwrite(sent + 0x110, 0);
+    return 1;
+}
+
+function isValidSentinel(sent) {
+    if (isAliveUnit(sent) == 0) return 0;
+    if (wread(sent + 0x64) != UID_DWEB) return 0;
+    if (bread(sent + 0x4C) != PLAYER_NEUTRAL) return 0;
+    if ((dwread(sent + 0xDC) & FLAG_INVINCIBLE) == 0) return 0;
+    if (wread(sent + 0x110) != 0) return 0;
+    return 1;
+}
+
+// 유닛 u를 현재 매달린 플레이어 목록에서 안전하게 분리
+function unlinkPlayerUnit(u) {
+    const p = bread(u + 0x4C);
+    const prev = dwread(u + 0x68);
+    const next = dwread(u + 0x6C);
+    if (prev != 0) {
+        dwwrite(prev + 0x6C, next);
+    } else if (dwread(FIRST_PLAYER_UNIT + p * 4) == u) {
+        dwwrite(FIRST_PLAYER_UNIT + p * 4, next);
+    }
+    if (next != 0) dwwrite(next + 0x68, prev);
+    dwwrite(u + 0x68, 0);
+    dwwrite(u + 0x6C, 0);
+}
+
+// 플레이어 소유 uid 105를 P12 센티널 바로 뒤에 이식 (prev != 0 보장으로 사망·만료 시 자동 안전 정리)
+function spliceWebBehindSentinel(sent, web) {
+    if (isValidSentinel(sent) == 0) return 0;
+    if (isAliveUnit(web) == 0) return 0;
+    if (wread(web + 0x64) != UID_DWEB) return 0;
+    if (web == sent) return 0;
+    if (bread(web + 0x4C) >= PLAYER_NEUTRAL) return 0;
+    unlinkPlayerUnit(web);
+    const oldNext = dwread(sent + 0x6C);
+    dwwrite(web + 0x68, sent);
+    dwwrite(web + 0x6C, oldNext);
+    if (oldNext != 0) dwwrite(oldNext + 0x68, web);
+    dwwrite(sent + 0x6C, web);
+    return 1;
+}
+
+// 파괴 가능 적 디스럽션 웹 활성화: P12 센티널 뒤 이식 + 무적 해제 + 체력·수명 설정
+function activateDestructibleWeb(sent, web, hp, duration) {
+    if (datReady == 0) return 0;
+    if (hp == 0 || hp > DWEB_MAX_HP) return 0;
+    if (spliceWebBehindSentinel(sent, web) == 0) return 0;
+    dwwrite(web + 0xDC, dwread(web + 0xDC) & 0xFBFFFFFF);
+    dwwrite(web + 0x08, hp * 256);
+    wwrite(web + 0x110, duration);
+    return 1;
+}
+
+function isUnderDWeb(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_UNDER_DWEB) != 0) return 1;
+    return 0;
+}
+
+function isSplicedBehind(sent, web) {
+    if (isValidSentinel(sent) == 0) return 0;
+    if (isAliveUnit(web) == 0) return 0;
+    if (dwread(web + 0x68) == sent && dwread(sent + 0x6C) == web) return 1;
+    return 0;
+}
+
+function isSentinelListClean(sent) {
+    if (isValidSentinel(sent) == 0) return 0;
+    if (dwread(FIRST_PLAYER_UNIT + PLAYER_NEUTRAL * 4) != sent) return 0;
+    if (dwread(sent + 0x68) != 0) return 0;
+    if (dwread(sent + 0x6C) != 0) return 0;
+    return 1;
+}

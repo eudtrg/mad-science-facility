@@ -1,0 +1,42 @@
+// 공중 유닛 그림자를 42px에서 7px 저공 높이로 고정한다.
+// 방식 1: beginLowShadow(uid) -> CreateUnit -> endLowShadow() (같은 프레임 0프레임 스왑, 생산 유닛까지 적용하려면 원복 생략)
+// 방식 2: applyLowShadow(u) (이미 배치된 공중 유닛이나 아비터에 전역 DAT 수정 없이 1회 적용)
+
+var savedComp = 0;
+var savedHuman = 0;
+var bracketUid = 228;
+
+// 생성 직전 units.dat[12]/[13]을 Order 26으로 바꾼다. 아비터(71, 86)는 은폐장 초기화 오더 130 보존을 위해 applyLowShadow를 쓴다.
+function beginLowShadow(unitId) {
+    if (unitId >= 228 || bracketUid < 228) return 0;
+    if ((dwread(0x664080 + unitId * 4) & 0x05) != 0x04) return 0;  // 공중 비건물만 허용
+    if (unitId == 71 || unitId == 86) return 0;                    // 아비터/다니모스(Order 130 보존)
+    savedComp = bread(0x662EA0 + unitId);
+    savedHuman = bread(0x662268 + unitId);
+    bracketUid = unitId;
+    bwrite(0x662EA0 + unitId, 26);
+    bwrite(0x662268 + unitId, 26);
+    return 1;
+}
+
+// CreateUnit 직후 같은 프레임에 원본 기본 오더를 복원한다.
+function endLowShadow() {
+    if (bracketUid >= 228) return;
+    bwrite(0x662EA0 + bracketUid, savedComp);
+    bwrite(0x662268 + bracketUid, savedHuman);
+    bracketUid = 228;
+}
+
+// 이미 존재하는 공중 유닛에 전역 DAT 변경 없이 Order 26을 1회 주입한다.
+function applyLowShadow(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 0 || ord == 76 || ord == 130 || ord == 150) return 0;  // 사망, 업그레이드, 아비터 초기화, 복원 진행 중 제외
+    if ((dwread(u + 0xDC) & 0x465) != 0x005) return 0;                // 완성 공중, 비탑승, 비비활성
+    const uid = wread(u + 0x64);
+    if (uid >= 228 || bread(0x663150 + uid) < 12) return 0;           // 이륙 건물(고도 4)의 Order 150 고도 하락 차단
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    wwrite(u + 0x58, 0xFFFF);                                         // 부호 확장 -1로 현재 X(>=0)와 무조건 불일치
+    bwrite(u + 0x4D, 26);
+    return 1;
+}

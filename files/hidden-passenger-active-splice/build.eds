@@ -1,0 +1,8 @@
+[main]
+input: hidden-passenger-active-splice-base.scx
+output: hidden-passenger-active-splice.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

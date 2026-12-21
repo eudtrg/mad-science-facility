@@ -1,0 +1,8 @@
+[main]
+input: beh9-maxrange-shl8-backfire-decouple-base.scx
+output: beh9-maxrange-shl8-backfire-decouple.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

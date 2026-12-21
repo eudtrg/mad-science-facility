@@ -1,0 +1,65 @@
+// 멀티플레이 배속 변경 뒤 턴 레이트 명령(0x5F)을 직접 보내 턴 가중치를 다시 계산시키는 라이브러리
+// 턴 가중치 표(0x51CE70..0x51CE8B)는 EUD로 쓸 수 없고, 엔진이 0x5F 명령을 처리할 때만 다시 계산된다.
+
+const SPEED_FASTEST_MS = 0x5124F0;     // Fastest 프레임 주기 ms (4B, 기본 42)
+const TURN_WEIGHT_FASTEST = 0x51CE88;  // Fastest 턴 가중치 (4B, 읽기 전용, 1000 이상)
+const NET_TURN_RATE = 0x596824;        // 현재 턴 레이트 (4B, 1..24)
+const NET_SEND_BUF = 0x654880;         // 이 창의 송신 명령 버퍼 (512B)
+const NET_SEND_USED = 0x654AA0;        // 송신 버퍼에 쌓인 바이트 수 (4B)
+const NET_SEND_MAX = 0x57F0D8;         // 네트워크 공급자 최대 메시지 크기 (4B, 128..512)
+const LOCAL_PLAYER_ID = 0x512684;      // 이 창의 플레이어 번호 (0..7)
+
+const PKT_TURN_RATE = 0x5F;
+const MAX_FASTEST_FRAME_MS = 126;      // 엔진 프레임 시계 리셋 상한(기본 주기의 3배). 넘기면 슬로 모션 대신 가속 폭주
+const MIN_TURN_RATE = 1;
+const MAX_TURN_RATE = 24;
+const MIN_SYNC_HEADER = 7;             // 턴 전송 직후 버퍼 앞에 먼저 쌓이는 동기 체크섬 명령 길이
+const MAX_SLOT_BYTES = 512;
+
+// 0ms 프레임과 126ms를 넘는 프레임은 게임 루프를 폭주시키므로 거부한다.
+function setFastestFrameMs(frameMs) {
+    if (frameMs == 0 || frameMs > MAX_FASTEST_FRAME_MS) return 0;
+    dwwrite(SPEED_FASTEST_MS, frameMs);
+    return 1;
+}
+
+function readFastestFrameMs() {
+    return dwread(SPEED_FASTEST_MS);
+}
+
+// HUD와 관측 전용. 리플레이에 남지 않는 명령으로 바뀌는 값이라 타이머, 스폰, 데스 같은 동기 분기에 쓰지 않는다.
+function readFastestTurnWeight() {
+    return dwread(TURN_WEIGHT_FASTEST);
+}
+
+// HUD와 관측 전용. 동기 분기에 쓰지 않는다.
+function readTurnRate() {
+    return dwread(NET_TURN_RATE);
+}
+
+// sender 창에서만 송신 버퍼 끝에 [0x5F, turnRate] 2바이트를 이어 쓴다.
+// 앞 7바이트 동기 체크섬 명령을 보호하고, 싱글플레이(길이 0)와 버퍼 넘침은 거부한다.
+function sendTurnRatePacket(sender, turnRate) {
+    if (turnRate < MIN_TURN_RATE || turnRate > MAX_TURN_RATE) return 0;
+    if (sender >= 8) return 0;
+    if ((dwread(LOCAL_PLAYER_ID) & 0xFF) != sender) return 0;
+    var used = dwread(NET_SEND_USED);
+    var maxB = dwread(NET_SEND_MAX);
+    if (maxB > MAX_SLOT_BYTES) maxB = MAX_SLOT_BYTES;
+    if (used < MIN_SYNC_HEADER) return 0;
+    if (used >= maxB || maxB - used < 2) return 0;
+    bwrite(NET_SEND_BUF + used, PKT_TURN_RATE);
+    bwrite(NET_SEND_BUF + used + 1, turnRate);
+    dwwrite(NET_SEND_USED, used + 2);
+    return 1;
+}
+
+// 모든 창이 같은 프레임에 같은 값으로 부른다. 프레임 주기는 모든 창이 바꾸고, 명령은 sender 창만 보낸다.
+// 송신 여부와 상관없이 같은 값을 돌려줘 반환값이 창마다 갈리지 않게 한다.
+function applySpeedAndRecalc(frameMs, turnRate, sender) {
+    if (frameMs == 0 || frameMs > MAX_FASTEST_FRAME_MS) return 0;
+    if (turnRate < MIN_TURN_RATE || turnRate > MAX_TURN_RATE) return 0;
+    dwwrite(SPEED_FASTEST_MS, frameMs);
+    sendTurnRatePacket(sender, turnRate);
+    return 1;
+}

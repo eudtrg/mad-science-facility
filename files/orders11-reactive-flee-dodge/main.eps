@@ -1,0 +1,46 @@
+// 전투 오더 6종(orders.dat[11]) 피격 자동 회피 해금과 원판 대조 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 원판 복원: 전투 오더 6종의 피격 자동 회피를 끄고 분대를 정위치 홀드로 정렬한다.
+    if (S.pressedRestoreVanilla() == 1) {
+        T.restoreCombatReactiveFlee();
+        S.resetSquads();
+    }
+
+    // [K] 회피 해금: 전투 오더 6종(Stop, Move, Attack, Hold)의 피격 자동 회피를 켜고
+    // 원판 구간 피격으로 고착된 자동 표적 잠금을 즉시 해제한다.
+    if (S.pressedEnableFlee() == 1) {
+        T.enableCombatReactiveFlee();
+        for (var i = 0; i < 5; i++) {
+            if (S.needsLockClear(S.topSquad[i]) == 1) T.clearReactiveFleeLock(S.topSquad[i]);
+            if (S.needsLockClear(S.botSquad[i]) == 1) T.clearReactiveFleeLock(S.botSquad[i]);
+        }
+    }
+
+    // [L] 분대 리셋: 현재 모드를 유지한 채 양 구역 분대를 정위치와 홀드 상태로 되돌린다.
+    if (S.pressedResetSquads() == 1) {
+        S.resetSquads();
+    }
+
+    // 해금 상태에서는 비교전 분대원의 주변 전파 잠금을 매 틱 정리해 연쇄 산개를 유지한다.
+    // (상단 대조 마린은 대상에서 제외해 대공 반격 대조를 유지한다.)
+    if (S.isFleeEnabled() == 1) {
+        for (var j = 0; j < 5; j++) {
+            if (S.needsLockClear(S.topSquad[j]) == 1) T.clearReactiveFleeLock(S.topSquad[j]);
+            if (S.needsLockClear(S.botSquad[j]) == 1) T.clearReactiveFleeLock(S.botSquad[j]);
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

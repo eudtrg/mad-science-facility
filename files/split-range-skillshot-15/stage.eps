@@ -1,0 +1,606 @@
+// 시연 무대: 0에너지 해병, 표적, 검은 안개 구역, 키 입력, 화면 안내, P8 기록, F12 자체 점검
+import tech as T;
+
+// 키 입력
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// 다음 생성 유닛 포인터
+const NEXT_UNIT = 0x628438;
+
+const keyPrev = EUDArray(4);
+
+// 장면 상태
+var tickCount = 0;
+var hero = 0;
+var anchorX = 0;
+var anchorY = 0;
+var sceneId = 1;
+var resetCount = 0;
+var popWait = 0;
+var flashTimer = 0;
+var curQ = 0;
+
+// 화면 표시용 현재 값
+var liveCasts = 0;
+var liveFog = 0;
+var liveDrift1 = 0;
+var livePeakQ = 0;
+var livePopCnt = 0;
+var liveDrift2 = 0;
+var seq1 = 0;
+var seq2 = 0;
+var seq3 = 0;
+var s2CastActive = 0;
+var s2CastX = 0;
+var s2CastY = 0;
+
+// 누적 검증 값 (P8 사망 수 기록)
+var s1UnitHits = 0;
+var s1GroundHits = 0;
+var s1FogHits = 0;
+var s1MaxDrift = 0;
+var s2PeakQ = 0;
+var s2PopCnt = 0;
+var s2SeqOk = 0;
+var s2CastDrift = 0;
+
+// 스트레스 점검 상태
+var stTick = 0;
+var stHero = 0;
+var stStartX = 0;
+var stStartY = 0;
+var stInterceptCnt = 0;
+var stressMask = 0;
+var stressSlotsOk = 0;
+var stressDone = 0;
+
+const bkTechEng = EUDArray(15);
+const bkWeapTgt = EUDArray(15);
+const bkQueue = EUDArray(15);
+const bkWeapon = EUDArray(15);
+const bkTech = EUDArray(15);
+const bkHilite = EUDArray(15);
+const bkReq = EUDArray(15);
+const bkObsc = EUDArray(15);
+
+function absDiff(a, b) {
+    if (a >= b) { return a - b; }
+    return b - a;
+}
+
+// 로케이션을 (x, y) 중심, 반경 r 사각형으로 옮긴다
+function boxLoc(loc, x, y, r) {
+    var lx = 0;
+    var ly = 0;
+    if (x > r) { lx = x - r; }
+    if (y > r) { ly = y - r; }
+    setloc(loc, lx, ly, x + r, y + r);
+}
+
+// 이번 프레임에 새로 눌렸으면 1
+function keyPressed(slot, vk) {
+    var down = 0;
+    if (bread(VK_ARRAY + vk) != 0) { down = 1; }
+    var hit = 0;
+    if (down == 1 && keyPrev[slot] == 0) { hit = 1; }
+    keyPrev[slot] = down;
+    return hit;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            SetDeaths(P8, SetTo, 1, 219);
+            stTick = 0;
+            stHero = 0;
+            stInterceptCnt = 0;
+            stressMask = 0;
+            stressSlotsOk = 0;
+            stressDone = 0;
+        }
+    }
+}
+
+function makeInvincible(p) {
+    dwwrite(p + 0xDC, dwread(p + 0xDC) | 0x04000000);
+}
+
+function centerCamera() {
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 무적·에너지 0 해병을 생성하고 포인터를 돌려준다
+function spawnMarineAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const p = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == p) { return 0; }
+    if (T.isAliveUnit(p) == 0) { return 0; }
+    if (wread(p + 0x64) != 0) { return 0; }
+    makeInvincible(p);
+    wwrite(p + 0xA2, 0);
+    return p;
+}
+
+function spawnHero() {
+    hero = spawnMarineAt(800, 1012);
+    if (hero != 0) {
+        anchorX = wread(hero + 0x28);
+        anchorY = wread(hero + 0x2A);
+    }
+}
+
+function spawnUltraAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const p = dwread(NEXT_UNIT);
+    CreateUnit(1, "Zerg Ultralisk", $L("Location 1"), P2);
+    if (dwread(NEXT_UNIT) != p && T.isAliveUnit(p) == 1) {
+        if (wread(p + 0x64) == 39) { bwrite(p + 0x4D, 107); }
+    }
+}
+
+function spawnZealotAt(x, y) {
+    boxLoc($L("Location 2"), x, y, 8);
+    const p = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Zealot", $L("Location 2"), P1);
+    if (dwread(NEXT_UNIT) != p && T.isAliveUnit(p) == 1) {
+        if (wread(p + 0x64) == 65) {
+            makeInvincible(p);
+            bwrite(p + 0x4D, 107);
+        }
+    }
+}
+
+function spawnFlagAt(x, y) {
+    boxLoc($L("Location 2"), x, y, 8);
+    CreateUnit(1, "Flag", $L("Location 2"), P1);
+}
+
+function spawnMineAt(x, y) {
+    boxLoc($L("Location 2"), x, y, 4);
+    CreateUnit(1, "Spider Mine", $L("Location 2"), P1);
+}
+
+function spawnRevealer(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+}
+
+function killEnemiesNear(x, y) {
+    boxLoc($L("Location 2"), x, y, 56);
+    KillUnitAt(All, "Any unit", $L("Location 2"), P2);
+}
+
+// 공중 유닛을 생성 직후 처치해 지면 충돌 없는 폭발 연출을 만든다 (P2 전용, 시야 누수 없음)
+function airBurst(ord, x, y) {
+    boxLoc($L("Location 2"), x, y, 4);
+    if (ord == T.ORD_W) {
+        CreateUnit(1, "Terran Battlecruiser", $L("Location 2"), P2);
+        boxLoc($L("Location 2"), x, y, 64);
+        KillUnitAt(1, "Terran Battlecruiser", $L("Location 2"), P2);
+    } else if (ord == T.ORD_E) {
+        CreateUnit(1, "Protoss Arbiter", $L("Location 2"), P2);
+        boxLoc($L("Location 2"), x, y, 64);
+        KillUnitAt(1, "Protoss Arbiter", $L("Location 2"), P2);
+    } else {
+        CreateUnit(1, "Protoss Carrier", $L("Location 2"), P2);
+        boxLoc($L("Location 2"), x, y, 64);
+        KillUnitAt(1, "Protoss Carrier", $L("Location 2"), P2);
+    }
+}
+
+function removeSceneUnits() {
+    RemoveUnit("Zerg Ultralisk", P2);
+    RemoveUnit("Flag", P1);
+    RemoveUnit("Spider Mine", P1);
+    RemoveUnit("Protoss Zealot", P1);
+}
+
+// 영웅이 원위치에 대기열 없이 있으면 유지하고, 아니면 깔끔하게 다시 만든다
+function ensureHeroHome() {
+    var keep = 0;
+    if (T.isAliveUnit(hero) == 1) {
+        const hx = wread(hero + 0x28);
+        const hy = wread(hero + 0x2A);
+        if (absDiff(hx, 800) <= 2 && absDiff(hy, 1012) <= 2 && T.getQueueCount(hero) == 0) {
+            keep = 1;
+            anchorX = hx;
+            anchorY = hy;
+            wwrite(hero + 0xA2, 0);
+        } else {
+            boxLoc($L("Location 1"), hx, hy, 24);
+            RemoveUnitAt(1, "Terran Marine", $L("Location 1"), P1);
+        }
+    }
+    if (keep == 0) { spawnHero(); }
+}
+
+function resetLive() {
+    liveCasts = 0;
+    liveFog = 0;
+    liveDrift1 = 0;
+    livePeakQ = 0;
+    livePopCnt = 0;
+    liveDrift2 = 0;
+    curQ = 0;
+    seq1 = 0;
+    seq2 = 0;
+    seq3 = 0;
+    s2CastActive = 0;
+    popWait = 0;
+}
+
+function initStage() {
+    SetResources(P1, SetTo, 0, OreAndGas);
+    boxLoc($L("Location 1"), 64, 64, 16);
+    CreateUnit(1, "Terran Supply Depot", $L("Location 1"), P1);
+    SetInvincibility(Enable, "Terran Supply Depot", P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 128, 64, 16);
+    CreateUnit(1, "Protoss Pylon", $L("Location 1"), P2);
+    SetInvincibility(Enable, "Protoss Pylon", P2, $L("Location 1"));
+
+    // 왼쪽·중앙만 밝혀 우측 미탐험 검은 안개를 그대로 유지한다
+    spawnRevealer(896, 960);
+    spawnHero();
+    spawnUltraAt(992, 956);
+    centerCamera();
+    sceneId = 1;
+    resetLive();
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) { return 0; }
+    tickCount += 1;
+    return tickCount;
+}
+
+function pollCommand() {
+    const kj = keyPressed(0, KEY_J);
+    const kk = keyPressed(1, KEY_K);
+    const kl = keyPressed(2, KEY_L);
+    if (Deaths(P8, AtLeast, 1, 219)) { return 0; }
+    if (kj == 1) { return 1; }
+    if (kk == 1) { return 2; }
+    if (kl == 1) { return 3; }
+    return 0;
+}
+
+function startScene(n) {
+    removeSceneUnits();
+    RemoveUnit("Map Revealer", P1);
+    spawnRevealer(896, 960);
+    ensureHeroHome();
+    resetLive();
+    if (n == 1) {
+        spawnUltraAt(992, 956);
+        sceneId = 1;
+    } else {
+        spawnRevealer(1152, 960);
+        spawnUltraAt(1008, 920);
+        spawnUltraAt(1120, 920);
+        spawnUltraAt(1200, 1000);
+        sceneId = 2;
+    }
+}
+
+function resetStage() {
+    resetCount += 1;
+    removeSceneUnits();
+    RemoveUnit("Map Revealer", P1);
+    RemoveUnit("Terran Marine", P1);
+    hero = 0;
+    spawnRevealer(896, 960);
+    spawnHero();
+    centerCamera();
+    spawnUltraAt(992, 956);
+    sceneId = 1;
+    resetLive();
+    flashTimer = 24;
+}
+
+function shouldPopNext() {
+    if (popWait == 1) { return 1; }
+    return 0;
+}
+
+function onSkillCast(ord, tx, ty, tp, qCnt) {
+    killEnemiesNear(tx, ty);
+    if (sceneId == 1) {
+        if (tx >= 1220) {
+            spawnMineAt(tx, ty);
+            spawnFlagAt(tx, ty);
+        } else if (tp == 0) {
+            spawnFlagAt(tx, ty);
+        }
+        airBurst(ord, tx, ty);
+        if (tx >= 1220) {
+            s1FogHits += 1;
+            liveFog += 1;
+        } else if (tp != 0) {
+            s1UnitHits += 1;
+        } else {
+            s1GroundHits += 1;
+        }
+        liveCasts += 1;
+        if (qCnt == 0) { popWait = 1; } else { popWait = 14; }
+    } else {
+        airBurst(ord, tx, ty);
+        if (ord == T.ORD_T) { spawnZealotAt(tx, ty); } else { spawnFlagAt(tx, ty); }
+        livePopCnt += 1;
+        if (livePopCnt > s2PopCnt) { s2PopCnt = livePopCnt; }
+        if (livePopCnt == 1) {
+            s2CastX = wread(hero + 0x28);
+            s2CastY = wread(hero + 0x2A);
+            seq1 = ord;
+            s2CastActive = 1;
+        } else if (livePopCnt == 2) {
+            seq2 = ord;
+        } else if (livePopCnt == 3) {
+            seq3 = ord;
+            if (seq1 == T.ORD_W && seq2 == T.ORD_E && seq3 == T.ORD_T) { s2SeqOk = 1; }
+        }
+        if (qCnt > 0) { popWait = 14; } else { popWait = 1; }
+    }
+}
+
+// ---------- 스트레스 점검 (F12 전용) ----------
+
+function injectOrder(u, ord) {
+    if (T.isAliveUnit(u) == 0) { return; }
+    T.keepOrderReq(ord);
+    wwrite(u + 0x58, 992);
+    wwrite(u + 0x5A, 956);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function stressGuards() {
+    var g = 0;
+    if (T.setupSkillOrder(189, 14, 270) == 0) { g += 1; }
+    if (T.setupSkillOrder(0x77, 44, 270) == 0) { g += 1; }
+    if (T.keepOrderReq(189) == 0) { g += 1; }
+    if (T.setCardButton(9, 1, 228, T.REQ_ALWAYS, T.ACT_MOVE, 0, 664) == 0) { g += 1; }
+    if (T.bindHeroSkillCard(228) == 0) { g += 1; }
+    if (T.getCatalogTech(15) == 255) { g += 1; }
+    if (T.getCatalogOrder(15) == 255) { g += 1; }
+    if (T.harvestSkillshot(0) == 0) { g += 1; }
+    if (T.popNextOrder(0) == 0) { g += 1; }
+    if (T.stopMoveFields(0) == 0) { g += 1; }
+    if (g == 10) { stressMask = stressMask | 1; }
+}
+
+function stressCatalog() {
+    for (var i = 0; i < 15; i++) {
+        const bo = T.CATALOG_ORDERS[i];
+        const bt = T.CATALOG_TECHS[i];
+        bkTechEng[i] = wread(T.TECH_ENERGY + bt * 2);
+        bkWeapTgt[i] = bread(T.ORD_WEAP_TGT + bo);
+        bkQueue[i] = bread(T.ORD_QUEUE + bo);
+        bkWeapon[i] = bread(T.ORD_WEAPON + bo);
+        bkTech[i] = bread(T.ORD_TECH + bo);
+        bkHilite[i] = wread(T.ORD_HILITE + bo * 2);
+        bkReq[i] = wread(T.ORD_REQ + bo * 2);
+        bkObsc[i] = bread(T.ORD_OBSCURED + bo);
+    }
+    var sentOk = 0;
+    if (dwread(T.WPN_MIN + T.SENTINEL_W * 4) == 0x7FFFFFFF) {
+        if (dwread(T.WPN_MAX + T.SENTINEL_W * 4) == 0x7FFF) { sentOk = 1; }
+    }
+    stressSlotsOk = 0;
+    for (var j = 0; j < 15; j++) {
+        const so = T.CATALOG_ORDERS[j];
+        const st = T.CATALOG_TECHS[j];
+        const icon = 270 + j;
+        var ok = T.setupSkillOrder(so, st, icon);
+        if (wread(T.TECH_ENERGY + st * 2) != 0) { ok = 0; }
+        if (bread(T.ORD_WEAP_TGT + so) != 0) { ok = 0; }
+        if (bread(T.ORD_QUEUE + so) != 1) { ok = 0; }
+        if (bread(T.ORD_WEAPON + so) != T.SENTINEL_W) { ok = 0; }
+        if (bread(T.ORD_TECH + so) != 0x2C) { ok = 0; }
+        if (wread(T.ORD_HILITE + so * 2) != icon) { ok = 0; }
+        if (wread(T.ORD_REQ + so * 2) != 3) { ok = 0; }
+        if (bread(T.ORD_OBSCURED + so) != 0xBD) { ok = 0; }
+        if (ok == 1) { stressSlotsOk += 1; }
+    }
+    wwrite(T.ORD_REQ + T.ORD_W * 2, 0xFFFF);
+    T.keepOrderReq(T.ORD_W);
+    var reqOk = 0;
+    if (wread(T.ORD_REQ + T.ORD_W * 2) == 3) { reqOk = 1; }
+    if (sentOk == 1 && stressSlotsOk == 15 && reqOk == 1) { stressMask = stressMask | 2; }
+}
+
+function stressSpawn() {
+    stHero = spawnMarineAt(704, 1012);
+    if (stHero != 0) {
+        bwrite(stHero + 0x4D, 107);
+        stStartX = wread(stHero + 0x28);
+        stStartY = wread(stHero + 0x2A);
+    }
+}
+
+function stressVerify(k) {
+    const vo = T.getCatalogOrder(k);
+    var ok = 0;
+    if (T.isAliveUnit(stHero) == 1) {
+        if (bread(stHero + 0x4D) == vo) {
+            if (wread(stHero + 0x28) == stStartX) {
+                if (wread(stHero + 0x2A) == stStartY) { ok = 1; }
+            }
+        }
+    }
+    const got = T.harvestSkillshot(stHero);
+    const popped = T.popNextOrder(stHero);
+    if (T.isAliveUnit(stHero) == 1) { bwrite(stHero + 0x85, 0); }
+    if (ok == 1 && got == vo && popped == 1) { stInterceptCnt += 1; }
+}
+
+function stressCancel() {
+    injectOrder(stHero, T.ORD_W);
+    T.harvestSkillshot(stHero);
+    if (T.isAliveUnit(stHero) == 1) {
+        bwrite(stHero + 0x4E, 0);
+        bwrite(stHero + 0x4D, 2);
+        dwwrite(stHero + 0xDC, dwread(stHero + 0xDC) & 0xFBFFFFFF);
+    }
+    boxLoc($L("Location 1"), stStartX, stStartY, 24);
+    SetInvincibility(Disable, "Terran Marine", P1, $L("Location 1"));
+    KillUnitAt(1, "Terran Marine", $L("Location 1"), P1);
+}
+
+function stressRestore() {
+    for (var i = 0; i < 15; i++) {
+        const ro = T.CATALOG_ORDERS[i];
+        const rt = T.CATALOG_TECHS[i];
+        wwrite(T.TECH_ENERGY + rt * 2, bkTechEng[i]);
+        bwrite(T.ORD_WEAP_TGT + ro, bkWeapTgt[i]);
+        bwrite(T.ORD_QUEUE + ro, bkQueue[i]);
+        bwrite(T.ORD_WEAPON + ro, bkWeapon[i]);
+        bwrite(T.ORD_TECH + ro, bkTech[i]);
+        wwrite(T.ORD_HILITE + ro * 2, bkHilite[i]);
+        wwrite(T.ORD_REQ + ro * 2, bkReq[i]);
+        bwrite(T.ORD_OBSCURED + ro, bkObsc[i]);
+    }
+    var match = 0;
+    for (var j = 0; j < 15; j++) {
+        const co = T.CATALOG_ORDERS[j];
+        const ct = T.CATALOG_TECHS[j];
+        if (wread(T.TECH_ENERGY + ct * 2) == bkTechEng[j]) { match += 1; }
+        if (bread(T.ORD_WEAP_TGT + co) == bkWeapTgt[j]) { match += 1; }
+        if (bread(T.ORD_QUEUE + co) == bkQueue[j]) { match += 1; }
+        if (bread(T.ORD_WEAPON + co) == bkWeapon[j]) { match += 1; }
+        if (bread(T.ORD_TECH + co) == bkTech[j]) { match += 1; }
+        if (wread(T.ORD_HILITE + co * 2) == bkHilite[j]) { match += 1; }
+        if (wread(T.ORD_REQ + co * 2) == bkReq[j]) { match += 1; }
+        if (bread(T.ORD_OBSCURED + co) == bkObsc[j]) { match += 1; }
+    }
+    var demoOk = 1;
+    if (bread(T.ORD_WEAPON + T.ORD_W) != T.SENTINEL_W) { demoOk = 0; }
+    if (bread(T.ORD_WEAPON + T.ORD_E) != T.SENTINEL_W) { demoOk = 0; }
+    if (bread(T.ORD_WEAPON + T.ORD_T) != T.SENTINEL_W) { demoOk = 0; }
+    if (wread(T.ORD_REQ + T.ORD_W * 2) != 3) { demoOk = 0; }
+    if (wread(T.ORD_REQ + T.ORD_E * 2) != 3) { demoOk = 0; }
+    if (wread(T.ORD_REQ + T.ORD_T * 2) != 3) { demoOk = 0; }
+    if (bread(T.ORD_OBSCURED + T.ORD_W) != 0xBD) { demoOk = 0; }
+    if (bread(T.ORD_OBSCURED + T.ORD_E) != 0xBD) { demoOk = 0; }
+    if (bread(T.ORD_OBSCURED + T.ORD_T) != 0xBD) { demoOk = 0; }
+    if (dwread(T.WPN_MIN + T.SENTINEL_W * 4) != 0x7FFFFFFF) { demoOk = 0; }
+    if (dwread(T.WPN_MAX + T.SENTINEL_W * 4) != 0x7FFF) { demoOk = 0; }
+    if (match == 120 && demoOk == 1) { stressMask = stressMask | 8; }
+}
+
+function stressFinish() {
+    if (stInterceptCnt == 15) {
+        if (T.isAliveUnit(stHero) == 0) {
+            if (T.harvestSkillshot(stHero) == 0) {
+                if (T.popNextOrder(stHero) == 0) { stressMask = stressMask | 4; }
+            }
+        }
+    }
+    stressRestore();
+    if (stressMask == 15) { stressDone = 1; }
+}
+
+function tickStress() {
+    stTick += 1;
+    if (stTick == 1) {
+        stressGuards();
+        stressCatalog();
+        stressSpawn();
+    } else if (stTick <= 31) {
+        if (stTick == 2 && T.isAliveUnit(stHero) == 1) {
+            stStartX = wread(stHero + 0x28);
+            stStartY = wread(stHero + 0x2A);
+        }
+        if (stTick % 2 == 0) {
+            injectOrder(stHero, T.getCatalogOrder((stTick - 2) / 2));
+        } else {
+            stressVerify((stTick - 3) / 2);
+        }
+    } else if (stTick == 32) {
+        stressCancel();
+    } else if (stTick == 38) {
+        stressFinish();
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (popWait > 0) { popWait -= 1; }
+    if (flashTimer > 0) { flashTimer -= 1; }
+    if (T.isAliveUnit(hero) == 1) {
+        const hx = wread(hero + 0x28);
+        const hy = wread(hero + 0x2A);
+        if (sceneId == 1) {
+            liveDrift1 = absDiff(hx, anchorX) + absDiff(hy, anchorY);
+            if (liveDrift1 > s1MaxDrift) { s1MaxDrift = liveDrift1; }
+        } else {
+            curQ = T.getQueueCount(hero);
+            if (curQ > livePeakQ) { livePeakQ = curQ; }
+            if (curQ > s2PeakQ) { s2PeakQ = curQ; }
+            if (s2CastActive == 1) {
+                const d = absDiff(hx, s2CastX) + absDiff(hy, s2CastY);
+                if (d > liveDrift2) { liveDrift2 = d; }
+                if (d > s2CastDrift) { s2CastDrift = d; }
+                if (livePopCnt >= 3 && popWait == 0) { s2CastActive = 0; }
+            }
+        }
+    }
+}
+
+// 검증 지표를 P8 사망 수에 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, tickCount, 200);
+    SetDeaths(P8, SetTo, s1UnitHits, 201);
+    SetDeaths(P8, SetTo, s1GroundHits, 202);
+    SetDeaths(P8, SetTo, s1FogHits, 203);
+    SetDeaths(P8, SetTo, s1MaxDrift, 204);
+    SetDeaths(P8, SetTo, s2PeakQ, 205);
+    SetDeaths(P8, SetTo, s2PopCnt, 206);
+    SetDeaths(P8, SetTo, s2SeqOk, 207);
+    SetDeaths(P8, SetTo, s2CastDrift, 208);
+    SetDeaths(P8, SetTo, sceneId, 209);
+    SetDeaths(P8, SetTo, resetCount, 210);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressSlotsOk, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (sceneId == 1) {
+            printAt(0, "\x03[1/2 Global & Black Fog]  \x04Marine [W][E][T]  \x07Casts:{}  Fog:{}  Walk:{}px", liveCasts, liveFog, liveDrift1);
+        } else {
+            printAt(0, "\x03[2/2 Shift Queue Combo]  \x04Move + Shift[W->E->T]  \x07Queue:{} (Peak:{})  Combo:{}/3  Drift:{}px", curQ, livePeakQ, livePopCnt, liveDrift2);
+        }
+        var slot = 0;
+        if (sceneId == 2) { slot = 1; }
+        if (flashTimer > 0) { slot = 2; }
+        if (slot == 0) {
+            printAt(10, "\x07[J] Global & Fog   \x04[K] Shift 3-Combo   [L] Reset   \x03([W][E][T] Cast)");
+        } else if (slot == 1) {
+            printAt(10, "\x04[J] Global & Fog   \x07[K] Shift 3-Combo   \x04[L] Reset   \x03([W][E][T] Cast)");
+        } else {
+            printAt(10, "\x04[J] Global & Fog   [K] Shift 3-Combo   \x07[L] Reset   \x03([W][E][T] Cast)");
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

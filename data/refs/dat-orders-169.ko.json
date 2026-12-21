@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-169","table":"orders","index":169,"name":"Close Door","does":"동작이 끝나는 신호가 오면 문을 닫음. 충돌을 다시 켜고 높이를 종류의 기본값으로 되돌린 뒤 겹친 유닛을 비켜나게 함","ends":"신호가 오면 units.dat 복귀 명령으로 넘어감","runs":"9프레임마다"}

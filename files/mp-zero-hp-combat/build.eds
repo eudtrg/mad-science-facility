@@ -1,0 +1,8 @@
+[main]
+input: mp-zero-hp-combat-base.scx
+output: mp-zero-hp-combat.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

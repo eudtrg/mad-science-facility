@@ -1,0 +1,22 @@
+[main]
+input: inputmanager-write-100hz-camera-and-ui-events-base.scx
+output: inputmanager-write-100hz-camera-and-ui-events.scx
+
+[freeze]
+freeze : 0
+
+[MSQC]
+QCUnit: 58
+QCLoc: Location 1
+QCPlayer: P11
+QC_XY: 128, 128
+QCDebug: false
+NotTyping ; KeyDown(J) : 220, 1
+NotTyping ; KeyDown(K) : 221, 1
+NotTyping ; KeyDown(L) : 222, 1
+NotTyping ; KeyDown(F12) : 223, 1
+MemoryX(0x596AF8, AtLeast, 1, 0xFF) : 224, 1
+MemoryX(0x596AFC, AtLeast, 1, 0xFF) : 225, 1
+MemoryX(0x596B00, AtLeast, 1, 0xFF) : 226, 1
+
+[main.eps]

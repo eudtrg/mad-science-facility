@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-65","table":"orders","index":65,"name":"Move&Attack (Scarab)","does":"Scarab이 수명을 90 이하로 맞추고 잠깐 충돌 없이 출발한 뒤 대상(CUnit+0x5C)이나 대상 좌표를 쫓음. 지상 무기 사거리의 반 안에 들면 터지는 동작을 걺","ends":"터지는 동작이 끝나면 Die(0)으로 넘어감. 대상이 안 보이고 448 밖이라 쫓기를 그만두면 다음 오더로 넘어감","runs":"프레임마다"}

@@ -1,0 +1,548 @@
+// khala-templar-hero-warp: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 및 절제 검증 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const ALL_CNT    = 0x582324; // All Unit Counts Table: (uid * 12 + p) * 4
+const DONE_CNT   = 0x584DE4; // Completed Unit Counts Table: (uid * 12 + p) * 4
+const KILL_CNT   = 0x5878A4; // Killed Unit Counts Table: (uid * 12 + p) * 4
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 무대 구도 (64x64-badlands-water.scx, 640x480 기준 CenterView(1024, 1088) -> screen_x=x-704, screen_y=y-896)
+// 상단 물 강줄기: y=928..1055 (screen_y=32..159), 남안 평지: y=1056..1248 (screen_y=160..352)
+//   - P1 프로브(64):         (752, 1152) -> screen (48, 256)
+//   - P1 아레나 파일런(156):  (832, 1136) -> screen (128, 240)  [전력 범위 x: 576..1087]
+//   - P1 하이 템플러(67):    (1088, 1136) -> screen (384, 240) [클릭 (384, 234), pos=8 클릭 (569, 455)]
+//   - 차원 관문 4x3 권장 위치: (960, 1136) -> screen (256, 240) [tx=28..31, ty=34..36, x=896..1024, y=1088..1184]
+//   - 물 위 불가 호버:        (960, 1024) -> screen (256, 128) [전력장 내부이나 물 타일 -> 빨강]
+//   - 무전력 외곽 호버:       (1216, 1136) -> screen (512, 240) [평지이나 파일런 전력 밖 -> 빨강]
+//   - P2 저글링 3기:         (1252,1104), (1268,1136), (1252,1160) -> screen (548,208), (564,240), (548,264)
+//   - 화면 밖 보급 파일런:    (160, 160)  [아레나와 1200px+ 이격, 인구 여유 전용]
+const CAM_X          = 1024;
+const CAM_Y          = 1088;
+const START_ORE      = 3000;
+const START_GAS      = 500;
+
+const PYLON_UID      = 156;
+const ZERGLING_UID   = 37;
+
+const SUPPLY_PYLON_X = 160;
+const SUPPLY_PYLON_Y = 160;
+
+const PROBE_X        = 752;
+const PROBE_Y        = 1152;
+const PYLON_X        = 832;
+const PYLON_Y        = 1136;
+const HT_X           = 1088;
+const HT_Y           = 1136;
+const WARP_X         = 960;
+const WARP_Y         = 1136;
+const WATER_TEST_X   = 960;
+const WATER_TEST_Y   = 1024;
+const UNPOW_TEST_X   = 1216;
+const UNPOW_TEST_Y   = 1136;
+const PROBE_PYLON_X  = 1152;
+const PROBE_PYLON_Y  = 1136;
+
+const ZERG_X         = [1252, 1268, 1252];
+const ZERG_Y         = [1104, 1136, 1160];
+
+var t              = 0;
+var supplyPylon    = 0;
+var arenaPylon     = 0;
+var ht             = 0;
+var probe          = 0;
+var warpStarted    = 0;
+var fenixCharged   = 0;
+var resetPending   = 0;
+
+// 실시간 HUD 및 관측 스냅샷
+var curGateAll     = 0;
+var curGateDone    = 0;
+var curGateUnpow   = 0;
+var curFenixDone   = 0;
+var curPylonAlive  = 0;
+var curZergKills   = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick         = 0;
+var stPhase        = 0;
+var stSub          = 0;
+var stWait         = 0;
+var stMask         = 0;
+var stDone         = 0;
+var stProbe        = 0;
+var stHt           = 0;
+var stPylon        = 0;
+var stBasePylons   = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function countAllP1(uid) {
+    return dwread(ALL_CNT + (uid * 12 + 0) * 4);
+}
+
+function countDoneP1(uid) {
+    return dwread(DONE_CNT + (uid * 12 + 0) * 4);
+}
+
+function countZergKillsP1() {
+    return dwread(KILL_CNT + (ZERGLING_UID * 12 + 0) * 4);
+}
+
+function clearArenaUnits() {
+    setloc($L("Location 1"), 640, 800, 1408, 1344);
+    RemoveUnitAt(All, PYLON_UID, $L("Location 1"), P1);
+    RemoveUnit(T.WARPGATE_UID, P1);
+    RemoveUnit(T.FENIX_UID,    P1);
+    RemoveUnit(T.HT_UID,       P1);
+    RemoveUnit(T.PROBE_UID,    P1);
+    RemoveUnit(ZERGLING_UID,   P2);
+}
+
+function spawnZerglings() {
+    RemoveUnit(ZERGLING_UID, P2);
+    for (var i = 0; i < 3; i++) {
+        const z = spawnPtr(ZERGLING_UID, P2, ZERG_X[i], ZERG_Y[i]);
+        holdUnit(z);
+    }
+}
+
+function spawnDemoActors() {
+    if (isAlive(supplyPylon) == 0) {
+        supplyPylon = spawnPtr(PYLON_UID, P1, SUPPLY_PYLON_X, SUPPLY_PYLON_Y);
+        if (supplyPylon != 0) {
+            boxLoc($L("Location 1"), SUPPLY_PYLON_X, SUPPLY_PYLON_Y, 32);
+            SetInvincibility(Enable, PYLON_UID, P1, $L("Location 1"));
+        }
+    }
+
+    arenaPylon = spawnPtr(PYLON_UID,   P1, PYLON_X, PYLON_Y);
+    ht         = spawnPtr(T.HT_UID,    P1, HT_X,    HT_Y);
+    probe      = spawnPtr(T.PROBE_UID, P1, PROBE_X, PROBE_Y);
+    holdUnit(ht);
+    holdUnit(probe);
+    spawnZerglings();
+
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, START_GAS, Gas);
+    warpStarted  = 0;
+    fenixCharged = 0;
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    boxLoc($L("Location 1"), 784,  976,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 976,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 976,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 784,  1136, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1136, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 1136, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    dwwrite(0x51CE98, 1);
+
+    spawnDemoActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedRespawn() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedDestroyPylon() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function respawnPylonAndZerglings() {
+    if (isAlive(arenaPylon) == 0) {
+        arenaPylon = spawnPtr(PYLON_UID, P1, PYLON_X, PYLON_Y);
+    }
+    if (Command(P2, Exactly, 0, ZERGLING_UID)) {
+        spawnZerglings();
+    }
+    SetResources(P1, SetTo, START_ORE, Ore);
+}
+
+function destroyArenaPylon() {
+    if (isAlive(arenaPylon) == 1) {
+        boxLoc($L("Location 1"), PYLON_X, PYLON_Y, 48);
+        KillUnitAt(1, PYLON_UID, $L("Location 1"), P1);
+    }
+}
+
+function resetArena() {
+    clearArenaUnits();
+    arenaPylon   = 0;
+    ht           = 0;
+    probe        = 0;
+    warpStarted  = 0;
+    fenixCharged = 0;
+    resetPending = 2;
+}
+
+// 스트레스 + 실시간 절제 검증 (Deaths P8 219 == 1 전용)
+// Bit 1: 7주소 무결성 + 0x57F27C 0/1 왕복 + 가드 차단
+// Bit 2: 하이 템플러 Order 31 물 타일 및 무전력 평지 차단 확인 (4x3 배치 / RequiresPsi 검증)
+// Bit 4: 프로브(64) 원판 파일런 건설 성공 확인 (order_req_table 프로브 보존)
+// Bit 8: 차원 관문 정전(anim 24) -> 복전(anim 27) -> KillUnit 정리 (고인돌 0)
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            const uSlot = T.findUnitReqSlot();
+            const oSlot = T.findOrderReqSlot();
+            var ok7 = 1;
+            if (bread(T.AVAIL_BASE + 0 * 228 + T.WARPGATE_UID) != 1) ok7 = 0;
+            if (bread(T.AVAIL_BASE + 0 * 228 + T.FENIX_UID) != 1) ok7 = 0;
+            if (uSlot == 0 || wread(uSlot) != T.WARPGATE_UID || wread(uSlot + 4) != T.HT_UID) ok7 = 0;
+            if (uSlot == 0 || wread(uSlot + 8) != T.FENIX_UID || wread(uSlot + 12) != T.WARPGATE_UID) ok7 = 0;
+            if (oSlot == 0 || wread(oSlot) != 0x001F || wread(oSlot + 4) != T.PROBE_UID || wread(oSlot + 10) != T.HT_UID) ok7 = 0;
+            if ((dwread(T.UNITS_FLAGS + T.WARPGATE_UID * 4) & T.FLAG_REQUIRES_PSI) == 0) ok7 = 0;
+            if (dwread(T.IMAGES_ISCRIPT + T.IMG_WARPGATE * 4) != T.SCR_GATEWAY) ok7 = 0;
+            if (dwread(T.BS_HT_SLOT5 + 0x08) != T.FN_ACT_BUILD_PROTOSS) ok7 = 0;
+            if (dwread(T.S_BUTTON_WARPGATE + 0) != 2 || dwread(T.S_BUTTON_WARPGATE + 4) != T.BTN_BUF) ok7 = 0;
+
+            T.setWarpAvailability(0, T.WARPGATE_UID, 0);
+            const abZero = bread(T.AVAIL_BASE + 0 * 228 + T.WARPGATE_UID);
+            T.setWarpAvailability(0, T.WARPGATE_UID, 1);
+            const abOne  = bread(T.AVAIL_BASE + 0 * 228 + T.WARPGATE_UID);
+
+            if (ok7 == 1 && abZero == 0 && abOne == 1
+                && T.initKhalaWarpGate(8) == 0
+                && T.setWarpTimings(0, 48) == 0
+                && T.orderProtossBuild(0, T.WARPGATE_UID, WARP_X, WARP_Y) == 0) {
+                stMask |= 1;
+            }
+
+            clearArenaUnits();
+            arenaPylon = 0;
+            ht = 0;
+            probe = 0;
+            SetResources(P1, SetTo, START_ORE, Ore);
+            SetResources(P1, SetTo, START_GAS, Gas);
+        } else if (stTick == 4) {
+            stBasePylons = countAllP1(PYLON_UID);
+            stProbe = spawnPtr(T.PROBE_UID, P1, 1088, 1136);
+            if (isAlive(stProbe) == 1) {
+                T.orderProtossBuild(stProbe, PYLON_UID, PROBE_PYLON_X, PROBE_PYLON_Y);
+            }
+            stPhase = 1;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        if (countAllP1(PYLON_UID) > stBasePylons) {
+            stMask |= 4;
+            clearArenaUnits();
+            stProbe = 0;
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        } else if (stWait >= 48) {
+            clearArenaUnits();
+            stProbe = 0;
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stWait == 3) {
+                stPylon = spawnPtr(PYLON_UID, P1, PYLON_X, PYLON_Y);
+                stHt    = spawnPtr(T.HT_UID,  P1, WATER_TEST_X, 1088);
+            } else if (stWait == 5) {
+                T.orderProtossBuild(stHt, T.WARPGATE_UID, WATER_TEST_X, WATER_TEST_Y);
+            } else if (stWait == 18) {
+                if (countAllP1(T.WARPGATE_UID) == 0 && isAlive(stHt) == 1 && bread(stHt + 0x4D) != 31) {
+                    stSub = 1;
+                    stWait = 0;
+                    RemoveUnit(T.HT_UID, P1);
+                    stHt = 0;
+                } else {
+                    stSub = 2;
+                    stWait = 0;
+                }
+            }
+        } else if (stSub == 1) {
+            if (stWait == 3) {
+                stHt = spawnPtr(T.HT_UID, P1, UNPOW_TEST_X, 1088);
+            } else if (stWait == 5) {
+                T.orderProtossBuild(stHt, T.WARPGATE_UID, UNPOW_TEST_X, UNPOW_TEST_Y);
+            } else if (stWait == 18) {
+                if (countAllP1(T.WARPGATE_UID) == 0 && isAlive(stHt) == 1 && bread(stHt + 0x4D) != 31) {
+                    stMask |= 2;
+                }
+                RemoveUnit(T.HT_UID, P1);
+                stHt = 0;
+                stPhase = 3;
+                stSub = 0;
+                stWait = 0;
+            }
+        } else {
+            RemoveUnit(T.HT_UID, P1);
+            stHt = 0;
+            stPhase = 3;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // Phase 3: 차원 관문 2호기 워프 -> 완공 -> 파일런 파괴 정전(anim 24) -> 파일런 복구 복전(anim 27) -> KillUnit 정리
+    if (stPhase == 3) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stWait == 3) {
+                T.setWarpTimings(16, 48);
+                SetResources(P1, SetTo, START_ORE, Ore);
+                stHt = spawnPtr(T.HT_UID, P1, HT_X, HT_Y);
+            } else if (stWait == 5) {
+                T.orderProtossBuild(stHt, T.WARPGATE_UID, WARP_X, WARP_Y);
+                stSub = 1;
+                stWait = 0;
+            }
+        } else if (stSub == 1) {
+            if (countDoneP1(T.WARPGATE_UID) >= 1) {
+                boxLoc($L("Location 1"), PYLON_X, PYLON_Y, 48);
+                KillUnitAt(1, PYLON_UID, $L("Location 1"), P1);
+                stSub = 2;
+                stWait = 0;
+            } else if (stWait >= 160) {
+                T.setWarpTimings(48, 48);
+                stDone = 1;
+                stPhase = 4;
+            }
+        } else if (stSub == 2) {
+            if (stWait == 16) {
+                var wasUnpow = 0;
+                foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+                    if (wread(u + 0x64) == T.WARPGATE_UID && (dwread(u + 0xDC) & 0x400) != 0) {
+                        wasUnpow = 1;
+                    }
+                }
+                if (wasUnpow == 1) {
+                    stPylon = spawnPtr(PYLON_UID, P1, PYLON_X, PYLON_Y);
+                    stSub = 3;
+                    stWait = 0;
+                } else {
+                    T.setWarpTimings(48, 48);
+                    stDone = 1;
+                    stPhase = 4;
+                }
+            }
+        } else if (stSub == 3) {
+            if (stWait == 16) {
+                var wasRepow = 0;
+                foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+                    if (wread(u + 0x64) == T.WARPGATE_UID && (dwread(u + 0xDC) & 0x400) == 0) {
+                        wasRepow = 1;
+                    }
+                }
+                if (wasRepow == 1) {
+                    KillUnit(T.WARPGATE_UID, P1);
+                    stSub = 4;
+                    stWait = 0;
+                } else {
+                    T.setWarpTimings(48, 48);
+                    stDone = 1;
+                    stPhase = 4;
+                }
+            }
+        } else if (stSub == 4) {
+            if (stWait >= 24) {
+                if (countAllP1(T.WARPGATE_UID) == 0) {
+                    stMask |= 8;
+                }
+                T.setWarpTimings(48, 48);
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) {
+            spawnDemoActors();
+        }
+        return;
+    }
+
+    // 첫 영웅 피닉스가 워프 게이트에서 훈련 완료되면 우측 적 저글링 분대로 자동 진격
+    if (fenixCharged == 0 && countDoneP1(T.FENIX_UID) >= 1) {
+        boxLoc($L("Location 2"), 1260, 1136, 24);
+        Order(T.FENIX_UID, P1, $L("Anywhere"), Attack, $L("Location 2"));
+        fenixCharged = 1;
+    }
+}
+
+function observe() {
+    var gAll   = 0;
+    var gDone  = 0;
+    var gUnpow = 0;
+
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.WARPGATE_UID && bread(u + 0x4D) != 0) {
+            const ord = bread(u + 0x4D);
+            const st  = dwread(u + 0xDC);
+            gAll += 1;
+            if (ord == 48) warpStarted = 1;
+            if ((st & 1) != 0) {
+                gDone += 1;
+                if ((st & 0x400) != 0) gUnpow = 1;
+            }
+        }
+    }
+
+    const fDone  = countDoneP1(T.FENIX_UID);
+    const pAlive = isAlive(arenaPylon);
+    const kills  = countZergKillsP1();
+
+    curGateAll    = gAll;
+    curGateDone   = gDone;
+    curGateUnpow  = gUnpow;
+    curFenixDone  = fDone;
+    curPylonAlive = pAlive;
+    curZergKills  = kills;
+
+    SetDeaths(P8, SetTo, t,            200);
+    SetDeaths(P8, SetTo, warpStarted,  201);
+    SetDeaths(P8, SetTo, gDone,        202);
+    SetDeaths(P8, SetTo, pAlive,       203);
+    SetDeaths(P8, SetTo, gUnpow,       204);
+    SetDeaths(P8, SetTo, fDone,        205);
+    SetDeaths(P8, SetTo, kills,        206);
+    SetDeaths(P8, SetTo, gAll,         207);
+    SetDeaths(P8, SetTo, stMask,       208);
+    SetDeaths(P8, SetTo, stDone,       215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (curGateDone > 0) {
+            if (curGateUnpow == 1) {
+                printAt(0, "\x03[Khala Warp Gate] \x06UNPOWERED (Train Paused)  \x04|  Fenix: \x07{}  \x04|  Press [J] to Re-Power", curFenixDone);
+            } else {
+                printAt(0, "\x03[Khala Warp Gate] \x07ONLINE  \x04|  Fenix Trained: \x07{}  \x04|  Kills: \x07{}  \x04|  Select Gate -> Train Fenix", curFenixDone, curZergKills);
+            }
+        } else if (curGateAll > 0) {
+            printAt(0, "\x03[Khala Warp Gate] \x07Warping Dimensional Gate in Pylon Field (Order 31 -> 48)");
+        } else {
+            printAt(0, "\x03[Khala Warp Gate] \x04Select High Templar -> Warp In \x07Warp Gate \x04inside Pylon Field");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Restore Pylon\x04   [K] Cut Power   [L] Full Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Restore Pylon   \x07[K] Cut Power\x04   [L] Full Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Restore Pylon   [K] Cut Power   \x07[L] Full Reset");
+        else                        printAt(10, "\x04[J] Restore Pylon   [K] Cut Power   [L] Full Reset");
+        setcurpl(cp);
+    }
+}

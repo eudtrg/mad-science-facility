@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-124","table":"orders","index":124,"name":"Idle (Nuclear Silo)","does":"The Nuclear Silo keeps the Nuclear Missile it is building linked to itself and marks itself ready to fire when the missile is completed","ends":"When the missile is completed, AI units go on to Script (Computer)(156). Others stay","runs":"every frame"}

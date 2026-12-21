@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-1","table":"orders","index":1,"name":"Stop","does":"이동 목표를 지금 자리로 맞춰 그 자리에 멈춤","ends":"곧바로 다음 오더로 넘어감","runs":"9프레임마다"}

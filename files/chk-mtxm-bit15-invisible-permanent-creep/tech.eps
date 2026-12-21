@@ -1,0 +1,177 @@
+// chk-mtxm-bit15-invisible-permanent-creep: CHK MTXM 비트 15 투명 영구 점막 가드 및 시연 제어 라이브러리
+// 4대 안전 가드(보행 비크립 타일 한정, 맵 하단 경계 제외, 실제 크립 확산 구역 격리, 종족과 건물 비대칭 판별)를 내장한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const DAT_UNIT_FLAGS = 0x664080;     // units.dat[22] 특성 플래그 (4B x 228, 읽기 전용)
+const DAT_UNIT_DIMS = 0x662860;      // units.dat[36] 건물 배치 크기 w/h (4B x 228, 읽기 전용)
+const DAT_UNIT_GROUP = 0x6637A0;     // units.dat[44] 종족 및 그룹 플래그 (1B x 228, 읽기 전용)
+
+const MTXM_BIT15_CREEP = 0x8000;     // CHK MTXM 최상위 비트: 로드 시 HAS_CREEP 주입, VISIBLE_CREEP 미주입
+const TILE_GROUP_MASK = 0x7FF0;
+const TILE_CREEP_GROUP = 0x0010;     // 원판 점막 그룹 1 (0x0010..0x001F)
+
+// Badlands(ERA=0) 검증 타일 그룹 기준 ID
+const TILE_BADLANDS_DIRT = 0x0020;   // 보행 가능, 건설 가능 평지
+const TILE_BADLANDS_WATER = 0x0060;  // 보행 불가 물 타일 (적용 금지)
+const TILE_BADLANDS_GRASS = 0x0080;  // 보행 가능, 건설 가능 잔디
+const TILE_BADLANDS_ROCK = 0x00C0;   // 보행 가능, 비건설 암석 지형
+
+const UNIT_FLAG_BUILDING = 0x00000001;
+const UNIT_FLAG_REQUIRES_CREEP = 0x00020000;
+const GROUP_FLAG_ZERG = 0x01;
+
+const STATUS_COMPLETED = 0x00000001;
+const STATUS_GROUNDED = 0x00000002;
+
+const UID_CREEP_COLONY = 143;
+const UID_SPORE_COLONY = 144;
+const UID_SUNKEN_COLONY = 146;
+
+const ORDER_DRONE_START_BUILD = 25;
+const ORDER_DRONE_BUILD = 26;
+const ORDER_BUILD_TERRAN = 30;
+const ORDER_CONSTRUCTING = 33;
+const ORDER_MORPH_UNIT = 42;
+const ORDER_ZERG_BUILD_SELF = 45;
+const ORDER_DRONE_LAND = 70;
+const ORDER_BUILDING_LAND = 71;
+const ORDER_LIFT_OFF = 72;
+const ORDER_LARVA = 77;
+const ORDER_SPREAD_CREEP = 102;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 가드 2: 맵 로더가 하단 경계(y == H-1 전체와 y == H-2 좌우 5타일)에서 HAS_CREEP을 지우는지 판별한다
+function isBottomBorderWiped(tx, ty, mapW, mapH) {
+    if (mapW < 10 || mapH < 4) return 1;
+    if (tx >= mapW || ty >= mapH) return 1;
+    if (ty == mapH - 1) return 1;
+    if (ty == mapH - 2 && (tx < 5 || tx >= mapW - 5)) return 1;
+    return 0;
+}
+
+// 가드 1과 가드 2: 보행 가능 비크립 타일이며 하단 소거 경계 밖인지 검증한다
+function isSafeBit15Tile(baseTile, walkable, tx, ty, mapW, mapH) {
+    if (walkable == 0) return 0;
+    const raw = baseTile & 0x7FFF;
+    if (raw == 0) return 0;
+    if ((raw & TILE_GROUP_MASK) == TILE_CREEP_GROUP) return 0;
+    if (isBottomBorderWiped(tx, ty, mapW, mapH) == 1) return 0;
+    return 1;
+}
+
+// 가드를 통과한 타일에만 비트 15(0x8000)를 켜서 반환하고, 금지 타일이면 0을 반환한다
+function encodeInvisibleCreepTile(baseTile, walkable, tx, ty, mapW, mapH) {
+    if (isSafeBit15Tile(baseTile, walkable, tx, ty, mapW, mapH) == 0) return 0;
+    return (baseTile & 0x7FFF) | MTXM_BIT15_CREEP;
+}
+
+// 가드 4: 비건설 보행 타일(| 0x8000) 직공 경로를 타는 점막 요구 저그 건물인지 판별한다 (해처리, 익스트랙터 제외)
+function isRequiresCreepBypassUnit(uid) {
+    if (uid >= 228) return 0;
+    if ((bread(DAT_UNIT_GROUP + uid) & GROUP_FLAG_ZERG) == 0) return 0;
+    const f = dwread(DAT_UNIT_FLAGS + uid * 4);
+    if ((f & UNIT_FLAG_BUILDING) == 0) return 0;
+    if ((f & UNIT_FLAG_REQUIRES_CREEP) == 0) return 0;
+    return 1;
+}
+
+// 완공 후에도 실제 점막을 퍼뜨리지 않아 0px 투명을 유지하는 점막 요구 건물인지 판별한다
+function isZeroCreepSpreadBuilding(uid) {
+    if (isRequiresCreepBypassUnit(uid) == 0) return 0;
+    if (uid == UID_CREEP_COLONY || uid == UID_SPORE_COLONY || uid == UID_SUNKEN_COLONY) return 0;
+    return 1;
+}
+
+// 유닛 중심 좌표가 지정한 타일 사각형 [x0..x1] x [y0..y1] 안에 있는지 확인한다
+function isInsideTileRect(u, x0, y0, x1, y1) {
+    if (isAliveUnit(u) == 0) return 0;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    if (ux < x0 * 32 || ux >= (x1 + 1) * 32) return 0;
+    if (uy < y0 * 32 || uy >= (y1 + 1) * 32) return 0;
+    return 1;
+}
+
+// 건물이 지정 종류로 완공 상태인지 판별한다
+function isCompletedBuilding(u, expectedUid) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != expectedUid) return 0;
+    if ((dwread(u + 0xDC) & STATUS_COMPLETED) == 0) return 0;
+    return 1;
+}
+
+// 라바에 유닛 변태 오더(오더 42)를 발령한다
+function orderLarvaMorph(larva, targetUid) {
+    if (isAliveUnit(larva) == 0) return 0;
+    if (wread(larva + 0x64) != 35 || targetUid >= 228) return 0;
+    bwrite(larva + 0xA4, 0);
+    wwrite(larva + 0x98, targetUid);
+    dwwrite(larva + 0x5C, 0);
+    bwrite(larva + 0x4E, 0);
+    bwrite(larva + 0x85, 0);
+    bwrite(larva + 0x4D, ORDER_MORPH_UNIT);
+    return 1;
+}
+
+// SCV에 타일 (tx, ty) 기준 테란 건물 건설 오더(오더 30)를 발령한다
+function orderScvBuildTile(scv, buildUid, tx, ty) {
+    if (isAliveUnit(scv) == 0 || buildUid >= 228) return 0;
+    const bw = wread(DAT_UNIT_DIMS + buildUid * 4);
+    const bh = wread(DAT_UNIT_DIMS + buildUid * 4 + 2);
+    if (bw == 0 || bh == 0) return 0;
+    bwrite(scv + 0xA4, 0);
+    wwrite(scv + 0x98, buildUid);
+    wwrite(scv + 0x58, tx * 32 + bw / 2);
+    wwrite(scv + 0x5A, ty * 32 + bh / 2);
+    dwwrite(scv + 0x5C, 0);
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x85, 0);
+    bwrite(scv + 0x4D, ORDER_BUILD_TERRAN);
+    return 1;
+}
+
+// 테란 건물에 타일 (tx, ty) 기준 착륙 오더(오더 71, 지상 상태면 자동 이륙 후 착륙)를 발령한다
+function orderBuildingLandTile(bldg, tx, ty) {
+    if (isAliveUnit(bldg) == 0) return 0;
+    const uid = wread(bldg + 0x64);
+    if (uid >= 228) return 0;
+    const bw = wread(DAT_UNIT_DIMS + uid * 4);
+    const bh = wread(DAT_UNIT_DIMS + uid * 4 + 2);
+    if (bw == 0 || bh == 0) return 0;
+    wwrite(bldg + 0x58, tx * 32 + bw / 2);
+    wwrite(bldg + 0x5A, ty * 32 + bh / 2);
+    dwwrite(bldg + 0x5C, 0);
+    bwrite(bldg + 0x4E, 0);
+    bwrite(bldg + 0x85, 0);
+    bwrite(bldg + 0x4D, ORDER_BUILDING_LAND);
+    return 1;
+}
+
+// 저그 AI 드론에 타일 (tx, ty) 기준 점막 요구 건물 직공 오더(오더 25 -> 70 -> 26)를 발령한다
+function orderZergAiBuildTile(drone, buildUid, tx, ty) {
+    if (isAliveUnit(drone) == 0) return 0;
+    if (isRequiresCreepBypassUnit(buildUid) == 0) return 0;
+    const bw = wread(DAT_UNIT_DIMS + buildUid * 4);
+    const bh = wread(DAT_UNIT_DIMS + buildUid * 4 + 2);
+    if (bw == 0 || bh == 0) return 0;
+    bwrite(drone + 0xA4, 0);
+    wwrite(drone + 0x98, buildUid);
+    wwrite(drone + 0x58, tx * 32 + bw / 2);
+    wwrite(drone + 0x5A, ty * 32 + bh / 2);
+    dwwrite(drone + 0x5C, 0);
+    bwrite(drone + 0x4E, 0);
+    bwrite(drone + 0x85, 0);
+    bwrite(drone + 0x4D, ORDER_DRONE_START_BUILD);
+    return 1;
+}

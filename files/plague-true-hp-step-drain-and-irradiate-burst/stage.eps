@@ -1,0 +1,330 @@
+// plague-true-hp-step-drain-and-irradiate-burst: 3-act stage, English HUD, [J]/[K]/[L], P8 telemetry
+import tech as T;
+
+const NEXT_UNIT     = 0x628438;
+const VK_ARRAY      = 0x596A18;
+const TECH_SC_AVAIL = 0x58CE24; // u8[12][24]: 6=DefensiveMatrix, 7=Irradiate, 15=Plague
+const TECH_SC_RES   = 0x58CF44; // u8[12][24]
+const STG_UNIT_HP   = 0x662350; // units.dat[8]  max HP (4B, staging only)
+const STG_UNIT_ARM  = 0x65FEC8; // units.dat[27] armor  (1B, staging only)
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM   = $L("Location 3");
+const CAM_X = 1024;  const CAM_Y = 960;
+
+const UID_TANK = 5;  const UID_VESSEL = 9;  const UID_BC = 12;
+const UID_ZERGLING = 37;  const UID_HYDRA = 38;  const UID_ULTRA = 39;
+const UID_DEFILER = 46;  const UID_ARCHON = 68;  const UID_REVEALER = 101;
+const ORDER_MATRIX = 141;
+
+const BOSS_HP_RAW = 50000 * 256;  const MATRIX_RAW = 250 * 256;
+const ARCHON_SHD  = 350 * 256;    const TANK_HP_RAW = 150 * 256;
+
+const _keyPrev = EUDArray(4);
+const hud      = StringBuffer(1024);
+const origSnap = EUDArray(8);  // W60Dmg, W34Dmg, W34Cd, Hp68, Hp12, Hp39, Arm68, Arm12
+const a1       = EUDArray(6);  // 0:Defiler 1:Archon 2:BC 3:VesA 4:VesB
+const a2       = EUDArray(8);  // 0:Vessel 1:Tank 2:Boss1 3..4:Ling 5..6:Hydra 7:Boss2
+const obs      = EUDArray(20); // P8 200..218 telemetry slots
+
+var tick = 0;  var act = 1;  var actTick = 0;
+var pendingAct = 0;  var stgSaved = 0;
+var a1MatrixTick = 0;  var a1PlagueCast = 0;  var a1PlagueTick = 0;
+var a1PlagueStartA = 0;  var a1PlagueStartB = 0;  var a1MidA = 0;  var a1MidB = 0;
+var a2CastIssued = 0;  var a2ImpactTick = 0;  var a2WaveADone = 0;
+var a2SilentTick = 0;  var a2WaveBDone = 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SPAWN, x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SPAWN, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setAlliances(hostile) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    if (hostile != 0) SetAllianceStatus(P3, Enemy); else SetAllianceStatus(P3, Ally);
+    setcurpl(P3);
+    if (hostile != 0) SetAllianceStatus(P1, Enemy); else SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+}
+
+function freezeUnit(u) {
+    if (T.isUnitAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x85, 0);  bwrite(u + 0x4D, 23);
+    const sub = dwread(u + 0x70);
+    if (T.isUnitAlive(sub) != 0) {
+        dwwrite(sub + 0x5C, 0);
+        bwrite(sub + 0x4E, 0);  bwrite(sub + 0x85, 0);  bwrite(sub + 0x4D, 23);
+    }
+}
+
+function castMatrixOrder(ves, tgt) {
+    if (T.isUnitAlive(ves) == 0 || T.isUnitAlive(tgt) == 0) return;
+    wwrite(ves + 0xA2, 200 * 256);
+    wwrite(ves + 0x58, wread(tgt + 0x28));  wwrite(ves + 0x5A, wread(tgt + 0x2A));
+    dwwrite(ves + 0x5C, tgt);
+    bwrite(ves + 0x4E, 0);  bwrite(ves + 0x57, 0);  bwrite(ves + 0x85, 0);
+    bwrite(ves + 0x4D, ORDER_MATRIX);
+}
+
+function restoreStagingDat() {
+    if (stgSaved == 0) return;
+    dwwrite(STG_UNIT_HP + UID_ARCHON * 4, origSnap[3]);
+    dwwrite(STG_UNIT_HP + UID_BC     * 4, origSnap[4]);
+    dwwrite(STG_UNIT_HP + UID_ULTRA  * 4, origSnap[5]);
+    bwrite(STG_UNIT_ARM + UID_ARCHON, origSnap[6]);
+    bwrite(STG_UNIT_ARM + UID_BC,     origSnap[7]);
+    stgSaved = 0;
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_DEFILER,  P1); RemoveUnit(UID_VESSEL,   P1);
+    RemoveUnit(UID_VESSEL,   P3); RemoveUnit(UID_ARCHON,   P3);
+    RemoveUnit(UID_BC,       P3); RemoveUnit(UID_TANK,     P3);
+    RemoveUnit(UID_ULTRA,    P3); RemoveUnit(UID_ZERGLING, P3);
+    RemoveUnit(UID_HYDRA,    P3);
+    for (var i = 0; i < 6; i++) a1[i] = 0;
+    for (var i = 0; i < 8; i++) a2[i] = 0;
+}
+
+function requestAct(n) { clearStageUnits(); restoreStagingDat(); pendingAct = n; }
+
+function consumeActReq() { var r = pendingAct; pendingAct = 0; return r; }
+
+function initStage(guardOk) {
+    obs[2] = guardOk;
+    origSnap[0] = wread(T.WEP_PLAGUE_DMG);  origSnap[1] = wread(T.WEP_IRR_DMG);
+    origSnap[2] = bread(T.WEP_IRR_CD);
+    origSnap[3] = dwread(STG_UNIT_HP + UID_ARCHON * 4);
+    origSnap[4] = dwread(STG_UNIT_HP + UID_BC     * 4);
+    origSnap[5] = dwread(STG_UNIT_HP + UID_ULTRA  * 4);
+    origSnap[6] = bread(STG_UNIT_ARM + UID_ARCHON);
+    origSnap[7] = bread(STG_UNIT_ARM + UID_BC);
+    bwrite(TECH_SC_AVAIL + 0 * 24 + 15, 1);  bwrite(TECH_SC_RES + 0 * 24 + 15, 1);
+    bwrite(TECH_SC_AVAIL + 0 * 24 + 7,  1);  bwrite(TECH_SC_RES + 0 * 24 + 7,  1);
+    bwrite(TECH_SC_AVAIL + 2 * 24 + 6,  1);  bwrite(TECH_SC_RES + 2 * 24 + 6,  1);
+    spawnPtr(UID_REVEALER, P1, 864, 928, 8);  spawnPtr(UID_REVEALER, P1, 1184, 928, 8);
+    spawnPtr(UID_REVEALER, P3, 864, 928, 8);  spawnPtr(UID_REVEALER, P3, 1184, 928, 8);
+}
+
+function spawnAct1() {
+    act = 1; actTick = 0;
+    a1MatrixTick = 0; a1PlagueCast = 0; a1PlagueTick = 0;
+    a1PlagueStartA = 0; a1PlagueStartB = 0; a1MidA = 0; a1MidB = 0;
+    for (var i = 3; i <= 10; i++) obs[i] = 0;
+    obs[3] = wread(T.WEP_PLAGUE_DMG);
+    stgSaved = 1;
+    dwwrite(STG_UNIT_HP + UID_ARCHON * 4, 201 * 256);
+    dwwrite(STG_UNIT_HP + UID_BC     * 4, 250 * 256);
+    bwrite(STG_UNIT_ARM + UID_ARCHON, 10);  bwrite(STG_UNIT_ARM + UID_BC, 10);
+    setAlliances(1);
+    a1[0] = spawnPtr(UID_DEFILER, P1, 832,  952, 8);
+    a1[1] = spawnPtr(UID_ARCHON,  P3, 964,  964, 8);
+    a1[2] = spawnPtr(UID_BC,      P3, 1044, 936, 8);
+    a1[3] = spawnPtr(UID_VESSEL,  P3, 964,  836, 8);
+    a1[4] = spawnPtr(UID_VESSEL,  P3, 1044, 836, 8);
+    if (T.isUnitAlive(a1[0]) != 0) wwrite(a1[0] + 0xA2, 200 * 256);
+    freezeUnit(a1[0]);  freezeUnit(a1[1]);  freezeUnit(a1[2]);
+    castMatrixOrder(a1[3], a1[1]);  castMatrixOrder(a1[4], a1[2]);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function spawnAct2() {
+    act = 2; actTick = 0;
+    a2CastIssued = 0; a2ImpactTick = 0; a2WaveADone = 0;
+    a2SilentTick = 0; a2WaveBDone = 0;
+    for (var i = 11; i <= 17; i++) obs[i] = 0;
+    stgSaved = 1;
+    dwwrite(STG_UNIT_HP + UID_ULTRA * 4, BOSS_HP_RAW);
+    setAlliances(1);
+    a2[0] = spawnPtr(UID_VESSEL,   P1, 840,  952, 8);
+    a2[1] = spawnPtr(UID_TANK,     P3, 1008, 952, 4);
+    a2[2] = spawnPtr(UID_ULTRA,    P3, 1048, 952, 4);
+    a2[3] = spawnPtr(UID_ZERGLING, P3, 980,  936, 4);
+    a2[4] = spawnPtr(UID_ZERGLING, P3, 980,  968, 4);
+    a2[5] = spawnPtr(UID_HYDRA,    P3, 1008, 920, 4);
+    a2[6] = spawnPtr(UID_HYDRA,    P3, 1008, 984, 4);
+    if (T.isUnitAlive(a2[0]) != 0) wwrite(a2[0] + 0xA2, 200 * 256);
+    for (var i = 0; i <= 6; i++) freezeUnit(a2[i]);
+    if (wread(T.WEP_IRR_DMG) == 65535 && bread(T.WEP_IRR_CD) == 1 &&
+        T.isUnitAlive(a2[1]) != 0 && dwread(a2[1] + 0x08) == TANK_HP_RAW &&
+        T.isUnitAlive(a2[2]) != 0 && dwread(a2[2] + 0x08) == BOSS_HP_RAW &&
+        T.isUnitAlive(a2[3]) != 0 && T.isUnitAlive(a2[4]) != 0 &&
+        T.isUnitAlive(a2[5]) != 0 && T.isUnitAlive(a2[6]) != 0) obs[11] = 1;
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function spawnAct3() {
+    act = 3; actTick = 0; obs[18] = 0;
+    if (wread(T.WEP_PLAGUE_DMG) == origSnap[0] && wread(T.WEP_IRR_DMG) == origSnap[1] &&
+        bread(T.WEP_IRR_CD) == origSnap[2] &&
+        dwread(STG_UNIT_HP + UID_ARCHON * 4) == origSnap[3] &&
+        dwread(STG_UNIT_HP + UID_BC     * 4) == origSnap[4] &&
+        dwread(STG_UNIT_HP + UID_ULTRA  * 4) == origSnap[5] &&
+        bread(STG_UNIT_ARM + UID_ARCHON) == origSnap[6] &&
+        bread(STG_UNIT_ARM + UID_BC)     == origSnap[7]) obs[18] = 1;
+    setAlliances(0);
+    a1[0] = spawnPtr(UID_DEFILER, P1, 848,  928, 8);
+    a2[0] = spawnPtr(UID_VESSEL,  P1, 848,  992, 8);
+    a1[1] = spawnPtr(UID_ARCHON,  P3, 1024, 928, 8);
+    a1[2] = spawnPtr(UID_BC,      P3, 1104, 928, 8);
+    a2[1] = spawnPtr(UID_TANK,    P3, 1024, 992, 8);
+    a2[2] = spawnPtr(UID_ULTRA,   P3, 1104, 992, 8);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function nextTick() { tick += 1; actTick += 1; }
+
+function pollKeys() {
+    if (keyPressed(0, 0x4A) != 0) { requestAct(1); return; }
+    if (keyPressed(1, 0x4B) != 0) { requestAct(2); return; }
+    if (keyPressed(2, 0x4C) != 0) { requestAct(3); }
+}
+
+function updateAct1() {
+    const uA = a1[1]; const uB = a1[2];
+    if (a1MatrixTick == 0) {
+        if (T.isUnitAlive(uA) != 0 && T.isUnitAlive(uB) != 0) {
+            if (wread(uA + 0x112) == MATRIX_RAW && bread(uA + 0x114) > 0 &&
+                wread(uB + 0x112) == MATRIX_RAW && bread(uB + 0x114) > 0) {
+                a1MatrixTick = actTick;
+                if (dwread(uA + 0x08) == 201 * 256 && dwread(uA + 0x60) == ARCHON_SHD &&
+                    dwread(uB + 0x08) == 250 * 256) obs[4] = 1;
+                RemoveUnit(UID_VESSEL, P3);
+                a1[3] = 0; a1[4] = 0;
+            } else if (actTick == 4 || actTick == 10) {
+                if (bread(uA + 0x114) == 0) castMatrixOrder(a1[3], uA);
+                if (bread(uB + 0x114) == 0) castMatrixOrder(a1[4], uB);
+            }
+        }
+    } else if (a1PlagueCast == 0 && actTick >= a1MatrixTick + 16) {
+        a1PlagueCast = 1;
+        T.castPlagueAt(a1[0], 1004, 950);
+    }
+    if (T.isUnitAlive(uA) != 0 && T.isUnitAlive(uB) != 0) {
+        const hpA = dwread(uA + 0x08);  const hpB = dwread(uB + 0x08);
+        obs[6] = hpA / 256;  obs[7] = hpB / 256;
+        if (hpA == 101 * 256) a1MidA = 1;
+        if (hpB == 150 * 256) a1MidB = 1;
+        if (a1MidA != 0 && a1MidB != 0) obs[5] = 1;
+        const ptA = bread(uA + 0x11A);  const ptB = bread(uB + 0x11A);
+        if (a1PlagueTick == 0 && ptA > 0 && ptB > 0) {
+            a1PlagueTick = actTick;  a1PlagueStartA = ptA;  a1PlagueStartB = ptB;
+            freezeUnit(a1[0]);
+        }
+        if (obs[10] == 0 && a1PlagueTick != 0 && hpA == 1 * 256 && hpB == 50 * 256) {
+            if (dwread(uA + 0x60) == ARCHON_SHD &&
+                wread(uA + 0x112) == MATRIX_RAW && wread(uB + 0x112) == MATRIX_RAW) obs[8] = 1;
+            else obs[8] = 0;
+            if (ptA > 0 && ptB > 0 && ptA + 6 <= a1PlagueStartA && ptB + 6 <= a1PlagueStartB) obs[9] = 1;
+        }
+    }
+    if (actTick >= 156) obs[10] = 1;
+}
+
+function updateAct2() {
+    const uTank = a2[1];
+    if (a2CastIssued == 0 && actTick == 34) {
+        a2CastIssued = 1;
+        T.castIrradiateUnit(a2[0], uTank);
+    }
+    if (a2WaveADone == 0 && a2CastIssued != 0 && T.isUnitAlive(uTank) != 0) {
+        const irrT = bread(uTank + 0x118);
+        if (a2ImpactTick == 0 && irrT > 0) {
+            a2ImpactTick = actTick;
+            freezeUnit(a2[0]);
+        } else if ((a2ImpactTick != 0 && irrT == 0) || (a2ImpactTick == 0 && T.isUnitAlive(a2[2]) == 0)) {
+            var deadCnt = 0;
+            for (var i = 2; i <= 6; i++) {
+                if (T.isUnitAlive(a2[i]) == 0) deadCnt += 1;
+            }
+            a2WaveADone = 1;
+            obs[12] = (a2ImpactTick != 0) ? (actTick - a2ImpactTick) : 1;
+            obs[13] = deadCnt;
+            if (dwread(uTank + 0x08) == TANK_HP_RAW && bread(uTank + 0x118) == 0) obs[14] = 1;
+        }
+    }
+    if (actTick == 90) {
+        a2[7] = spawnPtr(UID_ULTRA, P3, 1048, 952, 4);
+        freezeUnit(a2[7]);
+    } else if (actTick == 106 && T.isUnitAlive(uTank) != 0) {
+        T.injectIrradiateBurst(uTank, 1);
+        a2SilentTick = actTick;
+    } else if (a2SilentTick != 0 && a2WaveBDone == 0) {
+        if (T.isUnitAlive(a2[7]) == 0 && T.isUnitAlive(uTank) != 0 &&
+            dwread(uTank + 0x08) == TANK_HP_RAW && bread(uTank + 0x118) == 0) {
+            a2WaveBDone = 1;
+            obs[15] = actTick - a2SilentTick;
+            obs[16] = 1;
+        }
+    }
+    if (actTick >= 148) obs[17] = 1;
+}
+
+function updateStage() { if (act == 1) updateAct1(); else if (act == 2) updateAct2(); }
+
+function drawHud() {
+    obs[0] = tick; obs[1] = act;
+    SetDeaths(P8, SetTo, obs[0], 200);  SetDeaths(P8, SetTo, obs[1], 201);
+    SetDeaths(P8, SetTo, obs[2], 202);  SetDeaths(P8, SetTo, obs[3], 203);
+    SetDeaths(P8, SetTo, obs[4], 204);  SetDeaths(P8, SetTo, obs[5], 205);
+    SetDeaths(P8, SetTo, obs[6], 206);  SetDeaths(P8, SetTo, obs[7], 207);
+    SetDeaths(P8, SetTo, obs[8], 208);  SetDeaths(P8, SetTo, obs[9], 209);
+    SetDeaths(P8, SetTo, obs[10], 210); SetDeaths(P8, SetTo, obs[11], 211);
+    SetDeaths(P8, SetTo, obs[12], 212); SetDeaths(P8, SetTo, obs[13], 213);
+    SetDeaths(P8, SetTo, obs[14], 214); SetDeaths(P8, SetTo, obs[15], 215);
+    SetDeaths(P8, SetTo, obs[16], 216); SetDeaths(P8, SetTo, obs[17], 217);
+    SetDeaths(P8, SetTo, obs[18], 218);
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        const hpA = (T.isUnitAlive(a1[1]) != 0) ? (dwread(a1[1] + 0x08) / 256) : 0;
+        const shA = (T.isUnitAlive(a1[1]) != 0) ? (dwread(a1[1] + 0x60) / 256) : 0;
+        const dmA = (T.isUnitAlive(a1[1]) != 0) ? (wread(a1[1] + 0x112) / 256) : 0;
+        const hpB = (T.isUnitAlive(a1[2]) != 0) ? (dwread(a1[2] + 0x08) / 256) : 0;
+        const dmB = (T.isUnitAlive(a1[2]) != 0) ? (wread(a1[2] + 0x112) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 1/3] Plague True-HP Modular Step Drain (Step 100 HP)");
+        hud.printfAt(9, "\x04Archon: {} HP (Shd {} / Mtx {})   BC: {} HP (Mtx {})", hpA, shA, dmA, hpB, dmB);
+        hud.printAt(10, "\x07[J] True-HP Plague Step   \x04[K] 1-Cycle Irradiate Bomb   \x04[L] Restore and Reset");
+    } else if (act == 2) {
+        const uBoss = (actTick >= 90) ? a2[7] : a2[2];
+        const bHp   = (T.isUnitAlive(uBoss) != 0) ? (dwread(uBoss + 0x08) / 256) : 0;
+        const tHp   = (T.isUnitAlive(a2[1]) != 0) ? (dwread(a2[1] + 0x08) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 2/3] Irradiate 1-Cycle 65535 HP Stealth Bio-Bomb");
+        if (actTick < 90) {
+            hud.printfAt(9, "\x04Vessel Cast on Mech Host   Boss: {} HP   Bio Killed: {}/5   Tank: {} HP", bHp, obs[13], tHp);
+        } else {
+            hud.printfAt(9, "\x04Silent Timer Trigger (1f)   Boss 2: {} HP   Tank Unharmed: {} HP", bHp, tHp);
+        }
+        hud.printAt(10, "\x04[J] True-HP Plague Step   \x07[K] 1-Cycle Irradiate Bomb   \x04[L] Restore and Reset");
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Original Weapon Tables Restored   Interactive Sandbox");
+        hud.printfAt(9, "\x04Vanilla Values Restored: {}   Press J, K, or L to Replay", obs[18]);
+        hud.printAt(10, "\x04[J] True-HP Plague Step   \x04[K] 1-Cycle Irradiate Bomb   \x07[L] Restore and Reset");
+    }
+    setcurpl(cp);
+}

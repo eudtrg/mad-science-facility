@@ -1,0 +1,59 @@
+// moveunit-order-preserve-blink: MoveUnit 직전 0틱 Completed 비트를 끄고 복원해 오더와 예약 큐를 유지하는 점멸 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 대조용 원판 MoveUnit — 야마토, 고스트 핵, 3단 예약 마린이 모두 취소되거나 큐가 깎인다
+    if (S.wantsVanillaContrast() == 1) {
+        T.vanillaMoveUnit(S.act1Bc(), S.act1BcDstX(), S.act1BcDstY(), S.locSrc(), S.locDst());
+        T.vanillaMoveUnit(S.act1Ghost(), S.act1GhostDstX(), S.act1GhostDstY(), S.locSrc(), S.locDst());
+        T.vanillaMoveUnit(S.act1Marine(), S.act1MarineDstX(), S.act1MarineDstY(), S.locSrc(), S.locDst());
+        S.onVanillaContrastDone();
+    }
+
+    // 막 2: 0틱 Completed 해제 전투 점멸 (야마토 차징 + 고스트 핵 은닉 후 회피 + 시즈 타깃락)
+    if (S.wantsYamatoBlink() == 1) {
+        const res = T.blinkPreserveOrder(S.act2Bc(), S.act2BcDstX(), S.act2BcDstY(), S.locSrc(), S.locDst());
+        S.onYamatoBlinkDone(res);
+    }
+    if (S.wantsGhostBlink() == 1 && T.canBlinkGhostNuke(S.act2Ghost()) == 1) {
+        const res = T.blinkPreserveOrder(S.act2Ghost(), S.act2GhostDstX(), S.act2GhostDstY(), S.locSrc(), S.locDst());
+        S.onGhostBlinkDone(res);
+    }
+    if (S.wantsSiegeBlink() == 1) {
+        const tank = S.act2Tank();
+        const target = S.act2SiegeTarget();
+        if (T.canBlinkSiegeLock(tank, target, S.act2TankDstX(), S.act2TankDstY()) == 1) {
+            const res = T.blinkPreserveOrder(tank, S.act2TankDstX(), S.act2TankDstY(), S.locSrc(), S.locDst());
+            S.onSiegeBlinkDone(res);
+        }
+    }
+
+    // 막 3: 3단 Shift 예약 분대 심리스 포털 + 완전 봉쇄 안전 복원
+    for (var i = 0; i < 3; i++) {
+        if (S.wantsPortalBlink(i) == 1) {
+            const u = S.portalMarine(i);
+            const res = T.blinkPreserveOrder(u, S.portalExitX(), S.portalExitY(i), S.locSrc(), S.locDst());
+            S.onPortalBlinkDone(i, res);
+        }
+    }
+    if (S.wantsBlockedBlink() == 1) {
+        const u = S.blockedUnit();
+        const res = T.blinkPreserveOrder(u, S.blockedDstX(), S.blockedDstY(), S.locSrc(), S.locDst());
+        S.onBlockedBlinkDone(res);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

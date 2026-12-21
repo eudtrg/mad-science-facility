@@ -1,0 +1,174 @@
+// damage-overlay-relay-script314-onhit-counterspell: Pure on-hit counterspell module
+// Two-stage NULL-guard relay: damage overlays (450..493) -> script 90 (wait 1) ->
+// image 252 (turns=0) -> script 314 (Init castspell at +45t, end at +50t).
+// Zero per-frame EUD loop required once DAT tables are installed.
+
+const CUNIT_BASE, CUNIT_END, CUNIT_STRIDE = 0x59CCA8, 0x6283E8, 336;
+
+const IMG_TURNS_DAT, IMG_ISCRIPT_DAT, IMG_OVL_FRAMES = 0x66E860, 0x66EC48, 0x5240D0;
+const ORD_USE_WEP_DAT, ORD_TARGETING_DAT             = 0x664B00, 0x665880;
+const WEP_TGT_FLAGS_DAT, WEP_MIN_RANGE_DAT, WEP_MAX_RANGE_DAT = 0x657998, 0x656A18, 0x657470;
+
+const UNIT_MAX_HP_DAT, UNIT_FLAGS_DAT, UNIT_SEEK_RANGE_DAT, UNIT_RCLICK_DAT = 0x662350, 0x664080, 0x662DB8, 0x662098;
+const UNIT_COMP_IDLE_DAT, UNIT_HUM_IDLE_DAT, UNIT_RET_IDLE_DAT              = 0x662EA0, 0x662268, 0x664898;
+const UNIT_ATK_UNIT_DAT, UNIT_ATK_MOVE_DAT                                  = 0x663320, 0x663A50;
+const UNIT_GND_WEP_DAT, UNIT_GND_HITS_DAT, UNIT_AIR_WEP_DAT, UNIT_AIR_HITS_DAT = 0x6636B8, 0x6645E0, 0x6616E0, 0x65FC18;
+
+const OVL_IMG_FIRST, OVL_IMG_COUNT         = 450, 44; // images 450..493
+const RELAY_IMG_ID                         = 252;     // Siege Tank shadow (51f grp; do not spawn Siege Tanks)
+const SCRIPT_DELAY_RELAY, SCRIPT_INIT_CAST = 90, 314; // wait 1 -> imgul 252 -> Init castspell (+45t)
+
+const ORDER_PLAYER_GUARD, ORDER_ATTACK_UNIT = 3, 10;
+const ORDER_ATTACK_MOVE, ORDER_TOWER_ATTACK = 14, 19;
+const WEP_YAMATO, WEP_EMP, WEP_STASIS, WEP_STORM, WEP_DUMMY_LOCK = 30, 33, 83, 84, 129;
+const UID_BARRACKS, UID_CANNON, IMG_CANNON, IMG_BARRACKS = 111, 162, 183, 266;
+const FLAG_REGEN_HP, FLAG_FULL_AUTO_ATK = 0x00000080, 0x10000000;
+
+const _origOvlIscript = EUDArray(44);
+var _relaySaved, _fortSaved, _hpSaved = 0, 0, 0;
+var _origRelayScript, _origRelayTurns, _origOrd10Wep, _origOrd19Wep = 0, 0, 0, 0;
+var _origWepFlags, _origWepMinR, _origWepMaxR = 0, 0, 0;
+var _origB12, _origB13, _origB14, _origB15, _origB16 = 0, 0, 0, 0, 0;
+var _origB17, _origB18, _origB19, _origB20, _origB22, _origB23, _origB28 = 0, 0, 0, 0, 0, 0, 0;
+var _origCannonFlags, _origCannonMaxHp, _origBarracksMaxHp = 0, 0, 0;
+
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// K1 divide-by-zero guard: requires overlay stage count N >= 2 and (maxHP - maxHP/3) >= N + 1
+function isOverlayStageSafe(imgId, maxHpRaw) {
+    if (imgId >= 999 || maxHpRaw == 0) return 0;
+    var n = bread(IMG_OVL_FRAMES + imgId);
+    if (n < 2) return 0;
+    var span = maxHpRaw - (maxHpRaw / 3);
+    return (span >= n + 1) ? 1 : 0;
+}
+
+// Install 2-stage NULL-guard iscript relay: 450..493 -> scr 90 (wait 1) -> img 252 (turns=0) -> scr 314
+function installCounterspellRelay() {
+    if (bread(ORD_USE_WEP_DAT + ORDER_ATTACK_UNIT) == 0) return 0;
+    if (bread(ORD_USE_WEP_DAT + ORDER_TOWER_ATTACK) == 0) return 0;
+    if (_relaySaved == 0) {
+        for (var i = 0; i < OVL_IMG_COUNT; i++) {
+            _origOvlIscript[i] = dwread(IMG_ISCRIPT_DAT + (OVL_IMG_FIRST + i) * 4);
+        }
+        _origRelayScript = dwread(IMG_ISCRIPT_DAT + RELAY_IMG_ID * 4);
+        _origRelayTurns  = bread(IMG_TURNS_DAT + RELAY_IMG_ID);
+        _origOrd10Wep    = bread(ORD_TARGETING_DAT + ORDER_ATTACK_UNIT);
+        _origOrd19Wep    = bread(ORD_TARGETING_DAT + ORDER_TOWER_ATTACK);
+        _relaySaved = 1;
+    }
+    for (var j = 0; j < OVL_IMG_COUNT; j++) {
+        dwwrite(IMG_ISCRIPT_DAT + (OVL_IMG_FIRST + j) * 4, SCRIPT_DELAY_RELAY);
+    }
+    bwrite(IMG_TURNS_DAT + RELAY_IMG_ID, 0);
+    dwwrite(IMG_ISCRIPT_DAT + RELAY_IMG_ID * 4, SCRIPT_INIT_CAST);
+    return 1;
+}
+
+// Load spell weapon (Storm 84, Yamato 30, EMP 33, Stasis 83) into Order 10 or Order 19
+function setCounterspellWeapon(ordId, wepId) {
+    if (ordId != ORDER_ATTACK_UNIT && ordId != ORDER_TOWER_ATTACK) return 0;
+    if (wepId >= 130 || bread(ORD_USE_WEP_DAT + ordId) == 0) return 0;
+    bwrite(ORD_TARGETING_DAT + ordId, wepId);
+    return 1;
+}
+
+function setSafeHostMaxHp(uid, imgId, maxHpRaw) {
+    if (uid >= 228 || isOverlayStageSafe(imgId, maxHpRaw) == 0) return 0;
+    if (_hpSaved == 0) {
+        _origCannonMaxHp   = dwread(UNIT_MAX_HP_DAT + UID_CANNON * 4);
+        _origBarracksMaxHp = dwread(UNIT_MAX_HP_DAT + UID_BARRACKS * 4);
+        _hpSaved = 1;
+    }
+    dwwrite(UNIT_MAX_HP_DAT + uid * 4, maxHpRaw);
+    return 1;
+}
+
+// Configure flying Barracks (uid 111) auto-lock with minRange > maxRange dummy weapon 129
+function configureFlyingFortress() {
+    if (_fortSaved == 0) {
+        _origWepFlags = wread(WEP_TGT_FLAGS_DAT + WEP_DUMMY_LOCK * 2);
+        _origWepMinR  = dwread(WEP_MIN_RANGE_DAT + WEP_DUMMY_LOCK * 4);
+        _origWepMaxR  = dwread(WEP_MAX_RANGE_DAT + WEP_DUMMY_LOCK * 4);
+        _origB12 = bread(UNIT_COMP_IDLE_DAT + UID_BARRACKS);  _origB13 = bread(UNIT_HUM_IDLE_DAT + UID_BARRACKS);
+        _origB14 = bread(UNIT_RET_IDLE_DAT + UID_BARRACKS);   _origB15 = bread(UNIT_ATK_UNIT_DAT + UID_BARRACKS);
+        _origB16 = bread(UNIT_ATK_MOVE_DAT + UID_BARRACKS);   _origB17 = bread(UNIT_GND_WEP_DAT + UID_BARRACKS);
+        _origB18 = bread(UNIT_GND_HITS_DAT + UID_BARRACKS);   _origB19 = bread(UNIT_AIR_WEP_DAT + UID_BARRACKS);
+        _origB20 = bread(UNIT_AIR_HITS_DAT + UID_BARRACKS);   _origB22 = dwread(UNIT_FLAGS_DAT + UID_BARRACKS * 4);
+        _origB23 = bread(UNIT_SEEK_RANGE_DAT + UID_BARRACKS); _origB28 = bread(UNIT_RCLICK_DAT + UID_BARRACKS);
+        _origCannonFlags = dwread(UNIT_FLAGS_DAT + UID_CANNON * 4);
+        _fortSaved = 1;
+    }
+    wwrite(WEP_TGT_FLAGS_DAT + WEP_DUMMY_LOCK * 2, 0x0003);
+    dwwrite(WEP_MIN_RANGE_DAT + WEP_DUMMY_LOCK * 4, 10000);
+    dwwrite(WEP_MAX_RANGE_DAT + WEP_DUMMY_LOCK * 4, 500);
+    bwrite(UNIT_COMP_IDLE_DAT + UID_BARRACKS, ORDER_PLAYER_GUARD);
+    bwrite(UNIT_HUM_IDLE_DAT  + UID_BARRACKS, ORDER_PLAYER_GUARD);
+    bwrite(UNIT_RET_IDLE_DAT  + UID_BARRACKS, ORDER_PLAYER_GUARD);
+    bwrite(UNIT_ATK_UNIT_DAT  + UID_BARRACKS, ORDER_ATTACK_UNIT);
+    bwrite(UNIT_ATK_MOVE_DAT  + UID_BARRACKS, ORDER_ATTACK_MOVE);
+    bwrite(UNIT_GND_WEP_DAT   + UID_BARRACKS, WEP_DUMMY_LOCK);
+    bwrite(UNIT_GND_HITS_DAT  + UID_BARRACKS, 1);
+    bwrite(UNIT_AIR_WEP_DAT   + UID_BARRACKS, WEP_DUMMY_LOCK);
+    bwrite(UNIT_AIR_HITS_DAT  + UID_BARRACKS, 1);
+    dwwrite(UNIT_FLAGS_DAT + UID_BARRACKS * 4, _origB22 | FLAG_FULL_AUTO_ATK);
+    bwrite(UNIT_SEEK_RANGE_DAT + UID_BARRACKS, 10);
+    bwrite(UNIT_RCLICK_DAT + UID_BARRACKS, 1);
+    return 1;
+}
+
+function setCannonRegen(enabled) {
+    if (_fortSaved == 0) _origCannonFlags = dwread(UNIT_FLAGS_DAT + UID_CANNON * 4);
+    var cur = dwread(UNIT_FLAGS_DAT + UID_CANNON * 4);
+    if (enabled != 0) dwwrite(UNIT_FLAGS_DAT + UID_CANNON * 4, cur | FLAG_REGEN_HP);
+    else              dwwrite(UNIT_FLAGS_DAT + UID_CANNON * 4, cur & (0xFFFFFFFF - FLAG_REGEN_HP));
+    return 1;
+}
+
+function clampUnitHpSafe(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    var maxHp = dwread(UNIT_MAX_HP_DAT + uid * 4);
+    if (maxHp == 0) return 0;
+    if (dwread(u + 0x08) > maxHp) dwwrite(u + 0x08, maxHp);
+    return 1;
+}
+
+function getOverlayStage(u) {
+    return (isUnitAlive(u) != 0) ? bread(u + 0xA7) : 0;
+}
+
+function restoreAllDat() {
+    if (_relaySaved != 0) {
+        for (var i = 0; i < OVL_IMG_COUNT; i++) {
+            dwwrite(IMG_ISCRIPT_DAT + (OVL_IMG_FIRST + i) * 4, _origOvlIscript[i]);
+        }
+        dwwrite(IMG_ISCRIPT_DAT + RELAY_IMG_ID * 4, _origRelayScript);
+        bwrite(IMG_TURNS_DAT + RELAY_IMG_ID, _origRelayTurns);
+        bwrite(ORD_TARGETING_DAT + ORDER_ATTACK_UNIT, _origOrd10Wep);
+        bwrite(ORD_TARGETING_DAT + ORDER_TOWER_ATTACK, _origOrd19Wep);
+    }
+    if (_fortSaved != 0) {
+        wwrite(WEP_TGT_FLAGS_DAT + WEP_DUMMY_LOCK * 2, _origWepFlags);
+        dwwrite(WEP_MIN_RANGE_DAT + WEP_DUMMY_LOCK * 4, _origWepMinR);
+        dwwrite(WEP_MAX_RANGE_DAT + WEP_DUMMY_LOCK * 4, _origWepMaxR);
+        bwrite(UNIT_COMP_IDLE_DAT + UID_BARRACKS, _origB12); bwrite(UNIT_HUM_IDLE_DAT + UID_BARRACKS, _origB13);
+        bwrite(UNIT_RET_IDLE_DAT + UID_BARRACKS, _origB14);  bwrite(UNIT_ATK_UNIT_DAT + UID_BARRACKS, _origB15);
+        bwrite(UNIT_ATK_MOVE_DAT + UID_BARRACKS, _origB16);  bwrite(UNIT_GND_WEP_DAT + UID_BARRACKS, _origB17);
+        bwrite(UNIT_GND_HITS_DAT + UID_BARRACKS, _origB18);  bwrite(UNIT_AIR_WEP_DAT + UID_BARRACKS, _origB19);
+        bwrite(UNIT_AIR_HITS_DAT + UID_BARRACKS, _origB20);  dwwrite(UNIT_FLAGS_DAT + UID_BARRACKS * 4, _origB22);
+        bwrite(UNIT_SEEK_RANGE_DAT + UID_BARRACKS, _origB23); bwrite(UNIT_RCLICK_DAT + UID_BARRACKS, _origB28);
+        dwwrite(UNIT_FLAGS_DAT + UID_CANNON * 4, _origCannonFlags);
+    }
+    if (_hpSaved != 0) {
+        dwwrite(UNIT_MAX_HP_DAT + UID_CANNON * 4, _origCannonMaxHp);
+        dwwrite(UNIT_MAX_HP_DAT + UID_BARRACKS * 4, _origBarracksMaxHp);
+    }
+    return 1;
+}

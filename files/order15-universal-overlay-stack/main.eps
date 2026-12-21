@@ -1,0 +1,41 @@
+// 오더 15 일시 감염을 이용한 임의 유닛 다중 오버레이 중첩 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 1. 직전 프레임에 예약한 오버레이 부착을 마무리하고 전역 DAT 3칸과 유닛 상태를 원복한다.
+    T.finishAttachOverlay();
+
+    // 2. [J] 우측 3기(마린, 질럿, 배틀크루저)에 다음 바닐라 오버레이 1겹 부착을 예약한다.
+    if (S.pressedStack() == 1) {
+        S.queueNextLayer();
+    }
+
+    // 3. 대기 중인 대상이 있으면 프레임당 1기씩 오더 15 일시 감염 경로로 이미지를 부착한다.
+    const target = S.nextQueueUnit();
+    if (target != 0) {
+        const ok = T.attachOverlay(target, S.currentLayerImg());
+        S.commitQueueStep(ok);
+    }
+
+    // 4. [K] 좌우 부대를 선회시킨 뒤 중앙 적 표적을 향해 사격, 교전시킨다.
+    if (S.pressedMoveFire() == 1) {
+        S.orderMoveAndFire();
+    }
+
+    // 5. [L] 우측 체험군을 0겹 원본 상태로 다시 배치한다.
+    if (S.pressedReset() == 1) {
+        S.resetRightSquad();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

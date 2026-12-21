@@ -1,0 +1,382 @@
+// csprite-flag40-solid-cloak-and-zero-shimmer-stealth: 3-act stage, [J]/[K]/[L] sandbox, English HUD, P8 telemetry
+import tech as T;
+
+const NEXT_UNIT, VK_ARRAY = 0x628438, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const LOC_WORK, LOC_DST, LOC_CAM, LOC_ALL = $L("Location 1"), $L("Location 2"), $L("Location 3"), $L("Anywhere");
+const CAM_X, CAM_Y = 1024, 960; // screen = world - (704, 768)
+const UID_MARINE, UID_TANK, UID_REVEALER, ORDER_NOTHING = 0, 5, 101, 23;
+
+const REQ_NONE, REQ_ACT1_SPAWN, REQ_ACT1_STAMP0, REQ_ACT1_STAMP1, REQ_ACT1_STAMP2 = 0, 1, 2, 3, 4;
+const REQ_ACT1_CLOAK, REQ_ACT1_REFRESH, REQ_ACT2_SPAWN, REQ_ACT2_STAMP0, REQ_ACT2_STAMP1 = 5, 6, 7, 8, 9;
+const REQ_ACT2_STAMP2, REQ_STEALTH_REG, REQ_STEALTH_HIDE, REQ_MAT_STEP0, REQ_MAT_STEP1 = 10, 11, 12, 13, 14;
+
+const _keyPrev = EUDArray(3);
+var tick, act, actTick, subPhase, curScene, cue = 0, 1, 0, 0, 0, 0;
+var keyFlashSlot, keyFlashTick, stealthActive, guardMask = 255, 0, 0, 0;
+var isStamping, isMaterializing, pendingOp, sandboxReloading, act3Done, wantAct3 = 0, 0, 0, 0, 0, 0;
+var wraithImg, zealotImg, origWraith4, origZealot4, origVesselBody4, origVesselDome4 = 0, 0, 1, 1, 1, 1;
+var a1VanWraith, a1SolidWraith, a1SolidZealot, a1EnemyMar = 0, 0, 0, 0;
+var a2VanWraith, a2StealthWraith, a2Vessel = 0, 0, 0;
+var a1CloakMask, a1EnemyShots, a1MarinePatrolled, a1DatClean = 0, 0, 0, 1;
+var a2StealthMask, a3CycleMask, actAliveCount, burrowLeakCount, sandboxKeyMask = 0, 0, 0, 0, 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    return (bread(u + 0x4D) != 0 && dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) ? 1 : 0;
+}
+function isCloakedReg(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return (bread(u + 0xA6) == T.SEC_CLOAK && (dwread(u + 0xDC) & T.FLAG_CLOAK_ANY) != 0) ? 1 : 0;
+}
+function isMaterializedClean(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return (bread(u + 0xA6) == T.SEC_NOTHING && (dwread(u + 0xDC) & 0x310) == 0) ? 1 : 0;
+}
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    if (owner == 0) CreateUnit(1, uid, LOC_WORK, P1);
+    else CreateUnit(1, uid, LOC_WORK, P3);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function freezeUnit(u) {
+    if (isAliveUnit(u) == 0) return;
+    const ord = bread(u + 0x4D);
+    if (ord == ORDER_NOTHING || (isStamping == 1 && ord == T.ORDER_STAMP_20)) return;
+    dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, ORDER_NOTHING);
+}
+function orderAttackMove(u, tx, ty) {
+    if (isAliveUnit(u) == 0) return;
+    boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 12);
+    boxLoc(LOC_DST, tx, ty, 12);
+    Order(UID_MARINE, P3, LOC_WORK, Attack, LOC_DST);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; keyFlashSlot, keyFlashTick = slot, 18; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0; return 0;
+}
+
+function getA1Wraith()  { return a1SolidWraith; }
+function getA1Zealot()  { return a1SolidZealot; }
+function getA2Wraith()  { return a2StealthWraith; }
+function getA2Vessel()  { return a2Vessel; }
+function getWraithImg() { return wraithImg; }
+
+function isImages4Vanilla() {
+    if (T.readDrawIfCloaked(wraithImg) != origWraith4) return 0;
+    if (T.readDrawIfCloaked(zealotImg) != origZealot4) return 0;
+    if (T.readDrawIfCloaked(T.IMG_VESSEL_BODY) != origVesselBody4) return 0;
+    return (T.readDrawIfCloaked(T.IMG_VESSEL_DOME) == origVesselDome4) ? 1 : 0;
+}
+
+function auditGuards() {
+    wraithImg = T.getUnitMainImage(T.UID_WRAITH);
+    zealotImg = T.getUnitMainImage(T.UID_ZEALOT);
+    if (wraithImg < T.IMAGE_LIMIT && zealotImg < T.IMAGE_LIMIT
+        && T.getUnitMainImage(T.UID_VESSEL) == T.IMG_VESSEL_BODY) guardMask |= 2;
+
+    origWraith4     = T.readDrawIfCloaked(wraithImg);
+    origZealot4     = T.readDrawIfCloaked(zealotImg);
+    origVesselBody4 = T.readDrawIfCloaked(T.IMG_VESSEL_BODY);
+    origVesselDome4 = T.readDrawIfCloaked(T.IMG_VESSEL_DOME);
+
+    // Open-ground probes verify Siege Tank Mode C block and E-2 Order 109 / images.dat[4] guards
+    const probeTank   = spawnPtr(UID_TANK, 0, 960, 940);
+    const probeWraith = spawnPtr(T.UID_WRAITH, 0, 1088, 940);
+    var ok = (probeTank != 0 && probeWraith != 0) ? 1 : 0;
+    if (T.stampTick0(0) != 0 || T.stampTick1(0) != 0 || T.stampTick2(0) != 0) ok = 0;
+    if (T.getUnitMainImage(T.UNIT_LIMIT) != T.NO_IMG || T.setDrawIfCloaked(T.IMAGE_LIMIT, 0) != 0) ok = 0;
+    if (T.canSplitPartStealth(probeTank) != 0 || T.triggerVesselDomeSplit(probeTank) != 0) ok = 0;
+    if (T.triggerZeroShimmer(probeWraith, wraithImg) != 0 || T.setDrawIfCloaked(wraithImg, 0) != 1) ok = 0;
+    if (T.stampTick0(probeWraith) != 0 || T.beginCloakRegister(probeWraith) != 0) ok = 0;
+    T.restoreImages4();
+    if (isImages4Vanilla() == 1) guardMask |= 4;
+    else ok = 0;
+    if (ok == 1) guardMask |= 1;
+    RemoveUnit(UID_TANK, P1); RemoveUnit(T.UID_WRAITH, P1);
+}
+
+function clearArena() {
+    RemoveUnit(T.UID_WRAITH, P1); RemoveUnit(T.UID_ZEALOT, P1);
+    RemoveUnit(UID_MARINE, P3);   RemoveUnit(T.UID_WRAITH, P3); RemoveUnit(T.UID_VESSEL, P3);
+    a1VanWraith, a1SolidWraith, a1SolidZealot, a1EnemyMar = 0, 0, 0, 0;
+    a2VanWraith, a2StealthWraith, a2Vessel = 0, 0, 0;
+    isStamping, isMaterializing, pendingOp, stealthActive = 0, 0, 0, 0;
+}
+
+function spawnAct1() {
+    clearArena();
+    a1VanWraith   = spawnPtr(T.UID_WRAITH, 0, 864,  932);
+    a1SolidWraith = spawnPtr(T.UID_WRAITH, 0, 1016, 932);
+    a1SolidZealot = spawnPtr(T.UID_ZEALOT, 0, 1124, 948);
+    a1EnemyMar    = spawnPtr(UID_MARINE,   2, 1196, 1000);
+    ModifyUnitEnergy(All, "(any unit)", P1, LOC_ALL, 100);
+    freezeUnit(a1VanWraith); freezeUnit(a1SolidWraith); freezeUnit(a1SolidZealot); freezeUnit(a1EnemyMar);
+    T.beginCloakRegister(a1VanWraith);
+    curScene, actTick, subPhase, sandboxReloading = 1, 0, 0, 0;
+    if (act3Done == 0) { act, cue = 1, 0; }
+    lookAt(CAM_X, CAM_Y);
+}
+
+function onAct1Cloaked() { if (act == 1) { freezeUnit(a1SolidWraith); freezeUnit(a1SolidZealot); } }
+function spawnAct2() {
+    clearArena();
+    a2VanWraith     = spawnPtr(T.UID_WRAITH, 2, 864,  932);
+    a2StealthWraith = spawnPtr(T.UID_WRAITH, 2, 1024, 932);
+    a2Vessel        = spawnPtr(T.UID_VESSEL, 2, 1184, 932);
+    ModifyUnitEnergy(All, "(any unit)", P3, LOC_ALL, 100);
+    freezeUnit(a2VanWraith); freezeUnit(a2StealthWraith); freezeUnit(a2Vessel);
+    T.beginCloakRegister(a2VanWraith);
+    curScene, actTick, subPhase = 2, 0, 0;
+    if (act3Done == 0) { act, cue = 2, 0; }
+    lookAt(CAM_X, CAM_Y);
+}
+function onStealthEntered() {
+    stealthActive = 1; freezeUnit(a2StealthWraith); freezeUnit(a2Vessel);
+    if (act == 2 || act == 3) subPhase = 1;
+}
+function onMaterialized() {
+    stealthActive = 0; freezeUnit(a2StealthWraith); freezeUnit(a2Vessel);
+    if (act == 3) subPhase = (actTick < 60) ? 0 : 2;
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+    // Map Revealers grant full vision for P1 and P3 with zero detection
+    spawnPtr(UID_REVEALER, 0, 832, 900);  spawnPtr(UID_REVEALER, 0, 1024, 900);
+    spawnPtr(UID_REVEALER, 0, 1216, 900); spawnPtr(UID_REVEALER, 2, 1024, 940);
+    auditGuards();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    tick += 1; actTick += 1;
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 255;
+    }
+    if (tick == 1) return REQ_ACT1_SPAWN;
+
+    if (pendingOp != 0) {
+        var op = pendingOp;
+        pendingOp = 0;
+        if (op == REQ_MAT_STEP1) isMaterializing = 0;
+        return op;
+    }
+    if (curScene == 1 && actTick <= 5) {
+        if (actTick == 1) { isStamping = 1; return REQ_ACT1_STAMP0; }
+        if (actTick == 2) return REQ_ACT1_STAMP1;
+        if (actTick == 3) return REQ_ACT1_STAMP2;
+        if (actTick == 4) { isStamping = 0; return REQ_ACT1_CLOAK; }
+        if (actTick == 5) return REQ_ACT1_REFRESH;
+    }
+    if (curScene == 2 && (act == 2 || sandboxReloading == 1)) {
+        if (actTick == 24) { isStamping = 1; return REQ_ACT2_STAMP0; }
+        if (actTick == 25) return REQ_ACT2_STAMP1;
+        if (actTick == 26) return REQ_ACT2_STAMP2;
+        if (actTick == 27) { isStamping = 0; return REQ_STEALTH_REG; }
+        if (actTick == 28) { sandboxReloading = 0; return REQ_STEALTH_HIDE; }
+    }
+
+    if (wantAct3 == 1 && curScene == 2 && actTick == 29) {
+        wantAct3 = 0;
+        act, actTick, subPhase, cue = 3, 0, 0, 0;
+        return REQ_NONE;
+    }
+
+    if (isStamping == 0 && isMaterializing == 0 && sandboxReloading == 0) {
+        if (keyPressed(0, KEY_J) == 1) {
+            if (act3Done == 1) sandboxKeyMask |= 4;
+            wantAct3 = 0;
+            return REQ_ACT1_SPAWN;
+        }
+        if (keyPressed(1, KEY_K) == 1) {
+            if (act3Done == 1) sandboxKeyMask |= 8;
+            wantAct3 = 0;
+            sandboxReloading = 1;
+            return REQ_ACT2_SPAWN;
+        }
+        if (keyPressed(2, KEY_L) == 1) {
+            if (act3Done == 0) {
+                if (curScene == 2 && stealthActive == 1) {
+                    act, actTick, subPhase, cue = 3, 0, 0, 0;
+                    return REQ_NONE;
+                }
+                wantAct3 = 1;
+                sandboxReloading = 1;
+                return REQ_ACT2_SPAWN;
+            }
+            if (curScene == 2) {
+                if (stealthActive == 1) {
+                    sandboxKeyMask |= 2; isMaterializing = 1; pendingOp = REQ_MAT_STEP1; return REQ_MAT_STEP0;
+                }
+                sandboxKeyMask |= 1; pendingOp = REQ_STEALTH_HIDE; return REQ_STEALTH_REG;
+            }
+            return REQ_ACT1_SPAWN;
+        }
+    }
+
+    if (act == 1) {
+        if (actTick == 32)  cue = 1;
+        if (actTick == 124) cue = 2;
+    } else if (act == 2) {
+        if (actTick == 20)  cue = 3;
+        if (actTick == 36)  cue = 4;
+    } else if (act == 3) {
+        if (actTick == 1)   { isMaterializing = 1; return REQ_MAT_STEP0; }
+        if (actTick == 2)   { isMaterializing = 0; return REQ_MAT_STEP1; }
+        if (actTick == 10)  cue = 5;
+        if (actTick == 48)  return REQ_STEALTH_REG;
+        if (actTick == 49)  return REQ_STEALTH_HIDE;
+        if (actTick == 56)  cue = 6;
+        if (actTick == 102) { isMaterializing = 1; return REQ_MAT_STEP0; }
+        if (actTick == 103) { isMaterializing = 0; return REQ_MAT_STEP1; }
+        if (actTick == 110) cue = 7;
+        if (actTick == 148) { act, act3Done, cue = 4, 1, 8; }
+    }
+    return REQ_NONE;
+}
+
+function updateStage() {
+    if (tick % 2 == 0) {
+        ModifyUnitHitPoints(All, "(any unit)", P1, LOC_ALL, 100); ModifyUnitHitPoints(All, "(any unit)", P3, LOC_ALL, 100);
+        ModifyUnitShields(All, "(any unit)", P1, LOC_ALL, 100);   ModifyUnitShields(All, "(any unit)", P3, LOC_ALL, 100);
+        ModifyUnitEnergy(All, "(any unit)", P1, LOC_ALL, 100);    ModifyUnitEnergy(All, "(any unit)", P3, LOC_ALL, 100);
+    }
+
+    var alive = 0;
+    if (curScene == 1) {
+        freezeUnit(a1VanWraith);
+        if (act == 1 && isStamping == 0) { freezeUnit(a1SolidWraith); freezeUnit(a1SolidZealot); }
+        alive = isAliveUnit(a1VanWraith) + isAliveUnit(a1SolidWraith) + isAliveUnit(a1SolidZealot) + isAliveUnit(a1EnemyMar);
+        if (actTick == 24) orderAttackMove(a1EnemyMar, 956, 996);
+        if (actTick == 80) orderAttackMove(a1EnemyMar, 1196, 1000);
+        if (act == 1 && isImages4Vanilla() == 0) a1DatClean = 0;
+
+        if (isCloakedReg(a1VanWraith) == 1) a1CloakMask |= 1;
+        if (actTick >= 6) {
+            if (isCloakedReg(a1SolidWraith) == 1) a1CloakMask |= 2;
+            if (isCloakedReg(a1SolidZealot) == 1) a1CloakMask |= 4;
+            if (isStamping == 0 && ((dwread(a1SolidWraith + 0xDC) & T.FLAG_BURROWED) != 0
+                || (dwread(a1SolidZealot + 0xDC) & T.FLAG_BURROWED) != 0)) burrowLeakCount += 1;
+        }
+        if (actTick >= 24 && isAliveUnit(a1EnemyMar) == 1) {
+            if (wread(a1EnemyMar + 0x28) <= 1110) a1MarinePatrolled = 1;
+            if (bread(a1EnemyMar + 0x55) != 0 || bread(a1EnemyMar + 0x56) != 0
+                || dwread(a1EnemyMar + 0x5C) != 0) a1EnemyShots += 1;
+        }
+    } else if (curScene == 2) {
+        freezeUnit(a2VanWraith);
+        if (isStamping == 0) { freezeUnit(a2StealthWraith); freezeUnit(a2Vessel); }
+        // Keep vanilla left P3 Wraith from re-hiding while images.dat[4][wraithImg] == 0
+        if (isAliveUnit(a2VanWraith) == 1 && T.readDrawIfCloaked(wraithImg) == 0) bwrite(a2VanWraith + 0x91, 30);
+        alive = isAliveUnit(a2VanWraith) + isAliveUnit(a2StealthWraith) + isAliveUnit(a2Vessel);
+
+        const wClk, vClk = isCloakedReg(a2StealthWraith), isCloakedReg(a2Vessel);
+        const wMat, vMat = isMaterializedClean(a2StealthWraith), isMaterializedClean(a2Vessel);
+        if (isCloakedReg(a2VanWraith) == 1) a2StealthMask |= 1;
+        if (stealthActive == 1 && wClk == 1 && T.readDrawIfCloaked(wraithImg) == 0) a2StealthMask |= 2;
+        if (stealthActive == 1 && vClk == 1 && T.readDrawIfCloaked(T.IMG_VESSEL_BODY) == 0
+            && T.readDrawIfCloaked(T.IMG_VESSEL_DOME) == 1) a2StealthMask |= 4;
+
+        if (act == 3) {
+            if (actTick >= 4 && actTick < 48 && wMat == 1 && vMat == 1 && isImages4Vanilla() == 1) a3CycleMask |= 1;
+            if (actTick >= 52 && actTick < 102 && wClk == 1 && vClk == 1
+                && T.readDrawIfCloaked(wraithImg) == 0 && T.readDrawIfCloaked(T.IMG_VESSEL_BODY) == 0) a3CycleMask |= 2;
+            if (actTick >= 106 && wMat == 1 && vMat == 1 && isImages4Vanilla() == 1) a3CycleMask |= 4;
+        }
+        if (isStamping == 0 && isMaterializing == 0 && sandboxReloading == 0 && (act != 2 || actTick >= 28)) {
+            if ((isAliveUnit(a2StealthWraith) == 1 && (dwread(a2StealthWraith + 0xDC) & T.FLAG_BURROWED) != 0)
+                || (isAliveUnit(a2Vessel) == 1 && (dwread(a2Vessel + 0xDC) & T.FLAG_BURROWED) != 0)) {
+                burrowLeakCount += 1;
+            }
+        }
+    }
+    actAliveCount = alive;
+}
+
+function observe() {
+    const focus = (curScene == 1) ? a1SolidWraith : a2StealthWraith;
+    const sec   = (isAliveUnit(focus) == 1) ? bread(focus + 0xA6) : 0;
+    var cState  = 0;
+    if (isAliveUnit(focus) == 1) {
+        const fl = dwread(focus + 0xDC);
+        if ((fl & T.FLAG_CLOAK_ANY) != 0) cState |= 1;
+        if ((fl & T.FLAG_BURROWED) != 0)  cState |= 2;
+    }
+    SetDeaths(P8, SetTo, tick, 200);               SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, guardMask, 202);          SetDeaths(P8, SetTo, wraithImg, 203);
+    SetDeaths(P8, SetTo, a1CloakMask, 204);        SetDeaths(P8, SetTo, a1EnemyShots, 205);
+    SetDeaths(P8, SetTo, a1MarinePatrolled, 206);  SetDeaths(P8, SetTo, a1DatClean, 207);
+    SetDeaths(P8, SetTo, cue, 208);                SetDeaths(P8, SetTo, a2StealthMask, 209);
+    SetDeaths(P8, SetTo, a3CycleMask, 210);        SetDeaths(P8, SetTo, T.readDrawIfCloaked(wraithImg), 211);
+    SetDeaths(P8, SetTo, T.readDrawIfCloaked(T.IMG_VESSEL_BODY), 212);
+    SetDeaths(P8, SetTo, T.readDrawIfCloaked(T.IMG_VESSEL_DOME), 213);
+    SetDeaths(P8, SetTo, sec, 214);                SetDeaths(P8, SetTo, cState, 215);
+    SetDeaths(P8, SetTo, actAliveCount, 216);      SetDeaths(P8, SetTo, burrowLeakCount, 217);
+    SetDeaths(P8, SetTo, sandboxKeyMask, 218);
+}
+
+function drawKeyBar(slot) {
+    if (slot == 0) printAt(10, "\x07[J] Solid Cloak Contrast   \x04[K] Zero-Shimmer & Dome   [L] Materialize / Re-Cloak");
+    else if (slot == 1) printAt(10, "\x04[J] Solid Cloak Contrast   \x07[K] Zero-Shimmer & Dome   \x04[L] Materialize / Re-Cloak");
+    else printAt(10, "\x04[J] Solid Cloak Contrast   [K] Zero-Shimmer & Dome   \x07[L] Materialize / Re-Cloak");
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        printAt(8, "\x03[ACT 1/3] \x04Solid Opaque Cloak   \x07Full Color Yet Untargetable");
+        printAt(9, "\x04Left: Vanilla Blue Cloak   Center/Right: Solid Wraith & Zealot (Enemy Patrol Ignores)");
+        drawKeyBar(0);
+    } else if (act == 2) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 2/3] \x04Zero-Shimmer Stealth & Part Split   \x07Enemy Formation Baseline");
+            printAt(9, "\x04Left: Vanilla Cloak Wraith   Center: Stealth Wraith   Right: Science Vessel");
+        } else {
+            printAt(8, "\x03[ACT 2/3] \x04Zero-Shimmer Stealth & Part Split   \x070px Vanish & Floating Dome");
+            printAt(9, "\x04Left: Blue Shimmer Visible   Center: 0px Vanished   Right: Hull Gone, Radar Dome Floats");
+        }
+        drawKeyBar(1);
+    } else if (act == 3) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 3/3] \x04Synced Materialize Cycle 1/2   \x07Instant Midair Reveal");
+            printAt(9, "\x04Center Wraith and Vessel hull pop back into view in 1 tick while vanilla cloak stays");
+        } else if (subPhase == 1) {
+            printAt(8, "\x03[ACT 3/3] \x04Synced Materialize Cycle 2/2   \x07Re-Entered Zero-Shimmer Stealth");
+            printAt(9, "\x04Both units re-register stealth cleanly: Wraith 0px vanished, Vessel dome floats alone");
+        } else {
+            printAt(8, "\x03[ACT 3/3] \x04Synced Materialize Cycle 2/2   \x07Second Reveal Complete");
+            printAt(9, "\x04Two full stealth-to-reveal cycles complete with clean restoration");
+        }
+        drawKeyBar(2);
+    } else {
+        if (curScene == 1) {
+            printAt(8, "\x03[SANDBOX] \x04Scene: \x07Solid Opaque Cloak vs Vanilla Cloak");
+            printAt(9, "\x04Move your solid-colored cloaked Wraith & Zealot past the patrolling enemy Marine");
+        } else if (stealthActive == 1) {
+            printAt(8, "\x03[SANDBOX] \x04Zero-Shimmer Stealth: \x07ACTIVE (0px Wraith & Floating Vessel Dome)");
+            printAt(9, "\x04Press [L] to materialize both units instantly, or [J] for Solid Cloak contrast");
+        } else {
+            printAt(8, "\x03[SANDBOX] \x04Zero-Shimmer Stealth: \x07MATERIALIZED (Restored State)");
+            printAt(9, "\x04Press [L] to re-enter 0px stealth & floating dome, or [J]/[K] to switch scenes");
+        }
+        drawKeyBar((keyFlashSlot <= 2) ? keyFlashSlot : ((curScene == 1) ? 0 : 2));
+    }
+    setcurpl(cp);
+}

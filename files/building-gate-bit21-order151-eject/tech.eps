@@ -1,0 +1,133 @@
+// building-gate-bit21-order151-eject: 원판 건물 실시간 개폐 및 자동 사출 라이브러리
+// CUnit+0xDC 비트 21 개방과 오더 151 봉쇄만 사용하며 전역 DAT 쓰기는 없다.
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_END         = 0x6283E8;
+const FIRST_VISIBLE     = 0x628430;
+const UNITS_DIMS_LTRB   = 0x6617C8;
+
+const ST_COMPLETED      = 0x00000001;
+const ST_GROUNDED_BLDG  = 0x00000002;
+const ST_IN_AIR         = 0x00000004;
+const ST_BURROWED       = 0x00000010;
+const ST_UNPOWERED      = 0x00000400;
+const ST_CAN_MOVE       = 0x00020000;
+const ST_NO_COLLIDE     = 0x00200000;
+
+const ORDER_TOWER_GUARD = 18;
+const ORDER_TOWER_ATK   = 19;
+const ORDER_NOTHING     = 23;
+const ORDER_RESET_COL2  = 151;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isDisabled(u) {
+    if ((dwread(u + 0xDC) & ST_UNPOWERED) != 0) return 1;
+    if (bread(u + 0x117) != 0) return 1;
+    if (bread(u + 0x119) != 0) return 1;
+    if (bread(u + 0x124) != 0) return 1;
+    return 0;
+}
+
+function isEligibleGateBuilding(bldg) {
+    if (isAliveUnit(bldg) == 0) return 0;
+    const req = ST_COMPLETED | ST_GROUNDED_BLDG;
+    if ((dwread(bldg + 0xDC) & req) != req) return 0;
+    if (isDisabled(bldg) != 0) return 0;
+    return 1;
+}
+
+function isSafeCloseOrder(bldg) {
+    const ord = bread(bldg + 0x4D);
+    if (ord == ORDER_NOTHING || ord == ORDER_TOWER_GUARD || ord == ORDER_TOWER_ATK) return 1;
+    return 0;
+}
+
+function isGateOpen(bldg) {
+    if (isAliveUnit(bldg) == 0) return 0;
+    if ((dwread(bldg + 0xDC) & ST_NO_COLLIDE) == 0) return 0;
+    return 1;
+}
+
+function isUnitInBuildingAABB(bldg, u) {
+    if (isAliveUnit(bldg) == 0 || isAliveUnit(u) == 0) return 0;
+    const buid = wread(bldg + 0x64);
+    const uid  = wread(u + 0x64);
+    if (buid >= 228 || uid >= 228) return 0;
+
+    const bx = wread(bldg + 0x28);
+    const by = wread(bldg + 0x2A);
+    const bDim = UNITS_DIMS_LTRB + buid * 8;
+    const bLeft  = wread(bDim + 0);
+    const bUp    = wread(bDim + 2);
+    const bRight = wread(bDim + 4);
+    const bDown  = wread(bDim + 6);
+    var bL = 0;
+    var bU = 0;
+    if (bx > bLeft) bL = bx - bLeft;
+    if (by > bUp) bU = by - bUp;
+    const bR = bx + bRight;
+    const bD = by + bDown;
+
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    const uDim = UNITS_DIMS_LTRB + uid * 8;
+    const uLeft  = wread(uDim + 0);
+    const uUp    = wread(uDim + 2);
+    const uRight = wread(uDim + 4);
+    const uDown  = wread(uDim + 6);
+    var uL = 0;
+    var uU = 0;
+    if (ux > uLeft) uL = ux - uLeft;
+    if (uy > uUp) uU = uy - uUp;
+    const uR = ux + uRight;
+    const uD = uy + uDown;
+
+    if (uR >= bL && uL <= bR && uD >= bU && uU <= bD) return 1;
+    return 0;
+}
+
+function hasImmobileInAABB(bldg) {
+    if (isAliveUnit(bldg) == 0) return 0;
+    var u = dwread(FIRST_VISIBLE);
+    var steps = 0;
+    while (u >= CUNIT_BASE && u < CUNIT_END && steps < 1700) {
+        if (u != bldg && isAliveUnit(u) == 1) {
+            const dc = dwread(u + 0xDC);
+            if ((dc & (ST_IN_AIR | ST_GROUNDED_BLDG)) == 0) {
+                if ((dc & ST_CAN_MOVE) == 0 || (dc & ST_BURROWED) != 0) {
+                    if (isUnitInBuildingAABB(bldg, u) == 1) return 1;
+                }
+            }
+        }
+        u = dwread(u + 0x04);
+        steps += 1;
+    }
+    return 0;
+}
+
+function openBuildingGate(bldg) {
+    if (isEligibleGateBuilding(bldg) == 0) return 0;
+    dwwrite(bldg + 0xDC, dwread(bldg + 0xDC) | ST_NO_COLLIDE);
+    return 1;
+}
+
+function closeBuildingGate(bldg) {
+    if (isEligibleGateBuilding(bldg) == 0) return 0;
+    if (isSafeCloseOrder(bldg) == 0) return 0;
+    if (hasImmobileInAABB(bldg) != 0) return 0;
+    bwrite(bldg + 0x4D, ORDER_RESET_COL2);
+    bwrite(bldg + 0x4E, 0);
+    return 1;
+}
+
+function toggleBuildingGate(bldg) {
+    if (isGateOpen(bldg) == 1) return closeBuildingGate(bldg);
+    return openBuildingGate(bldg);
+}

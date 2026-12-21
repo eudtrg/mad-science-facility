@@ -1,0 +1,564 @@
+// airborne-orbital-shield-tanker-station: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 및 절제 검증 모듈
+import tech as T;
+
+const NEXT_UNIT   = 0x628438;
+const VK_ARRAY    = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용)
+const KEY_J       = 0x4A;     // [J] 함대 실드 방전 + 급유기 에너지 보충
+const KEY_K       = 0x4B;     // [K] 함대 역방향 추적(Order 49 -> Order 66)
+const KEY_L       = 0x4C;     // [L] 무대 리셋
+const KEY_STRESS  = 0x7B;     // [F12] 스트레스 및 절제 검증 진입
+
+const UID_WRAITH   = 8;       // 대조군: 원판 테란 레이스 (실드 비활성 유지)
+const UID_BC       = 12;      // 패치군 1: 테란 배틀크루저
+const UID_MUTA     = 43;      // 패치군 3: 저그 뮤탈리스크
+const UID_STARPORT = 114;     // 패치군 2: 테란 이륙 스타포트
+const UID_PYLON    = 156;     // 화면 밖 원거리 보급용 파일런
+
+const CAM_X        = 1024;
+const CAM_Y        = 992;
+
+// 640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801
+const TANKER_START_X = 912;   // screen (208, 287), 남쪽 플랫폼 (파일런 0)
+const TANKER_START_Y = 1088;
+
+const BC_X         = 944;     // screen (240, 55)
+const BC_Y         = 856;
+const SP_SPAWN_X   = 1056;    // 지상 타일 31..34 x 26..28 (북쪽 플랫폼 안전 구역)
+const SP_SPAWN_Y   = 880;
+const SP_HOVER_X   = 1056;    // 이륙 완료 후 정렬 위치 screen (352, 63)
+const SP_HOVER_Y   = 864;
+const MUTA_X       = 1156;    // screen (452, 63)
+const MUTA_Y       = 864;
+const WRAITH_X     = 1168;    // screen (464, 111), Order 67 256x256 범위 안의 원판 대조군
+const WRAITH_Y     = 912;
+
+const LOW_SHIELD   = 10 * 256;
+const FULL_ENERGY  = 200 * 256;
+
+const _keyPrev     = EUDArray(8);
+var keyFlashSlot   = -1;
+var keyFlashTick   = 0;
+
+var t              = 0;
+var uTanker        = 0;
+var uBc            = 0;
+var uSp            = 0;
+var uMuta          = 0;
+var uWraith        = 0;
+var spLiftoffDone  = 0;
+var reverseArmed   = 0;
+
+// 공개 관측 수치 (Deaths P8 200..212)
+var obsCrossedChasm   = 0;
+var obsBcShield       = 0;
+var obsSpShield       = 0;
+var obsMutaShield     = 0;
+var obsEnergySpent    = 0;
+var obsUnpoweredClear = 0;
+var obsOrderSeen      = 0;
+var obsCtrlWraithSh   = 0;
+var obsTankerY        = 0;
+var obsSpAirborne     = 0;
+var obsReverseDone    = 0;
+
+// 스트레스 및 절제 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase      = 0;
+var stTick       = 0;
+var stSubTick    = 0;
+var stMask       = 0;
+var stRestoreOk  = 0;
+var stDone       = 0;
+var stTanker     = 0;
+var stBc         = 0;
+var stAblOrder66 = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function moveUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function liftBuilding(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, T.ORD_LIFTOFF);
+}
+
+function spawnOffscreenSupport() {
+    // 화면과 900px 이상 떨어진 북서쪽 구석에만 파일런 배치 -> 프로토스 보급량 확보, 화면 내 파일런 0 유지
+    spawnPtr(UID_PYLON, P1, 128, 128);
+    spawnPtr(UID_PYLON, P1, 224, 128);
+    spawnPtr(UID_PYLON, P1, 320, 128);
+    spawnPtr(UID_PYLON, P1, 416, 128);
+
+    boxLoc($L("Location 1"), 864,  864,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 864,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 864,  1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+}
+
+function spawnStageActors() {
+    uTanker = spawnPtr(T.UID_BATTERY, P1, TANKER_START_X, TANKER_START_Y);
+    if (isAlive(uTanker) == 1) {
+        wwrite(uTanker + 0xA2, FULL_ENERGY);
+    }
+
+    uBc = spawnPtr(UID_BC, P1, BC_X, BC_Y);
+    if (isAlive(uBc) == 1) {
+        dwwrite(uBc + 0x60, LOW_SHIELD);
+    }
+
+    uSp = spawnPtr(UID_STARPORT, P1, SP_SPAWN_X, SP_SPAWN_Y);
+    if (isAlive(uSp) == 1) {
+        dwwrite(uSp + 0x60, LOW_SHIELD);
+        liftBuilding(uSp);
+    }
+    spLiftoffDone = 0;
+
+    uMuta = spawnPtr(UID_MUTA, P1, MUTA_X, MUTA_Y);
+    if (isAlive(uMuta) == 1) {
+        dwwrite(uMuta + 0x60, LOW_SHIELD);
+    }
+
+    uWraith = spawnPtr(UID_WRAITH, P1, WRAITH_X, WRAITH_Y);
+    if (isAlive(uWraith) == 1) {
+        dwwrite(uWraith + 0x60, 0);
+    }
+
+    obsCrossedChasm   = 0;
+    obsEnergySpent    = 0;
+    obsUnpoweredClear = 0;
+    obsOrderSeen      = 0;
+    obsReverseDone    = 0;
+    reverseArmed      = 0;
+}
+
+function trackTelemetry() {
+    if (isAlive(uTanker) == 1) {
+        obsTankerY = wread(uTanker + 0x2A);
+        if (obsTankerY < 930) obsCrossedChasm = 1;
+
+        const curE = wread(uTanker + 0xA2) >> 8;
+        if (200 > curE) obsEnergySpent = 200 - curE;
+        else obsEnergySpent = 0;
+
+        if ((dwread(uTanker + 0xDC) & 0x400) == 0) obsUnpoweredClear = 1;
+        else obsUnpoweredClear = 0;
+
+        if (bread(uTanker + 0xA6) == T.SEC_BATTERY) obsOrderSeen = 1;
+    } else {
+        obsUnpoweredClear = 0;
+    }
+
+    if (isAlive(uBc) == 1) {
+        obsBcShield = dwread(uBc + 0x60) >> 8;
+        if (bread(uBc + 0x4D) == T.ORD_RECHARGE1) obsOrderSeen = 1;
+    } else {
+        obsBcShield = 0;
+    }
+
+    if (isAlive(uSp) == 1) {
+        obsSpShield = dwread(uSp + 0x60) >> 8;
+        const spSt = dwread(uSp + 0xDC);
+        if ((spSt & 0x06) == 4) obsSpAirborne = 1;
+        else obsSpAirborne = 0;
+        if (bread(uSp + 0x4D) == T.ORD_RECHARGE1) obsOrderSeen = 1;
+    } else {
+        obsSpShield = 0;
+        obsSpAirborne = 0;
+    }
+
+    if (isAlive(uMuta) == 1) {
+        obsMutaShield = dwread(uMuta + 0x60) >> 8;
+        if (bread(uMuta + 0x4D) == T.ORD_RECHARGE1) obsOrderSeen = 1;
+    } else {
+        obsMutaShield = 0;
+    }
+
+    if (isAlive(uWraith) == 1) {
+        obsCtrlWraithSh = dwread(uWraith + 0x60) >> 8;
+    } else {
+        obsCtrlWraithSh = 0;
+    }
+
+    if (reverseArmed != 0) {
+        if (obsBcShield >= 90 && obsSpShield >= 90 && obsMutaShield >= 90) {
+            obsReverseDone = 1;
+            reverseArmed = 0;
+        }
+    }
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    spawnOffscreenSupport();
+    spawnStageActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+    trackTelemetry();
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedDrain() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedReverseFollow() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(1, KEY_K) == 1) {
+        reverseArmed = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function getTanker()   { return uTanker; }
+function getBc()       { return uBc; }
+function getStarport() { return uSp; }
+function getMuta()     { return uMuta; }
+
+function drainFleetAndRefillTanker() {
+    if (isAlive(uBc) == 1)     dwwrite(uBc + 0x60, LOW_SHIELD);
+    if (isAlive(uSp) == 1)     dwwrite(uSp + 0x60, LOW_SHIELD);
+    if (isAlive(uMuta) == 1)   dwwrite(uMuta + 0x60, LOW_SHIELD);
+    if (isAlive(uWraith) == 1) dwwrite(uWraith + 0x60, 0);
+    if (isAlive(uTanker) == 1) wwrite(uTanker + 0xA2, FULL_ENERGY);
+    obsReverseDone = 0;
+    reverseArmed = 0;
+}
+
+function resetStage() {
+    RemoveUnit(T.UID_BATTERY, P1);
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_STARPORT, P1);
+    RemoveUnit(UID_MUTA, P1);
+    RemoveUnit(UID_WRAITH, P1);
+
+    spawnStageActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+    trackTelemetry();
+}
+
+function updateStarportHover() {
+    if (spLiftoffDone != 0 || isAlive(uSp) == 0) return;
+    const ord = bread(uSp + 0x4D);
+    if (ord != T.ORD_LIFTOFF && ord != 74) {
+        spLiftoffDone = 1;
+        dwwrite(uSp + 0x60, LOW_SHIELD);
+        moveUnit(uSp, SP_HOVER_X, SP_HOVER_Y);
+    }
+}
+
+// 스트레스 및 3종 절제 + 원복 검증 (Deaths P8 219 == 1 전용)
+function tickStress() {
+    stTick += 1;
+
+    // Phase 0: 가드 4종 거부 + 무파일런 비활성 면역(CUnit+0xDC & 0x400 == 0) + 지상 충돌 해제 확인
+    if (stPhase == 0) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            RemoveUnit(T.UID_BATTERY, P1);
+            RemoveUnit(UID_BC, P1);
+            RemoveUnit(UID_STARPORT, P1);
+            RemoveUnit(UID_MUTA, P1);
+            RemoveUnit(UID_WRAITH, P1);
+            uTanker = 0; uBc = 0; uSp = 0; uMuta = 0; uWraith = 0;
+            lookAt($L("Location 1"), CAM_X, CAM_Y);
+
+            stMask = 0;
+            stRestoreOk = 0;
+            stDone = 0;
+
+            // 안전 가드 검사: 미지원 비행체(64, 70, 210) 및 인터셉터(73) 차단 확인
+            var guardRejectOk = 0;
+            if (
+                T.enableAirborneTanker(64) == 0 &&
+                T.enableAirborneTanker(70) == 0 &&
+                T.enableAirborneTanker(210) == 0 &&
+                T.enableCrossRaceShieldTarget(T.UID_INTERCEPTOR) == 0
+            ) {
+                guardRejectOk = 1;
+            }
+            T.enableAirborneTanker(T.FLINGY_SCIFAC);
+            T.enableCrossRaceShieldTarget(UID_BC);
+
+            stTanker = spawnPtr(T.UID_BATTERY, P1, 1024, 1100); // screen (320, 299)
+            if (isAlive(stTanker) == 1) {
+                wwrite(stTanker + 0xA2, FULL_ENERGY);
+            }
+            stBc = spawnPtr(UID_BC, P1, 1024, 1020);
+            if (isAlive(stBc) == 1) {
+                dwwrite(stBc + 0x60, LOW_SHIELD);
+            }
+            stAblOrder66 = guardRejectOk;
+        }
+        if (stSubTick == 12) {
+            if (
+                stAblOrder66 == 1 &&
+                isAlive(stTanker) == 1 &&
+                (dwread(stTanker + 0xDC) & 0x400) == 0 &&
+                (bread(stTanker + 0x105) & 1) == 0 &&
+                T.checkTankerGuards() == 1
+            ) {
+                stMask |= 1;
+            }
+            stPhase = 1;
+            stSubTick = 0;
+        }
+        return;
+    }
+
+    // Phase 1: 절제 A — units.dat[6](HasShields)=0 상태에서 Order 67 / Order 49 충전 차단 확인
+    if (stPhase == 1) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            bwrite(T.UNITS_HAS_SHIELD + UID_BC, 0);
+            dwwrite(stBc + 0x60, LOW_SHIELD);
+            wwrite(stTanker + 0xA2, FULL_ENERGY);
+            stAblOrder66 = 0;
+            T.issueAreaRecharge(stTanker, 1024, 1020);
+            T.issueFollowRecharge(stBc, stTanker);
+        }
+        if (isAlive(stBc) == 1 && bread(stBc + 0x4D) == T.ORD_RECHARGE1) {
+            stAblOrder66 = 1;
+        }
+        if (stSubTick == 24) {
+            if (
+                stAblOrder66 == 0 &&
+                dwread(stBc + 0x60) == LOW_SHIELD &&
+                wread(stTanker + 0xA2) == FULL_ENERGY
+            ) {
+                stMask |= 2;
+            }
+            bwrite(T.UNITS_HAS_SHIELD + UID_BC, 1);
+            stPhase = 2;
+            stSubTick = 0;
+        }
+        return;
+    }
+
+    // Phase 2: 절제 B — units.dat[44](GroupFlags) 비프로토스(테란 10) 상태에서 충전 차단 확인
+    if (stPhase == 2) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            bwrite(T.UNITS_GROUPFLAGS + UID_BC, 10);
+            dwwrite(stBc + 0x60, LOW_SHIELD);
+            wwrite(stTanker + 0xA2, FULL_ENERGY);
+            bwrite(stBc + 0x4D, 2);
+            bwrite(stBc + 0x4E, 0);
+            stAblOrder66 = 0;
+            T.issueAreaRecharge(stTanker, 1024, 1020);
+            T.issueFollowRecharge(stBc, stTanker);
+        }
+        if (isAlive(stBc) == 1 && bread(stBc + 0x4D) == T.ORD_RECHARGE1) {
+            stAblOrder66 = 1;
+        }
+        if (stSubTick == 24) {
+            if (
+                stAblOrder66 == 0 &&
+                (dwread(stBc + 0x60) >> 8) < 20 &&
+                wread(stTanker + 0xA2) == FULL_ENERGY
+            ) {
+                stMask |= 4;
+            }
+            T.enableCrossRaceShieldTarget(UID_BC);
+            stPhase = 3;
+            stSubTick = 0;
+        }
+        return;
+    }
+
+    // Phase 3: 절제 C — units.dat[28][172]=0 상태에서 실제 우클릭 이동 명령 차단 확인 (테스트 연동)
+    if (stPhase == 3) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            bwrite(T.UNITS_RIGHTCLICK + T.UID_BATTERY, 0);
+            bwrite(stTanker + 0x4D, 23);
+            bwrite(stTanker + 0x4E, 0);
+            stAblOrder66 = 0;
+        }
+        if (isAlive(stTanker) == 1 && bread(stTanker + 0x4D) == 6) {
+            stAblOrder66 = 1;
+        }
+        if (stSubTick == 42) {
+            if (
+                stAblOrder66 == 0 &&
+                T.checkTankerGuards() == 0 &&
+                wread(stTanker + 0x2A) >= 1096
+            ) {
+                stAblOrder66 = 2; // 차단 통과 표식
+            } else {
+                stAblOrder66 = 0;
+            }
+            bwrite(T.UNITS_RIGHTCLICK + T.UID_BATTERY, T.RIGHTCLICK_NORM);
+            stPhase = 4;
+            stSubTick = 0;
+        }
+        return;
+    }
+
+    // Phase 4: 정상 복구 실충전 확인 + 전역 DAT 원복(restoreAll) 원판 일치 확인
+    if (stPhase == 4) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            dwwrite(stBc + 0x60, LOW_SHIELD);
+            wwrite(stTanker + 0xA2, FULL_ENERGY);
+            T.issueAreaRecharge(stTanker, 1024, 1020);
+        }
+        if (stSubTick == 36) {
+            var recoveryOk = 0;
+            if ((dwread(stBc + 0x60) >> 8) >= 90 && (wread(stTanker + 0xA2) >> 8) <= 170) {
+                recoveryOk = 1;
+            }
+            RemoveUnit(T.UID_BATTERY, P1);
+            RemoveUnit(UID_BC, P1);
+            stTanker = 0;
+            stBc = 0;
+
+            T.restoreAll();
+            if (
+                bread(T.UNITS_FLINGY_ID + T.UID_BATTERY) == 64 &&
+                dwread(T.UNITS_FLAGS + T.UID_BATTERY * 4) == 0x44280001 &&
+                bread(T.UNITS_ELEVATION + T.UID_BATTERY) == 4 &&
+                bread(T.UNITS_RIGHTCLICK + T.UID_BATTERY) == 0 &&
+                bread(T.UNITS_HAS_SHIELD + UID_BC) == 0 &&
+                bread(T.UNITS_GROUPFLAGS + UID_BC) == 10 &&
+                bread(T.UNITS_HAS_SHIELD + UID_STARPORT) == 0 &&
+                bread(T.UNITS_GROUPFLAGS + UID_STARPORT) == 50 &&
+                bread(T.UNITS_HAS_SHIELD + UID_MUTA) == 0 &&
+                bread(T.UNITS_GROUPFLAGS + UID_MUTA) == 9
+            ) {
+                stRestoreOk = 1;
+            }
+            if (stAblOrder66 == 2 && recoveryOk == 1 && stRestoreOk == 1) {
+                stMask |= 8;
+            }
+            stDone = 1;
+            stPhase = 5;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    updateStarportHover();
+    trackTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                 200);
+    SetDeaths(P8, SetTo, obsCrossedChasm,   201);
+    SetDeaths(P8, SetTo, obsBcShield,       202);
+    SetDeaths(P8, SetTo, obsSpShield,       203);
+    SetDeaths(P8, SetTo, obsMutaShield,     204);
+    SetDeaths(P8, SetTo, obsEnergySpent,    205);
+    SetDeaths(P8, SetTo, obsUnpoweredClear, 206);
+    SetDeaths(P8, SetTo, obsOrderSeen,      207);
+    SetDeaths(P8, SetTo, stMask,            208);
+    SetDeaths(P8, SetTo, obsCtrlWraithSh,   209);
+    SetDeaths(P8, SetTo, obsTankerY,        210);
+    SetDeaths(P8, SetTo, obsSpAirborne,     211);
+    SetDeaths(P8, SetTo, obsReverseDone,    212);
+    SetDeaths(P8, SetTo, stRestoreOk,       213);
+    SetDeaths(P8, SetTo, stPhase,           214);
+    SetDeaths(P8, SetTo, stDone,            215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        var curEnergy = 0;
+        if (isAlive(uTanker) == 1) curEnergy = wread(uTanker + 0xA2) >> 8;
+
+        printAt(0, "\x03Tanker E: \x04{}  |  \x07BC {}  SP {}  Muta {}  \x04|  \x03Vanilla Wraith: \x04{}", curEnergy, obsBcShield, obsSpShield, obsMutaShield, obsCtrlWraithSh);
+
+        if (keyFlashSlot == 0)      eprintf("\x07[J] Drain Shields\x04   [K] Fleet Follow   [L] Reset   [R] Recharge");
+        else if (keyFlashSlot == 1) eprintf("\x04[J] Drain Shields   \x07[K] Fleet Follow\x04   [L] Reset   [R] Recharge");
+        else if (keyFlashSlot == 2) eprintf("\x04[J] Drain Shields   [K] Fleet Follow   \x07[L] Reset\x04   [R] Recharge");
+        else                        eprintf("\x04[J] Drain Shields   [K] Fleet Follow   [L] Reset   \x03[R] Recharge");
+        setcurpl(cp);
+    }
+    observe();
+}

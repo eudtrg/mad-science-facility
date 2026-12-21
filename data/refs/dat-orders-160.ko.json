@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-160","table":"orders","index":160,"name":"Guard (Computer)","does":"AI 유닛의 경계. 오더 타이머(CUnit+0x54)가 0이 될 때마다 AI 표적 처리를 하고, AI가 정한 경계 자리를 벗어나 있으면 그 자리로 돌아가게 함","ends":"경계 자리에 있거나 AI 경계 기록이 아니면 Script (Computer)(156)으로 넘어감. 자리를 벗어났으면 Return To Base (Computer)(163)을 예약하고 다음 오더로 넘어감(시즈 모드 Siege Tank는 Tank Mode(99)를 먼저 예약)","runs":"9프레임마다"}

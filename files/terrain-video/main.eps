@@ -1,0 +1,33 @@
+// terrain-video: 지형 타일 영상 재생 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initVideo(128, 64, 64, 7, 51, 3);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const tick = S.nextTick();
+    if (tick == 0) return;
+    if (tick == 60 && T.isVideoActive() == 0) T.startPlay();
+
+    // [J] 재생·일시정지, [K] 되감기, [L] 원래 지형 복귀
+    if (S.pressedPlayPause() == 1) T.togglePause();
+    if (S.pressedReverse() == 1) T.startReverse();
+    if (S.pressedRestore() == 1) T.restoreOriginalTerrain();
+
+    // 하단 비콘 제어 (드랍십 진입 시 전환)
+    const bc = S.pollBeaconCommand();
+    if (bc == 1) T.startPlay();
+    else if (bc == 2) T.togglePause();
+    else if (bc == 3) T.startReverse();
+    else if (bc == 4) T.restoreOriginalTerrain();
+
+    T.tickPlayback();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

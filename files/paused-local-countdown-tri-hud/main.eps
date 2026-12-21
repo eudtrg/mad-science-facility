@@ -1,0 +1,39 @@
+// 일시정지 카운트다운 기반 창별 로컬 3필드 상단 HUD 시연 (무대, 선택 판독, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 모든 창이 같은 프레임에 카운트다운 감소를 멈춘다. 이후 0으로 되돌리지 않는다.
+    T.initPausedCountdownHud();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.stepFrame();
+
+    // 표시할 값이 바뀐 프레임에만 1회 기록한다.
+    // 유지 구간에는 다시 쓰지 않아도 엔진이 감소 없이 16프레임마다 같은 값을 그린다.
+    if (S.hasPendingHudWrite() == 1) {
+        const mode = S.getPendingMode();
+        if (mode == S.HUD_STATS) {
+            // [1] 같은 프레임에 창마다 다른 3필드 값 (P1 12:34:56, P2 98:25:07)
+            T.writeLocalTriHudForPlayer(0, 12, 34, 56);
+            T.writeLocalTriHudForPlayer(1, 98, 25, 7);
+        } else if (mode == S.HUD_RAW) {
+            // [2] 99시간 제한을 넘는 원본 값 (100:00:00 다음 1193046:28:15)
+            T.writeLocalRawCountdown(S.getPendingRaw());
+        } else if (mode == S.HUD_HIDE) {
+            // [3] 이 창에서만 위젯 숨김
+            T.hideLocalCountdownHud();
+        } else {
+            // [4] 창마다 독립된 실시간 3필드 카운터
+            T.writeLocalTriHud(S.getPendingH(), S.getPendingM(), S.getPendingS());
+        }
+        S.onHudCommitted();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

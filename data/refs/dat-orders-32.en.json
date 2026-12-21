@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-32","table":"orders","index":32,"name":"Create Building (Probe)","does":"Goes straight into the warp-in step of Build (Probe)(31)","ends":"Changes to Build (Probe)(31) right away and tries to warp in on the spot","runs":"every 9 frames"}

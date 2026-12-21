@@ -1,0 +1,8 @@
+[main]
+input: anchor-warp-base.scx
+output: anchor-warp.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

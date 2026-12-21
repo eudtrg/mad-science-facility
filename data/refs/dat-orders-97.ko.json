@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-97","table":"orders","index":97,"name":"Idle (Power-Up)","does":"파워업이 반경 24 안에서 주울 유닛을 찾음. 찾으면 그 유닛에 파워업 그림을 붙이고 자신은 숨음","ends":"주워지면 Nothing 2 (Normal)(23)으로 넘어감. 주울 유닛이 없으면 머묾","runs":"9프레임마다"}

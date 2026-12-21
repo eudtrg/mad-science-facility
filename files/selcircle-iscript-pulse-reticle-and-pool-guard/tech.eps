@@ -1,0 +1,123 @@
+// 선택원 10티어(img 561..570) 자율 펄스·타겟 레티클 및 풀 오염 치유 라이브러리
+// 검증된 playfram 전용 8종 스크립트(치유 244 + 펄스 7종)만 허용한다.
+
+const IMAGES_ISCRIPT  = 0x66EC48; // images.dat[7] (4B x 999, 411 미만 허용)
+const UNITS_FLINGY    = 0x6644F8; // units.dat[0]  (1B x 228, 유닛 -> flingy)
+const FLINGY_SPRITE   = 0x6CA318; // flingy.dat[0] (2B x 209, flingy -> sprite)
+const SPRITES_SELCIR  = 0x665AC0; // sprites.dat[4] (1B x 387, sid 130..516 -> 티어 0..9)
+const LOCAL_PLAYER_ID = 0x512684; // 로컬 플레이어 번호 (0..7)
+
+const SEL_IMG_BASE    = 561;      // 선택원 시작 이미지 번호 (561..570 = 티어 0..9)
+const SEL_TIER_COUNT  = 10;
+const ISCRIPT_LIMIT   = 411;
+
+// 원판(복원 전용) 및 검증된 playfram 전용 화이트리스트 8종 (난수/소리/오버레이/tmprm 0건)
+const SCR_VANILLA     = 289; // 원판 선택원 (playfram 없음, 재활용 풀 오염 취약)
+const SCR_CURE        = 244; // 정적 치유 (playfram 0; wait 125)
+const SCR_STROBE_2F   = 74;  // 2프레임 초고속 스트로브 (빈사 경보)
+const SCR_PULSE_4F    = 169; // 4프레임 고속 펄스
+const SCR_PULSE_6F    = 60;  // 6프레임 빠른 펄스
+const SCR_PULSE_12F   = 106; // 12프레임 중간 펄스
+const SCR_PULSE_15F   = 112; // 15프레임 록온 펄스
+const SCR_PULSE_24F   = 322; // 24프레임 느린 펄스
+const SCR_PULSE_48F   = 393; // 48프레임 깊은 호흡 펄스
+
+// 선택원 안전 화이트리스트 검사 (검증 8종 및 원복용 289만 허용, tmprm/sethorpos 차단)
+function isSafeSelScript(scriptId) {
+    if (scriptId >= ISCRIPT_LIMIT) return 0;
+    if (scriptId == SCR_CURE || scriptId == SCR_VANILLA) return 1;
+    if (scriptId == SCR_STROBE_2F || scriptId == SCR_PULSE_4F) return 1;
+    if (scriptId == SCR_PULSE_6F || scriptId == SCR_PULSE_12F) return 1;
+    if (scriptId == SCR_PULSE_15F || scriptId == SCR_PULSE_24F) return 1;
+    if (scriptId == SCR_PULSE_48F) return 1;
+    return 0;
+}
+
+// 유닛 종류(uid)의 선택원 티어(0..9)를 sprites.dat[4]에서 동적 조회한다.
+function getUnitSelTier(uid) {
+    if (uid >= 228) return 0xFF;
+    const fid = bread(UNITS_FLINGY + uid);
+    if (fid >= 209) return 0xFF;
+    const sid = wread(FLINGY_SPRITE + fid * 2);
+    if (sid < 130 || sid >= 517) return 0xFF;
+    const tier = bread(SPRITES_SELCIR + sid - 130);
+    if (tier >= SEL_TIER_COUNT) return 0xFF;
+    return tier;
+}
+
+// 지정 티어(0..9)에 현재 기록된 images.dat[7] 번호를 읽는다.
+function readSelScript(tier) {
+    if (tier >= SEL_TIER_COUNT) return 0xFFFF;
+    return dwread(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4);
+}
+
+// 단일 티어(0..9)의 선택원 스크립트를 화이트리스트 가드 통과 후 기록한다.
+function setTierSelScript(tier, scriptId) {
+    if (tier >= SEL_TIER_COUNT) return 0;
+    if (isSafeSelScript(scriptId) == 0) return 0;
+    dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4, scriptId);
+    return 1;
+}
+
+// 특정 로컬 플레이어(0..7) 창에만 단일 티어 선택원 스크립트를 적용한다.
+// 반환값은 전 클라이언트 동기(유효 인자 1, 거부 0)로 유지한다.
+function setTierSelScriptLocal(targetPlayer, tier, scriptId) {
+    if (targetPlayer >= 8 || tier >= SEL_TIER_COUNT) return 0;
+    if (isSafeSelScript(scriptId) == 0) return 0;
+    const me = dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == targetPlayer) {
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4, scriptId);
+    }
+    return 1;
+}
+
+// 10티어 전체에 정적 치유 스크립트(244)를 적용해 재활용 풀 소실을 원천 차단한다.
+function cureAllSelCircles() {
+    for (var tier = 0; tier < SEL_TIER_COUNT; tier++) {
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4, SCR_CURE);
+    }
+    return 1;
+}
+
+// 특정 로컬 플레이어 창에만 10티어 전체에 동일 검증 스크립트를 일괄 적용한다.
+function applyAllTiersLocal(targetPlayer, scriptId) {
+    if (targetPlayer >= 8 || isSafeSelScript(scriptId) == 0) return 0;
+    const me = dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == targetPlayer) {
+        for (var tier = 0; tier < SEL_TIER_COUNT; tier++) {
+            dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4, scriptId);
+        }
+    }
+    return 1;
+}
+
+// 특정 로컬 플레이어 창에만 10티어 전체 풀 오염 치유(244)를 적용한다.
+function cureAllSelCirclesLocal(targetPlayer) {
+    return applyAllTiersLocal(targetPlayer, SCR_CURE);
+}
+
+// 특정 로컬 플레이어 창에 6티어 자율 펄스 오케스트라(T0 치유, T1..T5 차등 주기)를 배치한다.
+function applyTierOrchestraLocal(targetPlayer) {
+    if (targetPlayer >= 8) return 0;
+    const me = dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == targetPlayer) {
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + 0) * 4, SCR_CURE);
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + 1) * 4, SCR_PULSE_4F);
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + 2) * 4, SCR_PULSE_6F);
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + 3) * 4, SCR_PULSE_15F);
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + 4) * 4, SCR_PULSE_24F);
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + 5) * 4, SCR_PULSE_48F);
+        for (var tier = 6; tier < SEL_TIER_COUNT; tier++) {
+            dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4, SCR_CURE);
+        }
+    }
+    return 1;
+}
+
+// 10티어 전체를 원판 선택원 스크립트(289)로 복원한다.
+function restoreVanillaSelCircles() {
+    for (var tier = 0; tier < SEL_TIER_COUNT; tier++) {
+        dwwrite(IMAGES_ISCRIPT + (SEL_IMG_BASE + tier) * 4, SCR_VANILLA);
+    }
+    return 1;
+}

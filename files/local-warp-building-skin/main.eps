@@ -1,0 +1,33 @@
+// 프로토스 건물 워프 완료 1틱 로컬 외형 분기 시연 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 직전 프레임 완료 틱에서 바꾼 sprites.dat[0]을 다음 틱 시작과 함께 즉시 원복한다.
+    if (S.needsSkinRestore() == 1) {
+        T.restoreWarpSkin(S.TARGET_SPRITE, S.ORIG_IMAGE);
+        S.clearSkinRestore();
+    }
+
+    // 무대 상태 갱신(키 입력 중계, 프로브 워프 배치, 워프 완료 추적)
+    S.stepFrame();
+
+    // 추적 중인 워프 건물 중 완료 직전 1틱(Order 48, state 3, signal bit 0)에 도달한 개체를 확인한다.
+    const target = S.findCompletionBuilding();
+    if (target != 0) {
+        const p1Img = S.getSkinImageP1();
+        const p2Img = S.getSkinImageP2();
+        if (T.applyLocalWarpSkin(target, S.TARGET_SPRITE, p1Img, p2Img) == 1) {
+            S.onSkinArmed();
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

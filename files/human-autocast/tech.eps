@@ -1,0 +1,173 @@
+// human-autocast: 사람 플레이어 마법사 Order 160 네이티브 AI 자동 시전 핵심 기법
+// 호출 순서:
+//   1) 유닛 생성 전 (onPluginStart): enableHumanAutocast(uid)로 자동 시전을 켤 마법사 종류 등록
+//      - 지원 마법사 9종: 고스트(1), 사이언스 베슬(9), 배틀크루저(12), 퀸(45), 디파일러(46),
+//                         커세어(60), 다크 아콘(63), 하이 템플러(67), 아비터(71)
+//      - 해당 마법 기술 연구 완료 필요: setSpellTechResearched(player, techId, 1)
+//   2) 이미 배치된 유닛 활성화: activateUnitAutocast(u)로 1회 Order 160 진입
+//      (신규 생성 유닛은 units.dat[13]에 의해 자동 진입하며, 아비터는 Order 130 완료 직후 자동 진입)
+//   3) 원복(선택): restoreHumanAutocast(uid) 또는 restoreAllAutocast()로 원본 units.dat 복원
+//      (원복 직후 이미 대기 중인 개체는 deactivateUnitAutocast(u)로 즉시 일반 대기 오더로 전환 가능)
+const UNITS_COMP_IDLE  = 0x662EA0; // units.dat[12] 컴퓨터 기본 오더 (1B x 228)
+const UNITS_HUMAN_IDLE = 0x662268; // units.dat[13] 사람 기본 오더 (1B x 228)
+const UNITS_RET_IDLE   = 0x664898; // units.dat[14] 복귀 기본 오더 (1B x 228)
+
+const TECH_SC_AVAIL    = 0x58CE24; // 원판 기술 사용 가능 (0..23, 플레이어당 24B)
+const TECH_SC_RES      = 0x58CF44; // 원판 기술 연구 완료 (0..23, 플레이어당 24B)
+const TECH_BW_AVAIL    = 0x58F050; // 확장팩 기술 사용 가능 (24..43, 플레이어당 20B)
+const TECH_BW_RES      = 0x58F140; // 확장팩 기술 연구 완료 (24..43, 플레이어당 20B)
+
+const ORD_INIT_ARBITER = 130;      // 아비터 은폐장 초기화 오더 (보조 오더 131 등록 후 units.dat[14]로 전이)
+const ORD_COMP_AI      = 156;      // ComputerAI (CUnit+0x134==0일 때 units.dat[12]로 복귀)
+const ORD_GUARD_COMP   = 160;      // Guard (Computer) - 네이티브 AI 주문 시전 진입 오더
+
+const UID_GHOST         = 1;
+const UID_VESSEL        = 9;
+const UID_BATTLECRUISER = 12;
+const UID_QUEEN         = 45;
+const UID_DEFILER       = 46;
+const UID_CORSAIR       = 60;
+const UID_DARK_ARCHON   = 63;
+const UID_HIGH_TEMPLAR  = 67;
+const UID_ARBITER       = 71;
+
+// 원본 DAT 백업 테이블 (지원 마법사 9종 전원 동시 백업 가능)
+const MAX_SAVED_CASTERS = 9;
+const bakUsed  = EUDArray(MAX_SAVED_CASTERS);
+const bakUid   = EUDArray(MAX_SAVED_CASTERS);
+const bakComp  = EUDArray(MAX_SAVED_CASTERS);
+const bakHuman = EUDArray(MAX_SAVED_CASTERS);
+const bakRet   = EUDArray(MAX_SAVED_CASTERS);
+
+// --- 0) 생존 및 지원 대상 안전 가드 ---
+// 4중 생존 가드: NULL, 사망 오더, 체력 0, 스프라이트 해제 차단
+function isAutocastUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Order 160 <-> Order 156 자동 시전 루프가 안전하게 성립하는 원판 마법사 9종 판별
+// (메딕 34는 Order 156에서 Order 175로 자동 이탈, 라바 35 및 비마법사는 차단)
+function isSupportedAutocastUnit(uid) {
+    if (uid == UID_HIGH_TEMPLAR || uid == UID_BATTLECRUISER || uid == UID_VESSEL) return 1;
+    if (uid == UID_ARBITER || uid == UID_DEFILER || uid == UID_DARK_ARCHON) return 1;
+    if (uid == UID_GHOST || uid == UID_QUEEN || uid == UID_CORSAIR) return 1;
+    return 0;
+}
+
+// --- 1) 마법사 종류별 자동 시전 활성화 및 원복 (전역 DAT) ---
+// 주의: units.dat[12/13/14] 쓰기는 전 플레이어의 해당 유닛 종류 전체에 적용됨
+function enableHumanAutocast(uid) {
+    if (isSupportedAutocastUnit(uid) == 0) return 0;
+
+    // 최초 등록 시 원본 units.dat[12/13/14] 백업
+    var slot = MAX_SAVED_CASTERS;
+    var empty = MAX_SAVED_CASTERS;
+    for (var i = 0; i < MAX_SAVED_CASTERS; i++) {
+        if (bakUsed[i] != 0 && bakUid[i] == uid) {
+            slot = i;
+            break;
+        }
+        if (bakUsed[i] == 0 && empty == MAX_SAVED_CASTERS) {
+            empty = i;
+        }
+    }
+    if (slot == MAX_SAVED_CASTERS && empty < MAX_SAVED_CASTERS) {
+        bakUsed[empty]  = 1;
+        bakUid[empty]   = uid;
+        bakComp[empty]  = bread(UNITS_COMP_IDLE + uid);
+        bakHuman[empty] = bread(UNITS_HUMAN_IDLE + uid);
+        bakRet[empty]   = bread(UNITS_RET_IDLE + uid);
+    }
+
+    bwrite(UNITS_COMP_IDLE + uid, ORD_GUARD_COMP);
+    bwrite(UNITS_RET_IDLE + uid, ORD_GUARD_COMP);
+    // 아비터(71)는 신규 생성 시 Order 130이 은폐장(보조 오더 131)을 등록한 뒤 units.dat[14]로 전이하므로 [13] 보존
+    if (uid != UID_ARBITER) {
+        bwrite(UNITS_HUMAN_IDLE + uid, ORD_GUARD_COMP);
+    }
+    return 1;
+}
+
+// 해당 마법사 종류 1종의 units.dat[12/13/14]를 최초 백업 원본으로 복원 (성공 1, 미등록 0)
+function restoreHumanAutocast(uid) {
+    for (var i = 0; i < MAX_SAVED_CASTERS; i++) {
+        if (bakUsed[i] != 0 && bakUid[i] == uid) {
+            bwrite(UNITS_COMP_IDLE + uid, bakComp[i]);
+            bwrite(UNITS_HUMAN_IDLE + uid, bakHuman[i]);
+            bwrite(UNITS_RET_IDLE + uid, bakRet[i]);
+            bakUsed[i] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// enableHumanAutocast로 변경한 모든 마법사 종류의 units.dat[12/13/14]를 일괄 원복
+function restoreAllAutocast() {
+    for (var i = 0; i < MAX_SAVED_CASTERS; i++) {
+        if (bakUsed[i] != 0) {
+            const uid = bakUid[i];
+            bwrite(UNITS_COMP_IDLE + uid, bakComp[i]);
+            bwrite(UNITS_HUMAN_IDLE + uid, bakHuman[i]);
+            bwrite(UNITS_RET_IDLE + uid, bakRet[i]);
+            bakUsed[i] = 0;
+        }
+    }
+}
+
+// --- 2) 개별 마법사 개체 즉시 활성화 및 즉시 해제 ---
+// 이미 맵에 존재하는 사람 마법사 1기를 즉시 Order 160으로 진입 (성공 1, 거부 0)
+// P1..P8(owner < 8)만 허용해 8인 AI 배열 경계 이탈을 차단한다
+function activateUnitAutocast(u) {
+    if (isAutocastUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;
+    const uid = wread(u + 0x64);
+    if (isSupportedAutocastUnit(uid) == 0) return 0;
+
+    // 생성 직후 은폐장 초기화(Order 130) 중인 아비터는 가로채지 않고 1프레임 뒤 자동 전이 허용
+    if (uid == UID_ARBITER && bread(u + 0x4D) == ORD_INIT_ARBITER) return 1;
+
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_GUARD_COMP);
+    return 1;
+}
+
+// restoreHumanAutocast / restoreAllAutocast 이후 이미 대기 루프(160/156) 중인 개체를 즉시 일반 대기로 복귀
+function deactivateUnitAutocast(u) {
+    if (isAutocastUnitAlive(u) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord != ORD_GUARD_COMP && ord != ORD_COMP_AI) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+
+    const retOrd = bread(UNITS_RET_IDLE + uid);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, retOrd);
+    return 1;
+}
+
+// --- 3) 기술 사용 가능 및 연구 완료 플래그 동기 설정 (자동 시전 필수 선행 조건, 플레이어별 기록) ---
+// player: 0..7 (P1..P8), techId: 0..43 (예: 6 디매, 7 이레디, 8 야마토, 14 다크스웜, 15 플레이그, 19 스톰, 22 스테이시스)
+// val: 1=허용(사용 가능 + 연구 완료), 0=차단(사용 불가 + 미연구; 기본 해금 주문 6 디매 및 14 다크 스웜도 확실히 차단)
+function setSpellTechResearched(player, techId, val) {
+    if (player >= 8 || techId >= 44) return 0;
+    const flag = (val != 0) ? 1 : 0;
+    if (techId < 24) {
+        const off = player * 24 + techId;
+        bwrite(TECH_SC_AVAIL + off, flag);
+        bwrite(TECH_SC_RES + off, flag);
+    } else {
+        const off = player * 20 + (techId - 24);
+        bwrite(TECH_BW_AVAIL + off, flag);
+        bwrite(TECH_BW_RES + off, flag);
+    }
+    return 1;
+}

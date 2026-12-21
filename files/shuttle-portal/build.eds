@@ -1,0 +1,8 @@
+[main]
+input: shuttle-portal-base.scx
+output: shuttle-portal.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

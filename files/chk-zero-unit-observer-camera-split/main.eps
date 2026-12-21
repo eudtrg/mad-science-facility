@@ -1,0 +1,27 @@
+// 관전자 카메라 분리 시연 흐름 (무대, HUD는 stage.eps)
+// 빌드할 때 append_empty_unit.py가 scenario.chk 맨 끝에 빈 UNIT 청크를 붙인다.
+// 맵 코드는 카메라를 한 번도 옮기지 않는다.
+// 플레이어는 본진, 관전자는 (0, 0) 방송 스튜디오에서 시작하는 건 엔진이 알아서 한다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 프레임 0: 시작 위치 표가 비었는지, 로컬 화면과 F2..F4가 제자리에 앉았는지 읽어 둔다.
+    const startZeroed = T.isStartLocTableZeroed();
+    const splitOk = T.isLocalSplitLanding(300);
+    S.recordInitialLanding(startZeroed, splitOk);
+
+    // 좌상단 (0, 0) 방송 스튜디오, 중앙 경유지, 우하단 P1 본진을 깐다.
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 로컬 화면 좌표는 HUD 표시에만 쓰고 동기 상태로 흘리지 않는다.
+    S.stepFrame(T.getLocalScrollX(), T.getLocalScrollY());
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

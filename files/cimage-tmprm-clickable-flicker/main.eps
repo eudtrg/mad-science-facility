@@ -1,0 +1,29 @@
+// 원판 점멸 iscript 0틱 브래킷 시연 진입점 (무대, 셔틀 순찰, 선택 감시, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 앵커, 시야, 동맹을 세우고 1막을 자동으로 시작한다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 장면 진행, 셔틀 순찰, P1 동기 선택 감시, J K L 입력
+    S.stepFrame();
+
+    // 이번 프레임에 무대가 요청한 0틱 점멸 생성 브래킷을 같은 프레임에 모두 실행한다
+    for (var i = 0; i < 4; i++) {
+        if (S.pollBracketRequest() == 0) break;
+        if (T.beginBlinkBracket(S.getReqImg(), S.getReqScript()) == 1) {
+            // 바뀐 두 DAT 칸으로 유닛 1기를 만들고 같은 트리거에서 원래 값으로 되돌린다
+            S.createBracketUnit();
+            T.endBlinkBracket();
+            S.onBracketDone();
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

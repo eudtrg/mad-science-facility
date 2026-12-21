@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-74","table":"orders","index":74,"name":"Is Lifting Off","does":"A building lifting off. Sets its facing, then rises while playing the lift-off animation","ends":"Goes on to the next order once fully lifted off","runs":"every 9 frames"}

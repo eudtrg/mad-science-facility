@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-109","table":"orders","index":109,"name":"Cloak","does":"Has no handler. Does nothing as a main order. Used as the secondary order of cloaking units and burrowed units","ends":"Does not end on its own","runs":"not processed"}

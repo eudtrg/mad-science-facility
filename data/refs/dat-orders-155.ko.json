@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-155","table":"orders","index":155,"name":"Unknown CTF COP 2","does":"대상 좌표(CUnit+0x58)에 자기를 놓을 수 있으면 그 자리로 옮김. 놓을 수 없으면 오류 문구를 띄움","ends":"첫 실행에서 CTF COP (Initialize)(153)으로 넘어감","runs":"프레임마다"}

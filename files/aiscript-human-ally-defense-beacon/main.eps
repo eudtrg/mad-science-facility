@@ -1,0 +1,45 @@
+// 인간 P1 원격 방어 비컨과 동맹 컴퓨터 P2 분대 자동 출격 시연 진입점
+// 무대 배치, 장면 진행, 저글링 투입, 키 입력, HUD는 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // aiscript.bin 꼬리에 루틴 5개(동맹 초기화, 비컨, 재전파, 리셋, 최소 방어치)를 배치한다
+    T.initBeaconRuntime();
+    // 동맹 P2 본진, 서쪽과 동쪽 전초지 비컨 패드, 양방향 동맹 관계
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 빈 비컨과 서쪽 방어, [K] 비컨을 동쪽으로 이동, [L] 서쪽과 동쪽 교대 핑
+    S.stepFrame();
+
+    // 이번 프레임 요청을 차례로 실행한다. 이전 구역 리셋과 새 비컨은 항상 다른 프레임에 온다.
+    var req = S.pollAction();
+    while (req != S.REQ_NONE) {
+        var ok = 0;
+        if (req == S.REQ_INIT_ALLY) {
+            // 동맹 P2: 캠페인 모드, 최소 방어치 0, 타운, 마린 방어 편성
+            ok = T.initAllyAi(S.allyPlayer(), S.actionLoc());
+        } else if (req == S.REQ_DEFAULT_MIN) {
+            ok = T.setDefaultMin(S.allyPlayer(), S.actionValue());
+        } else if (req == S.REQ_CLEAR) {
+            // 이전 구역 비컨을 동맹 P2와 인간 P1 양쪽에서 지운다
+            ok = T.clearBeacon(S.allyPlayer(), S.humanPlayer(), S.actionLoc());
+        } else if (req == S.REQ_DEPLOY) {
+            // 인간 P1 명의로 새 구역에 방어 비컨을 켠다
+            ok = T.deployBeacon(S.humanPlayer(), S.actionLoc());
+        } else if (req == S.REQ_REFRESH) {
+            // 원거리 이동 중 동맹이 일시 해제한 비컨 구역만 상태 4로 다시 잇는다
+            ok = T.refreshBeacon(S.humanPlayer());
+        }
+        S.onActionDone(req, ok);
+        req = S.pollAction();
+    }
+}
+
+function afterTriggerExec() {
+    // 하단 안내 3줄
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

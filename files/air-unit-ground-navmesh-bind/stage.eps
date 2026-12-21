@@ -1,0 +1,1058 @@
+// air-unit-ground-navmesh-bind: 무대 배치, 3막 연출, 샌드박스 토글, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const VK_ARRAY = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+
+const DAT_UNIT_ELEV = 0x663150;
+const DAT_UNIT_FLAGS = 0x664080;
+const DAT_UNIT_DIMS = 0x6617C8;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_WRAITH = 8;
+const UID_BC = 12;
+const UID_MUTALISK = 43;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+
+const ST_INVINCIBLE = 0x04000000;
+const ST_UNPATHABLE = 0x00040000;
+const ORDER_HOLD = 107;
+const ORDER_MOVE = 6;
+
+const CAM_X = 1024;
+const CAM_Y = 928;
+
+// 중앙 물 벽: tx=29..34, ty=26..28 -> x=928..1120, y=832..928
+// [F12] 물 테스트 연못: tx=10..15, ty=44..49 -> x=320..512, y=1408..1600 (중심 416, 1504)
+const POND_CX = 416;
+const POND_CY = 1504;
+const LAND_SX = 640;
+const LAND_SY = 1504;
+const AB_GOAL_X = 896;
+const AB_GOAL_Y = 1504;
+
+const MUTA_CAP = 12;
+const REQ_CAP = 16;
+
+const _keyPrev = EUDArray(4);
+const reqUnits = EUDArray(REQ_CAP);
+const mutaUnits = EUDArray(MUTA_CAP);
+const mutaCrossed = EUDArray(MUTA_CAP);
+const marineUnits = EUDArray(4);
+const marineInitX = EUDArray(4);
+const marineInitY = EUDArray(4);
+const stMutas = EUDArray(6);
+
+// ---- 전역 무대 상태 ----
+var t = 0;
+var act = 0;        // 0 준비, 1 모드 A, 2 모드 B, 3 Unbind 복귀, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+var sbMode = 0;     // 샌드박스 현재 모드: 0 자유 비행, 1 모드 A, 2 모드 B
+
+// ---- main.eps 기법 요청 슬롯 ----
+var reqBindMode = 0;
+var reqUnbind = 0;
+var reqCount = 0;
+
+// ---- units.dat 0B 무변조 체크섬 ----
+var datFastBase = 0;
+var datFullBase = 0;
+var datTouched = 0;
+
+// ---- 고정 무대 개체 ----
+var uWallDepot0 = 0;
+var uWraith = 0;
+var uBC = 0;
+
+// ---- 막 1: 모드 A (지상군 활공 통과 + 물/보급고 벽 풀 지상 A* 우회) ----
+var a1Step = 0;
+var a1EndHold = 0;
+var a1WaterIntruded = 0;
+var a1InAirBroken = 0;
+var a1WraithDetour = 0;
+var a1WraithArrived = 0;
+var a1BcDetour = 0;
+var a1BcArrived = 0;
+var act1DetourArrived = 0;
+var act1CleanPassOk = 0;
+
+// ---- 막 2: 모드 B (뮤탈 12기 1점 클릭 비겹침 실체 편대) ----
+var a2Step = 0;
+var a2SettleT = 0;
+var a2Measured = 0;
+var act2MinPairDist = 0;
+var act2FormationSpan = 0;
+var act2ParkCount = 0;
+
+// ---- 막 3: Unbind 1틱 자유 비행 복귀 + 클래식 뭉치기 + 물 직선 횡단 ----
+var a3Step = 0;
+var act3RestoredAirCnt = 0;
+var act3WaterCrossCnt = 0;
+var act3StackMinPairDist = 999;
+var act3StackMinSpan = 999;
+var act3ParkZeroOk = 0;
+var allActsComplete = 0;
+
+// ---- 편대 측정 임시 결과 ----
+var lastMinPair = 0;
+var lastSpan = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressDone = 0;
+var stPhase = 0;
+var stWaitT = 0;
+var stBit0Ok = 0;
+var stBit1Ok = 0;
+var stBit2Ok = 0;
+var stBit3Ok = 0;
+var stParkSixOk = 0;
+var stWaterW = 0;
+var stLandW = 0;
+var stWaterAnom = 0;
+var stLandArrived = 0;
+var stW1 = 0;
+var stW2 = 0;
+var stIter = 0;
+var stSub = 0;
+var stCycleOk = 0;
+var stCycleParkOk = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function distPx(x1, y1, x2, y2) {
+    const dx = absDiff(x1, x2);
+    const dy = absDiff(y1, y2);
+    const n = dx * dx + dy * dy;
+    if (n == 0) return 0;
+    var lo = (dx >= dy) ? dx : dy;
+    var hi = dx + dy;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) / 2;
+        if (mid * mid <= n) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
+function boxLoc(loc, x, y, r) {
+    const x1 = (x > r) ? (x - r) : 0;
+    const y1 = (y > r) ? (y - r) : 0;
+    const x2 = (x + r < 2047) ? (x + r) : 2047;
+    const y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function spawnNeutralDepot(cx, cy) {
+    boxLoc(LOC_SRC, cx, cy, 4);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_DEPOT, LOC_SRC, P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    makeInvincible(u);
+    boxLoc(LOC_SRC, wread(u + 0x28), wread(u + 0x2A), 24);
+    GiveUnits(1, UID_DEPOT, P1, LOC_SRC, P12);
+    return u;
+}
+
+function orderUnitMove(uid, u, gx, gy) {
+    if (T.isAliveUnit(u) == 0) return;
+    boxLoc(LOC_SRC, wread(u + 0x28), wread(u + 0x2A), 24);
+    boxLoc(LOC_DST, gx, gy, 8);
+    Order(uid, P1, LOC_SRC, Move, LOC_DST);
+}
+
+function orderAllMutasMove(gx, gy) {
+    boxLoc(LOC_DST, gx, gy, 8);
+    Order(UID_MUTALISK, P1, $L("Anywhere"), Move, LOC_DST);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- units.dat 0B 무변조 감시 ----
+function datSumFast() {
+    var s = 0;
+    s += bread(DAT_UNIT_ELEV + UID_WRAITH) + bread(DAT_UNIT_ELEV + UID_BC) * 3;
+    s += bread(DAT_UNIT_ELEV + UID_MUTALISK) * 7 + bread(DAT_UNIT_ELEV + UID_MARINE) * 11;
+    s += dwread(DAT_UNIT_FLAGS + UID_WRAITH * 4) + dwread(DAT_UNIT_FLAGS + UID_MUTALISK * 4);
+    s += dwread(DAT_UNIT_DIMS + UID_WRAITH * 8) + dwread(DAT_UNIT_DIMS + UID_MUTALISK * 8);
+    return s;
+}
+
+function datSumFull() {
+    var s = 0;
+    for (var i = 0; i < 228; i++) {
+        s += bread(DAT_UNIT_ELEV + i) * (i + 1);
+        s += dwread(DAT_UNIT_FLAGS + i * 4);
+        s += dwread(DAT_UNIT_DIMS + i * 8);
+        s += dwread(DAT_UNIT_DIMS + i * 8 + 4);
+    }
+    return s;
+}
+
+function checkDatClean() {
+    if (t <= 1) return 1;
+    if (datTouched == 1) return 0;
+    if (datSumFast() != datFastBase) return 0;
+    return 1;
+}
+
+// ---- 편대 쌍 간 최소 거리 및 바운딩 폭 계산 ----
+function measureMutaCluster() {
+    var minX = 4096;
+    var maxX = 0;
+    var minY = 4096;
+    var maxY = 0;
+    var minD = 9999;
+    var aliveCnt = 0;
+
+    for (var i = 0; i < MUTA_CAP; i++) {
+        const ui = mutaUnits[i];
+        if (T.isAliveUnit(ui) == 1) {
+            aliveCnt += 1;
+            const xi = wread(ui + 0x28);
+            const yi = wread(ui + 0x2A);
+            if (xi < minX) minX = xi;
+            if (xi > maxX) maxX = xi;
+            if (yi < minY) minY = yi;
+            if (yi > maxY) maxY = yi;
+            for (var j = i + 1; j < MUTA_CAP; j++) {
+                const uj = mutaUnits[j];
+                if (T.isAliveUnit(uj) == 1) {
+                    const d = distPx(xi, yi, wread(uj + 0x28), wread(uj + 0x2A));
+                    if (d < minD) minD = d;
+                }
+            }
+        }
+    }
+    if (aliveCnt < 2) {
+        lastMinPair = 0;
+        lastSpan = 0;
+        return;
+    }
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    lastMinPair = minD;
+    lastSpan = (spanX >= spanY) ? spanX : spanY;
+}
+
+// ---- 무대 정리 및 배치 도우미 ----
+function clearSceneUnits() {
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_MUTALISK, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+    uWraith = 0;
+    uBC = 0;
+    for (var i = 0; i < MUTA_CAP; i++) {
+        mutaUnits[i] = 0;
+        mutaCrossed[i] = 0;
+    }
+    for (var m = 0; m < 4; m++) {
+        marineUnits[m] = 0;
+    }
+    for (var s = 0; s < 6; s++) {
+        stMutas[s] = 0;
+    }
+    reqBindMode = 0;
+    reqUnbind = 0;
+    reqCount = 0;
+}
+
+function spawnCorridorMarines() {
+    for (var m = 0; m < 4; m++) {
+        const mx = 1024;
+        const my = 956 + m * 32;
+        const u = spawnPtr(UID_MARINE, P2, mx, my);
+        marineUnits[m] = u;
+        if (u != 0) {
+            makeInvincible(u);
+            marineInitX[m] = wread(u + 0x28);
+            marineInitY[m] = wread(u + 0x2A);
+            bwrite(u + 0x4D, ORDER_HOLD);
+            bwrite(u + 0x4E, 0);
+        }
+    }
+}
+
+function countMarinesIntact() {
+    var cnt = 0;
+    for (var m = 0; m < 4; m++) {
+        const u = marineUnits[m];
+        if (T.isAliveUnit(u) == 1) {
+            const dx = absDiff(wread(u + 0x28), marineInitX[m]);
+            const dy = absDiff(wread(u + 0x2A), marineInitY[m]);
+            if (dx <= 4 && dy <= 4) cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function loadMutasToReq() {
+    var n = 0;
+    for (var i = 0; i < MUTA_CAP; i++) {
+        if (T.isAliveUnit(mutaUnits[i]) == 1) {
+            reqUnits[n] = mutaUnits[i];
+            n += 1;
+        }
+    }
+    reqCount = n;
+}
+
+function loadSandboxAirToReq() {
+    var n = 0;
+    if (T.isAliveUnit(uWraith) == 1) {
+        reqUnits[n] = uWraith;
+        n += 1;
+    }
+    if (T.isAliveUnit(uBC) == 1) {
+        reqUnits[n] = uBC;
+        n += 1;
+    }
+    for (var i = 0; i < MUTA_CAP && n < REQ_CAP; i++) {
+        if (T.isAliveUnit(mutaUnits[i]) == 1) {
+            reqUnits[n] = mutaUnits[i];
+            n += 1;
+        }
+    }
+    reqCount = n;
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    sbMode = 0;
+    if (T.isAliveUnit(uWraith) == 0) {
+        uWraith = spawnPtr(UID_WRAITH, P1, 848, 840);
+    }
+    if (T.isAliveUnit(uBC) == 0) {
+        uBC = spawnPtr(UID_BC, P1, 784, 944);
+    }
+    if (countMarinesIntact() < 4) {
+        RemoveUnit(UID_MARINE, P2);
+        spawnCorridorMarines();
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    reqBindMode = 0;
+    reqUnbind = 0;
+    reqCount = 0;
+    if (n == 1) {
+        clearSceneUnits();
+        a1Step = 0;
+        a1EndHold = 0;
+        a1WaterIntruded = 0;
+        a1InAirBroken = 0;
+        a1WraithDetour = 0;
+        a1WraithArrived = 0;
+        a1BcDetour = 0;
+        a1BcArrived = 0;
+        if (replay == 1) {
+            act1DetourArrived = 0;
+            act1CleanPassOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        clearSceneUnits();
+        a2Step = 0;
+        a2SettleT = 0;
+        a2Measured = 0;
+        if (replay == 1) {
+            act2MinPairDist = 0;
+            act2FormationSpan = 0;
+            act2ParkCount = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        for (var i = 0; i < MUTA_CAP; i++) {
+            mutaCrossed[i] = 0;
+        }
+        if (replay == 1) {
+            act3RestoredAirCnt = 0;
+            act3WaterCrossCnt = 0;
+            act3StackMinPairDist = 999;
+            act3StackMinSpan = 999;
+            act3ParkZeroOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 북서쪽 승패 방지 무적 앵커
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 176, 160));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 272, 160));
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 368, 160));
+
+    // 중앙 아레나 및 오프스크린 물 연못 시야 확보
+    spawnPtr(UID_REVEALER, P1, 864, 928);
+    spawnPtr(UID_REVEALER, P1, 1184, 928);
+    spawnPtr(UID_REVEALER, P1, 640, 1504);
+    spawnPtr(UID_REVEALER, P2, 864, 928);
+    spawnPtr(UID_REVEALER, P2, 1184, 928);
+
+    // 중앙 물 벽(x=928..1120, y=832..928) 북쪽 보급고 장벽 6채 + 남쪽 통로 하단 장벽 2채
+    // 남쪽 우회 통로: y=928..1088 (5타일 = 160px, 배틀크루저 75x59px와 뮤탈 12기 3열 통과 여유)
+    uWallDepot0 = spawnNeutralDepot(976, 800);
+    spawnNeutralDepot(1072, 800);
+    spawnNeutralDepot(976, 736);
+    spawnNeutralDepot(1072, 736);
+    spawnNeutralDepot(976, 672);
+    spawnNeutralDepot(1072, 672);
+    spawnNeutralDepot(976, 1120);
+    spawnNeutralDepot(1072, 1120);
+
+    datFastBase = datSumFast();
+    datFullBase = datSumFull();
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 막 0: 시작 ----
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1: 모드 A (지상군 마린 4기 위로 활공 통과 + 물/보급고 벽 풀 지상 A* 우회) ----
+function runAct1() {
+    if (a1Step == 0) {
+        spawnCorridorMarines();
+        uWraith = spawnPtr(UID_WRAITH, P1, 832, 832);
+        uBC = spawnPtr(UID_BC, P1, 816, 896);
+        reqUnits[0] = uWraith;
+        reqUnits[1] = uBC;
+        reqCount = 2;
+        reqBindMode = 1;
+        a1Step = 1;
+        return;
+    }
+    if (a1Step == 1) {
+        if (reqBindMode == 0) {
+            orderUnitMove(UID_WRAITH, uWraith, 1216, 832);
+            orderUnitMove(UID_BC, uBC, 1216, 896);
+            a1Step = 2;
+        }
+        return;
+    }
+    if (a1Step == 2) {
+        if (actT == 10 || actT == 24) {
+            if (T.isAliveUnit(uWraith) == 1 && bread(uWraith + 0x4D) != ORDER_MOVE && a1WraithArrived == 0) {
+                orderUnitMove(UID_WRAITH, uWraith, 1216, 832);
+            }
+            if (T.isAliveUnit(uBC) == 1 && bread(uBC + 0x4D) != ORDER_MOVE && a1BcArrived == 0) {
+                orderUnitMove(UID_BC, uBC, 1216, 896);
+            }
+        }
+        if (T.isAliveUnit(uWraith) == 1) {
+            if ((dwread(uWraith + 0xDC) & T.FLAG_IN_AIR) == 0) a1InAirBroken = 1;
+            const wx = wread(uWraith + 0x28);
+            const wy = wread(uWraith + 0x2A);
+            if (wx >= 936 && wx <= 1112 && wy <= 924) a1WaterIntruded = 1;
+            if (wx >= 912 && wx <= 1136 && wy >= 940) a1WraithDetour = 1;
+            if (wx >= 1168) a1WraithArrived = 1;
+        }
+        if (T.isAliveUnit(uBC) == 1) {
+            if ((dwread(uBC + 0xDC) & T.FLAG_IN_AIR) == 0) a1InAirBroken = 1;
+            const bx = wread(uBC + 0x28);
+            const by = wread(uBC + 0x2A);
+            if (bx >= 936 && bx <= 1112 && by <= 924) a1WaterIntruded = 1;
+            if (bx >= 912 && bx <= 1136 && by >= 940) a1BcDetour = 1;
+            if (bx >= 1168) a1BcArrived = 1;
+        }
+
+        const doneCnt = (a1WraithDetour & a1WraithArrived) + (a1BcDetour & a1BcArrived);
+        act1DetourArrived = doneCnt;
+        if (doneCnt == 2 && a1WaterIntruded == 0 && a1InAirBroken == 0 && countMarinesIntact() == 4) {
+            act1CleanPassOk = 1;
+        }
+
+        if (doneCnt == 2) {
+            a1EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a1EndHold >= 20) startAct(2);
+        } else if (isMulti != 0 && replay == 0 && actT >= 360) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2: 모드 B (뮤탈 12기 서->동 좁은 통로 통과 후 1점 클릭 비겹침 실체 편대) ----
+function runAct2() {
+    if (a2Step == 0) {
+        if (actT < 2) return;
+        for (var i = 0; i < MUTA_CAP; i++) {
+            const col = i % 3;
+            const row = i / 3;
+            const mx = 752 + col * 48;
+            const my = 840 + row * 48;
+            mutaUnits[i] = spawnPtr(UID_MUTALISK, P1, mx, my);
+            reqUnits[i] = mutaUnits[i];
+        }
+        reqCount = MUTA_CAP;
+        reqBindMode = 2;
+        a2Step = 1;
+        return;
+    }
+    if (a2Step == 1) {
+        if (reqBindMode == 0 && actT >= 4) {
+            act2ParkCount = T.readParkCell();
+            orderAllMutasMove(1248, 928);
+            a2Step = 2;
+        }
+        return;
+    }
+    if (a2Step == 2) {
+        if (actT == 96) {
+            orderAllMutasMove(1248, 928);
+        }
+        var eastCnt = 0;
+        for (var i = 0; i < MUTA_CAP; i++) {
+            const u = mutaUnits[i];
+            if (T.isAliveUnit(u) == 1 && wread(u + 0x28) >= 1110) {
+                eastCnt += 1;
+            }
+        }
+        if (a2SettleT == 0) {
+            if (eastCnt == MUTA_CAP || (actT >= 168 && eastCnt >= 11) || actT >= 220) {
+                a2SettleT = actT;
+            }
+        } else {
+            if (a2Measured == 0 && actT >= a2SettleT + 18) {
+                measureMutaCluster();
+                act2MinPairDist = lastMinPair;
+                act2FormationSpan = lastSpan;
+                act2ParkCount = T.readParkCell();
+                a2Measured = 1;
+            }
+            if (isMulti != 0 && replay == 0 && a2Measured == 1 && actT >= a2SettleT + 42) {
+                startAct(3);
+            }
+        }
+    }
+}
+
+// ---- 막 3: Unbind 1틱 복귀 -> 클래식 뮤탈 뭉치기 + 물 해자 직선 횡단 + 끝 셀 0 누수 확인 ----
+function runAct3() {
+    if (a3Step == 0) {
+        // 단독 재생 시 뮤탈 12기가 없으면 동쪽에 모드 B로 먼저 배치
+        var alive = 0;
+        for (var i = 0; i < MUTA_CAP; i++) {
+            if (T.isAliveUnit(mutaUnits[i]) == 1) alive += 1;
+        }
+        if (alive < MUTA_CAP) {
+            clearSceneUnits();
+            for (var k = 0; k < MUTA_CAP; k++) {
+                const col = k % 3;
+                const row = k / 3;
+                mutaUnits[k] = spawnPtr(UID_MUTALISK, P1, 1168 + col * 48, 840 + row * 48);
+                T.bindAirToGroundNav(mutaUnits[k], 0);
+            }
+        }
+        loadMutasToReq();
+        reqUnbind = 1;
+        a3Step = 1;
+        return;
+    }
+    if (a3Step == 1) {
+        if (reqUnbind == 0 && actT >= 3) {
+            var restored = 0;
+            for (var i = 0; i < MUTA_CAP; i++) {
+                const u = mutaUnits[i];
+                if (T.isAliveUnit(u) == 1) {
+                    if (bread(u + 0x97) == T.MSTATE_AIR_FREE &&
+                        (dwread(u + 0xDC) & (T.FLAG_GROUND_NAV | T.FLAG_GHOST_UNITS)) == 0 &&
+                        (bread(u + 0x105) & 1) == 0) {
+                        restored += 1;
+                    }
+                }
+            }
+            if (restored > act3RestoredAirCnt) act3RestoredAirCnt = restored;
+            if (T.readParkCell() == 0) act3ParkZeroOk = 1;
+            if (actT >= 4) {
+                orderAllMutasMove(1024, 880);
+                a3Step = 2;
+            }
+        }
+        return;
+    }
+    if (a3Step == 2) {
+        if (T.readParkCell() != 0) act3ParkZeroOk = 0;
+        for (var i = 0; i < MUTA_CAP; i++) {
+            const u = mutaUnits[i];
+            if (T.isAliveUnit(u) == 1 && mutaCrossed[i] == 0) {
+                const mx = wread(u + 0x28);
+                const my = wread(u + 0x2A);
+                if (mx >= 936 && mx <= 1112 && my >= 840 && my <= 920) {
+                    mutaCrossed[i] = 1;
+                    act3WaterCrossCnt += 1;
+                }
+            }
+        }
+        if (actT >= 14 && (actT & 1) == 0) {
+            measureMutaCluster();
+            if (lastMinPair < act3StackMinPairDist) act3StackMinPairDist = lastMinPair;
+            if (lastSpan < act3StackMinSpan) act3StackMinSpan = lastSpan;
+        }
+        if (actT == 54) {
+            orderAllMutasMove(800, 880);
+        }
+        if (actT >= 96) {
+            allActsComplete = 1;
+            if (isMulti != 0 && replay == 0) enterSandbox();
+            else a3Step = 3;
+        }
+    }
+}
+
+function pollUserKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (act == 4) {
+        if (keyPressed(0, KEY_J) == 1) {
+            loadSandboxAirToReq();
+            reqBindMode = 1;
+            sbMode = 1;
+        } else if (keyPressed(1, KEY_K) == 1) {
+            loadSandboxAirToReq();
+            reqBindMode = 2;
+            sbMode = 2;
+        } else if (keyPressed(2, KEY_L) == 1) {
+            loadSandboxAirToReq();
+            reqUnbind = 1;
+            sbMode = 0;
+        }
+        return;
+    }
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 스트레스 점검 (1인 전용, Deaths P8 219 >= 1) ----
+function actsPassed() {
+    if (act1DetourArrived != 2 || act1CleanPassOk != 1) return 0;
+    if (act2MinPairDist < 28 || act2FormationSpan < 110 || act2ParkCount != MUTA_CAP) return 0;
+    if (act3RestoredAirCnt != MUTA_CAP || act3WaterCrossCnt < 10) return 0;
+    if (act3StackMinPairDist > 14 || act3ParkZeroOk != 1) return 0;
+    return 1;
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1 && checkDatClean() == 1 && T.readParkCell() == 0) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressDone = 1;
+    else stressDone = 2;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone != 0) return;
+
+    // Bit 0 (1): 3막 전 관측 + 228종 units.dat 0B 전수 + 비공중/건물/인터셉터/디버프 가드 거부
+    if (stPhase == 0) {
+        const aOk = actsPassed();
+        clearSceneUnits();
+
+        var gOk = 1;
+        if (checkDatClean() != 1 || datSumFull() != datFullBase) gOk = 0;
+        if (T.bindAirToGroundNav(0, 1) != 0 || T.unbindAirFromGroundNav(0) != 0) gOk = 0;
+        if (uWallDepot0 == 0 || T.bindAirToGroundNav(uWallDepot0, 1) != 0 || T.unbindAirFromGroundNav(uWallDepot0) != 0) gOk = 0;
+
+        const tmpMar = spawnPtr(UID_MARINE, P1, 768, 864);
+        if (tmpMar == 0 || T.bindAirToGroundNav(tmpMar, 1) != 0 || T.unbindAirFromGroundNav(tmpMar) != 0) gOk = 0;
+        RemoveUnit(UID_MARINE, P1);
+
+        const tmpW = spawnPtr(UID_WRAITH, P1, 768, 928);
+        if (tmpW == 0) {
+            gOk = 0;
+        } else {
+            // 인터셉터(uid 73) 0틱 가드 검사
+            wwrite(tmpW + 0x64, T.UID_INTERCEPTOR);
+            if (T.bindAirToGroundNav(tmpW, 1) != 0 || T.unbindAirFromGroundNav(tmpW) != 0) gOk = 0;
+            wwrite(tmpW + 0x64, UID_WRAITH);
+
+            // 디버프 4종(락다운/스테이시스/마엘스트롬/비활성 비트) 0틱 가드 검사
+            bwrite(tmpW + 0x117, 10);
+            if (T.bindAirToGroundNav(tmpW, 1) != 0 || T.unbindAirFromGroundNav(tmpW) != 0) gOk = 0;
+            bwrite(tmpW + 0x117, 0);
+
+            bwrite(tmpW + 0x119, 10);
+            if (T.bindAirToGroundNav(tmpW, 1) != 0 || T.unbindAirFromGroundNav(tmpW) != 0) gOk = 0;
+            bwrite(tmpW + 0x119, 0);
+
+            bwrite(tmpW + 0x124, 10);
+            if (T.bindAirToGroundNav(tmpW, 1) != 0 || T.unbindAirFromGroundNav(tmpW) != 0) gOk = 0;
+            bwrite(tmpW + 0x124, 0);
+
+            const origFlags = dwread(tmpW + 0xDC);
+            dwwrite(tmpW + 0xDC, origFlags | T.FLAG_DISABLED);
+            if (T.bindAirToGroundNav(tmpW, 1) != 0 || T.unbindAirFromGroundNav(tmpW) != 0) gOk = 0;
+            dwwrite(tmpW + 0xDC, origFlags);
+        }
+        RemoveUnit(UID_WRAITH, P1);
+
+        if (aOk == 1 && gOk == 1) stBit0Ok = 1;
+        stWaitT = 0;
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1 (2): 반발 격자 (170,170) 파킹(+6) -> 3기 KillUnit + 3기 Unbind -> 정확히 0 복원 회계
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (stWaitT < 3) return;
+        stParkSixOk = 0;
+        const p0 = T.readParkCell();
+        var allParked = (p0 == 0) ? 1 : 0;
+        for (var i = 0; i < 6; i++) {
+            const col = i % 3;
+            const row = i / 3;
+            const u = spawnPtr(UID_MUTALISK, P1, 768 + col * 48, 848 + row * 48);
+            stMutas[i] = u;
+            if (T.bindAirToGroundNav(u, 0) != 1) allParked = 0;
+            if (u == 0 || bread(u + 0x14E) != T.PARK_CELL || bread(u + 0x14F) != T.PARK_CELL) allParked = 0;
+        }
+        if (allParked == 1 && T.readParkCell() == 6) stParkSixOk = 1;
+        stWaitT = 0;
+        stPhase = 11;
+        return;
+    }
+    if (stPhase == 11) {
+        stWaitT += 1;
+        if (stWaitT < 2) return;
+        // 앞 3기 KillUnitAt, 뒤 3기 Unbind
+        for (var i = 0; i < 3; i++) {
+            const uk = stMutas[i];
+            if (T.isAliveUnit(uk) == 1) {
+                boxLoc(LOC_SRC, wread(uk + 0x28), wread(uk + 0x2A), 20);
+                KillUnitAt(1, UID_MUTALISK, LOC_SRC, P1);
+            }
+        }
+        for (var j = 3; j < 6; j++) {
+            T.unbindAirFromGroundNav(stMutas[j]);
+        }
+        stWaitT = 0;
+        stPhase = 12;
+        return;
+    }
+    if (stPhase == 12) {
+        stWaitT += 1;
+        if (stWaitT < 8) return;
+        var accOk = stParkSixOk;
+        for (var i = 0; i < 3; i++) {
+            if (T.isAliveUnit(stMutas[i]) != 0) accOk = 0;
+        }
+        for (var j = 3; j < 6; j++) {
+            const ur = stMutas[j];
+            if (T.isAliveUnit(ur) != 1) accOk = 0;
+            else {
+                if (bread(ur + 0x97) != T.MSTATE_AIR_FREE) accOk = 0;
+                if ((dwread(ur + 0xDC) & (T.FLAG_GROUND_NAV | T.FLAG_GHOST_UNITS)) != 0) accOk = 0;
+                if ((bread(ur + 0x105) & 1) != 0) accOk = 0;
+                if (bread(ur + 0x14E) == T.PARK_CELL && bread(ur + 0x14F) == T.PARK_CELL) accOk = 0;
+            }
+        }
+        if (T.readParkCell() != 0) accOk = 0;
+        if (accOk == 1) stBit1Ok = 1;
+        RemoveUnit(UID_MUTALISK, P1);
+        stWaitT = 0;
+        stPhase = 20;
+        return;
+    }
+
+    // Bit 2 (4): 물 타일(walk=0/16) 정중앙 바인딩 이상/정지 vs 보행 평지 바인딩 정상 A* 이동 A/B 대조
+    if (stPhase == 20) {
+        stWaitT += 1;
+        if (stWaitT < 2) return;
+        stWaterW = spawnPtr(UID_WRAITH, P1, POND_CX, POND_CY);
+        stLandW = spawnPtr(UID_WRAITH, P1, LAND_SX, LAND_SY);
+        stWaterAnom = 0;
+        stLandArrived = 0;
+        T.bindAirToGroundNav(stWaterW, 1);
+        T.bindAirToGroundNav(stLandW, 1);
+        stWaitT = 0;
+        stPhase = 21;
+        return;
+    }
+    if (stPhase == 21) {
+        stWaitT += 1;
+        if (stWaitT == 1 || stWaitT == 6) {
+            orderUnitMove(UID_WRAITH, stWaterW, AB_GOAL_X, AB_GOAL_Y);
+            orderUnitMove(UID_WRAITH, stLandW, AB_GOAL_X, AB_GOAL_Y);
+        }
+        if (T.isAliveUnit(stWaterW) == 1) {
+            const ms = bread(stWaterW + 0x97);
+            const fl = dwread(stWaterW + 0xDC);
+            const st105 = bread(stWaterW + 0x105);
+            if (ms == 13 || ms == 15 || ms == 16 || (fl & ST_UNPATHABLE) != 0 || (st105 & 2) != 0) {
+                stWaterAnom = 1;
+            }
+        }
+        if (T.isAliveUnit(stLandW) == 1 && wread(stLandW + 0x28) >= 840) {
+            stLandArrived = 1;
+        }
+        if (stWaitT >= 72 || (stLandArrived == 1 && stWaitT >= 56)) {
+            var wx = 2047;
+            var lx = 0;
+            if (T.isAliveUnit(stWaterW) == 1) wx = wread(stWaterW + 0x28);
+            if (T.isAliveUnit(stLandW) == 1) lx = wread(stLandW + 0x28);
+            if (stLandArrived == 1 && (stWaterAnom == 1 || wx < 600) && wx + 200 <= lx) {
+                stBit2Ok = 1;
+            }
+            RemoveUnit(UID_WRAITH, P1);
+            stWaterW = 0;
+            stLandW = 0;
+            stWaitT = 0;
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 3 (8): 레이스 2기 10회 연속 Bind(+0x97=11) -> 4틱 이동 -> Unbind -> +0x97==7 복귀 및 끝 셀 0
+    if (stPhase == 30) {
+        stWaitT += 1;
+        if (stWaitT < 2) return;
+        stW1 = spawnPtr(UID_WRAITH, P1, 768, 864);
+        stW2 = spawnPtr(UID_WRAITH, P1, 768, 928);
+        stIter = 0;
+        stSub = 0;
+        stCycleOk = 0;
+        stCycleParkOk = 0;
+        stPhase = 31;
+        return;
+    }
+    if (stPhase == 31) {
+        if (stIter >= 10) {
+            if (stCycleOk == 10 && T.readParkCell() == 0 && datSumFull() == datFullBase) {
+                stBit3Ok = 1;
+            }
+            RemoveUnit(UID_WRAITH, P1);
+            stW1 = 0;
+            stW2 = 0;
+            finalizeStress();
+            stPhase = 40;
+            return;
+        }
+        if (stSub == 0) {
+            const mode = ((stIter & 1) == 0) ? 1 : 0;
+            const b1 = T.bindAirToGroundNav(stW1, mode);
+            const b2 = T.bindAirToGroundNav(stW2, mode);
+            stCycleParkOk = (b1 == 1 && b2 == 1 && T.readParkCell() == 2) ? 1 : 0;
+            const gx = ((stIter & 1) == 0) ? 864 : 736;
+            orderUnitMove(UID_WRAITH, stW1, gx, 864);
+            orderUnitMove(UID_WRAITH, stW2, gx, 928);
+            stSub = 1;
+            return;
+        }
+        if (stSub >= 1 && stSub <= 4) {
+            if (T.isAliveUnit(stW1) == 0 || T.isAliveUnit(stW2) == 0) stCycleParkOk = 0;
+            stSub += 1;
+            return;
+        }
+        if (stSub == 5) {
+            const u1 = T.unbindAirFromGroundNav(stW1);
+            const u2 = T.unbindAirFromGroundNav(stW2);
+            if (u1 != 1 || u2 != 1) stCycleParkOk = 0;
+            stSub = 6;
+            return;
+        }
+        if (stSub == 6 || stSub == 7) {
+            stSub += 1;
+            return;
+        }
+        if (stSub == 8) {
+            var ok = stCycleParkOk;
+            if (T.isAliveUnit(stW1) != 1 || bread(stW1 + 0x97) != T.MSTATE_AIR_FREE) ok = 0;
+            if (T.isAliveUnit(stW2) != 1 || bread(stW2 + 0x97) != T.MSTATE_AIR_FREE) ok = 0;
+            if ((dwread(stW1 + 0xDC) & (T.FLAG_GROUND_NAV | T.FLAG_GHOST_UNITS)) != 0) ok = 0;
+            if ((dwread(stW2 + 0xDC) & (T.FLAG_GROUND_NAV | T.FLAG_GHOST_UNITS)) != 0) ok = 0;
+            if ((bread(stW1 + 0x105) & 1) != 0 || (bread(stW2 + 0x105) & 1) != 0) ok = 0;
+            if (T.readParkCell() != 0) ok = 0;
+            if (ok == 1) stCycleOk += 1;
+            stIter += 1;
+            stSub = 0;
+            return;
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingBindMode() { return reqBindMode; }
+function wantsUnbind() { return reqUnbind; }
+function targetAirCount() { return reqCount; }
+function targetAirUnit(idx) {
+    if (idx < REQ_CAP) return reqUnits[idx];
+    return 0;
+}
+function onBindApplied(cnt) { reqBindMode = 0; }
+function onUnbindApplied(cnt) { reqUnbind = 0; }
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (t > 1 && datSumFast() != datFastBase) datTouched = 1;
+
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollUserKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1DetourArrived, 202);
+    SetDeaths(P8, SetTo, act1CleanPassOk, 203);
+    SetDeaths(P8, SetTo, act2MinPairDist, 204);
+    SetDeaths(P8, SetTo, act2FormationSpan, 205);
+    SetDeaths(P8, SetTo, act3RestoredAirCnt, 206);
+    SetDeaths(P8, SetTo, act3WaterCrossCnt, 207);
+    SetDeaths(P8, SetTo, act3StackMinPairDist, 208);
+    SetDeaths(P8, SetTo, act3ParkZeroOk, 209);
+    SetDeaths(P8, SetTo, checkDatClean(), 210);
+    SetDeaths(P8, SetTo, act2ParkCount, 211);
+    SetDeaths(P8, SetTo, act3StackMinSpan, 212);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Guards, repulse cell accounting, water A/B, and 10x cycle  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Verifying non-air/debuff guards, kill+unbind balance, and repeat bind/unbind");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing Air-to-Ground Navmesh Binding arena");
+        printAt(9, "\x04Central water moat, supply depot wall, and south detour corridor ready");
+        printAt(10, "\x07[J] Mode A Detour   \x04[K] Mode B Solid Pack   [L] Unbind Restore");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Mode A: Glide Over Marines, Detour Water & Depots  \x07Arrived:{}/2  Clean:{}", act1DetourArrived, act1CleanPassOk);
+        printAt(9, "\x04Wraith and Battlecruiser keep InAir altitude while ground A* routes south over Marines");
+        printAt(10, "\x07[J] Mode A Detour   \x04[K] Mode B Solid Pack   [L] Unbind Restore");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Mode B: 12-Mutalisk Non-Stacking Formation  \x07MinPair:{}px  Span:{}px", act2MinPairDist, act2FormationSpan);
+        printAt(9, "\x04Single-point move keeps solid aerial spacing with zero stacking");
+        printAt(10, "\x04[J] Mode A Detour   \x07[K] Mode B Solid Pack   \x04[L] Unbind Restore");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Instant Unbind: Classic Stack & Water Cross  \x07Restored:{}/12  Water:{}/12", act3RestoredAirCnt, act3WaterCrossCnt);
+        printAt(9, "\x04Order 151 frees path memory and restores free flight with zero repulse leak");
+        printAt(10, "\x04[J] Mode A Detour   [K] Mode B Solid Pack   \x07[L] Unbind Restore");
+    } else {
+        if (sbMode == 1) {
+            printAt(8, "\x03[Sandbox] \x04Current Air Nav Mode: \x07Mode A (Glide Over Ground Units, Detour Obstacles)");
+        } else if (sbMode == 2) {
+            printAt(8, "\x03[Sandbox] \x04Current Air Nav Mode: \x07Mode B (Solid Anti-Stack Air Formation)");
+        } else {
+            printAt(8, "\x03[Sandbox] \x04Current Air Nav Mode: \x07Free Flight (Vanilla Unbound)");
+        }
+        printAt(9, "\x04Command Wraith, Battlecruiser, and 12 Mutalisks live across the water barrier");
+        printAt(10, "\x07[J] Mode A   [K] Mode B   [L] Unbind Free Flight");
+    }
+    setcurpl(cp);
+}

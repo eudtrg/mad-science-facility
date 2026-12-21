@@ -1,0 +1,238 @@
+// global-passive-truesight: 리빌러 목록 이식 안개 무공개 전역 트루사이트
+// 호출 순서:
+//   1) 리빌러 목록(0x628434)에 살아 있는 Map Revealer 앵커가 2기 이상,
+//      활성 목록(0x628430)에 대상 디텍터 외 살아 있는 유닛이 1기 이상 있어야 함
+//   2) applyTrueSightDat(uid): 비건물 디텍터 종의 units.dat[24] 시야를 백업하고 255로 설정
+//   3) spliceToRevealer(u): P1..P8 소유 비건물 디텍터 u를 활성 목록에서 분리해 리빌러 목록 내부로 이식 (ON)
+//   4) (선택, 피격 가능 맵) 매 프레임 guardRevealerDetector(u): 사망(+0x4D==0)/실명/시야업그 감지 시 자동 원복
+//   5) restoreFromRevealer(u): 무효 표적 참조 정리 후 u를 활성 목록 머리로 복귀 (무누출 OFF)
+//   6) restoreTrueSightDat(uid): 백업해 둔 units.dat[24] 원본 시야 복원
+
+const FIRST_HIDDEN_UNIT = 0x628428; // 숨김 유닛 목록 머리 (4B)
+const LAST_DYING_UNIT   = 0x62842C; // 사망 유닛 목록 꼬리 (4B)
+const FIRST_ACTIVE_UNIT = 0x628430; // 활성 유닛 목록 머리 (4B)
+const FIRST_REVEALER    = 0x628434; // 리빌러 목록 머리 (4B)
+const FIRST_EMPTY_UNIT  = 0x628438; // 빈 유닛 목록 머리 (4B)
+
+const UNITS_SIGHT       = 0x663238; // units.dat[24] 시야 반경 (1B x 228)
+const UNITS_FLAGS       = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+const UPGRADE_LEVELS    = 0x58D2B0; // 플레이어별 원판 업그레이드 0..45 단계 (1B x 46 x 12)
+
+const TRUESIGHT_SIGHT   = 255;      // 255 x 32 = 8160px 탐지, >= 12 조기 복귀로 안개 0타일 공개
+const MAX_UNIT_SCAN     = 1700;     // CUnit 풀 상한 (리스트 순회 안전 상한)
+
+// 권장 비건물 무무장 디텍터 유닛 ID
+const DETECTOR_OVERLORD   = 42;     // 저그 오버로드 (더듬이 업그레이드 25 미연구 시 사용)
+const DETECTOR_OBSERVER   = 84;     // 프로토스 옵저버 (센서 어레이 업그레이드 38 미연구 시 사용)
+const DETECTOR_VESSEL     = 9;      // 테란 사이언스 베슬 (시야 업그레이드 예외 없음)
+const DETECTOR_MAGELLAN   = 22;     // 영웅 마젤란 (일반 베슬 시야 무영향, 시야 업그레이드 예외 없음)
+const DETECTOR_YGGDRASILL = 57;     // 영웅 위그드라실 (일반 오버로드 시야 무영향, 시야 업그레이드 예외 없음)
+
+// units.dat[24] 원본 백업 (0=미저장, 1..256=원본 시야 + 1)
+const savedSight = EUDArray(228);
+
+// --- 0) 전역 DAT 백업 및 복원 ---
+// 비건물 디텍터 종의 units.dat[24]를 255로 설정 (성공 1, 부적합 종 0)
+function applyTrueSightDat(uid) {
+    if (uid >= 228) return 0;
+    if (uid == 33 || uid == 101) return 0;
+    const flags = dwread(UNITS_FLAGS + uid * 4);
+    if ((flags & 0x01) != 0) return 0;
+    if ((flags & 0x10) != 0) return 0;
+    if ((flags & 0x8000) == 0) return 0;
+    if (savedSight[uid] == 0) {
+        savedSight[uid] = bread(UNITS_SIGHT + uid) + 1;
+    }
+    bwrite(UNITS_SIGHT + uid, TRUESIGHT_SIGHT);
+    return 1;
+}
+
+// 백업해 둔 units.dat[24] 원본 시야 복원 (성공 1, 미백업/범위 밖 0)
+function restoreTrueSightDat(uid) {
+    if (uid >= 228) return 0;
+    if (savedSight[uid] == 0) return 0;
+    bwrite(UNITS_SIGHT + uid, savedSight[uid] - 1);
+    savedSight[uid] = 0;
+    return 1;
+}
+
+// --- 1) 목록 소속 및 디텍터 자격 판별 ---
+function isInList(headAddr, u) {
+    var cur = dwread(headAddr);
+    var steps = 0;
+    while (cur != 0 && steps < MAX_UNIT_SCAN) {
+        if (cur == u) return 1;
+        cur = dwread(cur + 0x04);
+        steps += 1;
+    }
+    return 0;
+}
+
+function isInRevealerList(u) {
+    if (u == 0) return 0;
+    return isInList(FIRST_REVEALER, u);
+}
+
+function isInHiddenList(u) {
+    if (u == 0) return 0;
+    return isInList(FIRST_HIDDEN_UNIT, u);
+}
+
+// 비건물(비착지) 디텍터 개체 적합성 검사 (원판 리빌러 33/101 및 보조유닛 제외)
+function isEligibleDetector(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (uid == 33 || uid == 101) return 0;
+    const flags = dwread(UNITS_FLAGS + uid * 4);
+    if ((flags & 0x01) != 0) return 0;
+    if ((flags & 0x10) != 0) return 0;
+    if ((flags & 0x8000) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x02) != 0) return 0;
+    return 1;
+}
+
+// 시야 조회가 고정값 11을 반환해 안개가 누출되는 4종 시야 업그레이드 보유 여부 검사
+function hasSightUpgradeOverride(u) {
+    const owner = bread(u + 0x4C);
+    if (owner >= 8) return 0;
+    const uid = wread(u + 0x64);
+    const base = UPGRADE_LEVELS + owner * 46;
+    if (uid == 1 && bread(base + 20) != 0) return 1;
+    if (uid == 42 && bread(base + 25) != 0) return 1;
+    if (uid == 70 && bread(base + 41) != 0) return 1;
+    if (uid == 84 && bread(base + 38) != 0) return 1;
+    return 0;
+}
+
+// 이식 중 타 유닛 사망/은닉으로 남은 무효 표적 포인터 정리
+function clearStaleRef(u, off) {
+    const t = dwread(u + off);
+    if (t == 0) return;
+    if (dwread(t + 0x0C) == 0) {
+        dwwrite(u + off, 0);
+        return;
+    }
+    if (bread(t + 0x4D) == 0) {
+        dwwrite(u + off, 0);
+        return;
+    }
+    if (isInHiddenList(t) != 0) {
+        dwwrite(u + off, 0);
+    }
+}
+
+function sanitizeUnitRefs(u) {
+    clearStaleRef(u, 0x14);
+    clearStaleRef(u, 0x5C);
+    clearStaleRef(u, 0x7C);
+    clearStaleRef(u, 0x80);
+    clearStaleRef(u, 0xEC);
+    clearStaleRef(u, 0x11C);
+}
+
+// --- 2) 활성 목록 -> 리빌러 목록 엄격 내부 이식 (ON) ---
+// 반환: 1=이식 성공, 0=가드 차단 (이미 이식, 꼬리 노드, 리빌러 앵커 부족, 시야/업그레이드 조건 미달 등)
+function spliceToRevealer(u) {
+    if (isEligibleDetector(u) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;
+
+    const status = dwread(u + 0xDC);
+    if ((status & 0x01) == 0) return 0;
+    if ((status & 0x20) != 0) return 0;
+    if ((status & 0x40000000) != 0) return 0;
+    if (bread(u + 0x123) != 0) return 0;
+
+    const uid = wread(u + 0x64);
+    if (bread(UNITS_SIGHT + uid) < 12) return 0;
+    if (hasSightUpgradeOverride(u) != 0) return 0;
+
+    // 리빌러 목록에 앵커 2기 이상 존재해야 엄격 내부 삽입 가능 (머리/꼬리 포인터 보존)
+    const revHead = dwread(FIRST_REVEALER);
+    if (revHead == 0) return 0;
+    const revNext = dwread(revHead + 0x04);
+    if (revNext == 0) return 0;
+
+    // 5대 목록 중복 및 타 목록 침범 차단
+    if (isInRevealerList(u) != 0) return 0;
+    if (isInHiddenList(u) != 0) return 0;
+    if (dwread(LAST_DYING_UNIT) == u) return 0;
+    if (dwread(FIRST_EMPTY_UNIT) == u) return 0;
+
+    // 활성 목록 꼬리(next == 0)는 EUD 미노출 꼬리 포인터 보호를 위해 분리 금지
+    const next = dwread(u + 0x04);
+    if (next == 0) return 0;
+    const prev = dwread(u + 0x00);
+    if (prev == 0) {
+        if (dwread(FIRST_ACTIVE_UNIT) != u) return 0;
+        if (dwread(next + 0x00) != u) return 0;
+        dwwrite(FIRST_ACTIVE_UNIT, next);
+        dwwrite(next + 0x00, 0);
+    } else {
+        if (dwread(prev + 0x04) != u || dwread(next + 0x00) != u) return 0;
+        dwwrite(prev + 0x04, next);
+        dwwrite(next + 0x00, prev);
+    }
+
+    // revHead와 revNext 사이에 엄격 내부 삽입 (0x628434 머리 및 미노출 꼬리 불변)
+    dwwrite(u + 0x00, revHead);
+    dwwrite(u + 0x04, revNext);
+    dwwrite(revNext + 0x00, u);
+    dwwrite(revHead + 0x04, u);
+    return 1;
+}
+
+// --- 3) 리빌러 목록 -> 활성 목록 머리 복귀 (안개 무누출 OFF 및 사망 회수) ---
+// 반환: 1=복귀 성공, 0=가드 차단 (리빌러 목록에 없음, 앵커 훼손, 활성 목록 비어 있음)
+function restoreFromRevealer(u) {
+    if (isEligibleDetector(u) == 0) return 0;
+    if (isInRevealerList(u) == 0) return 0;
+
+    const prev = dwread(u + 0x00);
+    const next = dwread(u + 0x04);
+    if (prev == 0 || next == 0) return 0;
+    if (dwread(prev + 0x04) != u || dwread(next + 0x00) != u) return 0;
+
+    const visHead = dwread(FIRST_ACTIVE_UNIT);
+    if (visHead == 0) return 0;
+
+    sanitizeUnitRefs(u);
+    const sub = dwread(u + 0x70);
+    if (sub != 0) {
+        if (dwread(sub + 0x0C) != 0) {
+            const subId = wread(sub + 0x64);
+            if (subId < 228) {
+                if ((dwread(UNITS_FLAGS + subId * 4) & 0x10) != 0) {
+                    sanitizeUnitRefs(sub);
+                }
+            }
+        }
+    }
+
+    dwwrite(prev + 0x04, next);
+    dwwrite(next + 0x00, prev);
+
+    dwwrite(u + 0x00, 0);
+    dwwrite(u + 0x04, visHead);
+    dwwrite(visHead + 0x00, u);
+    dwwrite(FIRST_ACTIVE_UNIT, u);
+    return 1;
+}
+
+// --- 4) 선택적 매 프레임 안전 폴링 (피격 사망, 실명, 시야 업그레이드 발생 시 자동 복귀) ---
+// 반환: 1=이상 감지로 활성 목록 복귀 완료, 0=정상 유지 또는 리빌러 목록 밖
+function guardRevealerDetector(u) {
+    if (isInRevealerList(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (
+        bread(u + 0x4D) == 0 ||
+        bread(u + 0x123) != 0 ||
+        hasSightUpgradeOverride(u) != 0 ||
+        (uid < 228 && bread(UNITS_SIGHT + uid) < 12)
+    ) {
+        return restoreFromRevealer(u);
+    }
+    return 0;
+}

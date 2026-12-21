@@ -1,0 +1,8 @@
+[main]
+input: repulse-map-air-windfield-base.scx
+output: repulse-map-air-windfield.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

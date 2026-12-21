@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-153","table":"orders","index":153,"name":"CTF COP (Initialize)","does":"Creates a Flag(215) at this spot once game time reaches 600 seconds","ends":"Goes on to Idle (CTF COP)(154) after creating the Flag. Stays before 600 seconds","runs":"every 9 frames"}

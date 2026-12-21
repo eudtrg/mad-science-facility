@@ -1,0 +1,98 @@
+// 탄은 만들어질 때 쏜 플레이어 번호를 따로 적어 두고, 쏜 유닛 포인터도 함께 들고 날아간다.
+// 소유권 이관은 유닛의 소유자 칸과 플레이어 유닛 목록만 고치고 날아가는 탄은 건드리지 않으므로,
+// 탄이 나는 동안 쏜 유닛을 넘기면 탄의 두 소유자가 갈라진다.
+//   탄에 적힌 옛 소유자: 적 스플래시 면제, 공격 업그레이드, 킬 스코어
+//   쏜 유닛의 새 소유자: 글레이브 웜 바운스 표적, 브루들링 소유자, 유닛 킬 수
+// 소유자 칸(+0x4C)을 직접 쓰면 플레이어 유닛 목록이 깨지므로 Give Units나 Mind Control로만 넘긴다.
+
+const UNITS_FLAGS = 0x664080;       // units.dat[22] 특수 능력 (4B x 228, 비트 2 = 파워업)
+const UNIT_KILLS_CNT = 0x581EA4;    // 플레이어별 유닛 처치 수 (4B x 12)
+const UNIT_KILL_SCORE = 0x581F04;   // 플레이어별 킬 스코어 (4B x 12)
+const KILLED_UNITS_TBL = 0x5878A4;  // 종류별 처치 수 (4B x 228 x 12)
+
+const UID_MUTALISK = 43;
+const UID_QUEEN = 45;
+const UID_DARK_ARCHON = 63;
+const UID_INTERCEPTOR = 73;
+const UID_SCARAB = 85;
+const UID_LURKER = 103;
+const UID_MINERAL_1 = 176;
+const UID_MINERAL_2 = 177;
+const UID_MINERAL_3 = 178;
+const UID_GEYSER = 188;
+
+const ORD_BROODLING = 121;
+const ORD_MIND_CONTROL = 182;
+const MIND_CONTROL_ENERGY = 38400;  // 150 x 256
+
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 소유권 이관이 거절하는 유닛(환영, 자원, 인터셉터, 스캐럽, 파워업)이면 0
+function isSafeTransferUnit(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x40000000) != 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (uid == UID_MINERAL_1 || uid == UID_MINERAL_2) return 0;
+    if (uid == UID_MINERAL_3 || uid == UID_GEYSER) return 0;
+    if (uid == UID_INTERCEPTOR || uid == UID_SCARAB) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & 2) != 0) return 0;
+    return 1;
+}
+
+// P2 유닛 u를 Give Units로 P1에게 넘긴다. uid는 u의 종류, loc은 비워 둔 작업용 로케이션
+function transferP2ToP1At(u, uid, loc) {
+    if (isSafeTransferUnit(u) == 0) return 0;
+    if (bread(u + 0x4C) != 1) return 0;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    if (x < 8) x = 8;
+    if (y < 8) y = 8;
+    setloc(loc, x - 8, y - 8, x + 8, y + 8);
+    if (uid == UID_MUTALISK) GiveUnits(1, UID_MUTALISK, P2, loc, P1);
+    else if (uid == UID_QUEEN) GiveUnits(1, UID_QUEEN, P2, loc, P1);
+    else if (uid == UID_LURKER) GiveUnits(1, UID_LURKER, P2, loc, P1);
+    else GiveUnits(1, "(any unit)", P2, loc, P1);
+    if (bread(u + 0x4C) != 0) return 0;
+    return 1;
+}
+
+// 다크 아콘 caster에게 target을 겨눈 Mind Control 오더를 넣는다. 소유자는 시전이 끝날 때 바뀐다
+function castMindControl(caster, target) {
+    if (isUnitAlive(caster) == 0) return 0;
+    if (wread(caster + 0x64) != UID_DARK_ARCHON) return 0;
+    if (wread(caster + 0xA2) < MIND_CONTROL_ENERGY) return 0;
+    if (isSafeTransferUnit(target) == 0) return 0;
+    if (bread(caster + 0x4C) == bread(target + 0x4C)) return 0;
+    dwwrite(caster + 0x58, dwread(target + 0x28));
+    dwwrite(caster + 0x5C, target);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, ORD_MIND_CONTROL);
+    return 1;
+}
+
+// 쏜 유닛 기준 처치 수 (1B, 쏜 유닛이 피해자를 적으로 볼 때만 오른다)
+function readUnitKills(u) {
+    if (u == 0) return 0;
+    return bread(u + 0x8F);
+}
+
+// 탄에 적힌 플레이어 기준 점수와 처치 수 (p = 0..11)
+function readPlayerKillScore(p) {
+    return dwread(UNIT_KILL_SCORE + p * 4);
+}
+
+function readPlayerUnitKills(p) {
+    return dwread(UNIT_KILLS_CNT + p * 4);
+}
+
+function readKilledUnitCount(uid, p) {
+    return dwread(KILLED_UNITS_TBL + (uid * 12 + p) * 4);
+}

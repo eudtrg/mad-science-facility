@@ -1,0 +1,126 @@
+// GiveUnits로 소유권을 넘겨도 진행 중인 오더와 건물 유닛 생산 대기열이 끊기지 않게 한다.
+// 소유권 이전 처리기는 상태 칸(CUnit+0xDC)의 수송 중 비트 0x40이 켜진 유닛의 오더를 초기화하지 않고,
+// 지상 건물 비트 0x02가 꺼진 건물의 생산 대기열을 취소하지 않는다.
+// 두 비트는 GiveUnits 바로 앞에서 바꾸고 같은 틱 바로 뒤에 원래대로 되돌린다.
+// 지정한 1기만 넘기는 함수는 더미 지상 건물의 애드온 칸(CUnit+0xC0)에 대상을 같은 틱 동안만 건다.
+// 더미는 대상과 다른 플레이어가 소유하고, 같은 종류 유닛이 없는 구석에 두며, initDummyGiveBldg()를 먼저 부른다.
+
+function _isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 더미는 지상 건물 비트 0x02가 켜져 있어야 애드온 칸의 대상을 함께 넘긴다.
+function _isDummyReady(dummyBldg) {
+    if (_isAlive(dummyBldg) == 0) return 0;
+    if ((dwread(dummyBldg + 0xDC) & 0x02) == 0) return 0;
+    return 1;
+}
+
+function _boxOnUnit(locId, u) {
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    if (ux < 32) ux = 32;
+    if (uy < 32) uy = 32;
+    setloc(locId, ux - 32, uy - 32, ux + 32, uy + 32);
+}
+
+// 더미 지상 건물을 무적으로 만들고 애드온 칸을 비운다.
+function initDummyGiveBldg(bldg) {
+    if (bldg == 0) return;
+    dwwrite(bldg + 0xDC, dwread(bldg + 0xDC) | 0x04000000);
+    dwwrite(bldg + 0xC0, 0);
+}
+
+// 오더 보존 시작. 완성된 유닛에만 수송 중 비트를 켜고 원래 상태값을 돌려준다(0이면 바꾼 것 없음).
+function beginPreserveOrder(u) {
+    if (_isAlive(u) == 0) return 0;
+    const orig = dwread(u + 0xDC);
+    if ((orig & 0x01) == 0) return 0;
+    dwwrite(u + 0xDC, orig | 0x40);
+    return orig;
+}
+
+// 오더 보존 끝. 수송 중 비트만 원래 값으로 되돌린다.
+function endPreserveOrder(u, savedFlags) {
+    if (u == 0 || savedFlags == 0) return;
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFFFFFFBF) | (savedFlags & 0x40));
+}
+
+// 생산 대기열 보존 시작. 유닛 생산만 하는 완성 지상 건물에서 0x02를 끄고 0x40을 켠다(거부면 0).
+// 캐리어와 리버는 비트와 무관하게 대기열이 비워지고, 연구, 업그레이드, 애드온 건설 중인 건물은 받지 않는다.
+function beginPreserveTrain(b) {
+    if (_isAlive(b) == 0) return 0;
+    const orig = dwread(b + 0xDC);
+    if ((orig & 0x02) == 0) return 0;
+    if ((orig & 0x01) == 0) return 0;
+    const uid = wread(b + 0x64);
+    if (uid == 72 || uid == 81 || uid == 82 || uid == 83) return 0;
+    if (bread(b + 0xC8) != 44) return 0;
+    if (bread(b + 0xC9) != 61) return 0;
+    if (bread(b + 0xA6) == 37) return 0;
+    dwwrite(b + 0xDC, (orig & 0xFFFFFFFD) | 0x40);
+    return orig;
+}
+
+// 생산 대기열 보존 끝. 0x02와 0x40 두 비트만 원래 값으로 되돌린다.
+function endPreserveTrain(b, savedFlags) {
+    if (b == 0 || savedFlags == 0) return;
+    dwwrite(b + 0xDC, (dwread(b + 0xDC) & 0xFFFFFFBD) | (savedFlags & 0x42));
+}
+
+// 더미 애드온 칸에 대상을 걸고 더미째 넘긴 뒤, 같은 틱에 칸을 비우고 더미를 원래 주인에게 되돌린다.
+// 받는 쪽이 더미 주인과 같으면 더미를 bounce 슬롯으로 먼저 옮긴다.
+function _giveLinked(dummyBldg, target, dstPlayer, locId) {
+    const holder = bread(dummyBldg + 0x4C);
+    var bounce = 6;
+    if (holder == 6) bounce = 7;
+    const dummyUid = wread(dummyBldg + 0x64);
+    _boxOnUnit(locId, dummyBldg);
+    var srcHolder = holder;
+    if (dstPlayer == holder) {
+        dwwrite(dummyBldg + 0xC0, 0);
+        GiveUnits(1, dummyUid, holder, locId, bounce);
+        srcHolder = bounce;
+    }
+    dwwrite(dummyBldg + 0xC0, target);
+    GiveUnits(1, dummyUid, srcHolder, locId, dstPlayer);
+    dwwrite(dummyBldg + 0xC0, 0);
+    if (dstPlayer != holder) {
+        GiveUnits(1, dummyUid, dstPlayer, locId, holder);
+    }
+}
+
+// 지정한 유닛 1기를 오더를 유지한 채 dstPlayer에게 넘긴다. 성공 1, 거부 0.
+function seamlessGiveUnit(dummyBldg, target, dstPlayer, locId) {
+    if (_isDummyReady(dummyBldg) == 0 || _isAlive(target) == 0) return 0;
+    if (target == dummyBldg || dstPlayer >= 12) return 0;
+    if (bread(target + 0x4C) == dstPlayer) return 0;
+    const saved = beginPreserveOrder(target);
+    _giveLinked(dummyBldg, target, dstPlayer, locId);
+    endPreserveOrder(target, saved);
+    return 1;
+}
+
+// 유닛을 생산 중인 건물을 대기열째 dstPlayer에게 넘긴다. 성공 1, 거부 0.
+// 첫 칸에서 만들고 있는 숨은 유닛(CUnit+0xEC)은 옛 주인 소속으로 남으므로 같은 더미로 한 번 더 넘긴다.
+function seamlessGiveTrainingBuilding(dummyBldg, bldg, dstPlayer, locId) {
+    if (_isDummyReady(dummyBldg) == 0 || _isAlive(bldg) == 0) return 0;
+    if (bldg == dummyBldg || dstPlayer >= 12) return 0;
+    if (bread(bldg + 0x4C) == dstPlayer) return 0;
+    const child = dwread(bldg + 0xEC);
+    var isTraining = 0;
+    if (bread(bldg + 0xA6) == 38) isTraining = 1;
+    const saved = beginPreserveTrain(bldg);
+    if (saved == 0) return 0;
+    _giveLinked(dummyBldg, bldg, dstPlayer, locId);
+    endPreserveTrain(bldg, saved);
+    if (isTraining == 1 && child != 0) {
+        if (dwread(child + 0x0C) != 0 && bread(child + 0x4C) != dstPlayer) {
+            _giveLinked(dummyBldg, child, dstPlayer, locId);
+        }
+    }
+    return 1;
+}

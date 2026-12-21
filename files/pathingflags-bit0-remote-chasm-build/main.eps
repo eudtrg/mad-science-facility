@@ -1,0 +1,47 @@
+// pathingflags-bit0-remote-chasm-build: SCV 경로 플래그 1비트 기반 2타일 물 해협 너머 원격 건설 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1 대조군: 원판 SCV(경로 플래그 비트 0 = 1)로 2타일 물 해협 너머 착공 시도(엔진 차단 확인)
+    if (S.wantsAct1VanillaTry() == 1) {
+        T.issueScvBuildOrder(S.act1Scv(), T.UID_TURRET, S.TURRET_X, S.TURRET_Y, 1);
+        S.onAct1VanillaTried();
+    }
+
+    // 막 2 본 시연: 경로 플래그 비트 0 해제 후 해안 SCV 3기가 터렛, 벙커, 배럭을 원격 착공
+    if (S.wantsAct2RemoteBuild() == 1) {
+        T.enableRemoteChasmBuild(S.act2ScvTur());
+        T.enableRemoteChasmBuild(S.act2ScvBnk());
+        T.enableRemoteChasmBuild(S.act2ScvBar());
+        T.issueScvBuildOrder(S.act2ScvTur(), T.UID_TURRET, S.TURRET_X, S.TURRET_Y, 0);
+        T.issueScvBuildOrder(S.act2ScvBnk(), T.UID_BUNKER, S.BUNKER_X, S.BUNKER_Y, 0);
+        T.issueScvBuildOrder(S.act2ScvBar(), T.UID_BARRACKS, S.BARRACKS_X, S.BARRACKS_Y, 0);
+        S.onAct2RemoteBuildIssued();
+    }
+
+    // 막 3 재차단: 경로 플래그 비트 0을 1로 복원한 직후 같은 2타일 해협 너머 착공 재차단 확인
+    if (S.wantsAct3ReblockTry() == 1) {
+        T.enableRemoteChasmBuild(S.act3Scv());
+        T.disableRemoteChasmBuild(S.act3Scv());
+        T.issueScvBuildOrder(S.act3Scv(), T.UID_TURRET, S.REBLOCK_X, S.REBLOCK_Y, 1);
+        S.onAct3ReblockTried();
+    }
+
+    // 매 프레임 해안 착공 1틱 승격, 오더 33 해안 용접 고정, 샌드박스 연속 모드 유지
+    T.maintainRemoteBuildForPlayer(P1, S.wantsContinuousRemote(), S.skipPromoteScvPtr());
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

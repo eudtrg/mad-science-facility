@@ -1,0 +1,1528 @@
+// weapons3-splash-targetflags-asymmetry:
+// 무대 배치, 3막 순차 시연, 샌드박스, 키 입력([J]/[K]/[L]/[F12]), HUD, 관측(P8 200..219), 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT     = 0x628438;
+const SHARED_VIS    = 0x57F1EC;
+const FOG_TICK      = 0x51CE98;
+const SYNC_RNG      = 0x51CA14;
+const VK_ARRAY      = 0x596A18;
+const TECH_SC_AVAIL = 0x58CE24; // SC 기술 가용 (12 x 24B)
+const TECH_SC_RES   = 0x58CF44; // SC 기술 연구 (12 x 24B, 잠복=11, 사이오닉 스톰=19)
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const TECH_BURROW    = 11;
+const TECH_PSI_STORM = 19;
+
+const UID_MARINE       = 0;
+const UID_GHOST        = 1;
+const UID_VULTURE      = 2;
+const UID_GOLIATH      = 3;
+const UID_SCV          = 7;
+const UID_NUKE_MISSILE = 14;
+const UID_SIEGE_TANK   = 30;
+const UID_ZERGLING     = 37;
+const UID_DRONE        = 41;
+const UID_OVERLORD     = 42;
+const UID_MUTALISK     = 43;
+const UID_VALKYRIE     = 58;
+const UID_DARK_ARCHON  = 63;
+const UID_HIGH_TEMPLAR = 67;
+const UID_ARCHON       = 68;
+const UID_REVEALER     = 101;
+const UID_CC           = 106;
+const UID_SILO         = 108;
+const UID_DEPOT        = 109;
+const UID_BARRACKS     = 111;
+const UID_PYLON        = 156;
+
+const ORD_ATTACK_UNIT   = 10;
+const ORD_TURRET_ATTACK = 22;
+const ORD_NOTHING       = 23;
+const SEC_ORD_TRAIN     = 38;
+const ORD_WATCH_TARGET  = 100;
+const ORD_HOLD_POS      = 107;
+const ORD_BURROW        = 116;
+const ORD_NUKE_TRAIN    = 124;
+const ORD_NUKE_LAUNCH   = 125;
+const ORD_NUKE_PAINT    = 126;
+const ORD_PSI_STORM     = 142;
+
+const ST_BURROWED   = 0x00000010;
+const ST_INVINCIBLE = 0x04000000;
+
+// 주 무대 카메라 중심 (screen_x = world_x - 704, screen_y = world_y - 726)
+// 상단 HUD(printAt 0..2)는 screen_y 75..122, 모든 무대 유닛·건물은 screen_y 146..324 배치
+const CAM_X   = 1024;
+const CAM_Y   = 918;
+const STAGE_Y = 968;
+
+// 북서 구석 상설 사령부·핵 사일로·서플라이 디포 (화면 밖, 타일 정렬)
+const NW_CC_X   = 128; // 4*32 (4x3 건물)
+const NW_CC_Y   = 208; // 6*32 + 16
+const NW_SILO_X = 224; // 7*32 (CC + 96, 2x2 애드온)
+const NW_SILO_Y = 224; // 7*32 (CC + 16)
+
+// 1막 좌표: 좌 시즈 대공포 vs 우 발키리 하부 융단폭격 (교차 사거리 412px > 384px 분리)
+const A1_TANK_X   = 752;
+const A1_DECOY_X  = 916;
+const A1_OVL_X    = 1168;
+const A1_VALK_X   = 1284;
+
+// 2막 좌표: 좌 기계 선별 포격 vs 우 중성자 핵 (핵 외곽 256px로부터 좌측 마린 308px 격리)
+const A2_TANK_X   = 740;
+const A2_MECH_X   = 884;
+const A2_GHOST_X  = 1072;
+const A2_NUKE_X   = 1216;
+const A2_NUKE_Y   = 972;
+const A2_RAX_X    = 1216; // 38*32 (4x3)
+const A2_RAX_Y    = 912;  // 28*32 + 16
+const A2_DEPOT_X  = 1232; // 38*32 + 16 (3x2)
+const A2_DEPOT_Y  = 1024; // 32*32
+
+// 3막 좌표: 좌 SCV 단독 핀셋 스톰 vs 우 아콘·다크아콘 면역 스톰
+const A3_HT1_X    = 768;
+const A3_LEFT_X   = 888;
+const A3_RIGHT_X  = 1160;
+const A3_HT2_X    = 1280;
+
+// [F12] 북동 격리 구역
+const ST_X = 1664;
+const ST_Y = 320;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 전역 무대 상태 ----
+var t          = 0;
+var act        = 1; // 1 Act1, 2 Act2, 3 Act3, 4 Sandbox
+var actT       = 0;
+var replay     = 0;
+var isMulti    = 0;
+var syncRng    = 0;
+var reqPreset  = 0; // 1 Act1, 2 Act2, 3 Act3-Left, 4 Act3-Right, 5 Sandbox
+
+// 상설 북서 핵 인프라
+var nwSilo = 0;
+var nwCC   = 0;
+
+// ---- Act 1 상태 및 관측 ----
+var a1Step          = 0;
+var a1Tank0         = 0;
+var a1Tank1         = 0;
+var a1Zergling      = 0;
+var a1Muta0         = 0;
+var a1Muta1         = 0;
+var a1Valk0         = 0;
+var a1Valk1         = 0;
+var a1Overlord      = 0;
+var a1HoldT         = 0;
+var act1ZerglingDmg = 0;
+var act1OverlordDmg = 0;
+var act1Ok          = 0;
+const a1Ground      = EUDArray(4);
+
+// ---- Act 2 상태 및 관측 ----
+var a2Step         = 0;
+var a2Tank0        = 0;
+var a2Tank1        = 0;
+var a2Vulture      = 0;
+var a2Goliath      = 0;
+var a2Ghost        = 0;
+var a2Rax          = 0;
+var a2Depot        = 0;
+var a2Nuke         = 0;
+var a2NukeLaunched = 0;
+var a2NukeOrbT     = 0;
+var a2NukeDescend  = 0;
+var a2NukeDone     = 0;
+var a2HoldT        = 0;
+var act2MarineDmg  = 0;
+var act2BldgDmg    = 0;
+var act2Ok         = 0;
+const a2LeftMar    = EUDArray(3);
+const a2RightUnits = EUDArray(6);
+
+// ---- Act 3 상태 및 관측 ----
+var a3Step        = 0;
+var a3PostT       = 0;
+var a3HoldT       = 0;
+var a3HT1         = 0;
+var a3HT2         = 0;
+var a3Scv         = 0;
+var a3RightArch   = 0;
+var a3RightDArch  = 0;
+var a3RightVult   = 0;
+var a3RightMar0   = 0;
+var a3RightMar1   = 0;
+var a3LeftOk      = 0;
+var act3OtherDmg  = 0;
+var act3ArchonDmg = 0;
+var act3Ok        = 0;
+var allActsComplete = 0;
+const a3LeftOthers = EUDArray(4); // Marine, Vulture, Archon, Drone
+
+// ---- Sandbox 상태 ----
+var sbStep = 0;
+var sbHT   = 0;
+
+// ---- [F12] 추가 점검 4비트 상태 ----
+var stressOn       = 0;
+var stressT        = 0;
+var stPhase        = 0;
+var stWait         = 0;
+var stTank         = 0;
+var stDecoy        = 0;
+var stMuta         = 0;
+var stValkA        = 0;
+var stOvlA         = 0;
+var stArchA        = 0;
+var stValkAFiredT  = 0;
+var stValkB        = 0;
+var stOvlB         = 0;
+var stBurZergB     = 0;
+var stValkC        = 0;
+var stOvlC         = 0;
+var stAllyArchC    = 0;
+var stHT           = 0;
+var stScv          = 0;
+var stDArch        = 0;
+var stGhost        = 0;
+var stDepot        = 0;
+var stNuke         = 0;
+var stNukeOrbT     = 0;
+var stNukeDescend  = 0;
+var stH1SiegeOk    = 0;
+var stH2LeftOk     = 0;
+var stH3NukeOk     = 0;
+var stH3ScvMechOk  = 0;
+var stH3ScvOrgOk   = 0;
+var stBit0Ok       = 0;
+var stBit1Ok       = 0;
+var stBit2Ok       = 0;
+var stBit3Ok       = 0;
+var h1AirGroundOk  = 0;
+var h1ValkDoubleDmg = 0;
+var h2StormOk      = 0;
+var h3NukeAndScvOk = 0;
+var stressMask     = 0;
+var stressDone     = 0;
+const stOthers     = EUDArray(4);
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SRC, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl | ST_INVINCIBLE);
+}
+
+function issueOrder(u, ord, target, x, y) {
+    if (u == 0) return;
+    var mv = bread(u + 0x20);
+    bwrite(u + 0x20, mv & 0xF7);
+    var sig = bread(u + 0x4F);
+    bwrite(u + 0x4F, sig & 0xFC);
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+// 고정 적 샌드백 가드: CanMove(bit 17) 해제 + Order 107 + 무기 침묵
+function holdFixed(u) {
+    if (u == 0) return;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl & 0xFFFDFFFF);
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    issueOrder(u, ORD_HOLD_POS, 0, ux, uy);
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x56, 60);
+}
+
+function silenceUnit(u) {
+    if (T.isAliveUnit(u) == 1) {
+        bwrite(u + 0x55, 60);
+        bwrite(u + 0x56, 60);
+    }
+}
+
+function orderSiegeAttack(tank, target) {
+    if (T.isAliveUnit(tank) == 0 || T.isAliveUnit(target) == 0) return;
+    var tx = wread(target + 0x28);
+    var ty = wread(target + 0x2A);
+    issueOrder(tank, ORD_WATCH_TARGET, target, tx, ty);
+    var tur = dwread(tank + 0x70);
+    if (tur != 0) {
+        issueOrder(tur, ORD_TURRET_ATTACK, target, tx, ty);
+    }
+}
+
+function readHp(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    return dwread(u + 0x08);
+}
+
+function readEhp(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    return dwread(u + 0x08) + dwread(u + 0x60);
+}
+
+function hpLossFrom(u, maxHpInt) {
+    var maxRaw = maxHpInt * 256;
+    if (T.isAliveUnit(u) == 0) return maxHpInt;
+    var cur = dwread(u + 0x08);
+    if (cur >= maxRaw) return 0;
+    return (maxRaw - cur + 128) / 256;
+}
+
+function ehpLossFrom(u, maxEhpInt) {
+    var maxRaw = maxEhpInt * 256;
+    if (T.isAliveUnit(u) == 0) return maxEhpInt;
+    var cur = dwread(u + 0x08) + dwread(u + 0x60);
+    if (cur >= maxRaw) return 0;
+    return (maxRaw - cur + 128) / 256;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (isMulti != 0) return;
+    if (stressOn == 0 && Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        stressOn = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    var slotType = bread(0x57EEE8 + player * 36);
+    return (slotType == 2) ? 1 : 0;
+}
+
+function spawnWallPylons(wx) {
+    var py0 = spawnPtr(UID_PYLON, P1, wx, 904, 16);
+    makeInvincible(py0);
+    boxLoc(LOC_SRC, wx, 904, 48);
+    GiveUnits(1, UID_PYLON, P1, LOC_SRC, P12);
+
+    var py1 = spawnPtr(UID_PYLON, P1, wx, 968, 16);
+    makeInvincible(py1);
+    boxLoc(LOC_SRC, wx, 968, 48);
+    GiveUnits(1, UID_PYLON, P1, LOC_SRC, P12);
+
+    var py2 = spawnPtr(UID_PYLON, P1, wx, 1032, 16);
+    makeInvincible(py2);
+    boxLoc(LOC_SRC, wx, 1032, 48);
+    GiveUnits(1, UID_PYLON, P1, LOC_SRC, P12);
+}
+
+// ---- 상설 북서 핵 사일로 원판 uid 14 장전 & Order 125 자연 가속 (전역 flingy.dat 0B) ----
+function armSiloRealNuke(silo) {
+    if (T.isAliveUnit(silo) == 0) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    var slot = bread(silo + 0xA4);
+    if (slot >= 5) slot = 0;
+    wwrite(silo + 0x98 + slot * 2, UID_NUKE_MISSILE);
+    bwrite(silo + 0x4E, 0);
+    bwrite(silo + 0x85, 0);
+    bwrite(silo + 0x4D, ORD_NUKE_TRAIN);
+    bwrite(silo + 0xA6, SEC_ORD_TRAIN);
+    return 1;
+}
+
+function tickSiloArming() {
+    if (T.isAliveUnit(nwSilo) == 0) return;
+    if (dwread(nwSilo + 0xD4) != 0) return;
+    var bld = dwread(nwSilo + 0xEC);
+    if (bld != 0 && wread(bld + 0x64) == UID_NUKE_MISSILE) {
+        wwrite(bld + 0xAC, 0);
+    }
+}
+
+// ---- 무대 정리 (북서 상설 CC/사일로/디포/리빌러는 보존) ----
+function clearStageUnits() {
+    reqPreset = 0;
+    a1Tank0 = 0;
+    a1Tank1 = 0;
+    a1Zergling = 0;
+    a1Muta0 = 0;
+    a1Muta1 = 0;
+    a1Valk0 = 0;
+    a1Valk1 = 0;
+    a1Overlord = 0;
+    for (var i = 0; i < 4; i += 1) a1Ground[i] = 0;
+
+    a2Tank0 = 0;
+    a2Tank1 = 0;
+    a2Vulture = 0;
+    a2Goliath = 0;
+    a2Ghost = 0;
+    a2Rax = 0;
+    a2Depot = 0;
+    a2Nuke = 0;
+    for (var j = 0; j < 3; j += 1) a2LeftMar[j] = 0;
+    for (var k = 0; k < 6; k += 1) a2RightUnits[k] = 0;
+
+    a3HT1 = 0;
+    a3HT2 = 0;
+    a3Scv = 0;
+    a3RightArch = 0;
+    a3RightDArch = 0;
+    a3RightVult = 0;
+    a3RightMar0 = 0;
+    a3RightMar1 = 0;
+    for (var m = 0; m < 4; m += 1) a3LeftOthers[m] = 0;
+    sbHT = 0;
+
+    // P1 무대 전투 유닛만 정리 (북서 CC/사일로/디포/리빌러 보존)
+    RemoveUnit(UID_SIEGE_TANK, P1);
+    RemoveUnit(UID_VALKYRIE, P1);
+    RemoveUnit(UID_GHOST, P1);
+    RemoveUnit(UID_HIGH_TEMPLAR, P1);
+    RemoveUnit(UID_NUKE_MISSILE, P1);
+    RemoveUnit(UID_PYLON, P1);
+    RemoveUnit(UID_PYLON, P12);
+
+    // P3 무대 표적 전원 정리
+    RemoveUnit(UID_MARINE, P3);
+    RemoveUnit(UID_VULTURE, P3);
+    RemoveUnit(UID_GOLIATH, P3);
+    RemoveUnit(UID_SCV, P3);
+    RemoveUnit(UID_ZERGLING, P3);
+    RemoveUnit(UID_DRONE, P3);
+    RemoveUnit(UID_OVERLORD, P3);
+    RemoveUnit(UID_MUTALISK, P3);
+    RemoveUnit(UID_ARCHON, P3);
+    RemoveUnit(UID_DARK_ARCHON, P3);
+    RemoveUnit(UID_BARRACKS, P3);
+    RemoveUnit(UID_DEPOT, P3);
+
+    // 이전 막에서 사일로에 남은 미발사 핵 포인터 정리
+    if (T.isAliveUnit(nwSilo) == 1) {
+        dwwrite(nwSilo + 0xD0, 0);
+        dwwrite(nwSilo + 0xD4, 0);
+    }
+}
+
+function clearStressUnits() {
+    stTank = 0;
+    stDecoy = 0;
+    stMuta = 0;
+    stValkA = 0;
+    stOvlA = 0;
+    stArchA = 0;
+    stValkB = 0;
+    stOvlB = 0;
+    stBurZergB = 0;
+    stValkC = 0;
+    stOvlC = 0;
+    stAllyArchC = 0;
+    stHT = 0;
+    stScv = 0;
+    stDArch = 0;
+    stGhost = 0;
+    stDepot = 0;
+    stNuke = 0;
+    for (var i = 0; i < 4; i += 1) stOthers[i] = 0;
+
+    RemoveUnit(UID_SIEGE_TANK, P1);
+    RemoveUnit(UID_VALKYRIE, P1);
+    RemoveUnit(UID_GHOST, P1);
+    RemoveUnit(UID_HIGH_TEMPLAR, P1);
+    RemoveUnit(UID_NUKE_MISSILE, P1);
+    RemoveUnit(UID_ARCHON, P2);
+
+    RemoveUnit(UID_MARINE, P4);
+    RemoveUnit(UID_VULTURE, P4);
+    RemoveUnit(UID_SCV, P4);
+    RemoveUnit(UID_ZERGLING, P4);
+    RemoveUnit(UID_DRONE, P4);
+    RemoveUnit(UID_OVERLORD, P4);
+    RemoveUnit(UID_MUTALISK, P4);
+    RemoveUnit(UID_ARCHON, P4);
+    RemoveUnit(UID_DARK_ARCHON, P4);
+    RemoveUnit(UID_DEPOT, P4);
+
+    if (T.isAliveUnit(nwSilo) == 1) {
+        dwwrite(nwSilo + 0xD0, 0);
+        dwwrite(nwSilo + 0xD4, 0);
+    }
+}
+
+// ---- 막 전환 ----
+function enterSandbox() {
+    clearStageUnits();
+    reqPreset = 5;
+    act = 4;
+    actT = 0;
+    sbStep = 0;
+    if (syncRng == 0) syncRng = dwread(SYNC_RNG);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    clearStageUnits();
+    act = n;
+    actT = 0;
+    if (n == 1) {
+        reqPreset = 1;
+        a1Step = 0;
+        a1HoldT = 0;
+        act1ZerglingDmg = 0;
+        act1OverlordDmg = 0;
+    } else if (n == 2) {
+        reqPreset = 2;
+        a2Step = 0;
+        a2NukeLaunched = 0;
+        a2NukeOrbT = 0;
+        a2NukeDescend = 0;
+        a2NukeDone = 0;
+        a2HoldT = 0;
+        act2MarineDmg = 0;
+        act2BldgDmg = 0;
+    } else if (n == 3) {
+        reqPreset = 3;
+        a3Step = 0;
+        a3PostT = 0;
+        a3HoldT = 0;
+        a3LeftOk = 0;
+        act3OtherDmg = 0;
+        act3ArchonDmg = 0;
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- Act 1: 고도 반전 대공포(W27=0x0001) & 발키리 하부 융단폭격(W103=0x0002) ----
+function silenceAct1Enemies() {
+    silenceUnit(a1Zergling);
+    silenceUnit(a1Muta0);
+    silenceUnit(a1Muta1);
+    silenceUnit(a1Overlord);
+    for (var i = 0; i < 4; i += 1) silenceUnit(a1Ground[i]);
+}
+
+function spawnAct1IfNeeded() {
+    if (a1Step != 0) return;
+    spawnWallPylons(CAM_X);
+
+    // 좌측: P1 시즈 탱크 2기 -> P3 고정 지상 저글링 미끼 + 상공 뮤탈리스크(공중 반발 0px 정중앙 배치)
+    a1Tank0 = spawnPtr(UID_SIEGE_TANK, P1, A1_TANK_X, STAGE_Y - 28, 4);
+    a1Tank1 = spawnPtr(UID_SIEGE_TANK, P1, A1_TANK_X, STAGE_Y + 28, 4);
+    a1Zergling = spawnPtr(UID_ZERGLING, P3, A1_DECOY_X, STAGE_Y, 2);
+    holdFixed(a1Zergling);
+    a1Muta0 = spawnPtr(UID_MUTALISK, P3, A1_DECOY_X, STAGE_Y, 2);
+    a1Muta1 = 0;
+    holdFixed(a1Muta0);
+
+    // 우측: P1 발키리 2기 -> P3 고정 공중 오버로드 미끼 + 하부 지상 마린 2 + 저글링 2
+    a1Valk0 = spawnPtr(UID_VALKYRIE, P1, A1_VALK_X, STAGE_Y - 28, 4);
+    a1Valk1 = spawnPtr(UID_VALKYRIE, P1, A1_VALK_X, STAGE_Y + 28, 4);
+    a1Overlord = spawnPtr(UID_OVERLORD, P3, A1_OVL_X, STAGE_Y, 2);
+    holdFixed(a1Overlord);
+    a1Ground[0] = spawnPtr(UID_MARINE, P3, A1_OVL_X - 14, STAGE_Y - 10, 2);
+    a1Ground[1] = spawnPtr(UID_MARINE, P3, A1_OVL_X + 14, STAGE_Y - 10, 2);
+    a1Ground[2] = spawnPtr(UID_ZERGLING, P3, A1_OVL_X - 14, STAGE_Y + 12, 2);
+    a1Ground[3] = spawnPtr(UID_ZERGLING, P3, A1_OVL_X + 14, STAGE_Y + 12, 2);
+    for (var i = 0; i < 4; i += 1) holdFixed(a1Ground[i]);
+
+    // 10프레임 초기 구도 노출 후 좌·우 동시 개시
+    var tur0 = (a1Tank0 != 0) ? dwread(a1Tank0 + 0x70) : 0;
+    var tur1 = (a1Tank1 != 0) ? dwread(a1Tank1 + 0x70) : 0;
+    if (tur0 != 0) bwrite(tur0 + 0x55, 10);
+    if (tur1 != 0) bwrite(tur1 + 0x55, 10);
+    if (a1Valk0 != 0) bwrite(a1Valk0 + 0x56, 10);
+    if (a1Valk1 != 0) bwrite(a1Valk1 + 0x56, 10);
+    orderSiegeAttack(a1Tank0, a1Zergling);
+    orderSiegeAttack(a1Tank1, a1Zergling);
+    issueOrder(a1Valk0, ORD_ATTACK_UNIT, a1Overlord, A1_OVL_X, STAGE_Y);
+    issueOrder(a1Valk1, ORD_ATTACK_UNIT, a1Overlord, A1_OVL_X, STAGE_Y);
+
+    a1Step = 1;
+}
+
+function trackAct1Decoys() {
+    var zd = hpLossFrom(a1Zergling, 35);
+    if (zd > act1ZerglingDmg) act1ZerglingDmg = zd;
+    var od = hpLossFrom(a1Overlord, 200);
+    if (od > act1OverlordDmg) act1OverlordDmg = od;
+}
+
+function runAct1() {
+    if (a1Step == 0) return;
+    silenceAct1Enemies();
+    trackAct1Decoys();
+
+    if (a1Step == 1) {
+        var aliveMuta = T.isAliveUnit(a1Muta0) + T.isAliveUnit(a1Muta1);
+        var aliveGnd = 0;
+        for (var i = 0; i < 4; i += 1) {
+            aliveGnd += T.isAliveUnit(a1Ground[i]);
+        }
+        if ((actT >= 40 && aliveMuta == 0 && aliveGnd == 0) || actT >= 260) {
+            a1HoldT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+
+    if (a1Step == 2) {
+        a1HoldT += 1;
+        if (a1HoldT == 18) {
+            var aliveM = T.isAliveUnit(a1Muta0) + T.isAliveUnit(a1Muta1);
+            var aliveG = 0;
+            for (var j = 0; j < 4; j += 1) aliveG += T.isAliveUnit(a1Ground[j]);
+            if (
+                T.isAliveUnit(a1Zergling) == 1 &&
+                readHp(a1Zergling) == 35 * 256 &&
+                act1ZerglingDmg == 0 &&
+                aliveM == 0 &&
+                T.isAliveUnit(a1Overlord) == 1 &&
+                readHp(a1Overlord) == 200 * 256 &&
+                act1OverlordDmg == 0 &&
+                aliveG == 0
+            ) {
+                act1Ok = 1;
+            }
+        }
+        if (a1HoldT >= 32) {
+            if (isMulti != 0) startAct(2);
+        }
+    }
+}
+
+// ---- Act 2: 기계 선별 포격(W27=0x0006) & 중성자 핵(W31=0x0013) ----
+function silenceAct2Enemies() {
+    silenceUnit(a2Vulture);
+    silenceUnit(a2Goliath);
+    for (var i = 0; i < 3; i += 1) silenceUnit(a2LeftMar[i]);
+    for (var j = 0; j < 6; j += 1) silenceUnit(a2RightUnits[j]);
+    silenceUnit(a2Ghost);
+}
+
+function spawnAct2IfNeeded() {
+    if (a2Step != 0) return;
+    spawnWallPylons(CAM_X);
+
+    // 좌측: P1 시즈 탱크 2기(W27=0x0006) -> P3 벌처·골리앗(기계) + 마린 3기(생체) 밀집대
+    a2Tank0 = spawnPtr(UID_SIEGE_TANK, P1, A2_TANK_X, STAGE_Y - 28, 4);
+    a2Tank1 = spawnPtr(UID_SIEGE_TANK, P1, A2_TANK_X, STAGE_Y + 28, 4);
+    a2Vulture = spawnPtr(UID_VULTURE, P3, A2_MECH_X, STAGE_Y - 12, 2);
+    a2Goliath = spawnPtr(UID_GOLIATH, P3, A2_MECH_X, STAGE_Y + 14, 2);
+    holdFixed(a2Vulture);
+    holdFixed(a2Goliath);
+    a2LeftMar[0] = spawnPtr(UID_MARINE, P3, A2_MECH_X - 18, STAGE_Y, 2);
+    a2LeftMar[1] = spawnPtr(UID_MARINE, P3, A2_MECH_X + 18, STAGE_Y - 14, 2);
+    a2LeftMar[2] = spawnPtr(UID_MARINE, P3, A2_MECH_X + 18, STAGE_Y + 14, 2);
+    for (var i = 0; i < 3; i += 1) holdFixed(a2LeftMar[i]);
+
+    // 우측: P3 배럭(4x3) + 서플라이 디포(3x2) + 사이 골목 골리앗 2 + 마린 4 + P1 무적 고스트
+    a2Rax = spawnPtr(UID_BARRACKS, P3, A2_RAX_X, A2_RAX_Y, 4);
+    a2Depot = spawnPtr(UID_DEPOT, P3, A2_DEPOT_X, A2_DEPOT_Y, 4);
+    a2RightUnits[0] = spawnPtr(UID_GOLIATH, P3, A2_NUKE_X - 32, A2_NUKE_Y, 2);
+    a2RightUnits[1] = spawnPtr(UID_GOLIATH, P3, A2_NUKE_X + 32, A2_NUKE_Y, 2);
+    a2RightUnits[2] = spawnPtr(UID_MARINE, P3, A2_NUKE_X - 12, A2_NUKE_Y - 10, 2);
+    a2RightUnits[3] = spawnPtr(UID_MARINE, P3, A2_NUKE_X + 12, A2_NUKE_Y - 10, 2);
+    a2RightUnits[4] = spawnPtr(UID_MARINE, P3, A2_NUKE_X - 12, A2_NUKE_Y + 10, 2);
+    a2RightUnits[5] = spawnPtr(UID_MARINE, P3, A2_NUKE_X + 12, A2_NUKE_Y + 10, 2);
+    for (var j = 0; j < 6; j += 1) holdFixed(a2RightUnits[j]);
+
+    a2Ghost = spawnPtr(UID_GHOST, P1, A2_GHOST_X, A2_NUKE_Y, 4);
+    makeInvincible(a2Ghost);
+    issueOrder(a2Ghost, ORD_HOLD_POS, 0, A2_GHOST_X, A2_NUKE_Y);
+
+    var a2Tur0 = (a2Tank0 != 0) ? dwread(a2Tank0 + 0x70) : 0;
+    var a2Tur1 = (a2Tank1 != 0) ? dwread(a2Tank1 + 0x70) : 0;
+    if (a2Tur0 != 0) bwrite(a2Tur0 + 0x55, 10);
+    if (a2Tur1 != 0) bwrite(a2Tur1 + 0x55, 10);
+    orderSiegeAttack(a2Tank0, a2Vulture);
+    orderSiegeAttack(a2Tank1, a2Goliath);
+
+    // 북서 상설 사일로에 원판 핵 미사일(uid 14) 즉시 장전 시작
+    armSiloRealNuke(nwSilo);
+    a2Step = 1;
+}
+
+function trackAct2Protected() {
+    var mLoss = 0;
+    for (var i = 0; i < 3; i += 1) {
+        mLoss += hpLossFrom(a2LeftMar[i], 40);
+    }
+    if (mLoss > act2MarineDmg) act2MarineDmg = mLoss;
+
+    var bLoss = hpLossFrom(a2Rax, 1000) + hpLossFrom(a2Depot, 500);
+    if (bLoss > act2BldgDmg) act2BldgDmg = bLoss;
+}
+
+function runAct2() {
+    if (a2Step == 0) return;
+    silenceAct2Enemies();
+    tickSiloArming();
+    trackAct2Protected();
+
+    // 원판 Order 125 핵 미사일 가속(전역 flingy 0B): 상승 대기 스킵 + 빨간 점 18f 노출 후 수직 강하 개시
+    if (a2Nuke != 0 && a2NukeDone == 0) {
+        if (T.isAliveUnit(a2Nuke) == 1 && bread(a2Nuke + 0x4D) == ORD_NUKE_LAUNCH) {
+            var nst = bread(a2Nuke + 0x4E);
+            if (nst == 1 || nst == 2) {
+                bwrite(a2Nuke + 0x54, 0);
+            } else if (nst == 3 || nst == 4) {
+                a2NukeOrbT += 1;
+                if (a2NukeOrbT >= 18) {
+                    bwrite(a2Nuke + 0x4E, 4);
+                    var nsig = bread(a2Nuke + 0x4F);
+                    bwrite(a2Nuke + 0x4F, nsig | 2);
+                }
+            } else if (nst >= 5) {
+                a2NukeDescend = 1;
+            }
+        } else if (a2NukeDescend == 1 && T.isAliveUnit(a2Nuke) == 0) {
+            a2NukeDone = 1;
+        }
+    }
+
+    if (a2Step == 1) {
+        if (a2NukeLaunched == 0 && actT >= 10 && T.isAliveUnit(nwSilo) == 1 && dwread(nwSilo + 0xD4) != 0) {
+            a2Nuke = dwread(nwSilo + 0xD0);
+            issueOrder(a2Ghost, ORD_NUKE_PAINT, 0, A2_NUKE_X, A2_NUKE_Y);
+            a2NukeLaunched = 1;
+        }
+        var aliveMechs = T.isAliveUnit(a2Vulture) + T.isAliveUnit(a2Goliath);
+        var aliveRight = 0;
+        for (var k = 0; k < 6; k += 1) aliveRight += T.isAliveUnit(a2RightUnits[k]);
+        if ((actT >= 40 && aliveMechs == 0 && a2NukeDone == 1 && aliveRight == 0) || actT >= 280) {
+            a2HoldT = 0;
+            a2Step = 2;
+        }
+        return;
+    }
+
+    if (a2Step == 2) {
+        a2HoldT += 1;
+        if (a2HoldT == 20) {
+            var leftMarAlive = 0;
+            for (var m = 0; m < 3; m += 1) {
+                if (T.isAliveUnit(a2LeftMar[m]) == 1 && readHp(a2LeftMar[m]) == 40 * 256) {
+                    leftMarAlive += 1;
+                }
+            }
+            var aliveRight2 = 0;
+            for (var r = 0; r < 6; r += 1) aliveRight2 += T.isAliveUnit(a2RightUnits[r]);
+            if (
+                T.isAliveUnit(a2Vulture) == 0 &&
+                T.isAliveUnit(a2Goliath) == 0 &&
+                leftMarAlive == 3 &&
+                act2MarineDmg == 0 &&
+                a2NukeDone == 1 &&
+                aliveRight2 == 0 &&
+                T.isAliveUnit(a2Rax) == 1 &&
+                readHp(a2Rax) == 1000 * 256 &&
+                T.isAliveUnit(a2Depot) == 1 &&
+                readHp(a2Depot) == 500 * 256 &&
+                act2BldgDmg == 0
+            ) {
+                act2Ok = 1;
+            }
+        }
+        if (a2HoldT >= 36) {
+            if (isMulti != 0) startAct(3);
+        }
+    }
+}
+
+// ---- Act 3: SCV 단독 핀셋 스톰(W84=0x000E) & 아콘·다크아콘 면역 스톰(W84=0x0082) ----
+function silenceAct3Enemies() {
+    silenceUnit(a3Scv);
+    for (var i = 0; i < 4; i += 1) silenceUnit(a3LeftOthers[i]);
+    silenceUnit(a3RightArch);
+    silenceUnit(a3RightDArch);
+    if (T.isAliveUnit(a3RightDArch) == 1) wwrite(a3RightDArch + 0xA2, 0); // P3 다크아콘 기본 50마나 피드백(무연구) 차단
+    silenceUnit(a3RightVult);
+    silenceUnit(a3RightMar0);
+    silenceUnit(a3RightMar1);
+}
+
+function spawnAct3IfNeeded() {
+    if (a3Step != 0) return;
+    spawnWallPylons(CAM_X);
+
+    // 좌측: P1 하이템플러 #1 -> 5종 혼성군(SCV, 마린, 벌처, 아콘, 드론) 빈 땅 시전
+    a3HT1 = spawnPtr(UID_HIGH_TEMPLAR, P1, A3_HT1_X, STAGE_Y, 4);
+    if (a3HT1 != 0) {
+        wwrite(a3HT1 + 0xA2, 200 * 256);
+        issueOrder(a3HT1, ORD_NOTHING, 0, A3_HT1_X, STAGE_Y);
+    }
+    a3Scv = spawnPtr(UID_SCV, P3, A3_LEFT_X, STAGE_Y, 2);
+    holdFixed(a3Scv);
+    a3LeftOthers[0] = spawnPtr(UID_MARINE, P3, A3_LEFT_X - 24, STAGE_Y - 16, 2);
+    a3LeftOthers[1] = spawnPtr(UID_VULTURE, P3, A3_LEFT_X + 24, STAGE_Y - 16, 2);
+    a3LeftOthers[2] = spawnPtr(UID_ARCHON, P3, A3_LEFT_X - 24, STAGE_Y + 20, 2);
+    a3LeftOthers[3] = spawnPtr(UID_DRONE, P3, A3_LEFT_X + 24, STAGE_Y + 20, 2);
+    for (var i = 0; i < 4; i += 1) holdFixed(a3LeftOthers[i]);
+
+    // 우측: P1 하이템플러 #2 -> 벌처 중심 + 마린 2 + 아콘 + 다크아콘 (비겹침 밀착 배치)
+    a3HT2 = spawnPtr(UID_HIGH_TEMPLAR, P1, A3_HT2_X, STAGE_Y, 4);
+    if (a3HT2 != 0) {
+        wwrite(a3HT2 + 0xA2, 200 * 256);
+        issueOrder(a3HT2, ORD_NOTHING, 0, A3_HT2_X, STAGE_Y);
+    }
+    a3RightVult  = spawnPtr(UID_VULTURE, P3, A3_RIGHT_X, STAGE_Y, 2);
+    a3RightMar0  = spawnPtr(UID_MARINE, P3, A3_RIGHT_X - 24, STAGE_Y - 14, 2);
+    a3RightMar1  = spawnPtr(UID_MARINE, P3, A3_RIGHT_X - 24, STAGE_Y + 14, 2);
+    a3RightArch  = spawnPtr(UID_ARCHON, P3, A3_RIGHT_X + 26, STAGE_Y - 16, 2);
+    a3RightDArch = spawnPtr(UID_DARK_ARCHON, P3, A3_RIGHT_X + 26, STAGE_Y + 18, 2);
+    holdFixed(a3RightArch);
+    holdFixed(a3RightDArch);
+    if (a3RightDArch != 0) wwrite(a3RightDArch + 0xA2, 0);
+    holdFixed(a3RightMar0);
+    holdFixed(a3RightMar1);
+    holdFixed(a3RightVult);
+
+    a3Step = 1;
+}
+
+function trackAct3Protected() {
+    var oLoss = (
+        ehpLossFrom(a3LeftOthers[0], 40) +
+        ehpLossFrom(a3LeftOthers[1], 80) +
+        ehpLossFrom(a3LeftOthers[2], 360) +
+        ehpLossFrom(a3LeftOthers[3], 40)
+    );
+    if (oLoss > act3OtherDmg) act3OtherDmg = oLoss;
+
+    var aLoss = (
+        ehpLossFrom(a3RightArch, 360) +
+        ehpLossFrom(a3RightDArch, 225)
+    );
+    if (aLoss > act3ArchonDmg) act3ArchonDmg = aLoss;
+}
+
+function runAct3() {
+    if (a3Step == 0) return;
+    silenceAct3Enemies();
+    trackAct3Protected();
+
+    // 1단계: 좌측 W84=0x000E 빈 땅 스톰 시전
+    if (a3Step == 1) {
+        if (actT >= 14) {
+            issueOrder(a3HT1, ORD_PSI_STORM, 0, A3_LEFT_X, STAGE_Y);
+            a3PostT = 0;
+            a3Step = 2;
+        }
+        return;
+    }
+
+    // 2단계: 좌측 스톰 완전 종료 대기(78~96f) -> SCV 단독 격파·4종 무피해 판정 후 W84=0x0082 전환 요청
+    if (a3Step == 2) {
+        a3PostT += 1;
+        if ((a3PostT >= 78 && T.isAliveUnit(a3Scv) == 0) || a3PostT >= 98) {
+            if (
+                T.isAliveUnit(a3Scv) == 0 &&
+                T.isAliveUnit(a3LeftOthers[0]) == 1 &&
+                T.isAliveUnit(a3LeftOthers[1]) == 1 &&
+                T.isAliveUnit(a3LeftOthers[2]) == 1 &&
+                T.isAliveUnit(a3LeftOthers[3]) == 1 &&
+                act3OtherDmg == 0
+            ) {
+                a3LeftOk = 1;
+            }
+            reqPreset = 4; // W84=0x0082 아콘·다크아콘 면역 스톰으로 전환
+            a3PostT = 0;
+            a3Step = 3;
+        }
+        return;
+    }
+
+    // 3단계: main.eps의 W84=0x0082 반영 확인 후 우측 빈 땅 스톰 시전
+    if (a3Step == 3) {
+        a3PostT += 1;
+        if (a3PostT >= 3 && T.getWeaponTargetFlags(T.WEP_PSI_STORM) == T.PRESET_NO_ARCHON_STORM) {
+            if (a3HT2 != 0) wwrite(a3HT2 + 0xA2, 200 * 256);
+            issueOrder(a3HT2, ORD_PSI_STORM, 0, A3_RIGHT_X, STAGE_Y);
+            a3PostT = 0;
+            a3Step = 4;
+        }
+        return;
+    }
+
+    // 4단계: 우측 스톰 종료 대기(78~98f) -> 마린/벌처 격파 + 아콘·다크아콘 0피해 최종 판정
+    if (a3Step == 4) {
+        a3PostT += 1;
+        var rightDead = (T.isAliveUnit(a3RightMar0) == 0 && T.isAliveUnit(a3RightMar1) == 0 && T.isAliveUnit(a3RightVult) == 0) ? 1 : 0;
+        if ((a3PostT >= 78 && rightDead == 1) || a3PostT >= 98) {
+            if (
+                a3LeftOk == 1 &&
+                T.isAliveUnit(a3RightMar0) == 0 &&
+                T.isAliveUnit(a3RightMar1) == 0 &&
+                T.isAliveUnit(a3RightVult) == 0 &&
+                T.isAliveUnit(a3RightArch) == 1 &&
+                readEhp(a3RightArch) == 360 * 256 &&
+                T.isAliveUnit(a3RightDArch) == 1 &&
+                readEhp(a3RightDArch) == 225 * 256 &&
+                act3ArchonDmg == 0
+            ) {
+                act3Ok = 1;
+            }
+            if (act1Ok == 1 && act2Ok == 1 && act3Ok == 1) {
+                allActsComplete = 1;
+                if (syncRng == 0) syncRng = dwread(SYNC_RNG);
+            }
+            a3HoldT = 0;
+            a3Step = 5;
+        }
+        return;
+    }
+
+    if (a3Step == 5) {
+        a3HoldT += 1;
+        if (isMulti != 0 && a3HoldT >= 28) {
+            replay = 0;
+            enterSandbox();
+        }
+    }
+}
+
+// ---- Act 4: 샌드박스 ([J]/[K]/[L] 재시연 및 자유 조작 유지) ----
+function spawnSandboxIfNeeded() {
+    if (sbStep != 0) return;
+    // 좌: 대공 시즈 + 지상 미끼 + 상공 뮤탈 / 중: SCV 핀셋 하이템플러 + 5종 / 우: 하부 발키리 + 오버로드 + 지상
+    spawnPtr(UID_SIEGE_TANK, P1, 760, STAGE_Y, 4);
+    var sz = spawnPtr(UID_ZERGLING, P3, 880, STAGE_Y, 2);
+    var sm = spawnPtr(UID_MUTALISK, P3, 880, STAGE_Y, 2);
+    holdFixed(sz);
+    holdFixed(sm);
+
+    sbHT = spawnPtr(UID_HIGH_TEMPLAR, P1, 1024, STAGE_Y + 64, 4);
+    if (sbHT != 0) wwrite(sbHT + 0xA2, 200 * 256);
+    var sc1 = spawnPtr(UID_SCV, P3, 1024, STAGE_Y - 24, 2);
+    var sc2 = spawnPtr(UID_MARINE, P3, 998, STAGE_Y - 24, 2);
+    var sc3 = spawnPtr(UID_ARCHON, P3, 1050, STAGE_Y - 24, 2);
+    holdFixed(sc1);
+    holdFixed(sc2);
+    holdFixed(sc3);
+
+    spawnPtr(UID_VALKYRIE, P1, 1272, STAGE_Y, 4);
+    var so = spawnPtr(UID_OVERLORD, P3, 1168, STAGE_Y, 2);
+    var sg = spawnPtr(UID_MARINE, P3, 1168, STAGE_Y, 2);
+    holdFixed(so);
+    holdFixed(sg);
+    sbStep = 1;
+}
+
+function runSandbox() {
+    if (T.isAliveUnit(sbHT) == 1 && wread(sbHT + 0xA2) < 150 * 256) {
+        wwrite(sbHT + 0xA2, 200 * 256);
+    }
+}
+
+// ---- 1인 체험 키 ([J]/[K]/[L], isMulti == 0 전용) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 4비트 (isMulti == 0 전용, 북동 격리 구역) ----
+function finalizeStress() {
+    clearStressUnits();
+    T.restoreOriginals();
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1) m = m | 8;
+    stressMask = m;
+    stressDone = (m == 15) ? 1 : 2;
+    stPhase = 90;
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+    stressT += 1;
+
+    // Phase 0: 초기화
+    if (stPhase == 0) {
+        clearStageUnits();
+        clearStressUnits();
+        T.restoreOriginals();
+        stBit0Ok = 0;
+        stBit1Ok = 0;
+        stBit2Ok = 0;
+        stBit3Ok = 0;
+        h1AirGroundOk = 0;
+        h1ValkDoubleDmg = 0;
+        h2StormOk = 0;
+        h3NukeAndScvOk = 0;
+        stH1SiegeOk = 0;
+        stH2LeftOk = 0;
+        stH3NukeOk = 0;
+        stH3ScvMechOk = 0;
+        stH3ScvOrgOk = 0;
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1A (H1): 시즈 W27=0x0001 지상 저글링 미끼 0피해 + 상공 뮤탈 피격
+    if (stPhase == 10) {
+        clearStressUnits();
+        T.applyAirSiege();
+        stTank  = spawnPtr(UID_SIEGE_TANK, P1, ST_X - 160, ST_Y, 4);
+        stDecoy = spawnPtr(UID_ZERGLING, P4, ST_X, ST_Y, 2);
+        stMuta  = spawnPtr(UID_MUTALISK, P4, ST_X, ST_Y, 2);
+        holdFixed(stDecoy);
+        holdFixed(stMuta);
+        orderSiegeAttack(stTank, stDecoy);
+        stWait = 0;
+        stPhase = 11;
+        return;
+    }
+    if (stPhase == 11) {
+        stWait += 1;
+        silenceUnit(stDecoy);
+        silenceUnit(stMuta);
+        if (hpLossFrom(stMuta, 120) >= 30 || stWait >= 60) {
+            if (T.isAliveUnit(stDecoy) == 1 && readHp(stDecoy) == 35 * 256 && hpLossFrom(stMuta, 120) >= 30) {
+                stH1SiegeOk = 1;
+            }
+            stPhase = 14;
+        }
+        return;
+    }
+
+    // Bit 1B (H1): 발키리 W103=0x0002 — ① 단독 지상 아콘 1일제사 150% 2중 피격(>48), ② 잠복 저글링 Pass 1 직격, ③ 동맹 P2 지상 피격
+    if (stPhase == 14) {
+        clearStressUnits();
+        T.applyGroundValkyrie(0);
+        // Test A: 단독 P4 아콘 (1일제사 8발 x 9 = 72, 100% 상한 48 초과 증명)
+        stOvlA  = spawnPtr(UID_OVERLORD, P4, ST_X - 128, ST_Y - 120, 2);
+        stArchA = spawnPtr(UID_ARCHON, P4, ST_X - 128, ST_Y - 120, 2);
+        holdFixed(stOvlA);
+        holdFixed(stArchA);
+
+        // Test B: 잠복 P4 저글링 (먼저 Order 116 잠복 완료 후 발키리 발사)
+        stOvlB     = spawnPtr(UID_OVERLORD, P4, ST_X + 128, ST_Y - 120, 2);
+        stBurZergB = spawnPtr(UID_ZERGLING, P4, ST_X + 128, ST_Y - 120, 2);
+        holdFixed(stOvlB);
+        silenceUnit(stBurZergB);
+        issueOrder(stBurZergB, ORD_BURROW, 0, ST_X + 128, ST_Y - 120);
+
+        // Test C: 동맹 P2 지상 아콘 오사 검증
+        stOvlC      = spawnPtr(UID_OVERLORD, P4, ST_X - 128, ST_Y + 120, 2);
+        stAllyArchC = spawnPtr(UID_ARCHON, P2, ST_X - 128, ST_Y + 120, 2);
+        holdFixed(stOvlC);
+        holdFixed(stAllyArchC);
+
+        stWait = 0;
+        stPhase = 15;
+        return;
+    }
+    if (stPhase == 15) {
+        stWait += 1;
+        silenceUnit(stOvlA);
+        silenceUnit(stArchA);
+        silenceUnit(stOvlB);
+        silenceUnit(stBurZergB);
+        silenceUnit(stOvlC);
+        silenceUnit(stAllyArchC);
+        var burReady = (T.isAliveUnit(stBurZergB) == 1 && (dwread(stBurZergB + 0xDC) & ST_BURROWED) != 0) ? 1 : 0;
+        if (burReady == 1 || stWait >= 30) {
+            stValkA = spawnPtr(UID_VALKYRIE, P1, ST_X - 240, ST_Y - 120, 4);
+            stValkB = spawnPtr(UID_VALKYRIE, P1, ST_X + 240, ST_Y - 120, 4);
+            stValkC = spawnPtr(UID_VALKYRIE, P1, ST_X - 240, ST_Y + 120, 4);
+            issueOrder(stValkA, ORD_ATTACK_UNIT, stOvlA, ST_X - 128, ST_Y - 120);
+            issueOrder(stValkB, ORD_ATTACK_UNIT, stOvlB, ST_X + 128, ST_Y - 120);
+            issueOrder(stValkC, ORD_ATTACK_UNIT, stOvlC, ST_X - 128, ST_Y + 120);
+            stValkAFiredT = 0;
+            stWait = 0;
+            stPhase = 16;
+        }
+        return;
+    }
+    if (stPhase == 16) {
+        stWait += 1;
+        silenceUnit(stOvlA);
+        silenceUnit(stArchA);
+        silenceUnit(stOvlB);
+        silenceUnit(stBurZergB);
+        silenceUnit(stOvlC);
+        silenceUnit(stAllyArchC);
+
+        // Valkyrie A는 정확히 1일제사(8발)만 발사하도록 쿨다운 시작 후 22f 시점에 2차 사격 정지
+        if (T.isAliveUnit(stValkA) == 1) {
+            if (stValkAFiredT == 0 && bread(stValkA + 0x56) > 0) {
+                stValkAFiredT = 1;
+            } else if (stValkAFiredT > 0) {
+                stValkAFiredT += 1;
+                if (stValkAFiredT >= 22) {
+                    bwrite(stValkA + 0x56, 250);
+                }
+            }
+        }
+
+        if (stValkAFiredT >= 56 || stWait >= 110) {
+            h1ValkDoubleDmg = ehpLossFrom(stArchA, 360);
+            var ovlIntact = (
+                T.isAliveUnit(stOvlA) == 1 && readHp(stOvlA) == 200 * 256 &&
+                T.isAliveUnit(stOvlB) == 1 && readHp(stOvlB) == 200 * 256 &&
+                T.isAliveUnit(stOvlC) == 1 && readHp(stOvlC) == 200 * 256
+            ) ? 1 : 0;
+            var burHit = (hpLossFrom(stBurZergB, 35) >= 3) ? 1 : 0;
+            var allyHit = (ehpLossFrom(stAllyArchC, 360) >= 6) ? 1 : 0;
+            if (stH1SiegeOk == 1 && ovlIntact == 1 && h1ValkDoubleDmg >= 54 && burHit == 1 && allyHit == 1) {
+                h1AirGroundOk = 1;
+                stBit0Ok = 1;
+            }
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Bit 2A (H2): W84=0x000E 빈 땅 시전 통과 + 5종 중 SCV 단독 피격(마린·벌처·아콘·드론 0피해)
+    if (stPhase == 20) {
+        clearStressUnits();
+        T.applyScvOnlyStorm();
+        stHT = spawnPtr(UID_HIGH_TEMPLAR, P1, ST_X - 112, ST_Y, 4);
+        if (stHT != 0) wwrite(stHT + 0xA2, 200 * 256);
+        stScv = spawnPtr(UID_SCV, P4, ST_X, ST_Y, 2);
+        holdFixed(stScv);
+        stOthers[0] = spawnPtr(UID_MARINE, P4, ST_X - 20, ST_Y - 16, 2);
+        stOthers[1] = spawnPtr(UID_VULTURE, P4, ST_X + 20, ST_Y - 16, 2);
+        stOthers[2] = spawnPtr(UID_ARCHON, P4, ST_X - 20, ST_Y + 18, 2);
+        stOthers[3] = spawnPtr(UID_DRONE, P4, ST_X + 20, ST_Y + 18, 2);
+        for (var i = 0; i < 4; i += 1) holdFixed(stOthers[i]);
+        issueOrder(stHT, ORD_PSI_STORM, 0, ST_X, ST_Y);
+        stWait = 0;
+        stPhase = 21;
+        return;
+    }
+    if (stPhase == 21) {
+        stWait += 1;
+        silenceUnit(stScv);
+        for (var j = 0; j < 4; j += 1) silenceUnit(stOthers[j]);
+        if (stWait >= 76) {
+            var othersLoss = (
+                ehpLossFrom(stOthers[0], 40) +
+                ehpLossFrom(stOthers[1], 80) +
+                ehpLossFrom(stOthers[2], 360) +
+                ehpLossFrom(stOthers[3], 40)
+            );
+            if (T.isAliveUnit(stScv) == 0 && othersLoss == 0) {
+                stH2LeftOk = 1;
+            }
+            stPhase = 22;
+        }
+        return;
+    }
+
+    // Bit 2B (H2): W84=0x0082 아콘·다크아콘 0피해 + 마린 피격
+    if (stPhase == 22) {
+        clearStressUnits();
+        T.applyNoArchonStorm();
+        stHT = spawnPtr(UID_HIGH_TEMPLAR, P1, ST_X - 112, ST_Y, 4);
+        if (stHT != 0) wwrite(stHT + 0xA2, 200 * 256);
+        stOthers[0] = spawnPtr(UID_MARINE, P4, ST_X - 20, ST_Y, 2);
+        stOthers[1] = spawnPtr(UID_ARCHON, P4, ST_X + 8, ST_Y - 12, 2);
+        stDArch     = spawnPtr(UID_DARK_ARCHON, P4, ST_X + 8, ST_Y + 20, 2);
+        holdFixed(stOthers[0]);
+        holdFixed(stOthers[1]);
+        holdFixed(stDArch);
+        if (stDArch != 0) wwrite(stDArch + 0xA2, 0);
+        issueOrder(stHT, ORD_PSI_STORM, 0, ST_X, ST_Y);
+        stWait = 0;
+        stPhase = 23;
+        return;
+    }
+    if (stPhase == 23) {
+        stWait += 1;
+        silenceUnit(stOthers[0]);
+        silenceUnit(stOthers[1]);
+        silenceUnit(stDArch);
+        if (stWait >= 76) {
+            if (
+                stH2LeftOk == 1 &&
+                T.isAliveUnit(stOthers[0]) == 0 &&
+                T.isAliveUnit(stOthers[1]) == 1 &&
+                readEhp(stOthers[1]) == 360 * 256 &&
+                T.isAliveUnit(stDArch) == 1 &&
+                readEhp(stDArch) == 225 * 256
+            ) {
+                h2StormOk = 1;
+                stBit1Ok = 1;
+            }
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 4A (H3): W31=0x0013 중성자 핵 (서플라이 디포 0피해 + 마린 전멸)
+    if (stPhase == 30) {
+        clearStressUnits();
+        T.applyNeutronNuke();
+        stDepot     = spawnPtr(UID_DEPOT, P4, ST_X + 16, ST_Y, 4); // 1680 = 52*32+16, 320 = 10*32
+        stOthers[0] = spawnPtr(UID_MARINE, P4, ST_X - 16, ST_Y + 36, 2);
+        stOthers[1] = spawnPtr(UID_MARINE, P4, ST_X + 48, ST_Y + 36, 2);
+        holdFixed(stOthers[0]);
+        holdFixed(stOthers[1]);
+        stGhost = spawnPtr(UID_GHOST, P1, ST_X - 128, ST_Y, 4);
+        makeInvincible(stGhost);
+        issueOrder(stGhost, ORD_HOLD_POS, 0, ST_X - 128, ST_Y);
+        armSiloRealNuke(nwSilo);
+        stNuke = 0;
+        stNukeOrbT = 0;
+        stNukeDescend = 0;
+        stWait = 0;
+        stPhase = 31;
+        return;
+    }
+    if (stPhase == 31) {
+        stWait += 1;
+        tickSiloArming();
+        silenceUnit(stOthers[0]);
+        silenceUnit(stOthers[1]);
+        silenceUnit(stGhost);
+        if (stNuke == 0 && T.isAliveUnit(nwSilo) == 1 && dwread(nwSilo + 0xD4) != 0) {
+            stNuke = dwread(nwSilo + 0xD0);
+            issueOrder(stGhost, ORD_NUKE_PAINT, 0, ST_X + 16, ST_Y);
+        }
+        if (stNuke != 0) {
+            if (T.isAliveUnit(stNuke) == 1 && bread(stNuke + 0x4D) == ORD_NUKE_LAUNCH) {
+                var sNst = bread(stNuke + 0x4E);
+                if (sNst == 1 || sNst == 2) {
+                    bwrite(stNuke + 0x54, 0);
+                } else if (sNst == 3 || sNst == 4) {
+                    stNukeOrbT += 1;
+                    if (stNukeOrbT >= 4) {
+                        bwrite(stNuke + 0x4E, 4);
+                        var sSig = bread(stNuke + 0x4F);
+                        bwrite(stNuke + 0x4F, sSig | 2);
+                    }
+                } else if (sNst >= 5) {
+                    stNukeDescend = 1;
+                }
+            } else if (stNukeDescend == 1 && T.isAliveUnit(stNuke) == 0) {
+                stWait = 0;
+                stPhase = 32;
+                return;
+            }
+        }
+        if (stWait >= 140) {
+            stWait = 0;
+            stPhase = 32;
+        }
+        return;
+    }
+    if (stPhase == 32) {
+        stWait += 1;
+        silenceUnit(stOthers[0]);
+        silenceUnit(stOthers[1]);
+        if (stWait >= 12) {
+            if (
+                stNukeDescend == 1 &&
+                T.isAliveUnit(stDepot) == 1 &&
+                readHp(stDepot) == 500 * 256 &&
+                T.isAliveUnit(stOthers[0]) == 0 &&
+                T.isAliveUnit(stOthers[1]) == 0
+            ) {
+                stH3NukeOk = 1;
+            }
+            stPhase = 34;
+        }
+        return;
+    }
+
+    // Bit 4B (H3): SCV(#7) 이중 태그 예외 — W27=0x0006(기계) 피격 확인
+    if (stPhase == 34) {
+        clearStressUnits();
+        T.applyMechSiege();
+        stTank = spawnPtr(UID_SIEGE_TANK, P1, ST_X - 160, ST_Y, 4);
+        stScv  = spawnPtr(UID_SCV, P4, ST_X, ST_Y, 2);
+        holdFixed(stScv);
+        orderSiegeAttack(stTank, stScv);
+        stWait = 0;
+        stPhase = 35;
+        return;
+    }
+    if (stPhase == 35) {
+        stWait += 1;
+        silenceUnit(stScv);
+        if (hpLossFrom(stScv, 60) >= 30 || stWait >= 55) {
+            if (hpLossFrom(stScv, 60) >= 30) stH3ScvMechOk = 1;
+            stPhase = 36;
+        }
+        return;
+    }
+
+    // Bit 4C (H3): SCV(#7) 이중 태그 예외 — W27=0x000A(생체) 피격 확인
+    if (stPhase == 36) {
+        clearStressUnits();
+        T.applyOrgSiege();
+        stTank = spawnPtr(UID_SIEGE_TANK, P1, ST_X - 160, ST_Y, 4);
+        stScv  = spawnPtr(UID_SCV, P4, ST_X, ST_Y, 2);
+        holdFixed(stScv);
+        orderSiegeAttack(stTank, stScv);
+        stWait = 0;
+        stPhase = 37;
+        return;
+    }
+    if (stPhase == 37) {
+        stWait += 1;
+        silenceUnit(stScv);
+        if (hpLossFrom(stScv, 60) >= 30 || stWait >= 55) {
+            if (hpLossFrom(stScv, 60) >= 30) stH3ScvOrgOk = 1;
+            if (stH3NukeOk == 1 && stH3ScvMechOk == 1 && stH3ScvOrgOk == 1) {
+                h3NukeAndScvOk = 1;
+                stBit2Ok = 1;
+            }
+            stPhase = 40;
+        }
+        return;
+    }
+
+    // Bit 8 (H4): 금지 무기 가드(W0/W30/W32 + 0x0100) + restoreOriginals() 4종 원복 + 바닐라 시즈 지상 저글링 타격 복구
+    if (stPhase == 40) {
+        clearStressUnits();
+        var guardOk = 1;
+        var origW0  = T.getWeaponTargetFlags(0);
+        var origW30 = T.getWeaponTargetFlags(T.WEP_YAMATO);
+        var origW32 = T.getWeaponTargetFlags(32);
+        if (T.setSplashTargetFlags(0, 0x0002) != 0) guardOk = 0;
+        if (T.setSplashTargetFlags(T.WEP_YAMATO, 0x0002) != 0) guardOk = 0;
+        if (T.setSplashTargetFlags(32, 0x0002) != 0) guardOk = 0;
+        if (T.setSplashTargetFlags(T.WEP_SIEGE_SHOCK, 0x0102) != 0) guardOk = 0;
+        if (
+            T.getWeaponTargetFlags(0) != origW0 ||
+            T.getWeaponTargetFlags(T.WEP_YAMATO) != origW30 ||
+            T.getWeaponTargetFlags(32) != origW32
+        ) {
+            guardOk = 0;
+        }
+
+        // 발키리 건물 보호 프리셋(0x0012) 허용 여부 확인 후 4종 전체 원복
+        if (T.applyGroundValkyrie(1) != 1 || T.getWeaponTargetFlags(T.WEP_VALK_HALO) != T.PRESET_GROUND_NON_BLDG) {
+            guardOk = 0;
+        }
+        T.restoreOriginals();
+        if (
+            T.getWeaponTargetFlags(T.WEP_SIEGE_SHOCK) != 2 ||
+            T.getWeaponTargetFlags(T.WEP_NUKE) != 3 ||
+            T.getWeaponTargetFlags(T.WEP_PSI_STORM) != 83 ||
+            T.getWeaponTargetFlags(T.WEP_VALK_HALO) != 1
+        ) {
+            guardOk = 0;
+        }
+        stOthers[3] = guardOk;
+
+        // 바닐라 원복된 W27(0x0002) 시즈가 지상 저글링을 정상 처치하는지 실증
+        stTank  = spawnPtr(UID_SIEGE_TANK, P1, ST_X - 160, ST_Y, 4);
+        stDecoy = spawnPtr(UID_ZERGLING, P4, ST_X, ST_Y, 2);
+        holdFixed(stDecoy);
+        orderSiegeAttack(stTank, stDecoy);
+        stWait = 0;
+        stPhase = 41;
+        return;
+    }
+    if (stPhase == 41) {
+        stWait += 1;
+        silenceUnit(stDecoy);
+        if (T.isAliveUnit(stDecoy) == 0 || stWait >= 60) {
+            if (allActsComplete == 1 && stOthers[3] == 1 && T.isAliveUnit(stDecoy) == 0) {
+                stBit3Ok = 1;
+            }
+            finalizeStress();
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function initStage() {
+    isMulti = (isHumanSlot(P2) != 0) ? 1 : 0;
+
+    // 동맹 설정: P1/P2 아군, P3/P4 적군
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P4, Ally);
+    setcurpl(P4);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(0);
+
+    // P1/P2 시야 공유 및 무대·북동 격리 구역 영구 시야 확보
+    dwwrite(SHARED_VIS + 0 * 4, 0x03);
+    dwwrite(SHARED_VIS + 1 * 4, 0x03);
+    bwrite(FOG_TICK, 0);
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P3, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P1, ST_X - 128, ST_Y, 16);
+    spawnPtr(UID_REVEALER, P1, ST_X + 128, ST_Y, 16);
+    spawnPtr(UID_REVEALER, P4, ST_X, ST_Y, 16);
+
+    // P1 사이오닉 스톰(tech 19) 및 P4 잠복(tech 11) 연구 완료
+    bwrite(TECH_SC_AVAIL + 0 * 24 + TECH_PSI_STORM, 1);
+    bwrite(TECH_SC_RES   + 0 * 24 + TECH_PSI_STORM, 1);
+    bwrite(TECH_SC_AVAIL + 3 * 24 + TECH_BURROW, 1);
+    bwrite(TECH_SC_RES   + 3 * 24 + TECH_BURROW, 1);
+
+    // 북서 구석 상설 핵 인프라(보급 26 확보: 서플라이 디포 2 + 사령부 + 도킹 사일로)
+    var d0 = spawnPtr(UID_DEPOT, P1, 112, 128, 16);
+    var d1 = spawnPtr(UID_DEPOT, P1, 208, 128, 16);
+    makeInvincible(d0);
+    makeInvincible(d1);
+    nwSilo = spawnPtr(UID_SILO, P1, NW_SILO_X, NW_SILO_Y, 16);
+    nwCC   = spawnPtr(UID_CC, P1, NW_CC_X, NW_CC_Y, 16);
+    makeInvincible(nwSilo);
+    makeInvincible(nwCC);
+
+    startAct(1);
+}
+
+function nextTick() {
+    t += 1;
+    if (stressOn == 0 && Deaths(P8, Exactly, 0, 219)) {
+        actT += 1;
+    }
+    return t;
+}
+
+function prepareActFrame() {
+    if (isMulti == 0) pollStressKey();
+    if (stressOn != 0 || Deaths(P8, AtLeast, 1, 219)) {
+        stressOn = 1;
+        return;
+    }
+    pollReplayKeys();
+    if (act == 1) spawnAct1IfNeeded();
+    else if (act == 2) spawnAct2IfNeeded();
+    else if (act == 3) spawnAct3IfNeeded();
+    else spawnSandboxIfNeeded();
+}
+
+function pendingPresetCmd() {
+    return (stressOn != 0) ? 0 : reqPreset;
+}
+
+function onPresetApplied() {
+    reqPreset = 0;
+}
+
+function updateStage() {
+    if (stressOn != 0 || Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else runSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1Ok, 202);
+    SetDeaths(P8, SetTo, act1ZerglingDmg, 203);
+    SetDeaths(P8, SetTo, act1OverlordDmg, 204);
+    SetDeaths(P8, SetTo, act2Ok, 205);
+    SetDeaths(P8, SetTo, act2MarineDmg, 206);
+    SetDeaths(P8, SetTo, act2BldgDmg, 207);
+    SetDeaths(P8, SetTo, act3Ok, 208);
+    SetDeaths(P8, SetTo, act3OtherDmg, 209);
+    SetDeaths(P8, SetTo, act3ArchonDmg, 210);
+    SetDeaths(P8, SetTo, h1AirGroundOk, 211);
+    SetDeaths(P8, SetTo, h1ValkDoubleDmg, 212);
+    SetDeaths(P8, SetTo, h2StormOk, 213);
+    SetDeaths(P8, SetTo, h3NukeAndScvOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (stressOn != 0) {
+        printAt(0, "\x03[Check] \x04Air/Ground, Storm, Nuke/SCV, Restore  \x07Mask: {}", stressMask);
+        printAt(1, "\x04H1:{}  Valk150%:{}  Storm:{}  NukeSCV:{}  Done:{}", h1AirGroundOk, h1ValkDoubleDmg, h2StormOk, h3NukeAndScvOk, stressDone);
+        printAt(2, "\x04Siege:{}  Valk:{}  Nuke:{}  Storm:{}", T.getWeaponTargetFlags(T.WEP_SIEGE_SHOCK), T.getWeaponTargetFlags(T.WEP_VALK_HALO), T.getWeaponTargetFlags(T.WEP_NUKE), T.getWeaponTargetFlags(T.WEP_PSI_STORM));
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Inverted Anti-Air Siege & Ground-Bomb Valkyrie  \x07Decoy Dmg: {} / {}", act1ZerglingDmg, act1OverlordDmg);
+        printAt(1, "\x04Left Siege hits Mutas (Zergling 0 DMG); Right Valkyries wipe ground (Overlord 0 DMG)");
+        printAt(2, "\x07[J] Altitude Flip   \x04[K] Mech & Neutron Nuke   [L] Tweezers & Archon Storm");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Mech-Only Siege & Neutron Nuke  \x07Marine Dmg: {}   Bldg Dmg: {}", act2MarineDmg, act2BldgDmg);
+        printAt(1, "\x04Left wipes Vulture/Goliath (Marines 0 DMG); Right Nuke spares Barracks & Depot");
+        printAt(2, "\x04[J] Altitude Flip   \x07[K] Mech & Neutron Nuke   \x04[L] Tweezers & Archon Storm");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04SCV-Only Tweezers & Archon-Immune Storm  \x07Other: {}   Archon: {}", act3OtherDmg, act3ArchonDmg);
+        printAt(1, "\x04Left Storm snipes SCV only (4 species 0 DMG); Right spares Archon & Dark Archon");
+        printAt(2, "\x04[J] Altitude Flip   [K] Mech & Neutron Nuke   \x07[L] Tweezers & Archon Storm");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Act1:{}  Act2:{}  Act3:{}", act1Ok, act2Ok, act3Ok);
+        printAt(1, "\x04Press [J], [K], or [L] to replay any act anytime");
+        printAt(2, "\x07[J] Altitude Flip   \x04[K] Mech & Neutron Nuke   [L] Tweezers & Archon Storm");
+    }
+    setcurpl(cp);
+}

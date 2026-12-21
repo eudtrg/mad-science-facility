@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-155","table":"orders","index":155,"name":"Unknown CTF COP 2","does":"Moves itself to the target position (CUnit+0x58) if it can be placed there. If not, shows an error message","ends":"Goes on to CTF COP (Initialize)(153) on the first run","runs":"every frame"}

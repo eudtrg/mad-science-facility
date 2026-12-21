@@ -1,0 +1,142 @@
+// shield-gate-overkill: 피해 배율표(0x515B88) 비대칭 실드 게이트 및 맨몸 체력 증폭 핵심 기법
+// 호출 순서:
+//   1) 전투 전: enableShieldGate(DT_EXPLOSIVE, SZ_SMALL)                 // 1실드로 폭발형 소형 오버킬 차단 (HP 손실 0)
+//               enableHpAmplifier(DT_NORMAL, SZ_SMALL, 5120, 10)         // 일반형 소형 맨몸 HP 20배 증폭 (실드는 1배)
+//               setUnitShield(u, 256)                                    // 선택: 프로토스 생존 유닛의 초기 보호막 조정
+//   2) 원복 시: restoreDamageFactor(dt, sz) 또는 restoreAllDamageFactors()
+const DF_TABLE             = 0x515B88; // 피해 배율표 시작 (4B x 24, 색인 = dt * 5 + sz; 0x515BE8 이후 접근 금지)
+const DF_STRIDE            = 5;        // 피해 분류당 레코드 간격 (유효 크기 0..3 + 다음 레코드 번호 1칸)
+const DF_SCALE             = 256;      // 1.0배 기준 고정소수점 단위
+const DF_MAX_FACTOR        = 65535;    // 배율 상한 (최대 약 256배, 음수/극단값 차단)
+const DF_SIGNED_PROD_LIMIT = 8388607;  // (잔여피해HP << 8) * DF < 2^31 보장 상한 (8388607 = 2^23 - 1)
+
+// 무기 피해 분류 (weapons.dat[7], 유효 범위 0..4)
+const DT_INDEPENDENT = 0; // 독립형 (원판 전 크기 0)
+const DT_EXPLOSIVE   = 1; // 폭발형 (원판 소형 128, 중형 192, 대형 256)
+const DT_CONCUSSIVE  = 2; // 진동형 (원판 소형 256, 중형 128, 대형 64)
+const DT_NORMAL      = 3; // 일반형 (원판 소형/중형/대형 256)
+const DT_IGNORE      = 4; // 방어무시 (원판 소형/중형/대형 256)
+
+// 유닛 크기 분류 (units.dat[26], 유효 범위 0..3; 4 이상 금지)
+const SZ_INDEPENDENT = 0; // 독립형
+const SZ_SMALL       = 1; // 소형
+const SZ_MEDIUM      = 2; // 중형
+const SZ_LARGE       = 3; // 대형
+
+// 자주 쓰는 대표 슬롯 색인 (dt * 5 + sz)
+const DF_IDX_EXP_SMALL  = 6;  // 폭발형 x 소형 (0x515BA0, 원판 128)
+const DF_IDX_NORM_SMALL = 16; // 일반형 x 소형 (0x515BC8, 원판 256)
+
+// 원판 DAT 보조 주소 (보호막 사용 여부 확인용)
+const UNIT_SHIELD_EN = 0x6647B0; // units.dat[6] 보호막 사용 여부 (1B x 228)
+
+// 원복용 백업 배열 (유효 색인 0..23 중 sz=0..3 20칸만 사용)
+const bakSaved  = EUDArray(24);
+const bakFactor = EUDArray(24);
+
+// --- 내부 안전 가드 ---
+// 피해 분류(0..4)와 크기 분류(0..3) 경계 검사: 레코드 번호 칸(idx=4/9/14/19) 및 범위 밖(idx>=24) 차단
+function isValidDamageFactorPair(dt, sz) {
+    if (dt > 4 || sz > 3) return 0;
+    return 1;
+}
+
+// 유효 (dt, sz) 쌍의 논리 주소 반환 (범위 밖이면 0)
+function damageFactorAddr(dt, sz) {
+    if (isValidDamageFactorPair(dt, sz) == 0) return 0;
+    return DF_TABLE + (dt * DF_STRIDE + sz) * 4;
+}
+
+// 32비트 곱셈 오버플로 방지 검사: (maxDmgHp * 256) * factor < 2^31 보장
+// maxDmgHp가 0이면 배율 상한(DF_MAX_FACTOR)만 검사
+function isSafeFactorForDamage(maxDmgHp, factor) {
+    if (factor > DF_MAX_FACTOR) return 0;
+    if (maxDmgHp == 0) return 1;
+    const limit = DF_SIGNED_PROD_LIMIT / maxDmgHp;
+    if (factor > limit) return 0;
+    return 1;
+}
+
+// 보호막 게이트 판정 대상 유닛의 생존 및 원판 보호막 기능 보유 검사
+// 주의: units.dat[6]이 0인 비프로토스 유닛에 보호막을 억지로 켜지 말 것
+function canUseShieldGate(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0) return 0;
+    const ut = wread(u + 0x64);
+    if (ut >= 228) return 0;
+    if (bread(UNIT_SHIELD_EN + ut) == 0) return 0;
+    return 1;
+}
+
+// --- 1) 피해 배율 조회 및 안전 쓰기 ---
+function getDamageFactor(dt, sz) {
+    const addr = damageFactorAddr(dt, sz);
+    if (addr == 0) return 0;
+    return dwread(addr);
+}
+
+// 전역 피해 배율표의 (dt, sz) 칸에 factor(256=1.0배) 기록 (최초 변경 시 원본 자동 백업)
+function setDamageFactor(dt, sz, factor) {
+    if (isValidDamageFactorPair(dt, sz) == 0) return 0;
+    if (factor > DF_MAX_FACTOR) return 0;
+    const idx = dt * DF_STRIDE + sz;
+    const addr = DF_TABLE + idx * 4;
+    if (bakSaved[idx] == 0) {
+        bakFactor[idx] = dwread(addr);
+        bakSaved[idx] = 1;
+    }
+    dwwrite(addr, factor);
+    return 1;
+}
+
+// --- 2) 실드 게이트 및 맨몸 체력 증폭 프리셋 ---
+// (dt, sz) 배율을 0으로 설정: 실드 >= 1(256) 보유 표적은 잔여 오버킬 전액을 HP 손실 0으로 차단
+function enableShieldGate(dt, sz) {
+    return setDamageFactor(dt, sz, 0);
+}
+
+// (dt, sz) 배율을 1배 초과로 증폭: 실드에는 1배 원피해만, 맨몸 HP에는 factor/256배 피해 적용
+// maxDmgHp: 해당 조합에서 예상되는 무기 최대 기본 피해(HP 단위, 32비트 곱셈 래핑 방지용; 0이면 배율 상한만 검사)
+function enableHpAmplifier(dt, sz, factor, maxDmgHp) {
+    if (factor <= DF_SCALE) return 0;
+    if (isSafeFactorForDamage(maxDmgHp, factor) == 0) return 0;
+    return setDamageFactor(dt, sz, factor);
+}
+
+// --- 3) 유닛 보호막 보조 함수 (선택) ---
+// 현재 1실드(256) 이상을 보유해 실드 게이트 발동 조건을 만족하는지 확인
+function hasActiveShieldGate(u) {
+    if (canUseShieldGate(u) == 0) return 0;
+    if (dwread(u + 0x60) < 256) return 0;
+    return 1;
+}
+
+// 보호막 기능 보유 생존 유닛의 현재 보호막(256 단위) 안전 설정
+function setUnitShield(u, shield256) {
+    if (canUseShieldGate(u) == 0) return 0;
+    if (shield256 >= 0x80000000) return 0;
+    dwwrite(u + 0x60, shield256);
+    return 1;
+}
+
+// --- 4) 개별 및 일괄 원복 ---
+function restoreDamageFactor(dt, sz) {
+    if (isValidDamageFactorPair(dt, sz) == 0) return 0;
+    const idx = dt * DF_STRIDE + sz;
+    if (bakSaved[idx] == 0) return 0;
+    dwwrite(DF_TABLE + idx * 4, bakFactor[idx]);
+    bakSaved[idx] = 0;
+    return 1;
+}
+
+function restoreAllDamageFactors() {
+    for (var dt = 0; dt < 5; dt++) {
+        for (var sz = 0; sz < 4; sz++) {
+            const idx = dt * DF_STRIDE + sz;
+            if (bakSaved[idx] != 0) {
+                dwwrite(DF_TABLE + idx * 4, bakFactor[idx]);
+                bakSaved[idx] = 0;
+            }
+        }
+    }
+}

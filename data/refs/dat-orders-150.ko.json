@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-150","table":"orders","index":150,"name":"Reset Collision (2 Units)","does":"유닛 높이를 종류의 기본값으로 되돌리고, 꺼 두었던 충돌을 다시 켬","ends":"곧바로 다음 오더로 넘어감","runs":"프레임마다"}

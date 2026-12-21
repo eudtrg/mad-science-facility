@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-25","table":"orders","index":25,"name":"Drone Start Mutate","does":"Gives Land (Drone)(70) toward the build spot (target position CUnit+0x58) and queues Drone Mutate(26)","ends":"Changes to Land (Drone)(70) right away, with Drone Mutate(26) queued","runs":"every 9 frames"}

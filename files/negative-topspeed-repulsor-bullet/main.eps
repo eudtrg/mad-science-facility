@@ -1,0 +1,80 @@
+// negative-topspeed-repulsor-bullet: 음수 최대속도 유도탄 기반 자기척력 에어하키 폭탄과 벽면 스플래시 기폭
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 원판 유도 대조 (전역 DAT 원복 유지)
+    if (S.wantsAct1Vanilla() == 1) {
+        T.restoreRepulsor();
+        S.onAct1Ready();
+    }
+
+    // 막 2: 음수 최대속도(-1536) 자기척력 곡선 반발 및 북쪽 벽면 스플래시 기폭
+    if (S.wantsAct2Arm() == 1) {
+        const err = T.armRepulsor(
+            T.WEP_PHASE_DISRUPTOR,
+            T.TOP_SPEED_DEFAULT,
+            16,
+            100,
+            T.EXP_ENEMY_SPLASH,
+            100,
+            118,
+            136,
+            0,
+            20
+        );
+        S.onAct2Armed(err);
+    }
+
+    // 막 3: 발사 방향 편차(64) 쌍발 곡선 반발 탄막 -> 종료 시 원판 100% 원복
+    if (S.wantsAct3Arm() == 1) {
+        const err = T.armRepulsor(
+            T.WEP_PHASE_DISRUPTOR,
+            T.TOP_SPEED_DEFAULT,
+            10,
+            100,
+            T.EXP_ENEMY_SPLASH,
+            112,
+            136,
+            160,
+            64,
+            20
+        );
+        S.onAct3Armed(err);
+    }
+    if (S.wantsAct3Restore() == 1) {
+        T.restoreRepulsor();
+        S.onAct3Restored();
+    }
+
+    // 막 4: 샌드박스 진입 후 체험용 척력탄 활성화
+    if (S.wantsSandboxArm() == 1) {
+        const err = T.armRepulsor(
+            T.WEP_PHASE_DISRUPTOR,
+            T.TOP_SPEED_DEFAULT,
+            16,
+            100,
+            T.EXP_ENEMY_SPLASH,
+            100,
+            118,
+            136,
+            0,
+            20
+        );
+        S.onSandboxArmed(err);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

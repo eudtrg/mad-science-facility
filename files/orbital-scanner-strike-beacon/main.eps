@@ -1,0 +1,34 @@
+// orbital-scanner-strike-beacon: 셔틀 궤도 비컨 안개 너머 궤도 타격 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const PLAYER_BEACON = 0;
+
+function onPluginStart() {
+    // 1~12. 셔틀 스캐너 스윕 카드 이식, 44슬롯 기술 요구 해제, 기술 4 사용 가능,
+    //       Spellcaster 비트, 지연 iscript 사슬, 궤도 탄두 무기 설정 (이후 폴링 0)
+    T.installOrbitalBeacon(PLAYER_BEACON);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 동기 체험 입력: [J] 탄두 순환 / [K] 적 수비대 재배치와 에너지 충전 / [L] 전체 초기화
+    const cmd = S.pollCommand();
+    if (cmd == 1) {
+        T.setOrbitalWarhead((T.getOrbitalWarhead() + 1) % 4);
+    } else if (cmd == 2) {
+        S.respawnGarrison();
+    } else if (cmd == 3) {
+        T.setOrbitalWarhead(0);
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

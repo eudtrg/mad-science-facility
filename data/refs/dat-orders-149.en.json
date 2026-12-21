@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-149","table":"orders","index":149,"name":"Script (Hallucination)","does":"Has no handler. Does nothing as a main order. As a Hallucination's secondary order, gives Die(0) when a status effect such as Ensnare · Lockdown · Plague · Maelstrom hits the Hallucination","ends":"Does not end on its own","runs":"not processed"}

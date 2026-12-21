@@ -1,0 +1,43 @@
+// 레이더 고스트와 미니맵 아군색 스파이 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    // 중앙 시야용 맵 리빌러는 미니맵 점을 남기지 않도록 목록에서 분리
+    T.unlinkFromPlayerList(S.getRevealer());
+}
+
+function beforeTriggerExec() {
+    // [J] 중앙 4기 레이더 고스트(목록 분리) + 우측 4기 미니맵 스파이(P1 센티널 뒤 이식)
+    if (S.pressedSplice() == 1) {
+        const sent = S.getSentinel();
+        for (var i = 0; i < 4; i++) {
+            T.unlinkFromPlayerList(S.getGhostUnit(i));
+            T.spliceBehindSentinel(sent, S.getSpyUnit(i));
+        }
+        S.onSpliced();
+    }
+
+    // [K] 글로벌 KillUnit(P2, Ultralisk): 좌측 정상 4기만 즉사, 고스트·스파이 8기 생존
+    if (S.pressedSweep() == 1) {
+        KillUnit("Zerg Ultralisk", P2);
+        S.onSwept();
+    }
+
+    // [L] 분리·이식된 유닛을 원소유자(P2) 목록에 안전 복원한 뒤 무대 초기화
+    if (S.pressedReset() == 1) {
+        for (var i = 0; i < 4; i++) {
+            T.restoreOriginalList(S.getGhostUnit(i));
+            T.restoreOriginalList(S.getSpyUnit(i));
+        }
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

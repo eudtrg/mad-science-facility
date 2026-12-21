@@ -1,0 +1,184 @@
+// 글레이브 워름 탄환(flingy 165)을 64프레임 충전 뒤 바운스 상태로 점화해, 남은 바운스 수
+// CBullet+0x63을 0에서 255로 언더플로시켜 평타 1발이 표적 3기 사이를 256번 튕기게 한다.
+// 발사 순간 Behavior(weapons.dat[8])가 1이면 남은 바운스 수 0으로 생성되고, 충전 끝의 점화
+// 오더 신호 때 엔진이 Behavior를 다시 읽으므로 그 전에 7로 바꾸면 0인 채 바운스에 들어간다.
+// 모든 쓰기는 전역 DAT 표라 모든 플레이어 트리거에서 같은 프레임에 똑같이 실행한다.
+
+const WPN_MUTA = 48;
+const WPN_KUKULZA = 49;
+const MODE_NO_DECAY = 15;
+const MODE_RESONANCE = 1;
+
+const NEXT_UNIT = 0x628438;
+const USED_UNITS = 0x6283F0;
+
+const WPN_FLINGY = 0x656CA8;     // weapons.dat[1], 4B
+const WPN_MIN_RANGE = 0x656A18;  // weapons.dat[4], 4B
+const WPN_MAX_RANGE = 0x657470;  // weapons.dat[5], 4B
+const WPN_BEH = 0x656670;        // weapons.dat[8], 1B
+const WPN_REMOVE = 0x657040;     // weapons.dat[9], 1B
+const WPN_EXPLOSION = 0x6566F8;  // weapons.dat[10], 1B
+const WPN_DAMAGE = 0x656EB0;     // weapons.dat[14], 2B
+const WPN_COOLDOWN = 0x656FB8;   // weapons.dat[16], 1B
+const FLINGY_SPEED = 0x6C9EF8;   // flingy.dat[1], 4B
+const IMG_FULL = 0x66D4D8;       // images.dat[3], 1B
+const IMG_ISCRIPT = 0x66EC48;    // images.dat[7], 4B
+const SP_IMG = 0x666160;         // sprites.dat[0], 2B
+
+const GLAVE_FLINGY = 165;
+const GLAVE_SPEED = 8533;
+const BOUNCE_SPEED = 16384;
+
+// p가 CUnit 칸 주소 범위(1,700칸)에 들면 1
+function isCUnitPtr(p) {
+    if (p >= 0x59CCA8 && p <= 0x628298) return 1;
+    return 0;
+}
+
+// 충전 이미지 사슬: 511(탄환) -> 94(64프레임 충전) -> 60(점화, 바운스마다 피해)
+// 스프라이트 185를 510으로 먼저 바꿔야 탄환 종료의 sprol 185가 점화 스크립트를 띄우지 않는다
+function enableUnderflowAssets() {
+    wwrite(SP_IMG + 2 * 185, 510);
+    bwrite(IMG_FULL + 94, 0);
+    bwrite(IMG_FULL + 511, 0);
+    bwrite(IMG_FULL + 60, 1);
+    dwwrite(IMG_ISCRIPT + 4 * 60, 264);
+    dwwrite(IMG_ISCRIPT + 4 * 94, 53);
+    dwwrite(IMG_ISCRIPT + 4 * 511, 56);
+    dwwrite(FLINGY_SPEED + 4 * GLAVE_FLINGY, BOUNCE_SPEED);
+}
+
+// 이미지 60을 원판 스크립트로 먼저 돌린 뒤 스프라이트 185를 되돌린다
+function restoreUnderflowAssets() {
+    dwwrite(IMG_ISCRIPT + 4 * 511, 264);
+    bwrite(IMG_FULL + 511, 1);
+    dwwrite(IMG_ISCRIPT + 4 * 94, 275);
+    bwrite(IMG_FULL + 94, 0);
+    dwwrite(IMG_ISCRIPT + 4 * 60, 34);
+    bwrite(IMG_FULL + 60, 0);
+    wwrite(SP_IMG + 2 * 185, 60);
+    dwwrite(FLINGY_SPEED + 4 * GLAVE_FLINGY, GLAVE_SPEED);
+}
+
+// 크래시 가드 네 칸이 켜져 있으면 1
+function checkSafetyGuards() {
+    if (wread(SP_IMG + 2 * 185) != 510) return 0;
+    if (bread(IMG_FULL + 60) != 1) return 0;
+    if (bread(IMG_FULL + 94) != 0) return 0;
+    if (bread(IMG_FULL + 511) != 0) return 0;
+    return 1;
+}
+
+// 무기 w를 바운스 수 0 발사용으로 맞춘다. explosionMode 15는 무감쇠, 1은 64타 주기 공명
+function configureWeaponUnderflow(w, explosionMode, dmg) {
+    dwwrite(WPN_FLINGY + 4 * w, GLAVE_FLINGY);
+    dwwrite(WPN_MIN_RANGE + 4 * w, 96);
+    dwwrite(WPN_MAX_RANGE + 4 * w, 256);
+    bwrite(WPN_BEH + w, 1);
+    bwrite(WPN_REMOVE + w, 255);
+    bwrite(WPN_EXPLOSION + w, explosionMode);
+    wwrite(WPN_DAMAGE + 2 * w, dmg);
+    bwrite(WPN_COOLDOWN + w, 90);
+}
+
+function vanillaDamage(w) {
+    if (w == WPN_KUKULZA) return 18;
+    if (w == WPN_MUTA) return 9;
+    return 0;
+}
+
+// 글레이브 워름 W48, W49를 원판 값으로 되돌린다
+function restoreWeaponVanilla(w) {
+    var dmg = vanillaDamage(w);
+    if (dmg == 0) return 0;
+    dwwrite(WPN_FLINGY + 4 * w, GLAVE_FLINGY);
+    dwwrite(WPN_MIN_RANGE + 4 * w, 0);
+    dwwrite(WPN_MAX_RANGE + 4 * w, 96);
+    bwrite(WPN_BEH + w, 7);
+    bwrite(WPN_REMOVE + w, 60);
+    bwrite(WPN_EXPLOSION + w, 1);
+    wwrite(WPN_DAMAGE + 2 * w, dmg);
+    bwrite(WPN_COOLDOWN + w, 30);
+    return 1;
+}
+
+function enableUnderflow(w, explosionMode, dmg) {
+    enableUnderflowAssets();
+    configureWeaponUnderflow(w, explosionMode, dmg);
+}
+
+function restoreAllVanilla(w) {
+    restoreWeaponVanilla(w);
+    restoreUnderflowAssets();
+}
+
+// 무기 w와 공유 이미지, 스프라이트, 탄속이 모두 원판 값이면 1
+function isAllVanilla(w) {
+    var dmg = vanillaDamage(w);
+    if (dmg == 0) return 0;
+    if (dwread(WPN_FLINGY + 4 * w) != GLAVE_FLINGY) return 0;
+    if (dwread(WPN_MIN_RANGE + 4 * w) != 0) return 0;
+    if (dwread(WPN_MAX_RANGE + 4 * w) != 96) return 0;
+    if (bread(WPN_BEH + w) != 7) return 0;
+    if (bread(WPN_REMOVE + w) != 60) return 0;
+    if (bread(WPN_EXPLOSION + w) != 1) return 0;
+    if (wread(WPN_DAMAGE + 2 * w) != dmg) return 0;
+    if (bread(WPN_COOLDOWN + w) != 30) return 0;
+    if (wread(SP_IMG + 2 * 185) != 60) return 0;
+    if (bread(IMG_FULL + 60) != 0) return 0;
+    if (bread(IMG_FULL + 94) != 0) return 0;
+    if (bread(IMG_FULL + 511) != 1) return 0;
+    if (dwread(IMG_ISCRIPT + 4 * 60) != 34) return 0;
+    if (dwread(IMG_ISCRIPT + 4 * 94) != 275) return 0;
+    if (dwread(IMG_ISCRIPT + 4 * 511) != 264) return 0;
+    if (dwread(FLINGY_SPEED + 4 * GLAVE_FLINGY) != GLAVE_SPEED) return 0;
+    return 1;
+}
+
+// 다음 발사를 남은 바운스 수 0으로 만든다
+function armUnderflowShot(w) {
+    bwrite(WPN_BEH + w, 1);
+}
+
+// 발사 다음 프레임부터 연쇄가 끝날 때까지 7로 둔다
+function switchToBounceBehavior(w) {
+    bwrite(WPN_BEH + w, 7);
+}
+
+// 사수의 지상, 공중 무기 쿨다운 중 큰 값. 0에서 오르는 첫 프레임이 발사 다음 프레임이다
+function readShooterCooldown(u) {
+    if (isCUnitPtr(u) == 0) return 0;
+    var g = bread(u + 0x55);
+    var a = bread(u + 0x56);
+    if (a > g) return a;
+    return g;
+}
+
+// 표적 count기의 체력(CUnit+0x08, HP x 256)을 지난 값과 비교해
+// out[0] 이번 프레임에 맞은 표적 수, out[1] 피해 합, out[2] 가장 큰 1타 피해를 적는다
+function sampleTargetsDamage(targetArr, prevHpArr, count, outHitArr) {
+    const targets = EUDArray.cast(targetArr);
+    const prevHps = EUDArray.cast(prevHpArr);
+    const out = EUDArray.cast(outHitArr);
+    var hitCnt = 0;
+    var sum = 0;
+    var maxOne = 0;
+    for (var i = 0; i < count; i++) {
+        var u = targets[i];
+        if (isCUnitPtr(u) == 1 && dwread(u + 0x0C) != 0) {
+            var cur = dwread(u + 0x08);
+            var prev = prevHps[i];
+            if (cur < prev) {
+                var d = prev - cur;
+                hitCnt += 1;
+                sum += d;
+                if (d > maxOne) maxOne = d;
+            }
+            prevHps[i] = cur;
+        }
+    }
+    out[0] = hitCnt;
+    out[1] = sum;
+    out[2] = maxOne;
+    return hitCnt;
+}

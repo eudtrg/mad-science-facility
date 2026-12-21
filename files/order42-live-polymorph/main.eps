@@ -1,0 +1,43 @@
+// Order 42 상태 2 현장 실시간 변신과 적군 크리터 폴리모프 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const UID_MARINE    = 0;
+const UID_BATTLE    = 12;
+const UID_ULTRA     = 39;
+const UID_ARCHON    = 68;
+const UID_BENGALAAS = 90;
+const UID_KAKARU    = 94;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 내 영웅을 저그 울트라리스크(39, 15프레임 부화 연출) <-> 마린(0)으로 변신한다.
+    if (S.pressedMorphUltra() == 1) {
+        if (S.heroType() == UID_ULTRA) T.polymorphUnit(S.hero, UID_MARINE);
+        else                           T.polymorphUnit(S.hero, UID_ULTRA);
+    }
+
+    // [K] 내 영웅을 공중 배틀크루저(12) <-> 지상 아콘(68)으로 1틱 왕복 변신한다.
+    if (S.pressedToggleAirGround() == 1) {
+        if (S.heroType() == UID_BATTLE) T.polymorphUnit(S.hero, UID_ARCHON);
+        else                            T.polymorphUnit(S.hero, UID_BATTLE);
+    }
+
+    // [L] 적 배틀크루저를 카카루(94) -> 벵갈라스(90) -> 배틀크루저(12)로 1틱 폴리모프한다.
+    if (S.pressedPolymorphEnemy() == 1) {
+        const cur = S.enemyType();
+        if (cur == UID_BATTLE)      T.polymorphUnit(S.enemyBc, UID_KAKARU);
+        else if (cur == UID_KAKARU) T.polymorphUnit(S.enemyBc, UID_BENGALAAS);
+        else                        T.polymorphUnit(S.enemyBc, UID_BATTLE);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,219 @@
+// universal-auto-healer 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT = 0x628438;
+
+var t = 0;
+var stressTick = 0;
+var stressOk = 0;
+
+var archon = 0;
+var ghost = 0;
+var darchon = 0;
+var tank1 = 0;
+var goliath1 = 0;
+var dragoon1 = 0;
+var vultureCtrl = 0;
+var tank2 = 0;
+var dragoon2 = 0;
+
+var s3ArchonStartMp = 0;
+var s3ArchonMinMp = 65535;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hpOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function setHpZeroShield(u, hp) {
+    if (u == 0) return;
+    dwwrite(u + 0x08, hp * 256);
+    dwwrite(u + 0x60, 0);
+}
+
+function setEnergy(u, mp) {
+    if (u == 0) return;
+    wwrite(u + 0xA2, mp * 256);
+}
+
+function onPluginStart() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 1) 생성 전 기법 설정 (tech.eps 호출)
+    tech.enableHealingTech(0);
+    tech.enableOrganic(5);  // 시즈 탱크
+    tech.enableOrganic(3);  // 골리앗
+    tech.enableOrganic(66); // 드라군 (벌처 2는 1막 대조군으로 보류)
+    tech.enableSpellcaster(68);
+    tech.setReturnHealOrder(68, tech.ORD_MEDIC_IDLE);
+    tech.setReturnHealOrder(1,  tech.ORD_MEDIC_IDLE);
+    tech.setReturnHealOrder(63, tech.ORD_HOLD_HEAL);
+    tech.disableChildFullIscript(135);
+    tech.disableChildFullIscript(926);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 860, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1040, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1220, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌측 이동 힐러(아콘 + 고스트) & 부상 아군(탱크·골리앗·드라군 + 대조군 벌처)
+    archon = spawnPtr(68, P1, 864, 888);      setEnergy(archon, 200);
+    ghost = spawnPtr(1, P1, 864, 964);        setEnergy(ghost, 200);
+    tank1 = spawnPtr(5, P1, 932, 888);        setHpZeroShield(tank1, 48);
+    goliath1 = spawnPtr(3, P1, 948, 948);     setHpZeroShield(goliath1, 75);
+    dragoon1 = spawnPtr(66, P1, 948, 1004);   setHpZeroShield(dragoon1, 58);
+    vultureCtrl = spawnPtr(2, P1, 868, 1018); setHpZeroShield(vultureCtrl, 24);
+
+    // 우측 고정 치유수(다크 아콘) & 접근 대기 부상 아군
+    darchon = spawnPtr(63, P1, 1184, 956);    setEnergy(darchon, 200);
+    tank2 = spawnPtr(5, P1, 1128, 860);       setHpZeroShield(tank2, 48);
+    dragoon2 = spawnPtr(66, P1, 1240, 860);   setHpZeroShield(dragoon2, 62);
+
+    // 선행 호출(고스트)로 Tech 34 오프셋 지연 초기화 유도
+    tech.setHealerOrder(ghost, tech.ORD_MEDIC_IDLE);
+
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 테스트 미니맵 좌상단 우클릭(고스트 이동 오더)으로만 진입 (공개 재생 땐 미실행)
+function tickStress() {
+    if (t >= 480 && Deaths(P8, Exactly, 0, 219) && isAlive(ghost) == 1 && bread(ghost + 0x4D) == 6) {
+        if (wread(ghost + 0x58) < 256 && wread(ghost + 0x5A) < 256) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+    if (stressTick == 1) {
+        tech.setReturnHealOrder(1, tech.ORD_MEDIC_IDLE);
+        setHpZeroShield(vultureCtrl, 10);
+        setEnergy(ghost, 0);
+        tech.setHealerOrder(archon, tech.ORD_MEDIC_IDLE);
+        tech.setHealerOrder(ghost, tech.ORD_MEDIC_IDLE);
+    }
+    if (stressTick == 20) {
+        boxLoc($L("Location 1"), 868, 1018, 96);
+        KillUnitAt(All, "Terran Vulture", $L("Location 1"), P1);
+    }
+    if (stressTick == 55) {
+        if (isAlive(archon) == 1 && isAlive(ghost) == 1 && isAlive(vultureCtrl) == 0 && bread(archon + 0x4D) == tech.ORD_MEDIC_IDLE) {
+            stressOk = 1;
+        }
+    }
+}
+
+// 맵은 날것 관측값만 P8에 기록하고, 합격 판정(expect)은 내부 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, tech.reqPatched, 201);
+    SetDeaths(P8, SetTo, hpOf(tank1), 202);
+    SetDeaths(P8, SetTo, hpOf(vultureCtrl), 203);
+    SetDeaths(P8, SetTo, hpOf(tank2), 204);
+    SetDeaths(P8, SetTo, hpOf(dragoon2), 205);
+    var spent = 0;
+    if (s3ArchonStartMp > s3ArchonMinMp) spent = (s3ArchonStartMp - s3ArchonMinMp) / 256;
+    SetDeaths(P8, SetTo, spent, 206);
+    SetDeaths(P8, SetTo, stressOk, 207);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // 기법 매 프레임 갱신 (tech.eps)
+    tech.pollUnlockTech34(ghost);
+    if (t == 22) {
+        tech.setHealerOrder(archon, tech.ORD_MEDIC_IDLE);
+        tech.setHealerOrder(darchon, tech.ORD_HOLD_HEAL);
+    }
+    tech.guardArchonAura(archon);
+    tech.guardDarkArchonAura(darchon);
+
+    if (t >= 368 && t <= 485 && isAlive(archon) == 1) {
+        const am = wread(archon + 0xA2);
+        if (am < s3ArchonMinMp) s3ArchonMinMp = am;
+    }
+
+    // [2/3] 우측 부상 탱크2·드라군2를 고정 치유 다크아콘 옆으로 이동
+    if (t == 168) {
+        boxLoc($L("Location 1"), 1128, 860, 48);
+        boxLoc($L("Location 2"), 1146, 956, 12);
+        Order("Terran Siege Tank (Tank Mode)", P1, $L("Location 1"), Move, $L("Location 2"));
+
+        boxLoc($L("Location 1"), 1240, 860, 48);
+        boxLoc($L("Location 2"), 1222, 956, 12);
+        Order("Protoss Dragoon", P1, $L("Location 1"), Move, $L("Location 2"));
+    }
+
+    // [3/3] 벌처 생체 비트 ON + 아콘 단독 Order 177(힐 무브) 완치
+    if (t == 368) {
+        tech.setReturnHealOrder(1, 3);
+        if (isAlive(ghost) == 1) {
+            dwwrite(ghost + 0x5C, 0);
+            tech.setHealerOrder(ghost, 3);
+        }
+        boxLoc($L("Location 1"), 960, 940, 240);
+        boxLoc($L("Location 2"), 812, 932, 16);
+        Order("Terran Ghost", P1, $L("Location 1"), Move, $L("Location 2"));
+
+        tech.enableOrganic(2);
+        s3ArchonStartMp = wread(archon + 0xA2);
+        s3ArchonMinMp = s3ArchonStartMp;
+        tech.issueHealMove(archon, 868, 1018);
+    }
+
+    // 실시간 고대비 3색 HUD (공개 시연 구간)
+    if (t <= 490) {
+        const hudHpT1 = hpOf(tank1);
+        const hudHpT2 = hpOf(tank2);
+        const hudHpD2 = hpOf(dragoon2);
+        const hudHpV  = hpOf(vultureCtrl);
+        const hudMpA  = wread(archon + 0xA2) / 256;
+        const hudMpDA = wread(darchon + 0xA2) / 256;
+        const daTgt   = dwread(darchon + 0x5C);
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 168) {
+            eprintf("\x03[1/3] \x04Auto-Heal (Order 175)  \x07Tank: {}/150  \x03Vulture(No-Bio): {}/80  \x04Archon MP: {}", hudHpT1, hudHpV, hudMpA);
+        } else if (t < 368) {
+            if (daTgt == tank2) {
+                eprintf("\x03[2/3] \x04Dark Archon Hold-Heal (1-by-1: Tank)  \x07Tank: {}/150  \x04Dragoon: {}/100  \x03MP: {}", hudHpT2, hudHpD2, hudMpDA);
+            } else if (daTgt == dragoon2) {
+                eprintf("\x03[2/3] \x04Dark Archon Hold-Heal (1-by-1: Dragoon)  \x04Tank: {}/150  \x07Dragoon: {}/100  \x03MP: {}", hudHpT2, hudHpD2, hudMpDA);
+            } else if (hudHpT2 >= 150 && hudHpD2 >= 100) {
+                eprintf("\x03[2/3] \x04Dark Archon Hold-Heal (1-by-1: Done)  \x07Tank: {}/150  Dragoon: {}/100  \x03MP: {}", hudHpT2, hudHpD2, hudMpDA);
+            } else {
+                eprintf("\x03[2/3] \x04Dark Archon Hold-Heal (1-by-1)  \x04Tank: {}/150  Dragoon: {}/100  \x03MP: {}", hudHpT2, hudHpD2, hudMpDA);
+            }
+        } else {
+            eprintf("\x03[3/3] \x04Archon Solo Heal-Move (Order 177)  \x07Vulture HP: {}/80  \x03Archon MP: {}", hudHpV, hudMpA);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

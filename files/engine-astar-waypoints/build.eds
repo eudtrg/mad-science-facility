@@ -1,0 +1,8 @@
+[main]
+input: engine-astar-waypoints-base.scx
+output: engine-astar-waypoints.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

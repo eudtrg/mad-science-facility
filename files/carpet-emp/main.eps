@@ -1,0 +1,743 @@
+// carpet-emp 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+const NEXT_UNIT      = 0x628438;
+const WEP_MAX_RANGE  = 0x657470;
+const UNITS_GND_WEAP = 0x6636B8;
+const UNITS_AIR_WEAP = 0x6616E0;
+const TECH_AVAIL_P1  = 0x58CE24;
+const TECH_RES_P1    = 0x58CF44;
+
+const UID_VESSEL = 9;
+const UID_MUTA   = 43;
+const UID_QUEEN  = 45;
+const UID_PROBE  = 64;
+const UID_ARCHON = 68;
+const UID_SCOUT  = 70;
+
+const ORD_MOVE    = 6;
+const ORD_ATTACK  = 10;
+const ORD_NOTHING = 23;
+const ORD_HOLD    = 107;
+const ORD_EMP     = 122;
+const ORD_ENSNARE = 146;
+
+var t = 0;
+var wavePhase = 0;
+
+// P1 시전자 포인터 (좌: 베슬, 중: 퀸, 우: 뮤탈리스크)
+var ves = 0;
+var qn = 0;
+var muta = 0;
+var mutaArmed = 0;
+var mutaShotTick = 0;
+var mutaHeld = 0;
+
+// P2 표적 포인터 (각 레인 4기: 북쪽 데크 + 공허 상공 스카웃 + 남쪽 데크)
+const empT   = EUDArray(4); // [0]=북좌 아콘, [1]=북우 아콘, [2]=공허 스카웃, [3]=남쪽 아콘
+const ensT   = EUDArray(4); // [0]=북좌 아콘, [1]=북우 아콘, [2]=공허 스카웃, [3]=남쪽 아콘
+const glaveT = EUDArray(4); // [0]=북쪽 아콘, [1]=공허 스카웃, [2]=남좌 아콘, [3]=남우 아콘
+const glaveHit = EUDArray(4);
+
+// 원복 검증용 원판 DAT 초기값 백업
+var origIsc554   = 0;
+var origIsc516   = 0;
+var origIsc511   = 0;
+var origFull554  = 0;
+var origFull516  = 0;
+var origFull511  = 0;
+var origTrailImg = 0;
+var origGlvExp   = 0;
+var origGlvInner = 0;
+var origGlvMid   = 0;
+var origGlvOuter = 0;
+var origGlvDmg   = 0;
+
+// 공개 구간 관측값 (P8 200..204, 207..208)
+var s1EmpStripped   = 0;
+var s1VoidScoutShd  = 0;
+var s2EmpStripped   = 0;
+var s2VoidScoutMin  = 999;
+var s2EnsnaredPeak  = 0;
+var s2VoidEnsnared  = 0;
+var s2GlaveDamaged  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 기본 시연 미실행)
+var stressCtrl      = 0;
+var stressTick      = 0;
+var stVes           = 0;
+var stQn            = 0;
+var stMuta          = 0;
+var stMutaArmed     = 0;
+var stEmpVoid       = 0;
+var stEmpSouth      = 0;
+var stEnsVoid       = 0;
+var stEnsSouth      = 0;
+var stGlvVoid       = 0;
+var stGlvSouth      = 0;
+var stVesFired      = 0;
+var stQnFired       = 0;
+var stMutaFired     = 0;
+var stLaunched      = 0;
+var stKillTick      = 0;
+var stKilled        = 0;
+var stOrphanDead    = 0;
+var stOrphanEmpHit  = 0;
+var stOrphanEnsHit  = 0;
+var stOrphanGlvHit  = 0;
+var stPhase2Tick    = 0;
+var stPhase2Fire    = 0;
+var stDatRestored   = 0;
+var stRstVes        = 0;
+var stRstQn         = 0;
+var stRstMuta       = 0;
+var stRstMutaArmed  = 0;
+var stRstEmpVoid    = 0;
+var stRstEmpSouth   = 0;
+var stRstEnsVoid    = 0;
+var stRstEnsSouth   = 0;
+var stRstGlvVoid    = 0;
+var stRstGlvSouth   = 0;
+var stRstGlvHit     = 0;
+var stDiagMask      = 0;
+var stress1Ok       = 0;
+var stress2Ok       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function freezeTarget(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function moveSouthTo(u, x, y) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+function castSpellAt(u, ord, tx, ty) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0xA2, 200 * 256);
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, ORD_ATTACK);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function clearTargets() {
+    RemoveUnit("Protoss Archon", P2);
+    RemoveUnit("Protoss Scout", P2);
+    for (var i = 0; i < 4; i++) {
+        empT[i] = 0;
+        ensT[i] = 0;
+        glaveT[i] = 0;
+        glaveHit[i] = 0;
+    }
+}
+
+function clearCombatUnits() {
+    RemoveUnit("Terran Science Vessel", P1);
+    RemoveUnit("Zerg Queen", P1);
+    RemoveUnit("Zerg Mutalisk", P1);
+    RemoveUnit("Protoss Probe", P1);
+    clearTargets();
+    ves = 0;
+    qn = 0;
+    muta = 0;
+    mutaArmed = 0;
+    mutaShotTick = 0;
+    mutaHeld = 0;
+}
+
+function spawnTargets() {
+    clearTargets();
+    // 좌측 EMP 레인 (X = 832): 북쪽 데크 좌우 2기(중앙 화염 통로 확보) + 공허 상공 스카웃 1기 + 남쪽 데크 1기
+    empT[0] = spawnPtr(UID_ARCHON, P2, 792, 908);
+    empT[1] = spawnPtr(UID_ARCHON, P2, 872, 908);
+    empT[2] = spawnPtr(UID_SCOUT,  P2, 832, 992);
+    empT[3] = spawnPtr(UID_ARCHON, P2, 832, 1074);
+
+    // 중앙 인스네어 레인 (X = 1024): 북쪽 데크 좌우 2기 + 공허 상공 스카웃 1기 + 남쪽 데크 1기
+    ensT[0] = spawnPtr(UID_ARCHON, P2, 984, 908);
+    ensT[1] = spawnPtr(UID_ARCHON, P2, 1064, 908);
+    ensT[2] = spawnPtr(UID_SCOUT,  P2, 1024, 992);
+    ensT[3] = spawnPtr(UID_ARCHON, P2, 1024, 1074);
+
+    // 우측 글레이브 웜 레인 (X = 1216): 북쪽 데크 1기(측면 배치로 화염 시인성 확보) + 공허 스카웃 + 남쪽 바운스 2기
+    glaveT[0] = spawnPtr(UID_ARCHON, P2, 1248, 908);
+    glaveT[1] = spawnPtr(UID_SCOUT,  P2, 1216, 992);
+    glaveT[2] = spawnPtr(UID_ARCHON, P2, 1192, 1074);
+    glaveT[3] = spawnPtr(UID_ARCHON, P2, 1256, 1074);
+
+    for (var i = 0; i < 4; i++) {
+        freezeTarget(empT[i]);
+        freezeTarget(ensT[i]);
+        freezeTarget(glaveT[i]);
+    }
+}
+
+function maintainTargets(keepGlaveAlive) {
+    for (var i = 0; i < 4; i++) {
+        if (isAlive(empT[i]) == 1 && bread(empT[i] + 0x4D) != ORD_NOTHING) freezeTarget(empT[i]);
+        if (isAlive(ensT[i]) == 1 && bread(ensT[i] + 0x4D) != ORD_NOTHING) freezeTarget(ensT[i]);
+        if (isAlive(glaveT[i]) == 1) {
+            if (bread(glaveT[i] + 0x4D) != ORD_NOTHING) freezeTarget(glaveT[i]);
+            if (keepGlaveAlive == 1) dwwrite(glaveT[i] + 0x08, 1000 * 256);
+        }
+    }
+}
+
+function spawnCasters() {
+    ves  = spawnPtr(UID_VESSEL, P1, 832, 874);
+    qn   = spawnPtr(UID_QUEEN,  P1, 1024, 874);
+    muta = spawnPtr(UID_MUTA,   P1, 1216, 874);
+    if (isAlive(ves) == 1) wwrite(ves + 0xA2, 200 * 256);
+    if (isAlive(qn) == 1)  wwrite(qn + 0xA2, 200 * 256);
+    if (isAlive(muta) == 1) {
+        bwrite(muta + 0x55, 200);
+        bwrite(muta + 0x56, 200);
+    }
+    holdUnit(ves);
+    holdUnit(qn);
+    holdUnit(muta);
+}
+
+function fireGlaveOnce() {
+    if (isAlive(muta) == 1 && isAlive(glaveT[2]) == 1) {
+        mutaArmed = 1;
+        mutaShotTick = 0;
+        mutaHeld = 0;
+        attackTarget(muta, glaveT[2]);
+    }
+}
+
+function fireAllLanes(fireGlave) {
+    castSpellAt(ves, ORD_EMP, 832, 1104);
+    castSpellAt(qn, ORD_ENSNARE, 1024, 1116);
+    if (fireGlave == 1) {
+        fireGlaveOnce();
+    }
+}
+
+function maintainCasters() {
+    if (isAlive(ves) == 1) {
+        wwrite(ves + 0xA2, 200 * 256);
+        if (bread(ves + 0x4D) == 2 || bread(ves + 0x4D) == 3) holdUnit(ves);
+    }
+    if (isAlive(qn) == 1) {
+        wwrite(qn + 0xA2, 200 * 256);
+        if (bread(qn + 0x4D) == 2 || bread(qn + 0x4D) == 3) holdUnit(qn);
+    }
+    if (isAlive(muta) == 1) {
+        if (mutaArmed == 1) {
+            if (bread(muta + 0x55) > 0 || bread(muta + 0x56) > 0) {
+                mutaArmed = 0;
+                mutaShotTick = t;
+                bwrite(muta + 0x55, 200);
+                bwrite(muta + 0x56, 200);
+            }
+        } else {
+            bwrite(muta + 0x55, 200);
+            bwrite(muta + 0x56, 200);
+            if (mutaHeld == 0 && mutaShotTick != 0 && t >= mutaShotTick + 8) {
+                mutaHeld = 1;
+                holdUnit(muta);
+            }
+        }
+    }
+}
+
+function countEmpStripped() {
+    var cnt = 0;
+    for (var i = 0; i < 4; i++) {
+        if (isAlive(empT[i]) == 1 && dwread(empT[i] + 0x60) < 10 * 256) cnt += 1;
+    }
+    return cnt;
+}
+
+function getVoidEmpShield() {
+    if (isAlive(empT[2]) == 0) return 0;
+    return dwread(empT[2] + 0x60) / 256;
+}
+
+function countEnsnared() {
+    var cnt = 0;
+    for (var i = 0; i < 4; i++) {
+        if (isAlive(ensT[i]) == 1 && bread(ensT[i] + 0x116) > 0) cnt += 1;
+    }
+    return cnt;
+}
+
+function updateGlaveHits() {
+    var cnt = 0;
+    for (var i = 0; i < 4; i++) {
+        const u = glaveT[i];
+        const fullShd = (i == 1) ? 100 * 256 : 350 * 256;
+        if (isAlive(u) == 0) {
+            glaveHit[i] = 1;
+        } else if (dwread(u + 0x60) < fullShd - 2 * 256) {
+            glaveHit[i] = 1;
+        }
+        if (glaveHit[i] == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function hasMinimapMove(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORD_MOVE && wread(u + 0x58) < 512 && wread(u + 0x5A) < 512) return 1;
+    return 0;
+}
+
+function onPluginStart() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 원복 검증용 원판 DAT 초기값 기록 (tech.eps 호출 전)
+    origIsc554   = dwread(T.IMAGES_ISCRIPT + 554 * 4);
+    origIsc516   = dwread(T.IMAGES_ISCRIPT + 516 * 4);
+    origIsc511   = dwread(T.IMAGES_ISCRIPT + 511 * 4);
+    origFull554  = bread(T.IMAGES_FULL_ISC + 554);
+    origFull516  = bread(T.IMAGES_FULL_ISC + 516);
+    origFull511  = bread(T.IMAGES_FULL_ISC + 511);
+    origTrailImg = wread(T.SPRITES_IMG + T.SPRITE_TRAIL * 2);
+    origGlvExp   = bread(T.WEP_EXPLOSION + T.WEP_GLAVE);
+    origGlvInner = wread(T.WEP_INNER_SPL + T.WEP_GLAVE * 2);
+    origGlvMid   = wread(T.WEP_MID_SPL + T.WEP_GLAVE * 2);
+    origGlvOuter = wread(T.WEP_OUTER_SPL + T.WEP_GLAVE * 2);
+    origGlvDmg   = wread(T.WEP_DAMAGE + T.WEP_GLAVE * 2);
+
+    // 시연 전용: P1 EMP(2) 및 인스네어(17) 기술 해금, P2 아콘/스카웃 무기 해제, 뮤탈 사거리 288 보정
+    bwrite(TECH_AVAIL_P1 + 2, 1);  bwrite(TECH_RES_P1 + 2, 1);
+    bwrite(TECH_AVAIL_P1 + 17, 1); bwrite(TECH_RES_P1 + 17, 1);
+    bwrite(UNITS_GND_WEAP + UID_ARCHON, 130);
+    bwrite(UNITS_AIR_WEAP + UID_ARCHON, 130);
+    bwrite(UNITS_GND_WEAP + UID_SCOUT, 130);
+    bwrite(UNITS_AIR_WEAP + UID_SCOUT, 130);
+    dwwrite(WEP_MAX_RANGE + T.WEP_GLAVE * 4, 288);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832, 992, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, 992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnCasters();
+    spawnTargets();
+    lookAt($L("Location 1"), 1024, 1022);
+}
+
+// 스트레스 검증: 시연 종료(t >= 352) 후 테스트 입력으로만 진입 (기본 시연 미실행)
+function tickStress() {
+    if (t == 350 && Deaths(P8, Exactly, 0, 219)) {
+        stressCtrl = spawnPtr(UID_PROBE, P1, 920, 908);
+        holdUnit(stressCtrl);
+    }
+    if (t >= 352 && Deaths(P8, Exactly, 0, 219)) {
+        if (
+            hasMinimapMove(stressCtrl) == 1 ||
+            hasMinimapMove(ves) == 1 ||
+            hasMinimapMove(qn) == 1 ||
+            hasMinimapMove(muta) == 1
+        ) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 스트레스 1) 3종 발사 직후(+6f 비행 중) P1 발사자 3기 + 남쪽 표적 전원 즉사 -> 60f+ 무크래시 및 고아 투사체 공허 타격
+    if (stressTick == 1) {
+        clearCombatUnits();
+        T.setCarpetTrailVisual(T.IMG_FIRE_TRAIL);
+        T.enableCarpetWeapon(T.WEP_EMP);
+        T.enableCarpetWeapon(T.WEP_ENSNARE);
+        T.enableCarpetSplashWeapon(T.WEP_GLAVE, T.EXP_ENEMY_SPLASH, 15, 24, 40, 56);
+
+        stVes  = spawnPtr(UID_VESSEL, P1, 832, 840);
+        stQn   = spawnPtr(UID_QUEEN,  P1, 1024, 840);
+        stMuta = spawnPtr(UID_MUTA,   P1, 1216, 840);
+        if (isAlive(stMuta) == 1) {
+            bwrite(stMuta + 0x55, 200);
+            bwrite(stMuta + 0x56, 200);
+        }
+        holdUnit(stVes);
+        holdUnit(stQn);
+        holdUnit(stMuta);
+
+        stEmpVoid  = spawnPtr(UID_SCOUT,  P2, 832, 992);
+        stEmpSouth = spawnPtr(UID_ARCHON, P2, 832, 1096);
+        stEnsVoid  = spawnPtr(UID_SCOUT,  P2, 1024, 992);
+        stEnsSouth = spawnPtr(UID_ARCHON, P2, 1024, 1096);
+        stGlvVoid  = spawnPtr(UID_SCOUT,  P2, 1216, 992);
+        stGlvSouth = spawnPtr(UID_ARCHON, P2, 1216, 1096);
+        holdUnit(stEmpVoid);
+        holdUnit(stEmpSouth);
+        holdUnit(stEnsVoid);
+        holdUnit(stEnsSouth);
+        holdUnit(stGlvVoid);
+        holdUnit(stGlvSouth);
+    }
+    if (stressTick == 2) {
+        moveSouthTo(stVes, 832, 888);
+        moveSouthTo(stQn, 1024, 888);
+        moveSouthTo(stMuta, 1216, 888);
+    }
+    if (stressTick == 7) {
+        holdUnit(stVes);
+        holdUnit(stQn);
+        holdUnit(stMuta);
+    }
+    if (stLaunched == 0 && stressTick >= 1 && isAlive(stMuta) == 1) {
+        bwrite(stMuta + 0x55, 200);
+        bwrite(stMuta + 0x56, 200);
+    }
+    if (stLaunched == 0 && stressTick >= 14) {
+        const vesReady = (isAlive(stVes) == 1 && (bread(stVes + 0x20) & 2) == 0) ? 1 : 0;
+        const qnReady  = (isAlive(stQn) == 1 && (bread(stQn + 0x20) & 2) == 0) ? 1 : 0;
+        if ((vesReady == 1 && qnReady == 1) || stressTick == 22) {
+            stLaunched = 1;
+            castSpellAt(stVes, ORD_EMP, 832, 1096);
+            castSpellAt(stQn, ORD_ENSNARE, 1024, 1104);
+            stMutaArmed = 1;
+            attackTarget(stMuta, stGlvSouth);
+        }
+    }
+    if (stLaunched == 1 && stKilled == 0) {
+        if (stVesFired == 0 && isAlive(stVes) == 1) {
+            if (bread(stVes + 0x4E) == 2 || bread(stVes + 0x57) > 0) {
+                stVesFired = 1;
+            } else if (bread(stVes + 0x4D) == ORD_EMP && bread(stVes + 0x85) > 1) {
+                bwrite(stVes + 0x85, 0);
+            }
+        }
+        if (stQnFired == 0 && isAlive(stQn) == 1) {
+            if (bread(stQn + 0x4E) == 2 || bread(stQn + 0x57) > 0) {
+                stQnFired = 1;
+            } else if (bread(stQn + 0x4D) == ORD_ENSNARE && bread(stQn + 0x85) > 1) {
+                bwrite(stQn + 0x85, 0);
+            }
+        }
+        if (stMutaFired == 0 && stMutaArmed == 1 && isAlive(stMuta) == 1 && (bread(stMuta + 0x55) > 0 || bread(stMuta + 0x56) > 0)) {
+            stMutaFired = 1;
+            stMutaArmed = 0;
+            bwrite(stMuta + 0x55, 200);
+            bwrite(stMuta + 0x56, 200);
+        }
+        if (stKillTick == 0) {
+            if (stVesFired == 1 && stQnFired == 1 && stMutaFired == 1) {
+                stKillTick = stressTick + 5;
+            } else if (stressTick == 44) {
+                stKillTick = 44;
+            }
+        }
+        if (stKillTick != 0 && stressTick >= stKillTick) {
+            stKilled = 1;
+            KillUnit("Terran Science Vessel", P1);
+            KillUnit("Zerg Queen", P1);
+            KillUnit("Zerg Mutalisk", P1);
+            KillUnit("Protoss Archon", P2);
+        }
+    }
+    if (stKilled == 1 && stressTick == stKillTick + 2) {
+        if (
+            isAlive(stVes) == 0 &&
+            isAlive(stQn) == 0 &&
+            isAlive(stMuta) == 0 &&
+            isAlive(stEmpSouth) == 0 &&
+            isAlive(stEnsSouth) == 0 &&
+            isAlive(stGlvSouth) == 0
+        ) {
+            stOrphanDead = 1;
+        }
+    }
+    if (stKilled == 1 && stressTick >= stKillTick + 1 && stressTick <= stKillTick + 66) {
+        if (isAlive(stEmpVoid) == 1 && dwread(stEmpVoid + 0x60) < 10 * 256) stOrphanEmpHit = 1;
+        if (isAlive(stEnsVoid) == 1 && bread(stEnsVoid + 0x116) > 0) stOrphanEnsHit = 1;
+        if (isAlive(stGlvVoid) == 1 && dwread(stGlvVoid + 0x60) < 98 * 256) stOrphanGlvHit = 1;
+    }
+    if (stKilled == 1 && stressTick == stKillTick + 66) {
+        if (stOrphanDead == 1) stDiagMask += 1;
+        if (stOrphanEmpHit == 1) stDiagMask += 2;
+        if (stOrphanEnsHit == 1) stDiagMask += 4;
+        if (stOrphanGlvHit == 1) stDiagMask += 8;
+        if (
+            stOrphanDead == 1 &&
+            stOrphanEmpHit == 1 &&
+            stOrphanEnsHit == 1 &&
+            stOrphanGlvHit == 1
+        ) {
+            stress1Ok = 1;
+        }
+        stPhase2Tick = stressTick + 4;
+    }
+
+    // 스트레스 2) restoreAllCarpetWeapons() + restoreCarpetTrailVisual() 원복 일치 및 원복 후 사격 검증
+    if (stPhase2Tick != 0 && stressTick == stPhase2Tick) {
+        clearCombatUnits();
+        T.restoreAllCarpetWeapons();
+        T.restoreCarpetTrailVisual();
+
+        var ok = 1;
+        if (dwread(T.IMAGES_ISCRIPT + 554 * 4) != 249 || dwread(T.IMAGES_ISCRIPT + 554 * 4) != origIsc554) ok = 0;
+        if (dwread(T.IMAGES_ISCRIPT + 516 * 4) != 267 || dwread(T.IMAGES_ISCRIPT + 516 * 4) != origIsc516) ok = 0;
+        if (dwread(T.IMAGES_ISCRIPT + 511 * 4) != 264 || dwread(T.IMAGES_ISCRIPT + 511 * 4) != origIsc511) ok = 0;
+        if (bread(T.IMAGES_FULL_ISC + 554) != 1 || bread(T.IMAGES_FULL_ISC + 554) != origFull554) ok = 0;
+        if (bread(T.IMAGES_FULL_ISC + 516) != 1 || bread(T.IMAGES_FULL_ISC + 516) != origFull516) ok = 0;
+        if (bread(T.IMAGES_FULL_ISC + 511) != 1 || bread(T.IMAGES_FULL_ISC + 511) != origFull511) ok = 0;
+        if (bread(T.WEP_EXPLOSION + T.WEP_GLAVE) != 1 || bread(T.WEP_EXPLOSION + T.WEP_GLAVE) != origGlvExp) ok = 0;
+        if (wread(T.WEP_INNER_SPL + T.WEP_GLAVE * 2) != origGlvInner) ok = 0;
+        if (wread(T.WEP_MID_SPL + T.WEP_GLAVE * 2) != origGlvMid) ok = 0;
+        if (wread(T.WEP_OUTER_SPL + T.WEP_GLAVE * 2) != origGlvOuter) ok = 0;
+        if (wread(T.WEP_DAMAGE + T.WEP_GLAVE * 2) != origGlvDmg) ok = 0;
+        if (wread(T.SPRITES_IMG + T.SPRITE_TRAIL * 2) != 961 || wread(T.SPRITES_IMG + T.SPRITE_TRAIL * 2) != origTrailImg) ok = 0;
+        stDatRestored = ok;
+        if (stDatRestored == 1) stDiagMask += 16;
+
+        // 원복 후 원판 사격: 공허 스카웃(Y=952, 글레이브 바운스 96px 반경 밖) 무피해 + 남쪽 착탄 아콘(Y=1096)만 피격
+        stRstVes  = spawnPtr(UID_VESSEL, P1, 832, 840);
+        stRstQn   = spawnPtr(UID_QUEEN,  P1, 1024, 840);
+        stRstMuta = spawnPtr(UID_MUTA,   P1, 1216, 840);
+        if (isAlive(stRstMuta) == 1) {
+            bwrite(stRstMuta + 0x55, 200);
+            bwrite(stRstMuta + 0x56, 200);
+        }
+        stRstEmpVoid  = spawnPtr(UID_SCOUT,  P2, 832, 952);
+        stRstEmpSouth = spawnPtr(UID_ARCHON, P2, 832, 1096);
+        stRstEnsVoid  = spawnPtr(UID_SCOUT,  P2, 1024, 952);
+        stRstEnsSouth = spawnPtr(UID_ARCHON, P2, 1024, 1096);
+        stRstGlvVoid  = spawnPtr(UID_SCOUT,  P2, 1216, 952);
+        stRstGlvSouth = spawnPtr(UID_ARCHON, P2, 1216, 1096);
+        holdUnit(stRstVes);
+        holdUnit(stRstQn);
+        holdUnit(stRstMuta);
+        holdUnit(stRstEmpVoid);
+        holdUnit(stRstEmpSouth);
+        holdUnit(stRstEnsVoid);
+        holdUnit(stRstEnsSouth);
+        holdUnit(stRstGlvVoid);
+        holdUnit(stRstGlvSouth);
+    }
+    if (stPhase2Tick != 0 && stressTick == stPhase2Tick + 1) {
+        moveSouthTo(stRstVes, 832, 888);
+        moveSouthTo(stRstQn, 1024, 888);
+        moveSouthTo(stRstMuta, 1216, 888);
+    }
+    if (stPhase2Tick != 0 && stressTick == stPhase2Tick + 6) {
+        holdUnit(stRstVes);
+        holdUnit(stRstQn);
+        holdUnit(stRstMuta);
+    }
+    if (stPhase2Tick != 0 && stPhase2Fire == 0 && stressTick >= stPhase2Tick && isAlive(stRstMuta) == 1) {
+        bwrite(stRstMuta + 0x55, 200);
+        bwrite(stRstMuta + 0x56, 200);
+    }
+    if (stPhase2Tick != 0 && stPhase2Fire == 0 && stressTick >= stPhase2Tick + 14) {
+        const rVesOk = (isAlive(stRstVes) == 1 && (bread(stRstVes + 0x20) & 2) == 0) ? 1 : 0;
+        const rQnOk  = (isAlive(stRstQn) == 1 && (bread(stRstQn + 0x20) & 2) == 0) ? 1 : 0;
+        if ((rVesOk == 1 && rQnOk == 1) || stressTick >= stPhase2Tick + 22) {
+            stPhase2Fire = stressTick;
+            castSpellAt(stRstVes, ORD_EMP, 832, 1096);
+            castSpellAt(stRstQn, ORD_ENSNARE, 1024, 1096);
+            stRstMutaArmed = 1;
+            attackTarget(stRstMuta, stRstGlvSouth);
+        }
+    }
+    if (stPhase2Fire != 0 && stressTick >= stPhase2Fire) {
+        if (isAlive(stRstVes) == 1 && bread(stRstVes + 0x4D) == ORD_EMP && bread(stRstVes + 0x4E) < 2 && bread(stRstVes + 0x85) > 2) {
+            bwrite(stRstVes + 0x85, 0);
+        }
+        if (isAlive(stRstQn) == 1 && bread(stRstQn + 0x4D) == ORD_ENSNARE && bread(stRstQn + 0x4E) < 2 && bread(stRstQn + 0x85) > 2) {
+            bwrite(stRstQn + 0x85, 0);
+        }
+        if (isAlive(stRstMuta) == 1) {
+            if (stRstMutaArmed == 1 && (bread(stRstMuta + 0x55) > 0 || bread(stRstMuta + 0x56) > 0)) {
+                stRstMutaArmed = 0;
+                bwrite(stRstMuta + 0x55, 200);
+                bwrite(stRstMuta + 0x56, 200);
+            } else if (stRstMutaArmed == 0) {
+                bwrite(stRstMuta + 0x55, 200);
+                bwrite(stRstMuta + 0x56, 200);
+            }
+        }
+        if (stressTick <= stPhase2Fire + 60 && isAlive(stRstGlvSouth) == 1 && dwread(stRstGlvSouth + 0x60) < 346 * 256) {
+            stRstGlvHit = 1;
+        }
+    }
+    if (stPhase2Fire != 0 && stressTick == stPhase2Fire + 60) {
+        var shotOk = 1;
+        if (isAlive(stRstEmpVoid) == 1 && dwread(stRstEmpVoid + 0x60) >= 95 * 256) stDiagMask += 32; else shotOk = 0;
+        if (isAlive(stRstEmpSouth) == 1 && dwread(stRstEmpSouth + 0x60) < 10 * 256) stDiagMask += 64; else shotOk = 0;
+        if (isAlive(stRstEnsVoid) == 1 && bread(stRstEnsVoid + 0x116) == 0) stDiagMask += 128; else shotOk = 0;
+        if (isAlive(stRstEnsSouth) == 1 && bread(stRstEnsSouth + 0x116) > 0) stDiagMask += 256; else shotOk = 0;
+        if (isAlive(stRstGlvVoid) == 1 && dwread(stRstGlvVoid + 0x60) >= 98 * 256) stDiagMask += 512; else shotOk = 0;
+        if (stRstGlvHit == 1) stDiagMask += 1024; else shotOk = 0;
+        if (stDatRestored == 1 && shotOk == 1) {
+            stress2Ok = 1;
+        }
+        stDiagMask += 2048;
+    }
+}
+
+// 맵은 날것 관측값만 P8 200..209에 기록하고, 합격 판정(expect)은 내부 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1EmpStripped, 200);
+    SetDeaths(P8, SetTo, s2EmpStripped, 201);
+    SetDeaths(P8, SetTo, s2VoidScoutMin, 202);
+    SetDeaths(P8, SetTo, s2EnsnaredPeak, 203);
+    SetDeaths(P8, SetTo, s2GlaveDamaged, 204);
+    SetDeaths(P8, SetTo, stress1Ok, 205);
+    SetDeaths(P8, SetTo, stress2Ok, 206);
+    SetDeaths(P8, SetTo, s1VoidScoutShd, 207);
+    SetDeaths(P8, SetTo, s2VoidEnsnared, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, stDiagMask, 210);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // [1/2] 원판 단발 대조 (t = 1..88): 화염 기둥 0개, 남쪽 착탄 표적만 피격
+    if (t == 1) {
+        moveSouthTo(ves, 832, 916);
+        moveSouthTo(qn, 1024, 916);
+        moveSouthTo(muta, 1216, 916);
+    }
+    if (t == 6) {
+        holdUnit(ves);
+        holdUnit(qn);
+        holdUnit(muta);
+    }
+    if (t == 14) {
+        fireAllLanes(1);
+    }
+    if (t >= 1 && t <= 88) {
+        maintainCasters();
+        maintainTargets(0);
+        updateGlaveHits();
+    }
+    if (t == 84) {
+        s1EmpStripped  = countEmpStripped();
+        s1VoidScoutShd = getVoidEmpShield();
+    }
+
+    // [2/2] 융단 EMP, 인스네어, 글레이브 활성화 (t = 89..348)
+    if (t == 89) {
+        spawnTargets();
+        T.setCarpetTrailVisual(T.IMG_FIRE_TRAIL);
+        T.enableCarpetWeapon(T.WEP_EMP);
+        T.enableCarpetWeapon(T.WEP_ENSNARE);
+        T.enableCarpetSplashWeapon(T.WEP_GLAVE, T.EXP_ENEMY_SPLASH, 15, 24, 40, 56);
+        wavePhase = 0;
+    }
+    // 30프레임 주기 + 레인별 10프레임 시차 발사로 북/남 데크 화염 기둥과 공허 관통을 전 프레임 가시화
+    if (t >= 92 && t <= 344 && Deaths(P8, Exactly, 0, 219)) {
+        if (wavePhase == 0) {
+            castSpellAt(ves, ORD_EMP, 832, 1104);
+        } else if (wavePhase == 10) {
+            castSpellAt(qn, ORD_ENSNARE, 1024, 1116);
+        } else if (wavePhase == 20) {
+            fireGlaveOnce();
+        }
+        wavePhase += 1;
+        if (wavePhase >= 30) wavePhase = 0;
+    }
+    if (t >= 89 && t <= 348 && Deaths(P8, Exactly, 0, 219)) {
+        maintainCasters();
+        maintainTargets(1);
+        if (t >= 96) {
+            const empCnt = countEmpStripped();
+            if (empCnt > s2EmpStripped) s2EmpStripped = empCnt;
+
+            const vShd = getVoidEmpShield();
+            if (vShd < s2VoidScoutMin) s2VoidScoutMin = vShd;
+
+            const ensCnt = countEnsnared();
+            if (ensCnt > s2EnsnaredPeak) s2EnsnaredPeak = ensCnt;
+            if (isAlive(ensT[2]) == 1 && bread(ensT[2] + 0x116) > 0) s2VoidEnsnared = 1;
+
+            const glvCnt = updateGlaveHits();
+            if (glvCnt > s2GlaveDamaged) s2GlaveDamaged = glvCnt;
+        }
+    }
+
+    // 실시간 고대비 3색 HUD (공개 시연 구간 t <= 348, 하단 중앙 eprintf)
+    if (t <= 348) {
+        const curEmp = countEmpStripped();
+        const curScoutSh = getVoidEmpShield();
+        const curEns = countEnsnared();
+        const curGlave = updateGlaveHits();
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t <= 88) {
+            eprintf("\x03[1/2] \x04Vanilla Shots  \x07EMP 0-Shd: {}/4  \x03Void Shd: {}  \x04Ens: {}/4  \x07Glv: {}/4", curEmp, curScoutSh, curEns, curGlave);
+        } else {
+            eprintf("\x03[2/2] \x04Carpet (Deck Fire / Full Hit)  \x07EMP:{}/4  \x03Void Shd:{}  \x04Ens:{}/4  \x07Glv:{}/4", curEmp, curScoutSh, curEns, curGlave);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

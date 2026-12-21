@@ -1,0 +1,8 @@
+[main]
+input: self-hostility-civil-war-amnesty-base.scx
+output: self-hostility-civil-war-amnesty.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

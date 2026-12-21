@@ -1,0 +1,431 @@
+// paused-local-countdown-tri-hud: 2창 무대, 클릭 스위치 4기, 로컬 선택 판독, HUD, P8 관측 격리 모듈
+import tech as T;
+
+const NEXT_UNIT    = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const LOCAL_SEL0   = 0x6284B8; // 로컬 선택 배열 슬롯 0 (창마다 다름)
+const RNG_SEED     = 0x51CA14; // 공유 난수 시드 (동기 관측 전용)
+const ELAPSED_TIME = 0x58D6F8; // Game+0xE608 경과 시간 (16프레임 위젯 갱신마다 1 증가)
+
+const UID_VULTURE = 2;
+const UID_FIREBAT = 32;
+const UID_ZEALOT  = 65;
+const UID_DRAGOON = 66;
+
+// 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+// main.eps가 고르는 쓰기 종류
+const HUD_STATS = 1; // [1] 창별 3필드 정적 값
+const HUD_RAW   = 2; // [2] 원본 uint32 값
+const HUD_HIDE  = 3; // [3] 로컬 숨김
+const HUD_LIVE  = 4; // [4] 실시간 3필드
+
+const P1_STATS_RAW   = 45296;  // 12:34:56
+const P2_STATS_RAW   = 354307; // 98:25:07
+const RAW_100H       = 360000; // 100:00:00
+const MODE2_SWAP_AGE = 56;     // [2] 선택 뒤 56프레임부터 최대값으로 전환
+
+var t = 0;
+
+// 클릭 스위치 4기 (P1 소유, 무적, 이동 불가)
+var sw1 = 0;
+var sw2 = 0;
+var sw3 = 0;
+var sw4 = 0;
+
+// 동기 관측 (모든 창이 같은 값)
+var syncGuardMask = 0;
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+var syncCheckpointTick = 0;
+var syncUnitHash = 0;
+
+// 로컬 전용 (창마다 다른 값, 동기 분기에 쓰지 않음)
+var locActiveMode = 1;
+var locSelAge = 0;
+var locLastSelUnit = 0;
+var locClickCount = 0;
+var locHasWritten = 0;
+var locExpectedVal = 0;
+var locHoldFrames = 0;
+var locHoldElapsedDelta = 0;
+var locDecAnomalies = 0;
+var locLastElapsed = 0;
+var locUpdateCycles = 0;
+var locHold40PassedMask = 0;
+var locObservedMask = 0;
+var locLiveChanges = 0;
+var locOverflowStage = 0;
+var locWritePending = 0;
+var locPendingKind = 0;
+var locPendingRaw = 0;
+var locPendingH = 0;
+var locPendingM = 0;
+var locPendingS = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function pinUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4D, 23);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) | 0x04000000) & 0xFFFDFFFF); // 무적 + CanMove 해제
+}
+
+function keepPinned(u) {
+    if (isAlive(u) == 1 && bread(u + 0x4D) != 23) {
+        bwrite(u + 0x4D, 23);
+    }
+}
+
+function countAliveSwitches() {
+    var cnt = 0;
+    cnt += isAlive(sw1);
+    cnt += isAlive(sw2);
+    cnt += isAlive(sw3);
+    cnt += isAlive(sw4);
+    return cnt;
+}
+
+function hashUnit(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x28) + wread(u + 0x64) + dwread(u + 0x08) / 256;
+}
+
+function computeSyncUnitHash() {
+    return hashUnit(sw1) + hashUnit(sw2) + hashUnit(sw3) + hashUnit(sw4);
+}
+
+function latchSyncRng() {
+    const seed = dwread(RNG_SEED);
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed / 65536) & 0xFFFF;
+}
+
+// 무효 입력 4종 거부 + 일시정지 유지 + 남은 시간 칸 무오염 + 최대값 변환 확인 (동기 1회)
+function runInitGuards() {
+    syncGuardMask = 0;
+    const before = dwread(T.COUNTDOWN_VALUE);
+    if (T.writeLocalTriHud(0, 60, 0) == 0) syncGuardMask += 1;
+    if (T.writeLocalTriHud(0, 0, 60) == 0) syncGuardMask += 2;
+    if (T.writeLocalTriHud(1193047, 0, 0) == 0) syncGuardMask += 4;
+    if (T.writeLocalTriHud(1193046, 28, 16) == 0) syncGuardMask += 8;
+    if (T.isCountdownPaused() == 1 && dwread(T.COUNTDOWN_VALUE) == before) {
+        if (T.packTriHud(1193046, 28, 15) == T.MAX_RAW_VALUE) syncGuardMask += 16;
+    }
+}
+
+function switchModeOf(sel) {
+    if (sel == 0) return 0;
+    if (sel == sw1) return 1;
+    if (sel == sw2) return 2;
+    if (sel == sw3) return 3;
+    if (sel == sw4) return 4;
+    return 0;
+}
+
+// 현재 모드와 값이 어느 관측 비트에 해당하는지 (1, 2, 4, 8, 16)
+function valueBitOf(mode, val) {
+    if (mode == 1) {
+        if (val == P1_STATS_RAW || val == P2_STATS_RAW) return 1;
+    } else if (mode == 2) {
+        if (val == RAW_100H) return 2;
+        if (val == T.MAX_RAW_VALUE) return 4;
+    } else if (mode == 3) {
+        if (val == 0) return 8;
+    } else if (mode == 4) {
+        if (val != 0) return 16;
+    }
+    return 0;
+}
+
+// 이번 프레임에 표시해야 할 값을 계산하고, 직전 기록과 다를 때만 쓰기를 예약한다. (로컬)
+function computePending() {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+    var kind = HUD_STATS;
+    var raw = P1_STATS_RAW;
+    if (locActiveMode == 1) {
+        if (me == 1) raw = P2_STATS_RAW;
+    } else if (locActiveMode == 2) {
+        kind = HUD_RAW;
+        raw = RAW_100H;
+        if (locSelAge >= MODE2_SWAP_AGE) raw = T.MAX_RAW_VALUE;
+    } else if (locActiveMode == 3) {
+        kind = HUD_HIDE;
+        raw = 0;
+    } else {
+        kind = HUD_LIVE;
+        const step = t / 16;
+        if (me == 1) {
+            locPendingH = 98 + step % 50;
+            locPendingM = (25 + step * 2) % 60;
+            locPendingS = (7 + step * 5) % 60;
+        } else {
+            locPendingH = 12 + step % 80;
+            locPendingM = (34 + step) % 60;
+            locPendingS = (56 + step * 3) % 60;
+        }
+        raw = T.packTriHud(locPendingH, locPendingM, locPendingS);
+    }
+    if (locHasWritten == 0 || raw != locExpectedVal) {
+        locWritePending = 1;
+        locPendingKind = kind;
+        locPendingRaw = raw;
+    }
+}
+
+function stepLocal() {
+    // 1. 직전에 쓴 값이 엔진 감소 없이 그대로인지 대조
+    const now = T.readLocalCountdownValue();
+    if (locHasWritten == 1) {
+        if (now != locExpectedVal) {
+            locDecAnomalies += 1;
+        } else {
+            locHoldFrames += 1;
+        }
+    }
+
+    // 2. 16프레임 위젯 갱신 틱 감지
+    const elapsed = dwread(ELAPSED_TIME);
+    if (elapsed != locLastElapsed) {
+        locLastElapsed = elapsed;
+        locUpdateCycles += 1;
+        locHoldElapsedDelta += 1;
+    }
+
+    // 3. 40프레임 이상, 갱신 틱 2회 이상 무감소 유지 래치
+    if (locHoldFrames >= 40 && locHoldElapsedDelta >= 2 && locDecAnomalies == 0) {
+        const bit = valueBitOf(locActiveMode, locExpectedVal);
+        if (bit < 16) locHold40PassedMask = locHold40PassedMask | bit;
+    }
+
+    // 4. 로컬 선택으로 스위치 전환
+    const sel = dwread(LOCAL_SEL0);
+    if (sel != locLastSelUnit) {
+        locLastSelUnit = sel;
+        const mode = switchModeOf(sel);
+        if (mode != 0) {
+            locActiveMode = mode;
+            locClickCount += 1;
+            locSelAge = 0;
+        } else {
+            locSelAge += 1;
+        }
+    } else {
+        locSelAge += 1;
+    }
+
+    // 5. 목표 값이 바뀌었을 때만 쓰기 예약
+    computePending();
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    // P1과 P2 상호 동맹 및 시야 공유 설정
+    const cp0 = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp0);
+
+    // P1, P2 양창 동일 전장 시야 확보
+    boxLoc($L("Location 1"), 848, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1024, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1200, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // 클릭 스위치 4기 수평 배치 (screen y = 163, x = 152, 264, 376, 488)
+    sw1 = spawnPtr(UID_FIREBAT, P1, 856,  960);
+    sw2 = spawnPtr(UID_DRAGOON, P1, 968,  960);
+    sw3 = spawnPtr(UID_ZEALOT,  P1, 1080, 960);
+    sw4 = spawnPtr(UID_VULTURE, P1, 1192, 960);
+    pinUnit(sw1);
+    pinUnit(sw2);
+    pinUnit(sw3);
+    pinUnit(sw4);
+
+    runInitGuards();
+    locLastElapsed = dwread(ELAPSED_TIME);
+
+    // P1, P2 양창 동일 카메라 고정
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function stepFrame() {
+    // 동기 부분: 모든 창이 같은 값으로 진행
+    t += 1;
+    keepPinned(sw1);
+    keepPinned(sw2);
+    keepPinned(sw3);
+    keepPinned(sw4);
+    if (t == 1 || (t & 15) == 0) {
+        latchSyncRng();
+        syncCheckpointTick = t;
+        syncUnitHash = computeSyncUnitHash();
+    }
+
+    // 로컬 부분: loc* 변수만 바꾼다
+    stepLocal();
+}
+
+function hasPendingHudWrite() {
+    return locWritePending;
+}
+
+function getPendingMode() {
+    return locPendingKind;
+}
+
+function getPendingRaw() {
+    return locPendingRaw;
+}
+
+function getPendingH() {
+    return locPendingH;
+}
+
+function getPendingM() {
+    return locPendingM;
+}
+
+function getPendingS() {
+    return locPendingS;
+}
+
+function onHudCommitted() {
+    locWritePending = 0;
+    locHasWritten = 1;
+    locExpectedVal = T.readLocalCountdownValue();
+    locHoldFrames = 0;
+    locHoldElapsedDelta = 0;
+
+    const bit = valueBitOf(locActiveMode, locExpectedVal);
+    locObservedMask = locObservedMask | bit;
+    if (bit == 16) locLiveChanges += 1;
+
+    locOverflowStage = 0;
+    if (locActiveMode == 2 && locExpectedVal > T.STANDARD_CAP) {
+        locOverflowStage = 1;
+        if (locExpectedVal == T.MAX_RAW_VALUE) locOverflowStage = 2;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                                          200);
+    SetDeaths(P8, SetTo, dwread(T.COUNTDOWN_PAUSE),                  201);
+    SetDeaths(P8, SetTo, T.readLocalCountdownValue(),                202);
+    SetDeaths(P8, SetTo, locActiveMode,                              203);
+    SetDeaths(P8, SetTo, locHoldFrames,                              204);
+    SetDeaths(P8, SetTo, locDecAnomalies,                            205);
+    SetDeaths(P8, SetTo, locObservedMask,                            206);
+    SetDeaths(P8, SetTo, locHold40PassedMask,                        207);
+    SetDeaths(P8, SetTo, dwread(ELAPSED_TIME),                       208);
+    SetDeaths(P8, SetTo, syncGuardMask,                              209);
+    SetDeaths(P8, SetTo, countAliveSwitches(),                       210);
+    SetDeaths(P8, SetTo, locLiveChanges,                             211);
+    SetDeaths(P8, SetTo, locClickCount,                              212);
+    SetDeaths(P8, SetTo, locUpdateCycles,                            213);
+    SetDeaths(P8, SetTo, locOverflowStage,                           214);
+    SetDeaths(P8, SetTo, T.readLocalCountdownValue() / 3600,         215);
+    SetDeaths(P8, SetTo, syncRngLo16,                                216);
+    SetDeaths(P8, SetTo, syncRngHi16,                                217);
+    SetDeaths(P8, SetTo, syncUnitHash,                               218);
+    SetDeaths(P8, SetTo, dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF,  219);
+    SetDeaths(P8, SetTo, syncCheckpointTick,                         220);
+}
+
+function drawTopHudLine(lp) {
+    if (locActiveMode == 1) {
+        if (lp == 1) {
+            eprintf("\x03[P2 View] \x04Top HUD \x0798:25:07 \x04(3-Field Stats)");
+        } else {
+            eprintf("\x03[P1 View] \x04Top HUD \x0712:34:56 \x04(3-Field Stats)");
+        }
+    } else if (locActiveMode == 2) {
+        if (locOverflowStage == 2) {
+            if (lp == 1) {
+                eprintf("\x03[P2 View] \x04Top HUD \x071193046:28:15 \x04(uint32 Max)");
+            } else {
+                eprintf("\x03[P1 View] \x04Top HUD \x071193046:28:15 \x04(uint32 Max)");
+            }
+        } else {
+            if (lp == 1) {
+                eprintf("\x03[P2 View] \x04Top HUD \x07100:00:00 \x04(Past 99:59:59)");
+            } else {
+                eprintf("\x03[P1 View] \x04Top HUD \x07100:00:00 \x04(Past 99:59:59)");
+            }
+        }
+    } else if (locActiveMode == 3) {
+        if (lp == 1) {
+            eprintf("\x03[P2 View] \x04Top HUD \x07Hidden \x04(This Window Only)");
+        } else {
+            eprintf("\x03[P1 View] \x04Top HUD \x07Hidden \x04(This Window Only)");
+        }
+    } else {
+        if (lp == 1) {
+            eprintf("\x03[P2 View] \x04Top HUD \x07Live 3-Field \x04(Own Counter)");
+        } else {
+            eprintf("\x03[P1 View] \x04Top HUD \x07Live 3-Field \x04(Own Counter)");
+        }
+    }
+}
+
+function drawSwitchHint() {
+    if (locActiveMode == 1) {
+        printAt(10, "\x03Click  \x07[1] Firebat 3-Field  \x04[2] Dragoon 100h/Max  [3] Zealot Hide  [4] Vulture Live");
+    } else if (locActiveMode == 2) {
+        printAt(10, "\x03Click  \x04[1] Firebat 3-Field  \x07[2] Dragoon 100h/Max  \x04[3] Zealot Hide  [4] Vulture Live");
+    } else if (locActiveMode == 3) {
+        printAt(10, "\x03Click  \x04[1] Firebat 3-Field  [2] Dragoon 100h/Max  \x07[3] Zealot Hide  \x04[4] Vulture Live");
+    } else {
+        printAt(10, "\x03Click  \x04[1] Firebat 3-Field  [2] Dragoon 100h/Max  [3] Zealot Hide  \x07[4] Vulture Live");
+    }
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    const lp = getuserplayerid();
+    setcurpl(getuserplayerid());
+    drawTopHudLine(lp);
+    drawSwitchHint();
+    setcurpl(cp);
+    observe();
+}

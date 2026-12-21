@@ -1,0 +1,8 @@
+[main]
+input: orders15-medic-valkyrie-4salvo-barrage-base.scx
+output: orders15-medic-valkyrie-4salvo-barrage.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

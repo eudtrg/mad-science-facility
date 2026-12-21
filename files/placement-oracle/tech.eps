@@ -1,0 +1,102 @@
+// 화면 밖에 세워 둔 비인간 플레이어의 공중 도우미 1기에 Order 70(Drone Land) 상태 1을 직접 걸어
+// 맵 아무 좌표의 크립, 파일런 전력, 건설 가능 여부를 건물 생성과 MoveUnit 없이 1프레임 만에 판정한다.
+// 프로브 건물 예: 109 서플라이 디포(일반 건설), 146 성큰 콜로니(크립 필요), 160 게이트웨이(전력 필요).
+
+// issueQuery1x1이 줄여 둔 units.dat[36](4B)과 units.dat[38](8B) 원본 12바이트
+var datSaved = 0;
+var datUid = 0;
+var datBox = 0;
+var datSizeLT = 0;
+var datSizeRB = 0;
+
+function restoreProbeDat() {
+    if (datSaved != 0) {
+        dwwrite(0x662860 + 4 * datUid, datBox);
+        dwwrite(0x6617C8 + 8 * datUid, datSizeLT);
+        dwwrite(0x6617C8 + 8 * datUid + 4, datSizeRB);
+        datSaved = 0;
+    }
+}
+
+// 도우미를 제자리 대기 상태로 되돌린다. 판독 직후 같은 프레임에 다음 질의를 걸어도 된다.
+function resetOracle(oracle, homeX, homeY) {
+    if (oracle == 0 || bread(oracle + 0x4D) == 0 || dwread(oracle + 0x0C) == 0) return;
+    bwrite(oracle + 0x4D, 23);
+    bwrite(oracle + 0x4E, 0);
+    wwrite(oracle + 0x10, homeX);
+    wwrite(oracle + 0x12, homeY);
+    wwrite(oracle + 0x18, homeX);
+    wwrite(oracle + 0x1A, homeY);
+    wwrite(oracle + 0x1C, homeX);
+    wwrite(oracle + 0x1E, homeY);
+    var moveFlags = bread(oracle + 0x20);
+    bwrite(oracle + 0x20, moveFlags & 0xDE);
+    dwwrite(oracle + 0x2C, homeX * 256);
+    dwwrite(oracle + 0x30, homeY * 256);
+    bwrite(oracle + 0x97, 6);
+    var statusFlags = dwread(oracle + 0xDC);
+    dwwrite(oracle + 0xDC, statusFlags & 0xFFFFEFFF);
+}
+
+// 도우미 생성 직후 1회 호출한다. 현재 좌표를 기준점으로 잡고 최고 속도를 0으로 묶는다.
+function initOracle(oracle) {
+    if (oracle == 0 || bread(oracle + 0x4D) == 0 || dwread(oracle + 0x0C) == 0) return 0, 0;
+    var hx = wread(oracle + 0x28);
+    var hy = wread(oracle + 0x2A);
+    dwwrite(oracle + 0x34, 0);
+    resetOracle(oracle, hx, hy);
+    return hx, hy;
+}
+
+// (qx, qy)에 probeUid 건물을 지을 수 있는지 묻는다. 현재 DAT 크기 그대로 판정한다.
+function issueQuery(oracle, homeX, homeY, probeUid, qx, qy) {
+    if (oracle == 0 || bread(oracle + 0x4D) == 0 || dwread(oracle + 0x0C) == 0) return;
+    if (probeUid >= 228) return;
+    resetOracle(oracle, homeX, homeY);
+    dwwrite(oracle + 0x2C, qx * 256);
+    dwwrite(oracle + 0x30, qy * 256);
+    wwrite(oracle + 0x58, qx);
+    wwrite(oracle + 0x5A, qy);
+    dwwrite(oracle + 0x5C, 0);
+    var slot = bread(oracle + 0xA4);
+    wwrite(oracle + 0x98 + 2 * slot, probeUid);
+    bwrite(oracle + 0x4E, 1);
+    bwrite(oracle + 0x4D, 70);
+    bwrite(oracle + 0x85, 0);
+}
+
+// probeUid의 배치 크기와 충돌 크기를 1x1 타일로 줄인 채 묻는다. readQueryResult가 판독 직후 원복한다.
+function issueQuery1x1(oracle, homeX, homeY, probeUid, qx, qy) {
+    if (oracle == 0 || bread(oracle + 0x4D) == 0 || dwread(oracle + 0x0C) == 0) return;
+    if (probeUid >= 228) return;
+    restoreProbeDat();
+    datUid = probeUid;
+    datBox = dwread(0x662860 + 4 * probeUid);
+    datSizeLT = dwread(0x6617C8 + 8 * probeUid);
+    datSizeRB = dwread(0x6617C8 + 8 * probeUid + 4);
+    datSaved = 1;
+    dwwrite(0x662860 + 4 * probeUid, 0x00200020);
+    dwwrite(0x6617C8 + 8 * probeUid, 0x000F000F);
+    dwwrite(0x6617C8 + 8 * probeUid + 4, 0x000F000F);
+    issueQuery(oracle, homeX, homeY, probeUid, qx, qy);
+}
+
+// 질의 다음 프레임에 읽는다. 1 = 지을 수 있음, 0 = 지을 수 없음, 2 = 아직 실행 전.
+function readQueryResult(oracle, homeX, homeY) {
+    if (oracle == 0 || bread(oracle + 0x4D) == 0 || dwread(oracle + 0x0C) == 0) {
+        restoreProbeDat();
+        return 0;
+    }
+    var ord = bread(oracle + 0x4D);
+    var st = bread(oracle + 0x4E);
+    // 150프레임마다 엔진이 대기 타이머를 다시 나눠 주면 실행이 밀린다. 그대로 두고 다음 프레임에 다시 읽는다.
+    if (ord == 70 && st == 1) {
+        bwrite(oracle + 0x85, 0);
+        return 2;
+    }
+    var ok = 0;
+    if (ord == 70 && st == 2) ok = 1;
+    resetOracle(oracle, homeX, homeY);
+    restoreProbeDat();
+    return ok;
+}

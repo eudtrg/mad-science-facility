@@ -1,0 +1,8 @@
+[main]
+input: mstate-3-turret-root-blackout-base.scx
+output: mstate-3-turret-root-blackout.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

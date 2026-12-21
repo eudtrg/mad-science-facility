@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-10","table":"orders","index":10,"name":"Attack Unit (Normal)","does":"대상 유닛(CUnit+0x5C)을 공격함. 사거리 밖이면 쫓아가고 안이면 공격 동작을 걺. 사람이 시킨 공격인데 칠 수 없는 대상이면 그 자리로 이동함","ends":"대상을 칠 수 없게 되거나 쫓기를 그만두면 다음 오더로 넘어감(칠 수 없는 대상은 먼저 Ignore (Normal)(6) 예약). 컴퓨터 유닛은 Return To Base (Computer)(163)으로 바뀔 수 있음","runs":"9프레임마다"}

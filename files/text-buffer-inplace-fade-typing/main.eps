@@ -1,0 +1,57 @@
+// 텍스트 버퍼 인플레이스 색 페이드와 무진동 정렬 타이핑 시연 흐름 (무대와 HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+    if (t == 0) {
+        S.updateStage();
+        return;
+    }
+
+    // 새 사이클 시작 (t = 1, 181): 링 커서를 각 줄 슬롯에 맞춰 1회 출력하고 커서를 0으로 복원한다.
+    const step = S.cycleTick();
+    if (step == 1) {
+        T.setTextCursor(1); S.printHeaderTyping();
+        T.setTextCursor(3); S.printCenterTyping();
+        T.setTextCursor(4); S.printRightTyping();
+        T.setTextCursor(6); S.printHeaderFade();
+        T.setTextCursor(7); S.printRainbowLine();
+        T.setTextCursor(8); S.printCoolFadeLine();
+        T.setTextCursor(0);
+        S.resetCursors();
+    }
+
+    // 비교 1: 매 4프레임마다 대조군(줄 2)은 재출력하고, 줄 3과 4는 0x14를 UTF-8 1글자씩 뒤로 민다.
+    if ((step & 3) == 1) {
+        if (S.vanillaStep < 36) {
+            T.setTextCursor(2);
+            S.printNextVanilla();
+            T.setTextCursor(0);
+        }
+        if (S.posCenter > 0) S.posCenter = T.advanceRevealCursor(3, S.posCenter);
+        if (S.posRight > 0)  S.posRight  = T.advanceRevealCursor(4, S.posRight);
+    }
+
+    // 비교 2: 매 2프레임마다 재출력 없이 줄 7과 8의 색 바이트만 제자리에서 교체해 색 파도를 흐르게 한다.
+    if ((step & 1) == 1) {
+        const phase = step >> 1;
+        for (var i = 0; i < 24; i++) {
+            T.setLineColorByte(7, 1 + i * 2, S.rainbowColor(phase + i));
+        }
+        for (var j = 0; j < 28; j++) {
+            T.setLineColorByte(8, 1 + j * 2, S.coolFadeColor(phase + j));
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

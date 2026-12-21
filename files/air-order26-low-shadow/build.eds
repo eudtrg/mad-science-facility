@@ -1,0 +1,8 @@
+[main]
+input: air-order26-low-shadow-base.scx
+output: air-order26-low-shadow.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

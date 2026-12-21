@@ -1,0 +1,8 @@
+[main]
+input: air-bit10-prespool-launch-airbrake-base.scx
+output: air-bit10-prespool-launch-airbrake.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

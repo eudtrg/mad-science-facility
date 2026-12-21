@@ -1,0 +1,566 @@
+// airborne-twoway-nydus-wormhole: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 검증 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const ALL_CNT    = 0x582324; // All Unit Counts Table: (uid * 12 + p) * 4
+const FOG_TICK   = 0x51CE98; // 전장 안개 즉시 재계산 카운터
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 무대 구도 (64x64-badlands-water.scx, CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 796)
+// 강 수역: y = 928..1055 (screen_y = 132..259), 북안: y <= 927, 남안: y >= 1056
+//   - P1 드론(41):              (864, 1104)  -> screen (160, 308)  [하이브 없음, 크립 없음]
+//   - P1 마린(0) / 질럿(65) / 시즈 탱크(5): (768 / 800 / 832, 1104) -> screen (64 / 96 / 128, 308)
+//   - 본 웜홀 변태 위치:        (960, 1120)  -> screen (256, 324)  [2x2, 맨땅]
+//   - 출구 건설 위치:           (1024, 1120) -> screen (320, 324)  [크립 섬 동쪽 끝, 타일 31..32]
+//   - 북안 비행 목표:           (1056, 864)  -> screen (352, 68)
+//   - 강 위 호버 점검:          (1056, 992)  -> screen (352, 196)
+//   - 남안 복귀 호버:           (1152, 1120) -> screen (448, 324)
+const CAM_X      = 1024;
+const CAM_Y      = 988;
+const START_ORE  = 2000;
+const START_GAS  = 1000;
+
+const DRONE_X    = 864;
+const DRONE_Y    = 1104;
+const MARINE_X   = 768;
+const ZEALOT_X   = 800;
+const TANK_X     = 832;
+const TEAM_Y     = 1104;
+const HOME_X     = 960;
+const HOME_Y     = 1120;
+const EXIT_X     = 1024;
+const EXIT_Y     = 1120;
+const NORTH_X    = 1056;
+const NORTH_Y    = 864;
+const WATER_Y    = 992;
+const SOUTH_HX   = 1152;
+const SOUTH_HY   = 1120;
+
+const NORTH_LINE = 928;  // 이 위(y < 928)는 강 건너 북안
+const SOUTH_LINE = 1055; // 이 아래(y > 1055)는 남안
+const AIR_NORTH  = 920;
+
+var t            = 0;
+var drone        = 0;
+var marine       = 0;
+var zealot       = 0;
+var tank         = 0;
+var home         = 0;
+var exitW        = 0;
+var resetPending = 0;
+
+// P8 관측 (201..208)
+var obHomeDone   = 0;
+var obAirNorth   = 0;
+var northMask    = 0;
+var obTurret     = 0;
+var obEvac       = 0;
+var obPairDeath  = 0;
+var obIntegrity  = 0;
+var obLinked     = 0;
+var obWarped     = 0;
+var killWatch    = 0;
+var killHadPair  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick  = 0;
+var stPhase = 0;
+var stWait  = 0;
+var stRetry = 0;
+var stMask  = 0;
+var stDone  = 0;
+var stHome  = 0;
+var stExit  = 0;
+var stTank  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    if (uid == T.NYDUS_UID) boxLoc($L("Location 1"), x, y, 32);
+    else                    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function unitY(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function countAllP1(uid) {
+    return dwread(ALL_CNT + (uid * 12 + 0) * 4);
+}
+
+// 비행 중인 출구에 이동 오더 (무대 연출 전용)
+function flyTo(u, x, y) {
+    if (T.isWormholeAirborne(u) == 0) return 0;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 6);
+    return 1;
+}
+
+// 착지한 완공 출구에 이륙 오더 (무대 연출 전용)
+function liftOff(u) {
+    if (T.isWormholeAlive(u) == 0) return 0;
+    if (T.isWormholeAirborne(u) == 1) return 0;
+    if ((dwread(u + 0xDC) & 1) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 72 || ord == 74) return 0;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 72);
+    return 1;
+}
+
+// 지상 유닛을 웜홀로 진입시킨다 (스트레스 전용, 우클릭과 같은 진입 오더)
+function enterWormhole(u, portal) {
+    if (isAlive(u) == 0 || T.isWormholeAlive(portal) == 0) return 0;
+    wwrite(u + 0x58, wread(portal + 0x28));
+    wwrite(u + 0x5A, wread(portal + 0x2A));
+    dwwrite(u + 0x5C, portal);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 47);
+    return 1;
+}
+
+function turretSynced(tk) {
+    if (isAlive(tk) == 0) return 0;
+    const sub = dwread(tk + 0x70);
+    if (sub == 0) return 0;
+    if (dwread(sub + 0x0C) == 0) return 0;
+    if (wread(sub + 0x28) != wread(tk + 0x28)) return 0;
+    if (wread(sub + 0x2A) != wread(tk + 0x2A)) return 0;
+    return 1;
+}
+
+// 9개 결합 주소 무결성 (0..9)
+function countIntegrity() {
+    var n = 0;
+    const fl = dwread(T.UNITS_FLAGS + T.NYDUS_UID * 4);
+    if ((fl & 0x80000020) == 0x80000020 && (fl & 0x00020000) == 0) n += 1;
+    if (bread(T.UNITS_RCLICK + T.NYDUS_UID) == 2) n += 1;
+    if (bread(T.FLINGY_CTRL + T.NYDUS_FLY) == 1) n += 1;
+    if (bread(T.FLINGY_TURN + T.NYDUS_FLY) == 27 && dwread(T.FLINGY_SPEED + T.NYDUS_FLY * 4) == 427) n += 1;
+    if (wread(T.SPRITES_IMAGE + T.NYDUS_SPR * 2) == T.LIFT_IMAGE) n += 1;
+    if (dwread(T.BTN_BUF + 68) == T.FN_ACT_NYDUS_EXIT && dwread(T.BTN_BUF + 108) == T.FN_ACT_LIFT) n += 1;
+    if (dwread(T.S_BUTTON_NYDUS) == 6 && dwread(T.S_BUTTON_NYDUS + 4) == T.BTN_BUF) n += 1;
+    const req = T.findNydusUnitReq();
+    if (req != 0) {
+        if (wread(req + 6) == 0xFF02 && wread(req + 8) == T.DRONE_UID) n += 1;
+    }
+    var rider = 1;
+    if ((bread(T.UNITS_GROUP + T.MARINE_UID) & 0x07) != 0x01) rider = 0;
+    if ((bread(T.UNITS_GROUP + T.TANK_UID) & 0x07) != 0x01) rider = 0;
+    if ((bread(T.UNITS_GROUP + T.ZEALOT_UID) & 0x07) != 0x01) rider = 0;
+    n += rider;
+    return n;
+}
+
+function clearArena() {
+    RemoveUnit(T.NYDUS_UID,  P1);
+    RemoveUnit(T.DRONE_UID,  P1);
+    RemoveUnit(T.MARINE_UID, P1);
+    RemoveUnit(T.ZEALOT_UID, P1);
+    RemoveUnit(T.TANK_UID,   P1);
+    home = 0;
+    exitW = 0;
+    drone = 0;
+    marine = 0;
+    zealot = 0;
+    tank = 0;
+}
+
+function resetObservations() {
+    obHomeDone  = 0;
+    obAirNorth  = 0;
+    northMask   = 0;
+    obTurret    = 0;
+    obEvac      = 0;
+    obPairDeath = 0;
+    obLinked    = 0;
+    obWarped    = 0;
+    killWatch   = 0;
+    killHadPair = 0;
+}
+
+function spawnDemoActors() {
+    drone  = spawnPtr(T.DRONE_UID,  P1, DRONE_X,  DRONE_Y);
+    marine = spawnPtr(T.MARINE_UID, P1, MARINE_X, TEAM_Y);
+    zealot = spawnPtr(T.ZEALOT_UID, P1, ZEALOT_X, TEAM_Y);
+    tank   = spawnPtr(T.TANK_UID,   P1, TANK_X,   TEAM_Y);
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, START_GAS, Gas);
+}
+
+// 본 웜홀은 처음 잡힌 니더스(드론 변태체), 출구는 그 +0xD0 상대
+function trackPortals() {
+    if (T.isWormholeAlive(home) == 0) {
+        home = 0;
+        exitW = 0;
+        foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+            if (home == 0 && wread(u + 0x64) == T.NYDUS_UID && bread(u + 0x4D) != 0) {
+                home = u;
+            }
+        }
+    }
+    if (home != 0) {
+        const p = T.getWormholePartner(home);
+        if (T.isWormholeAlive(p) == 1) exitW = p;
+        else exitW = 0;
+    }
+}
+
+function observeTeamUnit(u, bit) {
+    if (isAlive(u) == 0) return;
+    const y = wread(u + 0x2A);
+    if (y < NORTH_LINE) northMask |= bit;
+    if ((northMask & bit) != 0 && y > SOUTH_LINE) obEvac = 1;
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    boxLoc($L("Location 1"), 784,  880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 784,  1120, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1120, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 1120, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    dwwrite(FOG_TICK, 1);
+
+    obIntegrity = countIntegrity();
+    spawnDemoActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedFly() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedDetonate() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// [J] 착지한 출구는 이륙, 떠 있는 출구는 반대편 강둑으로 비행
+function flyWormhole() {
+    if (T.isWormholeAlive(exitW) == 0) return;
+    if (T.isWormholeAirborne(exitW) == 0) {
+        liftOff(exitW);
+        return;
+    }
+    if (wread(exitW + 0x2A) < NORTH_LINE) flyTo(exitW, SOUTH_HX, SOUTH_HY);
+    else                                   flyTo(exitW, NORTH_X, NORTH_Y);
+}
+
+// [K] 출구만 파괴 -> 엔진이 본 웜홀까지 연쇄 파괴하는지 관측
+function detonateWormhole() {
+    if (T.isWormholeAlive(exitW) == 0) return;
+    killHadPair = 0;
+    if (T.getWormholePartner(exitW) == home && T.getWormholePartner(home) == exitW) killHadPair = 1;
+    boxLoc($L("Location 1"), wread(exitW + 0x28), wread(exitW + 0x2A), 8);
+    KillUnitAt(1, T.NYDUS_UID, $L("Location 1"), P1);
+    killWatch = 72;
+}
+
+function resetArena() {
+    clearArena();
+    resetObservations();
+    resetPending = 2;
+}
+
+// 스트레스 + 실시간 절제 검증 (Deaths P8 219 == 1 전용)
+// Bit 1: 9주소 무결성 + 가드 차단
+// Bit 2: 출구 이륙 -> 강 위 호버 -> 북안 도착 (이륙 실패 시 1회 재시도)
+// Bit 4: 시즈 탱크 남 -> 북 진입, 터렛 동기, 떠 있는 출구로 북 -> 남 복귀
+// Bit 8: 출구만 파괴 시 본 웜홀 연쇄 파괴, 니더스 0기
+function tickStress() {
+    stTick += 1;
+    stWait += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            if (countIntegrity() == 9
+                && T.initAirborneWormhole(8) == 0
+                && T.enableWormholeRider(228) == 0
+                && T.setWormholeMorphTime(0) == 0
+                && T.getWormholePartner(0) == 0) {
+                stMask |= 1;
+            }
+            clearArena();
+        } else if (stTick == 4) {
+            stHome = spawnPtr(T.NYDUS_UID, P1, HOME_X, HOME_Y);
+            stExit = spawnPtr(T.NYDUS_UID, P1, EXIT_X, EXIT_Y);
+            if (T.isWormholeAlive(stHome) == 1 && T.isWormholeAlive(stExit) == 1) {
+                dwwrite(stHome + 0xD0, stExit);
+                dwwrite(stExit + 0xD0, stHome);
+                stPhase = 1;
+                stWait = 0;
+            } else {
+                stDone = 1;
+                stPhase = 9;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        if (stWait == 4) liftOff(stExit);
+        const ord = bread(stExit + 0x4D);
+        var lifted = 0;
+        if (T.isWormholeAirborne(stExit) == 1) {
+            if (ord != 72 && ord != 74) lifted = 1;
+            else if (stWait >= 90) lifted = 1;
+        }
+        if (lifted == 1) {
+            flyTo(stExit, NORTH_X, WATER_Y);
+            stPhase = 2;
+            stWait = 0;
+        } else if (stWait >= 150) {
+            if (stRetry == 0) {
+                stRetry = 1;
+                stWait = 0;
+            } else {
+                stPhase = 3;
+                stWait = 0;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        if (stWait == 72) {
+            if (T.isWormholeAirborne(stExit) == 1 && wread(stExit + 0x2A) < WATER_Y + 24) {
+                flyTo(stExit, NORTH_X, NORTH_Y);
+            }
+        } else if (stWait > 72 && stWait < 240) {
+            if (T.isWormholeAirborne(stExit) == 1 && wread(stExit + 0x2A) < AIR_NORTH) {
+                stMask |= 2;
+                stPhase = 3;
+                stWait = 0;
+            }
+        } else if (stWait >= 240) {
+            stPhase = 3;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        if (stWait == 2) {
+            stTank = spawnPtr(T.TANK_UID, P1, TANK_X, TEAM_Y);
+        } else if (stWait == 4) {
+            enterWormhole(stTank, stHome);
+        } else if (stWait > 4) {
+            if (unitY(stTank) != 0 && unitY(stTank) < NORTH_LINE && turretSynced(stTank) == 1) {
+                stPhase = 4;
+                stWait = 0;
+            } else if (stWait >= 240) {
+                stPhase = 5;
+                stWait = 0;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 4) {
+        if (stWait == 8) {
+            enterWormhole(stTank, stExit);
+        } else if (stWait > 8) {
+            if (unitY(stTank) > SOUTH_LINE && turretSynced(stTank) == 1) {
+                stMask |= 4;
+                stPhase = 5;
+                stWait = 0;
+            } else if (stWait >= 300) {
+                stPhase = 5;
+                stWait = 0;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 5) {
+        if (stWait == 2) {
+            if (T.isWormholeAlive(stExit) == 1) {
+                boxLoc($L("Location 1"), wread(stExit + 0x28), wread(stExit + 0x2A), 8);
+                KillUnitAt(1, T.NYDUS_UID, $L("Location 1"), P1);
+            }
+        } else if (stWait == 72) {
+            if (countAllP1(T.NYDUS_UID) == 0 && T.isWormholeAlive(stHome) == 0) {
+                stMask |= 8;
+            }
+            RemoveUnit(T.TANK_UID, P1);
+            RemoveUnit(T.NYDUS_UID, P1);
+            stTank = 0;
+            stHome = 0;
+            stExit = 0;
+            stDone = 1;
+            stPhase = 9;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) spawnDemoActors();
+        return;
+    }
+
+    if (killWatch > 0) {
+        killWatch -= 1;
+        if (killHadPair == 1 && countAllP1(T.NYDUS_UID) == 0) {
+            obPairDeath = 1;
+            killWatch = 0;
+        }
+    }
+}
+
+function observe() {
+    trackPortals();
+
+    var linked = 0;
+    if (T.isWormholeAlive(home) == 1 && (dwread(home + 0xDC) & 1) != 0) {
+        obHomeDone = 1;
+        linked += 1;
+    }
+    var airNorth = 0;
+    if (T.isWormholeAlive(exitW) == 1 && (dwread(exitW + 0xDC) & 1) != 0) {
+        linked += 1;
+        if (T.isWormholeAirborne(exitW) == 1 && wread(exitW + 0x2A) < AIR_NORTH) airNorth = 1;
+    }
+    obLinked = linked;
+    obAirNorth = airNorth;
+
+    observeTeamUnit(tank,   1);
+    observeTeamUnit(zealot, 2);
+    observeTeamUnit(marine, 4);
+    if ((northMask & 1) != 0 && unitY(tank) != 0 && unitY(tank) < NORTH_LINE && turretSynced(tank) == 1) obTurret = 1;
+
+    var warped = 0;
+    if ((northMask & 1) != 0) warped += 1;
+    if ((northMask & 2) != 0) warped += 1;
+    if ((northMask & 4) != 0) warped += 1;
+    obWarped = warped;
+
+    SetDeaths(P8, SetTo, t,           200);
+    SetDeaths(P8, SetTo, obHomeDone,  201);
+    SetDeaths(P8, SetTo, obAirNorth,  202);
+    SetDeaths(P8, SetTo, warped,      203);
+    SetDeaths(P8, SetTo, obTurret,    204);
+    SetDeaths(P8, SetTo, obEvac,      205);
+    SetDeaths(P8, SetTo, obPairDeath, 206);
+    SetDeaths(P8, SetTo, obIntegrity, 207);
+    SetDeaths(P8, SetTo, obLinked,    208);
+    SetDeaths(P8, SetTo, stMask,      209);
+    SetDeaths(P8, SetTo, stDone,      215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (obPairDeath == 1) {
+            printAt(0, "\x03[Nydus Wormhole] \x04Exit destroyed \x07-> home portal collapsed with it  \x04|  Press [L] to rebuild");
+        } else if (obLinked == 2) {
+            if (obAirNorth == 1) {
+                printAt(0, "\x03[Nydus Wormhole] \x07Exit hovering over North bank  \x04|  Right-click either portal to warp  \x04|  Warped: \x07{}", obWarped);
+            } else {
+                printAt(0, "\x03[Nydus Wormhole] \x04Select exit -> \x07Lift Off \x04-> right-click across the river");
+            }
+        } else if (obHomeDone == 1) {
+            printAt(0, "\x03[Nydus Wormhole] \x04Select portal -> \x07Build Nydus Exit \x04on the creep island");
+        } else {
+            printAt(0, "\x03[Nydus Wormhole] \x04Select Drone -> \x07[V] Advanced \x04-> \x07[N] Nydus Canal \x04on bare ground");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Fly Wormhole\x04   [K] Detonate Exit   [L] Full Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Fly Wormhole   \x07[K] Detonate Exit\x04   [L] Full Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Fly Wormhole   [K] Detonate Exit   \x07[L] Full Reset");
+        else                        printAt(10, "\x04[J] Fly Wormhole   [K] Detonate Exit   [L] Full Reset");
+        setcurpl(cp);
+    }
+}

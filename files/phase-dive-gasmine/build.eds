@@ -1,0 +1,8 @@
+[main]
+input: phase-dive-gasmine-base.scx
+output: phase-dive-gasmine.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

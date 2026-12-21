@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-170","table":"orders","index":170,"name":"Stop (Trap)","does":"The trap stops. If not disabled and it has a target, attacks again, otherwise plays the hiding animation","ends":"When it finds a target, goes on to the units.dat Attack Unit Order and 170 is queued again. Goes on to the next order when the hiding animation ends","runs":"every 9 frames"}

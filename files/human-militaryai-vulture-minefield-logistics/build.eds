@@ -1,0 +1,8 @@
+[main]
+input: human-militaryai-vulture-minefield-logistics-base.scx
+output: human-militaryai-vulture-minefield-logistics.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

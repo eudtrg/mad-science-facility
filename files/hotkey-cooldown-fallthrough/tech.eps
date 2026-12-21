@@ -1,0 +1,283 @@
+// Hotkey cooldown fallthrough library
+// Single key [G] falls through slots 7 -> 8 -> 9 on one hero.
+// Cast detection rides the synchronized CancelTrain command and the
+// building-ID build queue, so nothing here reads the local button set.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+
+const HERO_UID = 20;
+
+const S_BUTTON = 0x5187E8;
+const ARR_CARD = 0x517AB8;
+const CUR_BTNSET = 0x68C14C;
+
+const TECH_REQ_SLOT = 0x514CA6;
+const TECH_REQ_OF = 0x6562F8;
+
+const TECH_BW_AVL = 0x58F050;
+const TECH_BW_RES = 0x58F140;
+
+const TOK_S0 = 106;
+const TOK_S7 = 109;
+const TOK_S8 = 111;
+const TOK_S9 = 112;
+const TOK_ESC = 113;
+
+// Button requirement and action functions
+const REQ_ALWAYS = 0x004282D0;
+const REQ_ATK = 0x00428F30;
+const REQ_ANY12 = 0x00429470;
+
+const ACT_MOVE = 0x00424440;
+const ACT_STOP = 0x004233F0;
+const ACT_ATK = 0x00424380;
+const ACT_PATROL = 0x00424140;
+const ACT_HOLD = 0x00423370;
+const ACT_CANCEL_TRAIN = 0x00423490;
+
+// techdata.dat[5] requirement offsets; tech 25 -> 304, 27 -> 307, 28 -> 310
+const TECH_REQ_INIT = [
+    2, 18, 68, 37, 48, 52, 78, 85, 95, 111,
+    121, 152, 183, 190, 207, 215, 226, 243, 200, 257,
+    270, 284, 294, 280, 143, 304, 0, 307, 310, 324,
+    328, 333, 338, 0, 148, 0, 0, 0, 0, 0,
+    0, 0, 0, 0
+];
+
+// Vanilla techdata.dat[5] steady-state offsets (tech 25 -> 304, 27 -> 319, 28 -> 314)
+const TECH_REQ_VANILLA = [
+    2, 18, 68, 37, 48, 52, 78, 85, 95, 111,
+    121, 152, 183, 190, 207, 215, 226, 243, 200, 257,
+    270, 284, 294, 280, 143, 304, 0, 319, 314, 324,
+    328, 333, 338, 0, 148, 0, 0, 0, 0, 0,
+    0, 0, 0, 0
+];
+
+const bkRow = EUDArray(3);
+const bkArr = EUDArray(45);
+const bkReq = EUDArray(10);
+const bkTech = EUDArray(6);
+
+var backedUp = 0;
+var installed = 0;
+
+function setLocBox(loc, x, y, r) {
+    if (x < r || y < r) return 0;
+    setloc(loc, x - r, y - r, x + r, y + r);
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function flushCommandCard() {
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+function writeBtn(base, idx, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    if (base == 0 || idx >= 9) return 0;
+    if (pos == 0 || pos > 9) return 0;
+    if (icon >= 0x10000 || reqVar >= 0x10000 || actVar >= 0x10000) return 0;
+    if (enaStr >= 0x10000 || disStr >= 0x10000) return 0;
+    var p = base + idx * 20;
+    dwwrite(p + 0, pos + icon * 0x10000);
+    dwwrite(p + 4, reqFn);
+    dwwrite(p + 8, actFn);
+    dwwrite(p + 12, reqVar + actVar * 0x10000);
+    dwwrite(p + 16, enaStr + disStr * 0x10000);
+    return 1;
+}
+
+function installFallthroughCard(uid, player) {
+    if (uid >= 228 || player >= 12) return 0;
+    var row = S_BUTTON + uid * 12;
+    var avl = TECH_BW_AVL + player * 20;
+    var res = TECH_BW_RES + player * 20;
+
+    if (backedUp == 0) {
+        for (var i = 0; i < 3; i++) bkRow[i] = dwread(row + i * 4);
+        for (var j = 0; j < 45; j++) bkArr[j] = dwread(ARR_CARD + j * 4);
+        for (var k = 0; k < 10; k++) bkReq[k] = wread(TECH_REQ_SLOT + k * 2);
+        bkTech[0] = bread(avl + 1);
+        bkTech[1] = bread(avl + 3);
+        bkTech[2] = bread(avl + 4);
+        bkTech[3] = bread(res + 1);
+        bkTech[4] = bread(res + 3);
+        bkTech[5] = bread(res + 4);
+        backedUp = 1;
+    }
+
+    wwrite(TECH_REQ_SLOT + 0, 25);
+    wwrite(TECH_REQ_SLOT + 2, 0xFF0F);
+    wwrite(TECH_REQ_SLOT + 4, 0xFFFF);
+    wwrite(TECH_REQ_SLOT + 6, 27);
+    wwrite(TECH_REQ_SLOT + 8, 0xFF0F);
+    wwrite(TECH_REQ_SLOT + 10, 0xFFFF);
+    wwrite(TECH_REQ_SLOT + 12, 28);
+    wwrite(TECH_REQ_SLOT + 14, 0xFF0F);
+    wwrite(TECH_REQ_SLOT + 16, 0xFFFF);
+    wwrite(TECH_REQ_SLOT + 18, 0xFFFF);
+
+    for (var n = 0; n < 44; n++) wwrite(TECH_REQ_OF + n * 2, TECH_REQ_INIT[n]);
+
+    bwrite(avl + 1, 1);
+    bwrite(avl + 3, 1);
+    bwrite(avl + 4, 1);
+    bwrite(res + 1, 1);
+    bwrite(res + 3, 1);
+    bwrite(res + 4, 1);
+
+    writeBtn(ARR_CARD, 0, 1, 228, REQ_ALWAYS, ACT_MOVE, 0, 0, 664, 0);
+    writeBtn(ARR_CARD, 1, 2, 229, REQ_ALWAYS, ACT_STOP, 0, 0, 665, 0);
+    writeBtn(ARR_CARD, 2, 3, 230, REQ_ATK, ACT_ATK, 0, 0, 666, 0);
+    writeBtn(ARR_CARD, 3, 4, 254, REQ_ALWAYS, ACT_PATROL, 0, 0, 667, 0);
+    writeBtn(ARR_CARD, 4, 5, 255, REQ_ALWAYS, ACT_HOLD, 0, 0, 668, 0);
+    writeBtn(ARR_CARD, 5, 7, 237, REQ_ANY12, ACT_CANCEL_TRAIN, 25, 1, 675, 675);
+    writeBtn(ARR_CARD, 6, 8, 240, REQ_ANY12, ACT_CANCEL_TRAIN, 27, 2, 675, 675);
+    writeBtn(ARR_CARD, 7, 9, 250, REQ_ANY12, ACT_CANCEL_TRAIN, 28, 3, 675, 675);
+
+    dwwrite(row + 0, 8);
+    dwwrite(row + 4, ARR_CARD);
+    dwwrite(row + 8, 0xFFFF);
+
+    flushCommandCard();
+    installed = 1;
+    return 1;
+}
+
+function restoreFallthroughCard(uid, player) {
+    if (backedUp == 0 || uid >= 228 || player >= 12) return 0;
+    var row = S_BUTTON + uid * 12;
+    var avl = TECH_BW_AVL + player * 20;
+    var res = TECH_BW_RES + player * 20;
+
+    for (var i = 0; i < 3; i++) dwwrite(row + i * 4, bkRow[i]);
+    for (var j = 0; j < 45; j++) dwwrite(ARR_CARD + j * 4, bkArr[j]);
+    for (var k = 0; k < 10; k++) wwrite(TECH_REQ_SLOT + k * 2, bkReq[k]);
+    for (var m = 0; m < 44; m++) wwrite(TECH_REQ_OF + m * 2, TECH_REQ_VANILLA[m]);
+    bwrite(avl + 1, bkTech[0]);
+    bwrite(avl + 3, bkTech[1]);
+    bwrite(avl + 4, bkTech[2]);
+    bwrite(res + 1, bkTech[3]);
+    bwrite(res + 3, bkTech[4]);
+    bwrite(res + 4, bkTech[5]);
+
+    flushCommandCard();
+    installed = 0;
+    return 1;
+}
+
+function isBackupRestored(uid, player) {
+    if (backedUp == 0 || uid >= 228 || player >= 12) return 0;
+    var row = S_BUTTON + uid * 12;
+    var avl = TECH_BW_AVL + player * 20;
+    var res = TECH_BW_RES + player * 20;
+    var ok = 1;
+
+    for (var i = 0; i < 3; i++) {
+        if (dwread(row + i * 4) != bkRow[i]) ok = 0;
+    }
+    for (var j = 0; j < 45; j++) {
+        if (dwread(ARR_CARD + j * 4) != bkArr[j]) ok = 0;
+    }
+    for (var k = 0; k < 10; k++) {
+        if (wread(TECH_REQ_SLOT + k * 2) != bkReq[k]) ok = 0;
+    }
+    for (var m = 0; m < 44; m++) {
+        if (wread(TECH_REQ_OF + m * 2) != TECH_REQ_VANILLA[m]) ok = 0;
+    }
+    if (bread(avl + 1) != bkTech[0]) ok = 0;
+    if (bread(avl + 3) != bkTech[1]) ok = 0;
+    if (bread(avl + 4) != bkTech[2]) ok = 0;
+    if (bread(res + 1) != bkTech[3]) ok = 0;
+    if (bread(res + 3) != bkTech[4]) ok = 0;
+    if (bread(res + 4) != bkTech[5]) ok = 0;
+    return ok;
+}
+
+function armCastQueue(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    wwrite(u + 0x98, TOK_S0);
+    wwrite(u + 0x9A, TOK_S7);
+    wwrite(u + 0x9C, TOK_S8);
+    wwrite(u + 0x9E, TOK_S9);
+    wwrite(u + 0xA0, TOK_ESC);
+    bwrite(u + 0xA4, 0);
+    return 1;
+}
+
+function pollFallthroughCast(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x9A) != TOK_S7) { armCastQueue(u); return 7; }
+    if (wread(u + 0x9C) != TOK_S8) { armCastQueue(u); return 8; }
+    if (wread(u + 0x9E) != TOK_S9) { armCastQueue(u); return 9; }
+    if (wread(u + 0xA0) != TOK_ESC || wread(u + 0x98) != TOK_S0 || bread(u + 0xA4) != 0) {
+        armCastQueue(u);
+        return 0;
+    }
+    return 0;
+}
+
+function slotTechOffset(slot) {
+    if (slot == 7) return 1;
+    if (slot == 8) return 3;
+    if (slot == 9) return 4;
+    return 255;
+}
+
+function setSlotReady(player, slot, ready) {
+    if (player >= 12) return 0;
+    var off = slotTechOffset(slot);
+    if (off == 255) return 0;
+    if (ready == 0) bwrite(TECH_BW_RES + player * 20 + off, 0);
+    else bwrite(TECH_BW_RES + player * 20 + off, 1);
+    flushCommandCard();
+    return 1;
+}
+
+function isSlotReady(player, slot) {
+    if (player >= 12) return 0;
+    var off = slotTechOffset(slot);
+    if (off == 255) return 0;
+    if (bread(TECH_BW_RES + player * 20 + off) != 0) return 1;
+    return 0;
+}
+
+function setCooldownMask(player, mask) {
+    if (player >= 12 || mask > 7) return 0;
+    var res = TECH_BW_RES + player * 20;
+    if ((mask & 1) != 0) bwrite(res + 1, 1);
+    else bwrite(res + 1, 0);
+    if ((mask & 2) != 0) bwrite(res + 3, 1);
+    else bwrite(res + 3, 0);
+    if ((mask & 4) != 0) bwrite(res + 4, 1);
+    else bwrite(res + 4, 0);
+    flushCommandCard();
+    return 1;
+}
+
+function getCooldownMask(player) {
+    if (player >= 12) return 0;
+    var r7 = isSlotReady(player, 7);
+    var r8 = isSlotReady(player, 8);
+    var r9 = isSlotReady(player, 9);
+    return r7 + r8 * 2 + r9 * 4;
+}
+
+function expectedActiveSlot(mask) {
+    if (mask > 7) return 0;
+    if ((mask & 1) != 0) return 7;
+    if ((mask & 2) != 0) return 8;
+    if ((mask & 4) != 0) return 9;
+    return 0;
+}
+
+function isCardInstalled() {
+    return installed;
+}

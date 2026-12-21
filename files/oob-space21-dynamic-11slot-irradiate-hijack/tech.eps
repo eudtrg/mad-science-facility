@@ -1,0 +1,150 @@
+// oob-space21-dynamic-11slot-irradiate-hijack:
+// units.dat[48](space_provided = 21) OOB와 CUnit+0xC4..+0xD9 11슬롯 원시 정수 Type Confusion 핵심 라이브러리.
+// 실제 탑승·재생성·LIFO 없이 맵 위 임의 유닛 11기의 16비트 핸들을 매 틱 동적으로 바인딩해:
+//   1) 전맵·미탐색 검은 안개·적 벙커 관통 11기 동시 원격 이레디에이트
+//   2) 1틱 11기 필터 우회 GiveUnits 탈취(건물·무적 영웅 포함) 및 중계기 파괴 시 11기 생존
+//   3) 수송선 해제 경로를 이용한 CUnit+0xB0..+0x14E 2바이트 외과적 0-라이터
+// 를 구동한다.
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_END         = 0x6283E8; // 0x59CCA8 + 1700 * 336
+const NEXT_UNIT         = 0x628438;
+const UNITS_SPACE_PROV  = 0x660988; // units.dat[48] space_provided (1B x 228)
+const WEP_COOLDOWN      = 0x656FB8; // weapons.dat[16] cooldown (1B x 130, [34] >= 1 유지)
+
+const UID_SCV           = 7;
+const UID_CIVILIAN      = 15;
+const UID_ZERGLING      = 37;
+const UID_DEPOT         = 109;
+const UID_HATCHERY      = 131;
+const UID_MINERAL       = 176;
+
+const FLAG_IN_TRANSPORT = 0x40;
+const SPACE_OOB_11      = 21; // 슬롯 0..9(+0xB0..+0xC3)=0 스킵, 슬롯 10..20(+0xC4..+0xD9)=11슬롯
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 1,700유닛 일반 한도 기준 16비트 핸들 인코딩: (1-based slot) | ((CUnit+0xA5 & 0x1F) << 11)
+function encodeUnitHandle(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const slot1 = (u - CUNIT_BASE) / 336 + 1;
+    if (slot1 == 0 || slot1 > 1700) return 0;
+    const uniq = bread(u + 0xA5) & 0x1F;
+    return slot1 | (uniq * 2048);
+}
+
+// 중계기 종족(기본 Civilian #15)에 space_provided = 21 OOB를 활성화한다.
+function enableRelaySpace21(relayUid) {
+    if (relayUid >= 228) return 0;
+    bwrite(UNITS_SPACE_PROV + relayUid, SPACE_OOB_11);
+    if (bread(WEP_COOLDOWN + 34) == 0) bwrite(WEP_COOLDOWN + 34, 37);
+    return 1;
+}
+
+function restoreRelaySpace(relayUid, origSpace) {
+    if (relayUid >= 228) return 0;
+    bwrite(UNITS_SPACE_PROV + relayUid, origSpace);
+    return 1;
+}
+
+// 동틱 임시 CUnit+0x64 스왑으로 포인터 검사 없이 T+0xC4..+0xD9(슬롯 0..10)에 16비트 원시 정수를 기록한다.
+// 안전 가드: DAG 비순환(자기 자신 및 space_provided > 0 유닛 바인딩 거부), 범위(0..10) 검증.
+function writeRelaySlot(relayT, slotIdx, targetU) {
+    if (isAliveUnit(relayT) == 0) return 0;
+    if (slotIdx >= 11) return 0;
+
+    var handle = 0;
+    if (targetU != 0) {
+        if (isAliveUnit(targetU) == 0) return 0;
+        if (targetU == relayT) return 0; // 자기 순환(DAG 위반) 거부
+        const tUid = wread(targetU + 0x64);
+        if (tUid >= 228) return 0;
+        if (bread(UNITS_SPACE_PROV + tUid) != 0) return 0; // 수송선/다른 중계기 순환(DAG 위반) 거부
+        handle = encodeUnitHandle(targetU);
+        if (handle == 0) return 0;
+    }
+
+    var gateUid = UID_DEPOT;
+    if (slotIdx <= 3)      gateUid = UID_DEPOT;    // +0xC4..+0xCB (Building 원시 정수)
+    else if (slotIdx <= 5) gateUid = UID_SCV;      // +0xCC..+0xCF (Worker 원시 정수)
+    else if (slotIdx <= 9) gateUid = UID_HATCHERY; // +0xD0..+0xD7 (Hatchery 원시 정수)
+    else                   gateUid = UID_MINERAL;  // +0xD8..+0xD9 (Resource 원시 정수)
+
+    const origUid = wread(relayT + 0x64);
+    wwrite(relayT + 0x64, gateUid);
+    wwrite(relayT + 0xC4 + slotIdx * 2, handle);
+    wwrite(relayT + 0x64, origUid);
+    return 1;
+}
+
+function clearAllRelaySlots(relayT) {
+    if (isAliveUnit(relayT) == 0) return 0;
+    for (var i = 0; i < 11; i++) {
+        writeRelaySlot(relayT, i, 0);
+    }
+    return 1;
+}
+
+// 이레디에이트 중계기 S를 T에 연결한다(S+0xDC |= 0x40, S+0x80 = T, +0x118/+0x11C/+0x120).
+// S는 비건물·비잠복 생존 유닛이어야 한다.
+function armIrradiateEmitter(emitterS, relayT, attackerU, attackerPlayer, duration) {
+    if (isAliveUnit(emitterS) == 0 || isAliveUnit(relayT) == 0) return 0;
+    if (emitterS == relayT) return 0;
+    if (bread(WEP_COOLDOWN + 34) == 0) bwrite(WEP_COOLDOWN + 34, 37);
+    dwwrite(emitterS + 0xDC, dwread(emitterS + 0xDC) | FLAG_IN_TRANSPORT);
+    dwwrite(emitterS + 0x80, relayT);
+    dwwrite(emitterS + 0x11C, attackerU);
+    bwrite(emitterS + 0x120, attackerPlayer);
+    bwrite(emitterS + 0x118, duration);
+    return 1;
+}
+
+// S 제거/소멸 직전 반드시 호출: InTransport(0x40) 비트를 해제해 수송선 해제 경로 오동작을 차단한다.
+function disarmIrradiateEmitter(emitterS) {
+    if (emitterS < CUNIT_BASE || emitterS >= CUNIT_END) return 0;
+    bwrite(emitterS + 0x118, 0);
+    dwwrite(emitterS + 0x80, 0);
+    dwwrite(emitterS + 0xDC, dwread(emitterS + 0xDC) & 0xFFFFFFBF);
+    return 1;
+}
+
+// 외과적 2바이트 0-라이터(1틱 브래킷 시작):
+// 대상 유닛(targetU)의 짝수 오프셋(0xB0..0x14E, 비공개 CUnit+0xB0 포함)에
+// units.dat[48] = (byteOffset - 0xB0)/2 를 설정하고 희생 더미(sacDummy, 미매칭 핸들)를 처치한다.
+// 다음 틱에 endSurgicalZeroWord(targetUid, origSpace)로 units.dat[48]을 원복한다.
+// 반환: 성공 시 (origSpace + 1), 가드 거부 시 0.
+function beginSurgicalZeroWord(targetU, byteOffset, sacDummy, killLoc, dummyOwner) {
+    if (isAliveUnit(targetU) == 0 || isAliveUnit(sacDummy) == 0) return 0;
+    if (targetU == sacDummy) return 0;
+    if (byteOffset < 0xB0 || byteOffset > 0x14E || (byteOffset & 1) != 0) return 0;
+
+    const spaceIdx = (byteOffset - 0xB0) / 2; // 0..79
+    if (spaceIdx > 79) return 0;
+
+    const tUid = wread(targetU + 0x64);
+    if (tUid >= 228) return 0;
+    const origSpace = bread(UNITS_SPACE_PROV + tUid);
+    const dUid = wread(sacDummy + 0x64);
+
+    // 희생 더미를 targetU에 InTransport 연결한 채 space_provided = spaceIdx 설정 후 처치
+    dwwrite(sacDummy + 0xDC, dwread(sacDummy + 0xDC) & 0xFBFFFFFF); // 무적 해제
+    dwwrite(sacDummy + 0xDC, dwread(sacDummy + 0xDC) | FLAG_IN_TRANSPORT);
+    dwwrite(sacDummy + 0x80, targetU);
+
+    bwrite(UNITS_SPACE_PROV + tUid, spaceIdx);
+    KillUnitAt(1, dUid, killLoc, dummyOwner);
+    return origSpace + 1;
+}
+
+// 외과적 2바이트 0-라이터(1틱 브래킷 종료): 다음 틱에 units.dat[48][targetUid]를 원판 값으로 원복한다.
+function endSurgicalZeroWord(targetUid, savedToken) {
+    if (targetUid >= 228 || savedToken == 0) return 0;
+    bwrite(UNITS_SPACE_PROV + targetUid, savedToken - 1);
+    return 1;
+}

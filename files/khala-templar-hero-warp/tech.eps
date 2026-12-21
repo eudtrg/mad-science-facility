@@ -1,0 +1,202 @@
+// khala-templar-hero-warp: 하이 템플러 파일론 차원 관문(174) 워프인 및 영웅 피닉스(77) 자체 훈련 핵심 기법
+// 7개 핵심 결합 주소(+배치/충돌 정합)를 onPluginStart()에서 1회 패치해
+// 원판 UI 배치 고스트, 파일론 전력장, Order 31 -> Order 48 워프인 4단계, SecOrder 38 영웅 훈련과 정전/복전을 구동한다.
+
+const WARPGATE_UID = 174; // 캠페인 전용 Protoss Warp Gate (원판 생산 불가, requiresPsi=0, scr 189 anim 21/24 부재, 빈 버튼셋)
+const FENIX_UID    = 77;  // 영웅 Fenix (Zealot) (원판 가용성 0, unit_req_table 부재)
+const HT_UID       = 67;  // Protoss High Templar
+const PROBE_UID    = 64;  // Protoss Probe (원판 프로토스 건설 보존)
+
+const AVAIL_BASE        = 0x57F27C;   // 1) Game+0x18C Player Units Available (1B x 228 x 12)
+const UNIT_REQ_START    = 0x514178;   // 2) unit_req_table 스캔 시작 (8워드 Infested Terran 슬롯 2분할)
+const UNIT_REQ_END      = 0x5145B0;
+const ORDER_REQ_START   = 0x514CF8;   // 3) order_req_table 스캔 시작 (10워드 Order 155 슬롯 -> Order 31 HT 허용)
+const ORDER_REQ_END     = 0x515210;
+const UNITS_FLAGS       = 0x664080;   // 4) units.dat[22] 특성 플래그 (4B x 228, RequiresPsi 부여)
+const IMAGES_ISCRIPT    = 0x66EC48;   // 5) images.dat[7] iscript ID (4B x 999, img 207 -> scr 173)
+const BS_HT_SLOT5       = 0x516EDC;   // 6) 하이 템플러 명령 카드 슬롯 5 (pos=8 -> Warp In Warp Gate 174)
+const S_BUTTON_BASE     = 0x5187E8;   // 7) s_button[174] (0x519010) + 0x517AB8 버튼 버퍼 (Train Fenix 77 + Cancel)
+const S_BUTTON_WARPGATE = 0x519010;   //    0x5187E8 + 174 * 12
+const BTN_BUF           = 0x517AB8;   //    2 x 20B = 40B (여유 180B)
+const CUR_BTNSET        = 0x68C14C;   // 현재 명령 카드 강제 갱신 (2B)
+
+// 4x3 타일 배치/충돌 정합 및 선택적 템포 조정 (원판 174는 7x3으로 6x8 배치 버퍼 폭 6 초과)
+const UNITS_PLACE_BOX   = 0x662860;   // units.dat[36] 배치 크기 [W, H] (4B x 228)
+const UNITS_COLL_BOX    = 0x6617C8;   // units.dat[38] 충돌 크기 [L, T, R, B] (8B x 228)
+const UNITS_BUILD_TIME  = 0x660428;   // units.dat[42] 건설/훈련 시간 (2B x 228)
+
+const IMG_WARPGATE      = 207;        // pwarp.grp (1프레임; 원판 scr 189는 anim 20/21/24/27=0)
+const SCR_GATEWAY       = 173;        // Gateway iscript (playfram 0 전용 + anim 0,1,16,19,20,21,24,27 완비 -> 고인돌 0)
+
+// 검증된 BW 1.16 논리 버튼 함수 ID (SC:R 0x06000010 화이트리스트 통과)
+const FN_COND_UNIT_REQ     = 0x00428E60; // UnitReq 조건 함수
+const FN_ACT_BUILD_PROTOSS = 0x00423DD0; // BuildProtoss1 (Order 31)
+const FN_ACT_TRAIN         = 0x004234B0; // CMD_Train (0x1F -> SecOrder 38)
+const FN_COND_IS_TRAINING  = 0x00428530; // IsTraining 조건 함수
+const FN_ACT_CANCEL_TRAIN  = 0x00423490; // CancelTrain 액션 함수
+
+const FLAG_REQUIRES_PSI    = 0x00080000; // RequiresPsi (Building 0x01 유지 -> Order 48 & 정전/복전 활성)
+const PLACE_4X3            = 128 + 96 * 65536; // 128x96px (4x3 타일, 게이트웨이 규격)
+const COLL_LT_4X3          = 48 + 32 * 65536;  // L=48, T=32
+const COLL_RB_4X3          = 48 + 40 * 65536;  // R=48, B=40
+
+const BTN_STR_WARPGATE     = 600;
+const BTN_STR_FENIX        = 600;
+const BTN_STR_CANCEL       = 693;
+
+var unitReqAddr  = 0;
+var orderReqAddr = 0;
+
+function writeButtonEntry(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, reqStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr + reqStr * 65536);
+}
+
+// unit_req_table에서 Infested Terran(0x002F, 0xFF02) 8워드 슬롯을 동적 탐색한다.
+function findUnitReqSlot() {
+    if (unitReqAddr != 0) return unitReqAddr;
+    for (var p = UNIT_REQ_START; p < UNIT_REQ_END; p += 2) {
+        if (wread(p) == 0x002F && wread(p + 2) == 0xFF02) {
+            unitReqAddr = p;
+            return p;
+        }
+    }
+    return 0;
+}
+
+// order_req_table에서 Order 155(0x009B, 0xFF02) 10워드 슬롯을 동적 탐색한다.
+function findOrderReqSlot() {
+    if (orderReqAddr != 0) return orderReqAddr;
+    for (var p = ORDER_REQ_START; p < ORDER_REQ_END; p += 2) {
+        if (wread(p) == 0x009B && wread(p + 2) == 0xFF02) {
+            orderReqAddr = p;
+            return p;
+        }
+    }
+    return 0;
+}
+
+// 핵심 7주소 결합 체인을 onPluginStart()에서 1회 초기화한다. (기존 174 배치 0기 상태에서 호출)
+function initKhalaWarpGate(player) {
+    if (player >= 8) return 0;
+    if (SCR_GATEWAY >= 411) return 0;
+
+    const uSlot = findUnitReqSlot();
+    const oSlot = findOrderReqSlot();
+    if (uSlot == 0 || oSlot == 0) return 0;
+
+    // 1) 플레이어 가용성: 캠페인 워프 게이트(174) 및 영웅 피닉스(77) 해금
+    bwrite(AVAIL_BASE + player * 228 + WARPGATE_UID, 1);
+    bwrite(AVAIL_BASE + player * 228 + FENIX_UID,    1);
+
+    // 2) unit_req_table 8워드 슬롯 2분할:
+    //    - 174 Warp Gate: CurrentUnitIs(67 High Templar)
+    //    - 77  Fenix:     CurrentUnitIs(174 Warp Gate)
+    wwrite(uSlot + 0,  WARPGATE_UID); // 0x00AE
+    wwrite(uSlot + 2,  0xFF02);       // CurrentUnitIs
+    wwrite(uSlot + 4,  HT_UID);       // 0x0043
+    wwrite(uSlot + 6,  0xFFFF);
+    wwrite(uSlot + 8,  FENIX_UID);    // 0x004D
+    wwrite(uSlot + 10, 0xFF02);       // CurrentUnitIs
+    wwrite(uSlot + 12, WARPGATE_UID); // 0x00AE
+    wwrite(uSlot + 14, 0xFFFF);
+
+    // 3) order_req_table 10워드 슬롯: Order 31(BuildProtoss1)에 Probe(64) OR High Templar(67) 허용
+    wwrite(oSlot + 0,  0x001F);       // Order 31
+    wwrite(oSlot + 2,  0xFF02);       // CurrentUnitIs
+    wwrite(oSlot + 4,  PROBE_UID);    // 64 Probe (원판 건설 보존)
+    wwrite(oSlot + 6,  0xFF01);       // Or
+    wwrite(oSlot + 8,  0xFF02);       // CurrentUnitIs
+    wwrite(oSlot + 10, HT_UID);       // 67 High Templar
+    wwrite(oSlot + 12, 0xFFFF);
+    wwrite(oSlot + 14, 0x009B);       // Order 155 잔여 슬롯(이중 0xFFFF 방지)
+    wwrite(oSlot + 16, 0xFF17);
+    wwrite(oSlot + 18, 0xFFFF);
+
+    // 4) units.dat[22][174]: RequiresPsi(0x80000) 부여 (파일론 전력장 배치 검증 + 파괴 시 정전/복전)
+    const flagsAddr = UNITS_FLAGS + WARPGATE_UID * 4;
+    dwwrite(flagsAddr, dwread(flagsAddr) | FLAG_REQUIRES_PSI);
+
+    // 4b) 4x3 타일 배치/충돌 정합 (6x8 배치 버퍼 이내, 피닉스 출구 확보)
+    dwwrite(UNITS_PLACE_BOX + WARPGATE_UID * 4, PLACE_4X3);
+    dwwrite(UNITS_COLL_BOX  + WARPGATE_UID * 8,     COLL_LT_4X3);
+    dwwrite(UNITS_COLL_BOX  + WARPGATE_UID * 8 + 4, COLL_RB_4X3);
+
+    // 5) images.dat[7][207]: Warp Gate iscript 189 -> 173 (anim 21 WarpIn, 19/20 Train, 24/27 Unpower 완비, playfram 0 전용)
+    dwwrite(IMAGES_ISCRIPT + IMG_WARPGATE * 4, SCR_GATEWAY);
+
+    // 6) 하이 템플러 명령 카드 슬롯 5(pos=8): Warp In Warp Gate(174) 등록
+    writeButtonEntry(
+        BS_HT_SLOT5,
+        8, WARPGATE_UID,
+        FN_COND_UNIT_REQ, FN_ACT_BUILD_PROTOSS,
+        WARPGATE_UID, WARPGATE_UID,
+        BTN_STR_WARPGATE, 0
+    );
+
+    // 7) 워프 게이트(174) 빈 버튼셋에 Train Fenix(77, pos=1) + Cancel Train(pos=9) 이식
+    writeButtonEntry(
+        BTN_BUF + 0,
+        1, FENIX_UID,
+        FN_COND_UNIT_REQ, FN_ACT_TRAIN,
+        FENIX_UID, FENIX_UID,
+        BTN_STR_FENIX, 0
+    );
+    writeButtonEntry(
+        BTN_BUF + 20,
+        9, 236,
+        FN_COND_IS_TRAINING, FN_ACT_CANCEL_TRAIN,
+        0, 254,
+        BTN_STR_CANCEL, 0
+    );
+    dwwrite(S_BUTTON_WARPGATE + 0, 2);
+    dwwrite(S_BUTTON_WARPGATE + 4, BTN_BUF);
+    dwwrite(S_BUTTON_WARPGATE + 8, 0xFFFF);
+
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 플레이어별 워프 게이트/피닉스 가용성(0x57F27C) 개별 전환 (가드 포함)
+function setWarpAvailability(player, uid, enabled) {
+    if (player >= 8 || uid >= 228) return 0;
+    if (enabled != 0) bwrite(AVAIL_BASE + player * 228 + uid, 1);
+    else              bwrite(AVAIL_BASE + player * 228 + uid, 0);
+    return 1;
+}
+
+// 선택적 시연 템포 조정: 워프 게이트 건설 시간 및 피닉스 훈련 시간 설정
+function setWarpTimings(gateFrames, fenixFrames) {
+    if (gateFrames == 0 || gateFrames > 6000) return 0;
+    if (fenixFrames == 0 || fenixFrames > 6000) return 0;
+    wwrite(UNITS_BUILD_TIME + WARPGATE_UID * 2, gateFrames);
+    wwrite(UNITS_BUILD_TIME + FENIX_UID * 2,    fenixFrames);
+    return 1;
+}
+
+// 프로브 또는 하이 템플러에 Order 31(BuildProtoss1) 직접 발령 (홀/짝 타일 자동 정렬 + 가드)
+function orderProtossBuild(builder, uid, x, y) {
+    if (builder == 0 || uid >= 228) return 0;
+    if (bread(builder + 0x4D) == 0 || dwread(builder + 0x08) == 0 || dwread(builder + 0x0C) == 0) return 0;
+    const slot = bread(builder + 0xA4);
+    if (slot >= 5) return 0;
+    if (x < 64 || y < 64) return 0;
+
+    const pw = wread(UNITS_PLACE_BOX + uid * 4);
+    const ph = wread(UNITS_PLACE_BOX + uid * 4 + 2);
+    var ax = x & 0xFFE0;
+    var ay = y & 0xFFE0;
+    if ((pw & 32) != 0) ax += 16;
+    if ((ph & 32) != 0) ay += 16;
+
+    wwrite(builder + 0x98 + slot * 2, uid);
+    wwrite(builder + 0x58, ax);
+    wwrite(builder + 0x5A, ay);
+    dwwrite(builder + 0x5C, 0);
+    bwrite(builder + 0x4E, 0);
+    bwrite(builder + 0x4D, 31);
+    return 1;
+}

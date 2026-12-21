@@ -1,0 +1,27 @@
+// 즉발 리콜 시연 흐름 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 1막. 마린이 신호소 위 분대를 자기 옆으로 부른다.
+    if (t == 76) T.tryInstantRecall(S.marine, S.squadX, S.squadY);
+
+    // 2막. 적 오버로드가 멀리 있는 적 저글링을 매복지로 끌어온다. 두 번 한다.
+    if (t == 120) S.spawnOverlordAndLings();
+    if (t == 172) T.tryInstantRecall(S.overlord, S.lingsX, S.lingsY);
+    if (t == 212) S.spawnMoreLings();
+    if (t == 228) T.tryInstantRecall(S.overlord, S.lingsX, S.lingsY);
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

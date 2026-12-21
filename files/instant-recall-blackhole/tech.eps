@@ -1,0 +1,33 @@
+// 즉발 리콜. 아무 유닛에 Order 137을 상태 1, 타이머 0으로 넣는다.
+// (x, y) 둘레 ±64px 상자 안에서 caster와 주인이 같은 유닛이 다음 프레임에 caster 옆으로 온다.
+// 적 병력을 끌어오려면 caster를 적 소유로 만들어서 건다. CUnit+0x4C를 직접 바꾸면 안 된다.
+
+// caster는 canRecall()을 통과한 유닛, (x, y)는 맵 안쪽 픽셀 좌표.
+function castInstantRecall(caster, x, y) {
+    wwrite(caster + 0x58, x);
+    wwrite(caster + 0x5A, y);
+    bwrite(caster + 0x54, 0);   // 타이머 0 + 상태 1: 에너지 검사와 22프레임 대기를 건너뛴다
+    bwrite(caster + 0x4E, 1);
+    bwrite(caster + 0x85, 0);   // 0이 아니면 9프레임 주기 대기에 걸린다
+    bwrite(caster + 0x4D, 137);
+}
+
+// 걸어도 안 나가는 유닛, 걸면 하던 일이 끊기는 유닛을 거른다.
+function canRecall(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 76) return 0;            // 죽는 중, 업그레이드 중인 건물
+    if ((dwread(u + 0xDC) & 0x461) != 0x001) return 0;  // 다 지어졌고, 어디 타 있지 않고, 비활성 아님
+    if (bread(u + 0x117) != 0) return 0;                // 락다운
+    if (bread(u + 0x119) != 0) return 0;                // 스테이시스
+    if (bread(u + 0x124) != 0) return 0;                // 마엘스트롬
+    return 1;
+}
+
+// 가드까지 한 번에. 못 걸면 0.
+function tryInstantRecall(caster, x, y) {
+    if (canRecall(caster) == 0) return 0;
+    if (x >= wread(0x57F1D4) * 32 || y >= wread(0x57F1D6) * 32) return 0;  // 맵 밖, 음수로 넘어간 좌표
+    castInstantRecall(caster, x, y);
+    return 1;
+}

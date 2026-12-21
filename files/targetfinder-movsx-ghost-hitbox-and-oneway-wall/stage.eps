@@ -1,0 +1,580 @@
+// targetfinder-movsx-ghost-hitbox-and-oneway-wall:
+//   - [J] Part A: 유령 히트박스 보스(아콘) (+200,+200) 생성 -> 200px 보행 강체 동행 ->
+//                 본체 A 스플래시+스톰 100% 면역 -> 허공 B(+200,+200) 1x1 Bring + 뮤탈 튕김 + EMP + 플레이그 직격
+//   - [K] Part B: ElapsedTime=650(>=600) 상태에서 Order 155 실시간 재앵커링(-200,+200) + 깃발 0건 확인 +
+//                 새 허공 B' 1x1 Bring/EMP 직격 + 보너스 0x400000 일방통행 건물 결계(아군 vs 적군) 시연
+//   - [F12]: 650초 조건 4사분면 연속 재앵커링 + 깃발 0건 + 가드 거부 검증
+import tech as T;
+
+const KEY_BASE   = 0x596A18;
+const TECH_RES   = 0x58CF44; // SC tech researched u8[12][24] (1=Storm, 12=Plague, 16=EMP)
+const UID_MARINE = 0;
+const UID_VESSEL = 9;
+const UID_TANK_S = 30;
+const UID_ZERGL  = 37;
+const UID_MUTA   = 43;
+const UID_DEFIL  = 46;
+const UID_TEMPL  = 67;
+const UID_ARCHON = 68;
+const UID_DEPOT  = 109;
+const UID_FLAG   = 215;
+
+const CAM_X = 960;
+const CAM_Y = 960;
+
+var t            = 0;
+var prevJ        = 0;
+var prevK        = 0;
+var prevL        = 0;
+var prevF12      = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+var phase        = 0; // 1=PartA 진행, 2=PartB 진행
+var subStep      = 0;
+var subTimer     = 0;
+
+var uBoss        = 0;
+var uTank        = 0;
+var uBait        = 0;
+var uCaster      = 0;
+var uMuta        = 0;
+var uAllyMar     = 0;
+var uEnemyMar    = 0;
+const wallU      = EUDArray(3);
+var bossShSnap   = 0;
+var bossHpSnap   = 0;
+
+// 관측 지표 (Deaths P8 200..215)
+var walkedOk     = 0; // 201: 보스 200px 보행 완료
+var immunityOk   = 0; // 202: 본체 A 시즈 스플래시 + 사이오닉 스톰 피해 0
+var bringBOk     = 0; // 203: 허공 B(+200,+200) 1x1 Bring 적중 & 본체 A Bring 0
+var glaveBOk     = 0; // 204: 허공 B 뮤탈 글레이브 튕김 -> 본체 A 실드 피해
+var empBOk       = 0; // 205: 허공 B EMP -> 본체 A 실드 0
+var plagueBOk    = 0; // 206: 허공 B 플레이그 -> 본체 A +0x120 > 0
+var noFlagOk     = 0; // 207: ElapsedTime=650 Order 155 재앵커링 후 깃발(215) 0건
+var reanchorOk   = 0; // 208: 새 허공 B'(-200,+200) 1x1 Bring & EMP 직격 (구 B Bring 0)
+var oneWayAlly   = 0; // 209: 일방통행 결계 아군 통과 여부/차단 결과 (0=차단, 1=통과)
+var oneWayEnemy  = 0; // 210: 일방통행 결계 적군 통과 여부/차단 결과 (1=직진 통과)
+
+// F12 스트레스 상태
+var stStep       = 0;
+var stQuadIdx    = 0;
+var stQuadOk     = 0;
+var stMask       = 0;
+var stDone       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function pollKeyEdge(vk, prev) {
+    const cur = (bread(KEY_BASE + vk) != 0) ? 1 : 0;
+    return (cur == 1 && prev == 0) ? 1 : 0;
+}
+
+function pinHold(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FDFFFF);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function clearArena() {
+    T.finishReanchorOrder155(T.ORD_GUARD);
+    RemoveUnit(UID_ARCHON, P3);
+    RemoveUnit(UID_ZERGL,  P3);
+    RemoveUnit(UID_MARINE, P3);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_TANK_S, P1);
+    RemoveUnit(UID_TEMPL,  P1);
+    RemoveUnit(UID_MUTA,   P1);
+    RemoveUnit(UID_VESSEL, P1);
+    RemoveUnit(UID_DEFIL,  P1);
+    RemoveUnit(UID_DEPOT,  P1);
+    RemoveUnit(UID_FLAG,   AllPlayers);
+    uBoss = 0; uTank = 0; uBait = 0; uCaster = 0; uMuta = 0;
+    uAllyMar = 0; uEnemyMar = 0;
+    for (var i = 0; i < 3; i++) wallU[i] = 0;
+}
+
+function checkBring1x1(x, y) {
+    // Bring 1칸 캐시는 로케이션 ID 기준이므로 Anywhere로 캐시를 비운 뒤 Location 1을 fresh 판정한다.
+    if (Bring(P8, AtLeast, 1, 0, $L("Anywhere"))) {}
+    setloc($L("Location 1"), x, y, x + 1, y + 1);
+    if (Bring(P3, AtLeast, 1, UID_ARCHON, $L("Location 1"))) return 1;
+    return 0;
+}
+
+// [J] Part A: 유령 히트박스 보스 생성(+200,+200) -> 보행 -> 면역 -> 4종 허공 직격
+function startPartA() {
+    clearArena();
+    phase = 1; subStep = 0; subTimer = 0;
+    walkedOk = 0; immunityOk = 0; bringBOk = 0; glaveBOk = 0; empBOk = 0; plagueBOk = 0;
+
+    // P1 기술 개방: EMP(2), Plague(15), Storm(19)
+    bwrite(TECH_RES + 0 * 24 + 2,  1);
+    bwrite(TECH_RES + 0 * 24 + 15, 1);
+    bwrite(TECH_RES + 0 * 24 + 19, 1);
+
+    // 보스 A(P3 아콘)를 (740, 848)에 (+272, +192, hw=8, hh=8 -> L=-264, R=+280, T=-184, B=+200)으로 생성!
+    // (dx-hw=264 > maxUnitWidth 256이므로 본체 A 1x1 Bring은 0, 허공 B 1x1 Bring은 1로 완전 분리)
+    boxLoc($L("Location 1"), 740, 848, 8);
+    uBoss = T.spawnGhostHitboxUnit(UID_ARCHON, P3, $L("Location 1"), 272, 192, 8, 8);
+    if (uBoss != 0) {
+        dwwrite(uBoss + 0x08, 350 * 256);
+        dwwrite(uBoss + 0x60, 350 * 256);
+        dwwrite(uBoss + 0xDC, dwread(uBoss + 0xDC) & 0xF7FFFFFF);
+        // 200px 동쪽 (940, 848)으로 이동 명령!
+        wwrite(uBoss + 0x58, 940);
+        wwrite(uBoss + 0x5A, 848);
+        dwwrite(uBoss + 0x5C, 0);
+        bwrite(uBoss + 0x4E, 0);
+        bwrite(uBoss + 0x4D, 6); // Order 6 Move
+    }
+}
+
+// [K] Part B: 650초 조건 Order 155 재앵커링(-240,+192) + 일방통행 건물 결계
+function startPartB() {
+    if (T.isAliveUnit(uBoss) == 0) {
+        clearArena();
+        boxLoc($L("Location 1"), 940, 848, 8);
+        uBoss = T.spawnGhostHitboxUnit(UID_ARCHON, P3, $L("Location 1"), 272, 192, 8, 8);
+    } else {
+        RemoveUnit(UID_ZERGL,  P3);
+        RemoveUnit(UID_MARINE, P3);
+        RemoveUnit(UID_MARINE, P1);
+        RemoveUnit(UID_TANK_S, P1);
+        RemoveUnit(UID_TEMPL,  P1);
+        RemoveUnit(UID_MUTA,   P1);
+        RemoveUnit(UID_VESSEL, P1);
+        RemoveUnit(UID_DEFIL,  P1);
+        RemoveUnit(UID_DEPOT,  P1);
+        RemoveUnit(UID_FLAG,   AllPlayers);
+        uTank = 0; uBait = 0; uCaster = 0; uMuta = 0; uAllyMar = 0; uEnemyMar = 0;
+        for (var i = 0; i < 3; i++) wallU[i] = 0;
+    }
+
+    phase = 2; subStep = 0; subTimer = 0;
+    noFlagOk = 0; reanchorOk = 0; oneWayAlly = 0; oneWayEnemy = 0;
+    bwrite(TECH_RES + 0 * 24 + 2, 1);
+
+    if (uBoss != 0) {
+        dwwrite(uBoss + 0x08, 350 * 256);
+        dwwrite(uBoss + 0x60, 350 * 256);
+        bwrite(uBoss + 0x11A, 0);
+        pinHold(uBoss);
+        // Game+0xE608(ElapsedTime)을 650(>=600)으로 설정해 깃발 스폰 위험 구간 직전 조건을 즉시 조성!
+        dwwrite(T.ELAPSED_TIME, 650);
+        // 실시간 약점 이동: (+272, +192) -> (-240, +192) (L=+248, R=-232, T=-184, B=+200)
+        T.beginReanchorOrder155(uBoss, 0 - 240, 192, 8, 8);
+    }
+}
+
+function tickPartA() {
+    if (T.isAliveUnit(uBoss) == 0) return;
+    subTimer += 1;
+    const ax = wread(uBoss + 0x28);
+    const ay = wread(uBoss + 0x2A);
+    const bx = ax + 272;
+    const by = ay + 192;
+
+    // Step 0: 보스 200px 이동 완료 대기 -> (940, 848) 고정 + 시즈탱크 스플래시 & 사이오닉 스톰 본체 직격!
+    if (subStep == 0) {
+        if (ax >= 932 || subTimer >= 120) {
+            walkedOk = (ax >= 932) ? 1 : 0;
+            pinHold(uBoss);
+            dwwrite(uBoss + 0x08, 350 * 256);
+            dwwrite(uBoss + 0x60, 350 * 256);
+            bossHpSnap = dwread(uBoss + 0x08);
+            bossShSnap = dwread(uBoss + 0x60);
+
+            // 본체 A 바로 아래 12px에 적 저글링 미끼 + 시즈탱크 포격(Order 100) + 하이템플러 사이오닉 스톰 직격!
+            boxLoc($L("Location 1"), ax, ay + 12, 8);
+            uBait = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_ZERGL, $L("Location 1"), P3);
+            if (dwread(T.NEXT_UNIT) == uBait) uBait = 0;
+            if (uBait != 0) pinHold(uBait);
+
+            boxLoc($L("Location 1"), ax - 160, ay + 12, 16);
+            uTank = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_TANK_S, $L("Location 1"), P1);
+            if (dwread(T.NEXT_UNIT) == uTank) uTank = 0;
+            if (uTank != 0 && uBait != 0) {
+                wwrite(uTank + 0x58, wread(uBait + 0x28));
+                wwrite(uTank + 0x5A, wread(uBait + 0x2A));
+                dwwrite(uTank + 0x5C, uBait);
+                bwrite(uTank + 0x4E, 0);
+                bwrite(uTank + 0x85, 0);
+                bwrite(uTank + 0x4D, 100); // Siege Tank AttackUnit = Order 100
+            }
+
+            boxLoc($L("Location 1"), ax - 96, ay - 24, 16);
+            uCaster = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_TEMPL, $L("Location 1"), P1);
+            if (dwread(T.NEXT_UNIT) == uCaster) uCaster = 0;
+            if (uCaster != 0) {
+                wwrite(uCaster + 0xA2, 200 * 256);
+                wwrite(uCaster + 0x58, ax);
+                wwrite(uCaster + 0x5A, ay);
+                dwwrite(uCaster + 0x5C, 0);
+                bwrite(uCaster + 0x4E, 0);
+                bwrite(uCaster + 0x85, 0);
+                bwrite(uCaster + 0x4D, 142); // Psionic Storm
+            }
+            subStep = 1;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 1: 스플래시(저글링 사망) + 스톰 48틱 경과 후 본체 A 완전 면역 확인 -> 1x1 Bring + 뮤탈 글레이브 튕김!
+    if (subStep == 1) {
+        if (subTimer >= 52) {
+            const baitDead = (uBait == 0 || T.isAliveUnit(uBait) == 0) ? 1 : 0;
+            if (baitDead == 1 && dwread(uBoss + 0x08) == bossHpSnap && dwread(uBoss + 0x60) == bossShSnap) {
+                immunityOk = 1;
+            }
+            RemoveUnit(UID_TANK_S, P1);
+            RemoveUnit(UID_TEMPL,  P1);
+            RemoveUnit(UID_ZERGL,  P3);
+            uTank = 0; uCaster = 0; uBait = 0;
+
+            // 1x1 Bring 검증: 허공 B(bx, by) == 1 && 본체 A(ax, ay) == 0
+            if (checkBring1x1(bx, by) == 1 && checkBring1x1(ax, ay) == 0) {
+                bringBOk = 1;
+            }
+
+            // 허공 B 바로 옆(bx - 24, by)에 저글링 미끼 + 뮤탈리스크 사격 -> 글레이브 튕김이 허공 B 직격!
+            boxLoc($L("Location 1"), bx - 24, by, 8);
+            uBait = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_ZERGL, $L("Location 1"), P3);
+            if (dwread(T.NEXT_UNIT) == uBait) uBait = 0;
+            if (uBait != 0) {
+                pinHold(uBait);
+                dwwrite(uBait + 0x08, 300 * 256);
+            }
+
+            boxLoc($L("Location 1"), bx - 84, by, 16);
+            uMuta = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_MUTA, $L("Location 1"), P1);
+            if (dwread(T.NEXT_UNIT) == uMuta) uMuta = 0;
+            if (uMuta != 0 && uBait != 0) {
+                wwrite(uMuta + 0x58, wread(uBait + 0x28));
+                wwrite(uMuta + 0x5A, wread(uBait + 0x2A));
+                dwwrite(uMuta + 0x5C, uBait);
+                bwrite(uMuta + 0x4E, 0);
+                bwrite(uMuta + 0x85, 0);
+                bwrite(uMuta + 0x4D, 10);
+            }
+            subStep = 2;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 2: 뮤탈 튕김 피해 감지 -> 허공 B에 사이언스 베슬 EMP 시전!
+    if (subStep == 2) {
+        if (dwread(uBoss + 0x60) < bossShSnap) {
+            glaveBOk = 1;
+        }
+        if (glaveBOk == 1 || subTimer >= 60) {
+            RemoveUnit(UID_MUTA,  P1);
+            RemoveUnit(UID_ZERGL, P3);
+            uMuta = 0; uBait = 0;
+
+            boxLoc($L("Location 1"), bx - 96, by, 16);
+            uCaster = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_VESSEL, $L("Location 1"), P1);
+            if (dwread(T.NEXT_UNIT) == uCaster) uCaster = 0;
+            if (uCaster != 0) {
+                wwrite(uCaster + 0xA2, 200 * 256);
+                wwrite(uCaster + 0x58, bx);
+                wwrite(uCaster + 0x5A, by);
+                dwwrite(uCaster + 0x5C, 0);
+                bwrite(uCaster + 0x4E, 0);
+                bwrite(uCaster + 0x85, 0);
+                bwrite(uCaster + 0x4D, 122); // Order 122 CastEMPShockwave
+            }
+            subStep = 3;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 3: EMP 실드 0 감지 -> 허공 B에 디파일러 플레이그 시전!
+    if (subStep == 3) {
+        if (dwread(uBoss + 0x60) == 0) {
+            empBOk = 1;
+        }
+        if (empBOk == 1 || subTimer >= 60) {
+            RemoveUnit(UID_VESSEL, P1);
+            uCaster = 0;
+
+            boxLoc($L("Location 1"), bx - 96, by, 16);
+            uCaster = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_DEFIL, $L("Location 1"), P1);
+            if (dwread(T.NEXT_UNIT) == uCaster) uCaster = 0;
+            if (uCaster != 0) {
+                wwrite(uCaster + 0xA2, 200 * 256);
+                wwrite(uCaster + 0x58, bx);
+                wwrite(uCaster + 0x5A, by);
+                dwwrite(uCaster + 0x5C, 0);
+                bwrite(uCaster + 0x4E, 0);
+                bwrite(uCaster + 0x85, 0);
+                bwrite(uCaster + 0x4D, 144); // Plague
+            }
+            subStep = 4;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 4: 플레이그 적중(CUnit+0x11A plagueTimer > 0) 감지
+    if (subStep == 4) {
+        if (bread(uBoss + 0x11A) > 0) {
+            plagueBOk = 1;
+            RemoveUnit(UID_DEFIL, P1);
+            uCaster = 0;
+            subStep = 5;
+        }
+    }
+}
+
+function tickPartB() {
+    if (T.isAliveUnit(uBoss) == 0) return;
+    subTimer += 1;
+    const ax = wread(uBoss + 0x28);
+    const ay = wread(uBoss + 0x2A);
+    const oldBx = ax + 272;
+    const oldBy = ay + 192;
+    const newBx = ax - 240;
+    const newBy = ay + 192;
+
+    // Step 0 (T+1): Order 155 완료 후 DAT 원복 + Order 2 덮어쓰기 -> 깃발 0건 + 새 약점 B'(-200,+200) EMP 발사 + 일방통행 결계 생성!
+    if (subStep == 0) {
+        T.finishReanchorOrder155(T.ORD_GUARD);
+        pinHold(uBoss);
+        if (Bring(AllPlayers, Exactly, 0, UID_FLAG, $L("Anywhere"))) {
+            noFlagOk = 1;
+        }
+
+        // 새 허공 B'(-200, +200)에 EMP 발사!
+        boxLoc($L("Location 1"), newBx + 96, newBy, 16);
+        uCaster = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_VESSEL, $L("Location 1"), P1);
+        if (dwread(T.NEXT_UNIT) == uCaster) uCaster = 0;
+        if (uCaster != 0) {
+            wwrite(uCaster + 0xA2, 200 * 256);
+            wwrite(uCaster + 0x58, newBx);
+            wwrite(uCaster + 0x5A, newBy);
+            dwwrite(uCaster + 0x5C, 0);
+            bwrite(uCaster + 0x4E, 0);
+            bwrite(uCaster + 0x85, 0);
+            bwrite(uCaster + 0x4D, 122); // Order 122 CastEMPShockwave
+        }
+
+        // 보너스: P1 보급고 3기 세로 결계(x=976, y=944/1008/1072)에 0x400000 설정
+        for (var i = 0; i < 3; i++) {
+            boxLoc($L("Location 1"), 976, 944 + i * 64, 32);
+            const wu = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_DEPOT, $L("Location 1"), P1);
+            wallU[i] = (dwread(T.NEXT_UNIT) != wu) ? wu : 0;
+            if (wallU[i] != 0) {
+                T.setOneWayBuildingBarrier(wallU[i], 1);
+                dwwrite(wallU[i] + 0xDC, dwread(wallU[i] + 0xDC) | 0x04000000);
+            }
+        }
+
+        // 아군 P1 마린 vs 적군 P3 마린을 중앙 보급고(976, 1008) 정면 왼쪽(896)에서 오른쪽(1088)으로 직진 이동 명령!
+        boxLoc($L("Location 1"), 896, 996, 8);
+        uAllyMar = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_MARINE, $L("Location 1"), P1);
+        if (dwread(T.NEXT_UNIT) == uAllyMar) uAllyMar = 0;
+        if (uAllyMar != 0) {
+            dwwrite(uAllyMar + 0xDC, dwread(uAllyMar + 0xDC) | 0x04000000);
+            wwrite(uAllyMar + 0x58, 1088);
+            wwrite(uAllyMar + 0x5A, 996);
+            bwrite(uAllyMar + 0x4E, 0);
+            bwrite(uAllyMar + 0x4D, 6);
+        }
+
+        boxLoc($L("Location 1"), 896, 1020, 8);
+        uEnemyMar = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_MARINE, $L("Location 1"), P3);
+        if (dwread(T.NEXT_UNIT) == uEnemyMar) uEnemyMar = 0;
+        if (uEnemyMar != 0) {
+            dwwrite(uEnemyMar + 0xDC, dwread(uEnemyMar + 0xDC) | 0x04000000);
+            wwrite(uEnemyMar + 0x58, 1088);
+            wwrite(uEnemyMar + 0x5A, 1020);
+            bwrite(uEnemyMar + 0x4E, 0);
+            bwrite(uEnemyMar + 0x4D, 6);
+        }
+
+        subStep = 1;
+        subTimer = 0;
+        return;
+    }
+
+    if (subStep == 1) {
+        if (Bring(AllPlayers, AtLeast, 1, UID_FLAG, $L("Anywhere"))) {
+            noFlagOk = 0;
+        }
+        if (reanchorOk == 0 && dwread(uBoss + 0x60) == 0 && checkBring1x1(oldBx, oldBy) == 0) {
+            reanchorOk = 1;
+            RemoveUnit(UID_VESSEL, P1);
+            uCaster = 0;
+        }
+        // 매 프레임 아군·적군 마린을 보급고 정면 통과 목표(1088)로 유지하며 건물 중앙 관통 여부 계측
+        if (T.isAliveUnit(uAllyMar) == 1) {
+            const mx = wread(uAllyMar + 0x28);
+            const my = wread(uAllyMar + 0x2A);
+            if (mx >= 944 && mx <= 1008 && my >= 980 && my <= 1036) oneWayAlly = 1; // 건물 관통함
+        }
+        if (T.isAliveUnit(uEnemyMar) == 1) {
+            const ex = wread(uEnemyMar + 0x28);
+            const ey = wread(uEnemyMar + 0x2A);
+            if (ex >= 944 && ex <= 1008 && ey >= 980 && ey <= 1036) oneWayEnemy = 1; // 건물 관통함
+        }
+    }
+}
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    CenterView($L("Location 1"));
+    startPartA();
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const f12 = pollKeyEdge(0x7B, prevF12);
+        prevF12 = (bread(KEY_BASE + 0x7B) != 0) ? 1 : 0;
+        if (f12 == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+            stStep = 0; stQuadIdx = 0; stQuadOk = 0; stMask = 0; stDone = 0;
+        }
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+
+    t += 1;
+    if (phase == 1) tickPartA();
+    else if (phase == 2) tickPartB();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const kJ = pollKeyEdge(0x4A, prevJ); prevJ = (bread(KEY_BASE + 0x4A) != 0) ? 1 : 0;
+    const kK = pollKeyEdge(0x4B, prevK); prevK = (bread(KEY_BASE + 0x4B) != 0) ? 1 : 0;
+    const kL = pollKeyEdge(0x4C, prevL); prevL = (bread(KEY_BASE + 0x4C) != 0) ? 1 : 0;
+    if (kJ == 1) { keyFlashSlot = 1; keyFlashTick = 18; return 1; }
+    if (kK == 1) { keyFlashSlot = 2; keyFlashTick = 18; return 2; }
+    if (kL == 1) { keyFlashSlot = 3; keyFlashTick = 18; return 3; }
+    return 0;
+}
+
+function resetStage() {
+    startPartA();
+}
+
+// [F12] 스트레스:
+//   Bit 1: 경계 가드 거부(건물 유령 스폰 거부, 반폭 0 거부, 비건물 일방통행 결계 거부)
+//   Bit 2: ElapsedTime=650에서 8회 연속 4사분면 Order 155 재앵커링 -> 깃발 0건 & 8/8 1x1 Bring 일치
+//   Bit 4: 전역 units.dat[36]/[38] 청결 확인
+function tickStress() {
+    if (stStep == 0) {
+        clearArena();
+        dwwrite(T.ELAPSED_TIME, 650);
+
+        boxLoc($L("Location 1"), 960, 960, 8);
+        const r1 = T.spawnGhostHitboxUnit(UID_DEPOT, P3, $L("Location 1"), 200, 200, 8, 8); // 건물 거부
+        const r2 = T.spawnGhostHitboxUnit(UID_ARCHON, P3, $L("Location 1"), 200, 200, 0, 8); // 반폭 0 거부
+        uBoss = T.spawnGhostHitboxUnit(UID_ARCHON, P3, $L("Location 1"), 200, 200, 8, 8);
+        const r3 = T.setOneWayBuildingBarrier(uBoss, 1); // 비건물 거부
+        if (r1 == 0 && r2 == 0 && r3 == 0 && uBoss != 0) {
+            stMask |= 1;
+        }
+        if (uBoss != 0) pinHold(uBoss);
+        stQuadIdx = 0;
+        stQuadOk  = 0;
+        stStep    = 1;
+        return;
+    }
+
+    if (stStep == 1) {
+        if (stQuadIdx >= 8) {
+            if (stQuadOk == 8 && Bring(AllPlayers, Exactly, 0, UID_FLAG, $L("Anywhere"))) {
+                stMask |= 2;
+            }
+            if (T.rePending == 0) stMask |= 4;
+            stDone = 1;
+            stStep = 3;
+            return;
+        }
+        const q = stQuadIdx & 3;
+        const dx = (q == 0) ? 272 : ((q == 1) ? 288 : ((q == 2) ? 304 : 268));
+        const dy = (q == 0) ? 160 : ((q == 1) ? 192 : ((q == 2) ? 140 : 220));
+        dwwrite(T.ELAPSED_TIME, 650);
+        T.beginReanchorOrder155(uBoss, dx, dy, 8, 8);
+        stStep = 2;
+        return;
+    }
+
+    if (stStep == 2) {
+        T.finishReanchorOrder155(T.ORD_GUARD);
+        pinHold(uBoss);
+        const q = stQuadIdx & 3;
+        const dx = (q == 0) ? 272 : ((q == 1) ? 288 : ((q == 2) ? 304 : 268));
+        const dy = (q == 0) ? 160 : ((q == 1) ? 192 : ((q == 2) ? 140 : 220));
+        const ax = wread(uBoss + 0x28);
+        const ay = wread(uBoss + 0x2A);
+        if (checkBring1x1(ax + dx, ay + dy) == 1 && checkBring1x1(ax, ay) == 0) {
+            stQuadOk += 1;
+        }
+        stQuadIdx += 1;
+        stStep = 1;
+        return;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,           200);
+    SetDeaths(P8, SetTo, walkedOk,    201);
+    SetDeaths(P8, SetTo, immunityOk,  202);
+    SetDeaths(P8, SetTo, bringBOk,    203);
+    SetDeaths(P8, SetTo, glaveBOk,    204);
+    SetDeaths(P8, SetTo, empBOk,      205);
+    SetDeaths(P8, SetTo, plagueBOk,   206);
+    SetDeaths(P8, SetTo, noFlagOk,    207);
+    SetDeaths(P8, SetTo, reanchorOk,  208);
+    SetDeaths(P8, SetTo, oneWayAlly,  209);
+    SetDeaths(P8, SetTo, oneWayEnemy, 210);
+    SetDeaths(P8, SetTo, stQuadOk,    212);
+    SetDeaths(P8, SetTo, stMask,      213);
+    SetDeaths(P8, SetTo, stDone,      215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (phase == 1) {
+            printAt(0, "\x03[Ghost Hitbox MOVSX] \x04Walk:\x07{}\x04 BodyImm:\x07{}\x04 BringB:\x07{}\x04 Glave:\x07{}\x04 EMP:\x07{}\x04 Plague:\x07{}", walkedOk, immunityOk, bringBOk, glaveBOk, empBOk, plagueBOk);
+        } else {
+            printAt(0, "\x03[Order 155 Re-Anchor & One-Way Wall] \x04NoFlag:\x07{}\x04 NewB_EMP:\x07{}\x04 AllyPass:\x07{}\x04 EnemyPass:\x07{}", noFlagOk, reanchorOk, oneWayAlly, oneWayEnemy);
+        }
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Ghost Hitbox Walk + Immunity + 4 Hits\x04   [K] Order 155 Teleport + One-Way Wall   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Ghost Hitbox Walk + Immunity + 4 Hits   \x07[K] Order 155 Teleport + One-Way Wall\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Ghost Hitbox Walk + Immunity + 4 Hits   [K] Order 155 Teleport + One-Way Wall   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Ghost Hitbox Walk + Immunity + 4 Hits   [K] Order 155 Teleport + One-Way Wall   [L] Reset");
+    }
+}

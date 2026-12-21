@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-154","table":"orders","index":154,"name":"Idle (CTF COP)","does":"자기 영역 안을 살펴 Flag를 거둠. 같은 소유자 일꾼이 들고 온 Flag와 영역에 놓인 다른 소유자의 Flag를 없애고 그 Flag 소유자에 대한 처리를 부름","ends":"스스로 끝나지 않음","runs":"9프레임마다"}

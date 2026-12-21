@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-140","table":"orders","index":140,"name":"Idle (Scanner Sweep)","does":"The Scanner Sweep unit waits for its own animation to end","ends":"Goes on to Die(0) when the animation-end signal comes","runs":"every 9 frames"}

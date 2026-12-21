@@ -1,0 +1,8 @@
+[main]
+input: order33-coop-multibuilder-swarm-base.scx
+output: order33-coop-multibuilder-swarm.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

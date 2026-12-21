@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-131","table":"orders","index":131,"name":"Cloak Nearby Units (Freezes the casting unit)","does":"Has no handler. Does nothing as a main order. Used as the Arbiter's secondary order for cloaking nearby units","ends":"Does not end on its own","runs":"not processed"}

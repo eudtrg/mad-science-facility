@@ -1,0 +1,32 @@
+// orders8-native-modeswitch-shift-queue:
+// 런타임 트리거, 버튼 배열, 유닛 표 수정 없이 orders.dat[8]과 orders.dat[16]만으로
+// 시즈, 언시즈, 버로우, 스파이더 마인, 바닐라 마법의 네이티브 Shift 예약을 해금한다.
+// 무대 배치, 3막 연출, 샌드박스, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOriginals();
+    T.enableNativeShiftQueue();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    var req = S.pendingTechMode();
+    if (req == 1) {
+        T.enableNativeShiftQueue();
+        S.onTechModeApplied();
+    } else if (req == 2) {
+        T.disableNativeShiftQueue();
+        S.onTechModeApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

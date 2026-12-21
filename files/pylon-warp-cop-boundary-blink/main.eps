@@ -1,0 +1,40 @@
+// pylon-warp-cop-boundary-blink: 파일론 격자 600초 경계 점멸과 깃발 투하 및 적 깃발 소거 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+
+    // 6개 연동 주소 일괄 설치:
+    //  A) 질럿(65) 명령 카드(s_button[65]) 7번 슬롯에 PlaceCOP 점멸 버튼 추가
+    //  B) 오더 0x9B 요구 바이트코드에 질럿(65) 허용
+    //  C) 질럿 배치 크기 1x1 타일(32x32) 설정
+    //  D) 질럿 RequiresPsi 플래그 부여 (파일론 전력장 청색 표시 및 전력 내 한정)
+    //  E) 경과 시계 600초 경계(점멸 + 닻 깃발 투하 + 오더 154 적 깃발 소거) 진입
+    //  F) 깃발(215) 고도 12 보정 (투하 직후 질럿 충돌 끼임 해제)
+    T.installPylonWarpBlink();
+}
+
+function beforeTriggerExec() {
+    // 16프레임 엔진 시계 틱으로 600초 경계가 이탈하지 않도록 매 프레임 유지
+    T.tickClockGate();
+
+    if (S.nextTick() != 0) {
+        if (S.pressedCycleClock() == 1) {
+            T.cycleClockMode();
+        }
+        if (S.pressedRespawnFlags() == 1) {
+            S.respawnEnemyFlags();
+        }
+        if (S.pressedResetZealot() == 1) {
+            S.resetZealotArena();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0); // 매 프레임 실행 (하이퍼 트리거)
+}

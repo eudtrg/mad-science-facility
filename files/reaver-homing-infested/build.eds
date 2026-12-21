@@ -1,0 +1,8 @@
+[main]
+input: reaver-homing-infested-base.scx
+output: reaver-homing-infested.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,873 @@
+// order161-king-faction-defection: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT      = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const UPG_SC_LEVEL   = 0x58D2B0; // P1 기본 업그레이드 표 (질럿 이동속도 = +34)
+const P2_MINERALS    = 0x57F0F4; // P2 광물 (사망 유령 환불 0 검증용)
+const P2_GAS         = 0x57F124; // P2 가스 (사망 유령 환불 0 검증용)
+const DAT_FLAGS_BASE = 0x664080; // units.dat[22] 특수 능력 플래그 배열
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnTank(owner, x, y) {
+    var u = spawnPtr(5, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 6) u = dwread(u + 0x70);
+    return u;
+}
+
+function spawnGoliath(owner, x, y) {
+    var u = spawnPtr(3, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 4) u = dwread(u + 0x70);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isPresent(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function spriteColor(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 255;
+    const sp = dwread(u + 0x0C);
+    if (sp == 0) return 255;
+    return bread(sp + 0x0A);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function moveUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function keepHpAtLeast(u, minHpPts) {
+    if (isAlive(u) == 0) return;
+    const minRaw = minHpPts * 256;
+    if (dwread(u + 0x08) < minRaw) dwwrite(u + 0x08, minRaw);
+}
+
+function boardBunker(mar, bnk) {
+    if (isAlive(mar) == 0 || isAlive(bnk) == 0) return;
+    if ((dwread(mar + 0xDC) & 0x20) != 0) return;
+    dwwrite(mar + 0x5C, bnk);
+    wwrite(mar + 0x58, wread(bnk + 0x28));
+    wwrite(mar + 0x5A, wread(bnk + 0x2A));
+    bwrite(mar + 0x4E, 0);
+    bwrite(mar + 0x54, 0);
+    bwrite(mar + 0x85, 0);
+    bwrite(mar + 0x4D, 92);
+}
+
+function armPlainOrder161(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 161);
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 968) -> screen_x = x - 704, screen_y = y - 777) ---
+// 좌측 P3(청록) 대조군: 단독 Order 161 마린(868, 944) + 호위 마린 + 탱크 + 벙커(마린 1 탑승)
+// 중앙 P1(빨강) 정찰병: 무적 질럿(968, 1020)
+// 우측 P2(파랑) 적 본진: 왕 피닉스(1096, 944) + 탱크/골리앗(포탑) + 벙커(마린 2 탑승) + 배럭 + 서플라이 + SCV + 마린 3
+const CAM_X = 1024;
+const CAM_Y = 968;
+
+var t = 0;
+
+// main.eps에서 참조하는 핵심 변수
+var king             = 0;
+var kingOrigDatFlags = 0;
+var savedKingDat     = 0;
+
+// 시연 액터 포인터
+var scout      = 0;
+var p3Target   = 0;
+var p3Escort   = 0;
+var p3Tank     = 0;
+var p3Bunker   = 0;
+var p3BnkMar   = 0;
+
+var p2Tank     = 0;
+var p2Goliath  = 0;
+var p2Bunker   = 0;
+var p2BnkMar0  = 0;
+var p2BnkMar1  = 0;
+var p2Barracks = 0;
+var p2Depot    = 0;
+var p2Scv      = 0;
+var p2Mar0     = 0;
+var p2Mar1     = 0;
+var p2Mar2     = 0;
+
+const p3Units = EUDArray(5);
+const p2Units = EUDArray(12);
+
+// 무대 진행 및 관측 상태
+var boardRetryTick      = 0;
+var resetPending        = 0;
+var kingArmPending      = 0;
+var ctrlColorSynced     = 0;
+var kingRestored        = 0;
+var resetCount          = 0;
+var p2DefectionRecorded = 0;
+var p2InstantTickCount  = 0;
+var p3P1Count           = 0;
+var p3RemainCount       = 0;
+var p2RemainCount       = 0;
+var p2DefectedCount     = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase       = 0;
+var stSub         = 0;
+var stWait        = 0;
+var stRound       = 0;
+var stGuardMask   = 0;
+var stDeathMask   = 0;
+var stBldgMask    = 0;
+var stLoopCount   = 0;
+var stDone        = 0;
+
+var stP1Mar       = 0;
+var stScv         = 0;
+var stVul         = 0;
+var stCar         = 0;
+var stTank        = 0;
+var stBc          = 0;
+var stDeadMar     = 0;
+var stDeadKing    = 0;
+var stOrigCcDat   = 0;
+var stOrigBcnDat  = 0;
+var stCc          = 0;
+var stBcn         = 0;
+var stBMar        = 0;
+var stBTank       = 0;
+var stPylon       = 0;
+var stGate        = 0;
+var stKing        = 0;
+var stBunker      = 0;
+var stBnkMar      = 0;
+
+function clearActors() {
+    // 건물 먼저 제거해 타일 점유와 벙커 승객을 정리한 뒤 지상·공중 유닛 제거
+    RemoveUnit(106, P1); RemoveUnit(106, P2); RemoveUnit(106, P3);
+    RemoveUnit(109, P1); RemoveUnit(109, P2); RemoveUnit(109, P3);
+    RemoveUnit(111, P1); RemoveUnit(111, P2); RemoveUnit(111, P3);
+    RemoveUnit(125, P1); RemoveUnit(125, P2); RemoveUnit(125, P3);
+    RemoveUnit(156, P1); RemoveUnit(156, P2); RemoveUnit(156, P3);
+    RemoveUnit(160, P1); RemoveUnit(160, P2); RemoveUnit(160, P3);
+    RemoveUnit(195, P1); RemoveUnit(195, P2); RemoveUnit(195, P3);
+
+    RemoveUnit(0,  P1); RemoveUnit(0,  P2); RemoveUnit(0,  P3);
+    RemoveUnit(2,  P1); RemoveUnit(2,  P2); RemoveUnit(2,  P3);
+    RemoveUnit(3,  P1); RemoveUnit(3,  P2); RemoveUnit(3,  P3);
+    RemoveUnit(5,  P1); RemoveUnit(5,  P2); RemoveUnit(5,  P3);
+    RemoveUnit(7,  P1); RemoveUnit(7,  P2); RemoveUnit(7,  P3);
+    RemoveUnit(12, P1); RemoveUnit(12, P2); RemoveUnit(12, P3);
+    RemoveUnit(65, P1); RemoveUnit(65, P2); RemoveUnit(65, P3);
+    RemoveUnit(69, P1); RemoveUnit(69, P2); RemoveUnit(69, P3);
+    RemoveUnit(72, P1); RemoveUnit(72, P2); RemoveUnit(72, P3);
+    RemoveUnit(77, P1); RemoveUnit(77, P2); RemoveUnit(77, P3);
+}
+
+function spawnDemoActors() {
+    // 중앙 P1 정찰병: 무적 질럿 (이동 속도 업그레이드 적용)
+    scout = spawnPtr(65, P1, 968, 1020);
+    if (scout != 0) {
+        boxLoc($L("Location 1"), 968, 1020, 16);
+        SetInvincibility(Enable, 65, P1, $L("Location 1"));
+        holdUnit(scout);
+    }
+
+    // 좌측 P3 대조군 (청록): 앞쪽 마린 1기에만 순수 Order 161 부여
+    p3Target = spawnPtr(0, P3, 868, 944);
+    p3Escort = spawnPtr(0, P3, 828, 984);
+    p3Tank   = spawnTank(P3, 784, 1004);
+    p3Bunker = spawnPtr(125, P3, 784, 928);
+    p3BnkMar = spawnPtr(0, P3, 784, 972);
+
+    armPlainOrder161(p3Target);
+    holdUnit(p3Escort);
+    holdUnit(p3Tank);
+    boardBunker(p3BnkMar, p3Bunker);
+
+    p3Units[0] = p3Target;
+    p3Units[1] = p3Escort;
+    p3Units[2] = p3Tank;
+    p3Units[3] = p3Bunker;
+    p3Units[4] = p3BnkMar;
+
+    // 우측 P2 적 본진 (파랑): 왕 피닉스(77) + 포탑/벙커 승객/건물/일꾼 전군 구성
+    king       = spawnPtr(77,  P2, 1096, 944);
+    p2Tank     = spawnTank(P2,     1152, 896);
+    p2Goliath  = spawnGoliath(P2,  1152, 944);
+    p2Bunker   = spawnPtr(125, P2, 1136, 1024);
+    p2BnkMar0  = spawnPtr(0,   P2, 1120, 980);
+    p2BnkMar1  = spawnPtr(0,   P2, 1152, 980);
+    p2Barracks = spawnPtr(111, P2, 1248, 912);
+    p2Depot    = spawnPtr(109, P2, 1264, 1024);
+    p2Scv      = spawnPtr(7,   P2, 1200, 1036);
+    p2Mar0     = spawnPtr(0,   P2, 1096, 896);
+    p2Mar1     = spawnPtr(0,   P2, 1196, 976);
+    p2Mar2     = spawnPtr(0,   P2, 1224, 976);
+
+    holdUnit(p2Tank);
+    holdUnit(p2Goliath);
+    holdUnit(p2Scv);
+    holdUnit(p2Mar0);
+    holdUnit(p2Mar1);
+    holdUnit(p2Mar2);
+    boardBunker(p2BnkMar0, p2Bunker);
+    boardBunker(p2BnkMar1, p2Bunker);
+
+    p2Units[0]  = king;
+    p2Units[1]  = p2Tank;
+    p2Units[2]  = p2Goliath;
+    p2Units[3]  = p2Bunker;
+    p2Units[4]  = p2BnkMar0;
+    p2Units[5]  = p2BnkMar1;
+    p2Units[6]  = p2Barracks;
+    p2Units[7]  = p2Depot;
+    p2Units[8]  = p2Scv;
+    p2Units[9]  = p2Mar0;
+    p2Units[10] = p2Mar1;
+    p2Units[11] = p2Mar2;
+
+    boardRetryTick      = 40;
+    ctrlColorSynced     = 0;
+    kingRestored        = 0;
+    p2DefectionRecorded = 0;
+    p2InstantTickCount  = 0;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Ally);
+    setcurpl(cp0);
+
+    // 전장 시야 확보 (모든 Order 161 왕·대조 유닛의 ±64px 상자 밖 176px+ 외곽에 배치)
+    boxLoc($L("Location 1"), 800,  768,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 768,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1248, 768,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 800,  1168, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1168, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1248, 1168, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // P1 질럿 이동속도 업그레이드 적용 (체험 정찰 이동 반응성 향상)
+    bwrite(UPG_SC_LEVEL + 34, 1);
+
+    if (savedKingDat == 0) {
+        kingOrigDatFlags = dwread(DAT_FLAGS_BASE + 77 * 4);
+        savedKingDat = 1;
+    }
+
+    spawnDemoActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedLeftControl() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedRightKing() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function sendScoutToControl() {
+    moveUnit(scout, 900, 964);
+}
+
+function sendScoutToKing() {
+    moveUnit(scout, 1060, 976);
+}
+
+function beginReset() {
+    if (savedKingDat == 1) {
+        dwwrite(DAT_FLAGS_BASE + 77 * 4, kingOrigDatFlags);
+    }
+    clearActors();
+    king = 0;
+    scout = 0;
+    p3Target = 0; p3Escort = 0; p3Tank = 0; p3Bunker = 0; p3BnkMar = 0;
+    p2Tank = 0; p2Goliath = 0; p2Bunker = 0; p2BnkMar0 = 0; p2BnkMar1 = 0;
+    p2Barracks = 0; p2Depot = 0; p2Scv = 0; p2Mar0 = 0; p2Mar1 = 0; p2Mar2 = 0;
+    for (var i = 0; i < 5; i++) p3Units[i] = 0;
+    for (var j = 0; j < 12; j++) p2Units[j] = 0;
+    ctrlColorSynced = 0;
+    kingRestored = 0;
+    kingArmPending = 0;
+    p2DefectionRecorded = 0;
+    p2InstantTickCount = 0;
+    resetPending = 3;
+}
+
+function readyToArmKing() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (kingArmPending == 1 && isAlive(king) == 1) {
+        kingArmPending = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function needsControlColorSync() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (ctrlColorSynced == 0 && isAlive(p3Target) == 1 && bread(p3Target + 0x4C) == 0) {
+        ctrlColorSynced = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function needsKingRestore() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (kingRestored == 0 && isAlive(king) == 1 && bread(king + 0x4C) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+function advanceRestoredKing() {
+    kingRestored = 1;
+    moveUnit(king, 1036, 944);
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stWait += 1;
+
+    // 스트레스 1: 크래시 가드 7종 차단 확인 (Human 소유, 일꾼, 벌처, 캐리어, 포탑 보조유닛, 공중, NULL/사망)
+    if (stPhase == 0) {
+        if (stWait == 1) {
+            if (savedKingDat == 1) dwwrite(DAT_FLAGS_BASE + 77 * 4, kingOrigDatFlags);
+            clearActors();
+            king = 0;
+            scout = 0;
+        } else if (stWait == 4) {
+            stP1Mar   = spawnPtr(0,  P1, 736,  832);
+            stScv     = spawnPtr(7,  P2, 960,  960);
+            stVul     = spawnPtr(2,  P2, 1010, 960);
+            stCar     = spawnPtr(72, P2, 1060, 944);
+            stTank    = spawnTank(P2,    1120, 960);
+            stBc      = spawnPtr(12, P2, 1180, 944);
+            stDeadMar = spawnPtr(0,  P2, 1240, 960);
+            holdUnit(stP1Mar);
+            holdUnit(stScv);
+            holdUnit(stVul);
+            holdUnit(stTank);
+            holdUnit(stBc);
+        } else if (stWait == 5) {
+            KillUnit(0, P2);
+        } else if (stWait == 8) {
+            if (isAlive(stP1Mar) == 1 && T.armFactionDefection(stP1Mar) == 0 && bread(stP1Mar + 0x4D) != 161) {
+                stGuardMask |= 1;
+            }
+            if (isAlive(stScv) == 1 && T.armFactionDefection(stScv) == 0 && bread(stScv + 0x4D) != 161) {
+                stGuardMask |= 2;
+            }
+            if (isAlive(stVul) == 1 && T.armFactionDefection(stVul) == 0 && bread(stVul + 0x4D) != 161) {
+                stGuardMask |= 4;
+            }
+            if (isAlive(stCar) == 1 && T.armFactionDefection(stCar) == 0 && bread(stCar + 0x4D) != 161) {
+                stGuardMask |= 8;
+            }
+            if (isAlive(stTank) == 1) {
+                const tur = dwread(stTank + 0x70);
+                if (tur != 0 && T.armFactionDefection(tur) == 0 && bread(tur + 0x4D) != 161) {
+                    stGuardMask |= 16;
+                }
+            }
+            if (isAlive(stBc) == 1 && T.armFactionDefection(stBc) == 0 && bread(stBc + 0x4D) != 161) {
+                stGuardMask |= 32;
+            }
+            if (T.armFactionDefection(0) == 0 && isAlive(stDeadMar) == 0 && T.armFactionDefection(stDeadMar) == 0) {
+                stGuardMask |= 64;
+            }
+            clearActors();
+            stPhase = 1;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 비건물 왕(피닉스 77) 무장 후 즉사 -> 크래시 0건 + P2 광물/가스 유령 환불 0 확인
+    if (stPhase == 1) {
+        if (stWait == 3) {
+            dwwrite(P2_MINERALS, 0);
+            dwwrite(P2_GAS, 0);
+            stDeadKing = spawnPtr(77, P2, 1024, 960);
+        } else if (stWait == 4) {
+            const rc = T.armFactionDefection(stDeadKing);
+            if (rc == 1 && (dwread(stDeadKing + 0xDC) & 0x02) != 0 && bread(stDeadKing + 0x4D) == 161) {
+                stDeathMask |= 1;
+            }
+            KillUnit(77, P2);
+        } else if (stWait == 12) {
+            if (isAlive(stDeadKing) == 0 && T.armFactionDefection(stDeadKing) == 0) {
+                stDeathMask |= 2;
+            }
+            if (dwread(P2_MINERALS) == 0 && dwread(P2_GAS) == 0) {
+                stDeathMask |= 4;
+            }
+            T.restoreKingAfterDefection(stDeadKing, 77, kingOrigDatFlags, 1);
+            if (dwread(DAT_FLAGS_BASE + 77 * 4) == kingOrigDatFlags) {
+                stDeathMask |= 8;
+            }
+            clearActors();
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: 건물 왕좌 2종(커맨드센터 106 DAT 무수정 / 테란 비콘 195 + 파일런·게이트웨이 일괄 전향 및 원복)
+    if (stPhase == 2) {
+        if (stSub == 0) {
+            if (stWait == 3) {
+                stOrigCcDat = dwread(DAT_FLAGS_BASE + 106 * 4);
+                stCc    = spawnPtr(106, P2, 1024, 944);
+                stBMar  = spawnPtr(0,   P2, 1144, 944);
+                stBTank = spawnTank(P2,     1196, 944);
+            } else if (stWait == 4) {
+                const rcCc = T.armFactionDefection(stCc);
+                if (rcCc == 1 && dwread(DAT_FLAGS_BASE + 106 * 4) == stOrigCcDat) {
+                    stBldgMask |= 1;
+                }
+                if (stCc != 0) {
+                    spawnPtr(69, P1, wread(stCc + 0x28), wread(stCc + 0x2A));
+                }
+            } else if (stWait >= 5) {
+                var ccOk = 0;
+                if (isAlive(stCc) == 1 && bread(stCc + 0x4C) == 0
+                    && isAlive(stBMar) == 1 && bread(stBMar + 0x4C) == 0
+                    && isAlive(stBTank) == 1 && bread(stBTank + 0x4C) == 0) {
+                    const turCc = dwread(stBTank + 0x70);
+                    if (turCc != 0 && bread(turCc + 0x4C) == 0) ccOk = 1;
+                }
+                if (ccOk == 1) {
+                    stBldgMask |= 2;
+                    clearActors();
+                    stSub = 1;
+                    stWait = 0;
+                } else if (stWait >= 24) {
+                    clearActors();
+                    stSub = 1;
+                    stWait = 0;
+                }
+            }
+        } else if (stSub == 1) {
+            if (stWait == 3) {
+                stOrigBcnDat = dwread(DAT_FLAGS_BASE + 195 * 4);
+                stBcn   = spawnPtr(195, P2, 1008, 960);
+                stPylon = spawnPtr(156, P2, 1152, 928);
+                stGate  = spawnPtr(160, P2, 1248, 912);
+                stBMar  = spawnPtr(0,   P2, 1120, 992);
+            } else if (stWait == 4) {
+                T.armFactionDefection(stBcn);
+                if (stBcn != 0) {
+                    spawnPtr(69, P1, wread(stBcn + 0x28), wread(stBcn + 0x2A));
+                }
+            } else if (stWait >= 5) {
+                var bcnOk = 0;
+                if (isAlive(stBcn) == 1 && bread(stBcn + 0x4C) == 0
+                    && isAlive(stPylon) == 1 && bread(stPylon + 0x4C) == 0
+                    && isAlive(stGate) == 1 && bread(stGate + 0x4C) == 0
+                    && isAlive(stBMar) == 1 && bread(stBMar + 0x4C) == 0) {
+                    bcnOk = 1;
+                }
+                if (bcnOk == 1 || stWait >= 24) {
+                    if (bcnOk == 1) stBldgMask |= 4;
+                    T.restoreKingAfterDefection(stBcn, 195, stOrigBcnDat, 0);
+                    if (dwread(DAT_FLAGS_BASE + 195 * 4) == stOrigBcnDat) stBldgMask |= 8;
+                    clearActors();
+                    stPhase = 3;
+                    stSub = 0;
+                    stRound = 0;
+                    stWait = 0;
+                }
+            }
+        }
+        return;
+    }
+
+    // 스트레스 4: 복합 세력(왕 피닉스 + 탱크/포탑 + 벙커/탑승 마린 + 파일런/게이트웨이 + SCV) 10회 연속 일괄 전향 및 팀색 동기화
+    if (stPhase == 3) {
+        if (stRound >= 10) {
+            clearActors();
+            stDone = 1;
+            stPhase = 4;
+            return;
+        }
+        if (stSub == 0) {
+            if (stWait == 3) {
+                stKing   = spawnPtr(77,  P2, 1024, 960);
+                stTank   = spawnTank(P2,     1100, 920);
+                stBunker = spawnPtr(125, P2, 1136, 1024);
+                stBnkMar = spawnPtr(0,   P2, 1136, 980);
+                stGate   = spawnPtr(160, P2, 1248, 912);
+                stPylon  = spawnPtr(156, P2, 1248, 1024);
+                stScv    = spawnPtr(7,   P2, 1100, 976);
+                boardBunker(stBnkMar, stBunker);
+                stSub = 1;
+                stWait = 0;
+            }
+        } else if (stSub == 1) {
+            var boarded = 0;
+            if (isPresent(stBnkMar) == 1 && (dwread(stBnkMar + 0xDC) & 0x20) != 0) boarded = 1;
+            if (boarded == 0 && (stWait == 4 || stWait == 8 || stWait == 12)) {
+                boardBunker(stBnkMar, stBunker);
+            }
+            if (boarded == 1 || stWait >= 24) {
+                T.armFactionDefection(stKing);
+                spawnPtr(65, P1, 1000, 960);
+                stSub = 2;
+                stWait = 0;
+            }
+        } else if (stSub == 2) {
+            var allP1 = 0;
+            if (isAlive(stKing) == 1 && bread(stKing + 0x4C) == 0
+                && isAlive(stTank) == 1 && bread(stTank + 0x4C) == 0
+                && isAlive(stBunker) == 1 && bread(stBunker + 0x4C) == 0
+                && isPresent(stBnkMar) == 1 && bread(stBnkMar + 0x4C) == 0 && bread(stBnkMar + 0x4D) == 5
+                && isAlive(stGate) == 1 && bread(stGate + 0x4C) == 0
+                && isAlive(stPylon) == 1 && bread(stPylon + 0x4C) == 0
+                && isAlive(stScv) == 1 && bread(stScv + 0x4C) == 0) {
+                const turL = dwread(stTank + 0x70);
+                if (turL != 0 && bread(turL + 0x4C) == 0) allP1 = 1;
+            }
+            if (allP1 == 1 || stWait >= 18) {
+                T.restoreKingAfterDefection(stKing, 77, kingOrigDatFlags, 1);
+                T.syncFactionColors(0);
+                var colOk = 0;
+                if (allP1 == 1
+                    && spriteColor(stKing) == 0 && spriteColor(stTank) == 0
+                    && spriteColor(dwread(stTank + 0x70)) == 0
+                    && spriteColor(stBunker) == 0 && spriteColor(stBnkMar) == 0
+                    && spriteColor(stGate) == 0 && spriteColor(stPylon) == 0
+                    && spriteColor(stScv) == 0) {
+                    colOk = 1;
+                }
+                if (colOk == 1
+                    && (dwread(stKing + 0xDC) & 0x02) == 0
+                    && dwread(DAT_FLAGS_BASE + 77 * 4) == kingOrigDatFlags) {
+                    stLoopCount += 1;
+                }
+                clearActors();
+                stRound += 1;
+                stSub = 0;
+                stWait = 0;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    // [L] 리셋 지연 재스폰 (RemoveUnit 완료 뒤 건물 타일 충돌 없이 정위치 배치)
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) {
+            spawnDemoActors();
+            kingArmPending = 1;
+            resetCount += 1;
+        }
+        return;
+    }
+
+    // 초반 벙커 승객 탑승 완료 보정
+    if (boardRetryTick > 0) {
+        boardRetryTick -= 1;
+        if (isPresent(p3BnkMar) == 1 && (dwread(p3BnkMar + 0xDC) & 0x20) == 0 && bread(p3BnkMar + 0x4D) != 92) {
+            boardBunker(p3BnkMar, p3Bunker);
+        }
+        if (isPresent(p2BnkMar0) == 1 && (dwread(p2BnkMar0 + 0xDC) & 0x20) == 0 && bread(p2BnkMar0 + 0x4D) != 92) {
+            boardBunker(p2BnkMar0, p2Bunker);
+        }
+        if (isPresent(p2BnkMar1) == 1 && (dwread(p2BnkMar1 + 0xDC) & 0x20) == 0 && bread(p2BnkMar1 + 0x4D) != 92) {
+            boardBunker(p2BnkMar1, p2Bunker);
+        }
+    }
+
+    // 정찰병은 이동 도착 후 경계(2/3)가 되면 홀드로 정리해 대조군에 돌진하지 않게 유지 (직접 이동 명령 허용)
+    if (isAlive(scout) == 1) {
+        const sOrd = bread(scout + 0x4D);
+        if (sOrd == 2 || sOrd == 3) holdUnit(scout);
+    }
+
+    // 복구된 왕 피닉스가 전진 도착 후 경계(2/3)가 되면 깔끔히 홀드 유지
+    if (kingRestored == 1 && isAlive(king) == 1 && wread(king + 0x28) <= 1052) {
+        const kOrd = bread(king + 0x4D);
+        if (kOrd == 2 || kOrd == 3) holdUnit(king);
+    }
+
+    // 좌측 대조군 교전 시 단독 전향 마린과 잔여 P3 분대가 죽지 않도록 체력 보전
+    keepHpAtLeast(p3Target, 30);
+    keepHpAtLeast(p3Escort, 30);
+    keepHpAtLeast(p3Tank,   100);
+    keepHpAtLeast(p3Bunker, 250);
+
+    // HUD용 실시간 전향 기수 갱신
+    var hP3 = 0;
+    for (var i = 0; i < 5; i++) {
+        const hu3 = p3Units[i];
+        if (isPresent(hu3) == 1 && bread(hu3 + 0x4C) == 0) hP3 += 1;
+    }
+    p3P1Count = hP3;
+
+    var hP2 = 0;
+    for (var j = 0; j < 12; j++) {
+        const hu2 = p2Units[j];
+        if (isPresent(hu2) == 1 && bread(hu2 + 0x4C) == 0) hP2 += 1;
+    }
+    p2DefectedCount = hP2;
+}
+
+function observe() {
+    var cP3P1  = 0;
+    var cP3Rem = 0;
+    for (var i = 0; i < 5; i++) {
+        const u3 = p3Units[i];
+        if (isPresent(u3) == 1) {
+            const o3 = bread(u3 + 0x4C);
+            if (o3 == 0) cP3P1 += 1;
+            else if (o3 == 2) cP3Rem += 1;
+        }
+    }
+    p3P1Count = cP3P1;
+    p3RemainCount = cP3Rem;
+
+    var cP2Rem = 0;
+    var cP2P1  = 0;
+    for (var j = 0; j < 12; j++) {
+        const u2 = p2Units[j];
+        if (isPresent(u2) == 1) {
+            const o2 = bread(u2 + 0x4C);
+            if (o2 == 1) cP2Rem += 1;
+            else if (o2 == 0) cP2P1 += 1;
+        }
+    }
+    p2RemainCount = cP2Rem;
+    p2DefectedCount = cP2P1;
+
+    if (Deaths(P8, Exactly, 0, 219) && resetPending == 0 && p2DefectionRecorded == 0 && cP2P1 > 0) {
+        p2InstantTickCount = cP2P1;
+        p2DefectionRecorded = 1;
+    }
+
+    // 좌측 P3 6기(유닛 5 + 탱크 포탑 1) 및 우측 P2 14기(유닛 12 + 포탑 2) 스프라이트 팀색(CSprite+0x0A) 집계
+    var p3RedSp  = 0;
+    var p3TealSp = 0;
+    for (var k = 0; k < 5; k++) {
+        const c3 = spriteColor(p3Units[k]);
+        if (c3 == 0) p3RedSp += 1;
+        else if (c3 == 2) p3TealSp += 1;
+    }
+    if (isAlive(p3Tank) == 1) {
+        const c3t = spriteColor(dwread(p3Tank + 0x70));
+        if (c3t == 0) p3RedSp += 1;
+        else if (c3t == 2) p3TealSp += 1;
+    }
+
+    var p2RedSp  = 0;
+    var p2BlueSp = 0;
+    for (var m = 0; m < 12; m++) {
+        const c2 = spriteColor(p2Units[m]);
+        if (c2 == 0) p2RedSp += 1;
+        else if (c2 == 1) p2BlueSp += 1;
+    }
+    if (isAlive(p2Tank) == 1) {
+        const c2t = spriteColor(dwread(p2Tank + 0x70));
+        if (c2t == 0) p2RedSp += 1;
+        else if (c2t == 1) p2BlueSp += 1;
+    }
+    if (isAlive(p2Goliath) == 1) {
+        const c2g = spriteColor(dwread(p2Goliath + 0x70));
+        if (c2g == 0) p2RedSp += 1;
+        else if (c2g == 1) p2BlueSp += 1;
+    }
+
+    // 특수 유닛(포탑 보조유닛 2종 + 벙커 승객 2기 + 건물 3채 + 일꾼) 및 양측 팀색 비트마스크
+    var specMask = 0;
+    if (isAlive(p2Tank) == 1) {
+        const turT = dwread(p2Tank + 0x70);
+        if (turT != 0 && bread(turT + 0x4C) == 0) specMask |= 1;
+    }
+    if (isAlive(p2Goliath) == 1) {
+        const turG = dwread(p2Goliath + 0x70);
+        if (turG != 0 && bread(turG + 0x4C) == 0) specMask |= 2;
+    }
+    if (isPresent(p2BnkMar0) == 1 && (dwread(p2BnkMar0 + 0xDC) & 0x20) != 0
+        && bread(p2BnkMar0 + 0x4C) == 0 && bread(p2BnkMar0 + 0x4D) == 5) {
+        specMask |= 4;
+    }
+    if (isPresent(p2BnkMar1) == 1 && (dwread(p2BnkMar1 + 0xDC) & 0x20) != 0
+        && bread(p2BnkMar1 + 0x4C) == 0 && bread(p2BnkMar1 + 0x4D) == 5) {
+        specMask |= 8;
+    }
+    if (isAlive(p2Bunker) == 1 && bread(p2Bunker + 0x4C) == 0
+        && isAlive(p2Barracks) == 1 && bread(p2Barracks + 0x4C) == 0
+        && isAlive(p2Depot) == 1 && bread(p2Depot + 0x4C) == 0) {
+        specMask |= 16;
+    }
+    if (isAlive(p2Scv) == 1 && bread(p2Scv + 0x4C) == 0) {
+        specMask |= 32;
+    }
+    if (p3RedSp == 1 && p3TealSp == 5) {
+        specMask |= 64;
+    }
+    if (p3RedSp == 0 && p3TealSp == 6 && p2BlueSp == 14) {
+        specMask |= 128;
+    }
+
+    // 벙커 탑승 완료 인원(P3 1 + P2 2 = 3)
+    var boardedCnt = 0;
+    if (isPresent(p3BnkMar)  == 1 && (dwread(p3BnkMar  + 0xDC) & 0x20) != 0) boardedCnt += 1;
+    if (isPresent(p2BnkMar0) == 1 && (dwread(p2BnkMar0 + 0xDC) & 0x20) != 0) boardedCnt += 1;
+    if (isPresent(p2BnkMar1) == 1 && (dwread(p2BnkMar1 + 0xDC) & 0x20) != 0) boardedCnt += 1;
+
+    // 왕 피닉스 전향 후 원복 및 실제 이동 확인 비트마스크
+    var kingMask = 0;
+    if (isAlive(king) == 1 && bread(king + 0x4C) == 0) {
+        kingMask |= 1;
+        if ((dwread(king + 0xDC) & 0x02) == 0) kingMask |= 2;
+        if (savedKingDat == 1 && dwread(DAT_FLAGS_BASE + 77 * 4) == kingOrigDatFlags) kingMask |= 4;
+        if (wread(king + 0x28) <= 1060) kingMask |= 8;
+    }
+
+    SetDeaths(P8, SetTo, t,                  200);
+    SetDeaths(P8, SetTo, p3P1Count,          201);
+    SetDeaths(P8, SetTo, p3RemainCount,      202);
+    SetDeaths(P8, SetTo, p2RemainCount,      203);
+    SetDeaths(P8, SetTo, p2DefectedCount,    204);
+    SetDeaths(P8, SetTo, p2InstantTickCount, 205);
+    SetDeaths(P8, SetTo, specMask,           206);
+    SetDeaths(P8, SetTo, boardedCnt,         207);
+    SetDeaths(P8, SetTo, kingMask,           208);
+    SetDeaths(P8, SetTo, resetCount,         209);
+    SetDeaths(P8, SetTo, stGuardMask,        210);
+    SetDeaths(P8, SetTo, stDeathMask,        211);
+    SetDeaths(P8, SetTo, stBldgMask,         212);
+    SetDeaths(P8, SetTo, stLoopCount,        213);
+    SetDeaths(P8, SetTo, p2RedSp,            214);
+    SetDeaths(P8, SetTo, stDone,             215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (p3P1Count > 0 && p2DefectedCount > 0) {
+            eprintf("\x03Left Plain: \x07{}/5 P1 \x04(1 Only)   |   \x07Right King Faction: {}/12 P1 (All Defected)", p3P1Count, p2DefectedCount);
+        } else if (p3P1Count > 0) {
+            eprintf("\x03Left Plain: \x07{}/5 P1 \x04(1 Only)   |   \x03Right King Faction: \x040/12 P1", p3P1Count);
+        } else if (p2DefectedCount > 0) {
+            eprintf("\x03Left Plain: \x040/5 P1   |   \x07Right King Faction: {}/12 P1 (All Defected)", p2DefectedCount);
+        } else {
+            eprintf("\x03Left Plain Control: \x040/5 P1   |   \x03Right King Faction: \x040/12 P1");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Touch Left Control\x04   [K] Touch Right King   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Touch Left Control   \x07[K] Touch Right King\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Touch Left Control   [K] Touch Right King   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Touch Left Control   [K] Touch Right King   [L] Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

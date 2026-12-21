@@ -1,0 +1,68 @@
+// 106채널 영웅 스킬 라우터와 5단 선입력 FIFO 시연 진입점
+import tech as T;
+import stage as S;
+
+const HERO_UID = 0;
+
+function onPluginStart() {
+    // 바닐라 값 백업과 영웅 배치를 고치기 전에 먼저 한다
+    S.initStage();
+
+    // 훈련 틱 무동작과 빈 요구 조건 칸
+    T.enableNoOpTrain(HERO_UID);
+    T.initReqSentinel();
+
+    // 채널 5개, 모두 비용 0
+    T.configureChannel(0, 50, 0, 0, 0);
+    T.configureChannel(0, 51, 0, 0, 0);
+    T.configureChannel(0, 52, 0, 0, 0);
+    T.configureChannel(0, 100, 0, 0, 0);
+    T.configureChannel(0, 105, 0, 0, 0);
+
+    // 기본 명령 3개
+    T.setRawButton(T.ARR_HERO, 0, 1, 228, T.COND_MOVE, T.ACT_MOVE, 0, 0, 664);
+    T.setRawButton(T.ARR_HERO, 1, 2, 229, T.COND_MOVE, T.ACT_STOP, 0, 0, 665);
+    T.setRawButton(T.ARR_HERO, 2, 3, 230, T.COND_ATTACK, T.ACT_ATTACK, 0, 0, 666);
+
+    // 스킬 버튼 5개
+    T.setSkillButton(T.ARR_HERO, 3, 4, 237, 50, 675);
+    T.setSkillButton(T.ARR_HERO, 4, 5, 240, 51, 678);
+    T.setSkillButton(T.ARR_HERO, 5, 6, 250, 52, 679);
+    T.setSkillButton(T.ARR_HERO, 6, 7, 311, 100, 685);
+    T.setSkillButton(T.ARR_HERO, 7, 8, 252, 105, 668);
+
+    T.installCommandCard(HERO_UID, T.ARR_HERO, 8);
+}
+
+function beforeTriggerExec() {
+    // [J] 전투 중 시전 장면
+    if (S.pressedCombatScene() == 1) {
+        T.clearQueue(S.getHero(), T.SEC_ORD_NOTHING);
+        S.startScene(1);
+    }
+
+    // [K] 5칸 대기열 장면
+    if (S.pressedFifoScene() == 1) {
+        T.clearQueue(S.getHero(), T.SEC_ORD_NOTHING);
+        S.startScene(2);
+    }
+
+    // [L] 처음부터 다시
+    if (S.pressedReset() == 1) {
+        T.clearQueue(S.getHero(), T.SEC_ORD_NOTHING);
+        S.resetStage();
+    }
+
+    // 대기열 맨 앞 채널을 꺼내 시전
+    if (S.canPopSkill() == 1) {
+        const ch = T.popFrontChannel(S.getHero(), T.SEC_ORD_NOTHING);
+        if (ch != T.QUEUE_EMPTY) S.castSkill(ch);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

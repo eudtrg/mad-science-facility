@@ -1,0 +1,696 @@
+// 앵커 워프 시연 무대: 배치, 키 입력, HUD, P8 관측, F12 자가 시험
+import tech as T;
+
+// 고정 주소와 키
+const NEXT_UNIT = 0x628438;
+const LOC_SEL = 0x6284B8;
+const SYNC_SEL = 0x6284E8;
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+const FLAG_INVINCIBLE = 0x04000000;
+
+// 공통 상태
+var t = 0;
+var sceneId = 1;
+var sceneTick = 0;
+var startupHold = 0;
+var resetCount = 0;
+var hero = 0;
+var selInit = 0;
+var selChg = 0;
+var selKept = 0;
+
+// 키 입력 에지와 강조 타이머
+var prevJ = 0;
+var prevK = 0;
+var prevL = 0;
+var prevF12 = 0;
+var flashKey = 0;
+var flashTimer = 0;
+
+// 장면 1 상태
+var s1Fired = 0;
+var s1Depot = 0;
+var s1Tank = 0;
+var s1Turret = 0;
+var s1Ultra = 0;
+var s1M1 = 0;
+var s1M2 = 0;
+var s1Guard = 0;
+var s1WarpAt = 0;
+var s1LastAt = 0;
+var s1TankMeasured = 0;
+var s1LandScd = 99;
+var s1TurretGap = 0;
+var s1DepotTmrPeak = 0;
+var s1WarpedMax = 0;
+var s1BurstSameFrame = 0;
+var s1TurretAligned = 0;
+var s1ZeroCdOk = 0;
+var s1Engaged = 0;
+var liveS1Warped = 0;
+var liveS1Dt = 0;
+var liveS1Cd = 0;
+var liveS1Gap = 0;
+
+// 장면 2 상태
+var s2Step = 0;
+var s2WaitTick = 0;
+var s2A1 = 0;
+var s2A2 = 0;
+var s2BC = 0;
+var s2Drag = 0;
+var s2Leg = 0;
+var s2WarpedMax = 0;
+var s2NonBldgTmrPeak = 0;
+var s2NonBldgSpellCd = 0;
+var s2AirLanded = 0;
+var liveS2Warped = 0;
+var liveS2Tmr = 0;
+var liveS2Cd = 0;
+
+// F12 자가 시험 상태
+var stressPhase = 0;
+var stPhaseTick = 0;
+var stressMask = 0;
+var stressBurstCnt = 0;
+var stressDone = 0;
+var stDepot = 0;
+var stP1Bldg = 0;
+var stDropship = 0;
+var stMobAnchor = 0;
+var stGuardM = 0;
+var stDepotC0 = 0;
+var stBurstCd = 99;
+var stTempU1 = 0;
+var stTempU2 = 0;
+var stTempAnchor = 0;
+const stSquad = EUDArray(8);
+
+// ---------- 보조 함수 ----------
+
+function dist1(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnAt(pl, uid, x, y, r) {
+    setLocBox($L("Location 1"), x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), pl);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function holdPos(u) {
+    if (u == 0) return;
+    bwrite(u + 0x4D, 107);
+    bwrite(u + 0x4E, 0);
+}
+
+function moveOrder(u, x, y) {
+    if (u == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 6);
+    bwrite(u + 0x85, 0);
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_INVINCIBLE);
+}
+
+function landedAlive(u, xmin) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (dwread(u + 0x80) != 0) return 0;
+    if ((dwread(u + 0xDC) & 0x40) != 0) return 0;
+    if (wread(u + 0x28) > xmin) return 1;
+    return 0;
+}
+
+// 무대 전투 유닛만 제거 (영웅 질럿 65, 승패 방지 공중 유닛 9/84는 유지)
+function clearArenaUnits() {
+    RemoveUnit(5, P1);
+    RemoveUnit(30, P1);
+    RemoveUnit(39, P1);
+    RemoveUnit(0, P1);
+    RemoveUnit(68, P1);
+    RemoveUnit(12, P1);
+    RemoveUnit(109, P1);
+    RemoveUnit(109, P2);
+    RemoveUnit(156, P2);
+    RemoveUnit(0, P2);
+    RemoveUnit(66, P2);
+    RemoveUnit(11, P2);
+}
+
+// ---------- 장면 생성 ----------
+
+function spawnScene1() {
+    s1Tank = spawnAt(P1, 5, 824, 916, 8);
+    s1Ultra = spawnAt(P1, 39, 824, 976, 8);
+    s1M1 = spawnAt(P1, 0, 876, 916, 8);
+    s1M2 = spawnAt(P1, 0, 876, 976, 8);
+
+    // 시즈 탱크 본체와 포탑 보조유닛 포인터 확보
+    foreach (ptr, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(ptr + 0x64) == 5) {
+            s1Tank = ptr;
+            s1Turret = dwread(ptr + 0x70);
+        }
+    }
+
+    holdPos(s1Tank);
+    holdPos(s1Ultra);
+    holdPos(s1M1);
+    holdPos(s1M2);
+
+    // 우측 5파일런 U자 벽과 적 서플라이 디포 앵커 (바닐라 최대 체력 500 유지)
+    s1Depot = spawnAt(P2, 109, 1168, 960, 4);
+    spawnAt(P2, 156, 1152, 896, 4);
+    spawnAt(P2, 156, 1216, 896, 4);
+    spawnAt(P2, 156, 1248, 960, 4);
+    spawnAt(P2, 156, 1152, 1024, 4);
+    spawnAt(P2, 156, 1216, 1024, 4);
+    s1Guard = spawnAt(P2, 0, 1108, 960, 4);
+    holdPos(s1Guard);
+}
+
+function spawnScene2() {
+    s2A1 = spawnAt(P1, 68, 832, 908, 8);
+    s2A2 = spawnAt(P1, 68, 832, 964, 8);
+    s2BC = spawnAt(P1, 12, 896, 920, 8);
+    holdPos(s2A1);
+    holdPos(s2A2);
+    holdPos(s2BC);
+
+    s2Drag = spawnAt(P2, 66, 1232, 920, 4);
+    if (s2Drag != 0) {
+        dwwrite(s2Drag + 0x08, 600 * 256);
+        dwwrite(s2Drag + 0x60, 120 * 256);
+        moveOrder(s2Drag, 1100, 996);
+    }
+}
+
+function startScene(sc) {
+    clearArenaUnits();
+    sceneId = sc;
+    sceneTick = 0;
+    startupHold = 0;
+
+    s1Fired = 0;
+    s1Depot = 0;
+    s1Tank = 0;
+    s1Turret = 0;
+    s1Ultra = 0;
+    s1M1 = 0;
+    s1M2 = 0;
+    s1Guard = 0;
+    s1WarpAt = 0;
+    s1LastAt = 0;
+    s1TankMeasured = 0;
+    s1LandScd = 99;
+    s1TurretGap = 0;
+    s1DepotTmrPeak = 0;
+    liveS1Warped = 0;
+    liveS1Dt = 0;
+    liveS1Cd = 0;
+    liveS1Gap = 0;
+
+    s2Step = 0;
+    s2WaitTick = 0;
+    s2A1 = 0;
+    s2A2 = 0;
+    s2BC = 0;
+    s2Drag = 0;
+    s2Leg = 0;
+    liveS2Warped = 0;
+    liveS2Tmr = 0;
+    liveS2Cd = 0;
+
+    if (sc == 1) spawnScene1();
+    else spawnScene2();
+}
+
+function initStage() {
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+
+    // 화면 밖 무적 공중 유닛: 어느 지형에서나 생성되며 승패 종료를 막음
+    var keep1 = spawnAt(P1, 9, 160, 160, 8);
+    makeInvincible(keep1);
+    holdPos(keep1);
+    var keep2 = spawnAt(P2, 84, 256, 160, 8);
+    makeInvincible(keep2);
+    holdPos(keep2);
+
+    // 시야
+    setLocBox($L("Location 1"), 832, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setLocBox($L("Location 1"), 1024, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setLocBox($L("Location 1"), 1216, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌하단 무적 영웅 질럿: 전 구간 선택 유지 확인
+    hero = spawnAt(P1, 65, 800, 1040, 4);
+    makeInvincible(hero);
+    holdPos(hero);
+
+    // 카메라 고정
+    setLocBox($L("Location 1"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+
+    startScene(1);
+    startupHold = 1;
+}
+
+function resetStage() {
+    resetCount += 1;
+    startScene(1);
+}
+
+// ---------- 키 입력 ----------
+
+function pressedBuildingScene() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_J);
+    var hit = 0;
+    if (down != 0 && prevJ == 0) {
+        hit = 1;
+        flashKey = 1;
+        flashTimer = 18;
+    }
+    prevJ = down;
+    return hit;
+}
+
+function pressedMovingScene() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_K);
+    var hit = 0;
+    if (down != 0 && prevK == 0) {
+        hit = 1;
+        flashKey = 2;
+        flashTimer = 18;
+    }
+    prevK = down;
+    return hit;
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_L);
+    var hit = 0;
+    if (down != 0 && prevL == 0) {
+        hit = 1;
+        flashKey = 3;
+        flashTimer = 18;
+    }
+    prevL = down;
+    return hit;
+}
+
+function pollStressKey() {
+    const down = bread(VK_ARRAY + KEY_STRESS);
+    if (down != 0 && prevF12 == 0) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressPhase = 0;
+            stPhaseTick = 0;
+            stressMask = 0;
+            stressBurstCnt = 0;
+            stressDone = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    prevF12 = down;
+}
+
+// ---------- 장면 1 제어 ----------
+
+function readyBuildingBurst() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (sceneId != 1 || s1Fired != 0 || s1Depot == 0) return 0;
+    var ok = 0;
+    if (startupHold == 1) {
+        if (selInit == 1 && sceneTick >= 30) ok = 1;
+        if (sceneTick >= 48) ok = 1;
+    } else {
+        if (sceneTick >= 18) ok = 1;
+    }
+    if (ok == 0) return 0;
+    s1Fired = 1;
+    return 1;
+}
+
+function getDepot() { return s1Depot; }
+function getTank() { return s1Tank; }
+function getUltra() { return s1Ultra; }
+function getMarine1() { return s1M1; }
+function getMarine2() { return s1M2; }
+
+function updateScene1() {
+    if (s1Fired == 0) return;
+
+    if (T.isAliveUnit(s1Depot) == 1) {
+        const dtm = bread(s1Depot + 0x54);
+        if (dtm > s1DepotTmrPeak) s1DepotTmrPeak = dtm;
+    }
+
+    var wcnt = 0;
+    if (landedAlive(s1Tank, 1000) == 1) wcnt += 1;
+    if (landedAlive(s1Ultra, 1000) == 1) wcnt += 1;
+    if (landedAlive(s1M1, 1000) == 1) wcnt += 1;
+    if (landedAlive(s1M2, 1000) == 1) wcnt += 1;
+
+    if (wcnt > 0 && s1WarpAt == 0) {
+        s1WarpAt = t;
+    }
+
+    // 탱크 착지 직후 포탑 오차와 스킬 쿨다운 계측
+    if (s1TankMeasured == 0 && landedAlive(s1Tank, 1000) == 1) {
+        s1TankMeasured = 1;
+        s1LandScd = bread(s1Tank + 0x57);
+        liveS1Cd = s1LandScd;
+        if (s1Turret != 0 && T.isAliveUnit(s1Turret) == 1) {
+            s1TurretGap = dist1(wread(s1Tank + 0x28), wread(s1Turret + 0x28))
+                        + dist1(wread(s1Tank + 0x2A), wread(s1Turret + 0x2A));
+        } else {
+            s1TurretGap = 999;
+        }
+        liveS1Gap = s1TurretGap;
+        if (s1TurretGap == 0) s1TurretAligned = 1;
+    }
+
+    if (wcnt == 4 && s1LastAt == 0) {
+        s1LastAt = t;
+        liveS1Dt = s1LastAt - s1WarpAt;
+        if (liveS1Dt == 0) s1BurstSameFrame = 1;
+    }
+
+    liveS1Warped = wcnt;
+    if (wcnt > s1WarpedMax) s1WarpedMax = wcnt;
+
+    if (s1TankMeasured == 1 && s1LandScd == 0 && s1DepotTmrPeak >= 14) {
+        s1ZeroCdOk = 1;
+    }
+
+    if (s1WarpAt != 0 && s1Engaged == 0 && t <= s1WarpAt + 35) {
+        if (T.isAliveUnit(s1Tank) == 1 && bread(s1Tank + 0x55) > 0) s1Engaged = 1;
+        if (T.isAliveUnit(s1M1) == 1 && bread(s1M1 + 0x55) > 0) s1Engaged = 1;
+        if (T.isAliveUnit(s1M2) == 1 && bread(s1M2 + 0x55) > 0) s1Engaged = 1;
+        if (T.isAliveUnit(s1Depot) == 1 && dwread(s1Depot + 0x08) < 500 * 256) s1Engaged = 1;
+    }
+
+    T.cancelWarpIfAnchorDead(s1Tank);
+    T.cancelWarpIfAnchorDead(s1Ultra);
+    T.cancelWarpIfAnchorDead(s1M1);
+    T.cancelWarpIfAnchorDead(s1M2);
+}
+
+// ---------- 장면 2 제어 ----------
+
+function getDragoon() { return s2Drag; }
+
+function peekMovingUnit() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (sceneId != 2) return 0;
+    if (s2Step == 0 && sceneTick >= 16) return s2A1;
+    if (s2Step == 2 && sceneTick >= s2WaitTick + 2) return s2A2;
+    if (s2Step == 4 && sceneTick >= s2WaitTick + 2) return s2BC;
+    return 0;
+}
+
+function commitMovingWarp() {
+    if (s2Step == 0) s2Step = 1;
+    else if (s2Step == 2) s2Step = 3;
+    else if (s2Step == 4) s2Step = 5;
+}
+
+function patrolDragoon() {
+    if (T.isAliveUnit(s2Drag) == 0) return;
+    const dx = wread(s2Drag + 0x28);
+    if (s2Leg == 0 && dx <= 1112) {
+        s2Leg = 1;
+        moveOrder(s2Drag, 1220, 924);
+    } else if (s2Leg == 1 && dx >= 1208) {
+        s2Leg = 0;
+        moveOrder(s2Drag, 1100, 996);
+    } else if (bread(s2Drag + 0x4D) != 6) {
+        if (s2Leg == 0) moveOrder(s2Drag, 1100, 996);
+        else moveOrder(s2Drag, 1220, 924);
+    }
+    if (dwread(s2Drag + 0x08) < 250 * 256) {
+        dwwrite(s2Drag + 0x08, 450 * 256);
+    }
+}
+
+function updateScene2() {
+    if (liveS2Warped < 3) patrolDragoon();
+
+    if (T.isAliveUnit(s2Drag) == 1) {
+        const dt2 = bread(s2Drag + 0x54);
+        liveS2Tmr = dt2;
+        if (dt2 > s2NonBldgTmrPeak) s2NonBldgTmrPeak = dt2;
+    }
+
+    if (s2Step == 1 && landedAlive(s2A1, 980) == 1) {
+        liveS2Warped = 1;
+        if (1 > s2WarpedMax) s2WarpedMax = 1;
+        const scd = bread(s2A1 + 0x57);
+        liveS2Cd = scd;
+        if (scd > s2NonBldgSpellCd) s2NonBldgSpellCd = scd;
+        s2Step = 2;
+        s2WaitTick = sceneTick;
+    } else if (s2Step == 3 && landedAlive(s2A2, 980) == 1) {
+        liveS2Warped = 2;
+        if (2 > s2WarpedMax) s2WarpedMax = 2;
+        s2Step = 4;
+        s2WaitTick = sceneTick;
+    } else if (s2Step == 5 && landedAlive(s2BC, 980) == 1) {
+        liveS2Warped = 3;
+        if (3 > s2WarpedMax) s2WarpedMax = 3;
+        s2AirLanded = 1;
+        s2Step = 6;
+    }
+
+    if (s2Step >= 1) {
+        T.cancelWarpIfAnchorDead(s2A1);
+        T.cancelWarpIfAnchorDead(s2A2);
+        T.cancelWarpIfAnchorDead(s2BC);
+    }
+}
+
+// ---------- F12 자가 시험 ----------
+
+function stressPhase0() {
+    if (stPhaseTick != 1) return;
+    clearArenaUnits();
+    stDepot = spawnAt(P2, 109, 1152, 960, 4);
+    stP1Bldg = spawnAt(P1, 109, 944, 960, 4);
+    stDropship = spawnAt(P2, 11, 1024, 920, 8);
+    stMobAnchor = spawnAt(P2, 66, 1056, 960, 4);
+    stGuardM = spawnAt(P1, 0, 864, 928, 4);
+
+    // 1: 정상 조합 통과 확인 + 잘못된 인자·위험 앵커 8종 거부 확인
+    var g = 0;
+    if (T.canAnchorWarp(stGuardM, stDepot) == 1) {
+        if (T.canAnchorWarp(0, stDepot) == 0) g += 1;
+        if (T.canAnchorWarp(stGuardM, 0) == 0) g += 1;
+        if (T.canAnchorWarp(stGuardM, stGuardM) == 0) g += 1;
+        if (T.canAnchorWarp(stGuardM, stDropship) == 0) g += 1;
+        if (T.canAnchorWarp(stP1Bldg, stDepot) == 0) g += 1;
+        bwrite(stDepot + 0x119, 10);
+        if (T.canAnchorWarp(stGuardM, stDepot) == 0) g += 1;
+        bwrite(stDepot + 0x119, 0);
+        bwrite(stMobAnchor + 0x54, 15);
+        if (T.canAnchorWarp(stGuardM, stMobAnchor) == 0) g += 1;
+        bwrite(stMobAnchor + 0x54, 0);
+        if (T.encodeUnitTag(0) == 0) g += 1;
+    }
+    if (g == 8) stressMask |= 1;
+
+    RemoveUnit(109, P1);
+    RemoveUnit(11, P2);
+    RemoveUnit(66, P2);
+    RemoveUnit(0, P1);
+
+    // 2 준비: 8기 같은 프레임 건물 앵커 워프
+    stDepotC0 = dwread(stDepot + 0xC0);
+    for (var i = 0; i < 4; i++) {
+        const ua = spawnAt(P1, 0, 832, 904 + 24 * i, 4);
+        holdPos(ua);
+        stSquad[i] = ua;
+        const ub = spawnAt(P1, 0, 868, 904 + 24 * i, 4);
+        holdPos(ub);
+        stSquad[4 + i] = ub;
+    }
+    stressPhase = 1;
+    stPhaseTick = 0;
+    stBurstCd = 99;
+}
+
+function stressPhase1() {
+    if (stPhaseTick == 1) {
+        for (var i = 0; i < 8; i++) {
+            T.anchorWarp(stSquad[i], stDepot);
+        }
+        return;
+    }
+    var cnt = 0;
+    for (var j = 0; j < 8; j++) {
+        if (landedAlive(stSquad[j], 1020) == 1) cnt += 1;
+    }
+    if (cnt > 0 && stBurstCd == 99) stBurstCd = bread(stSquad[0] + 0x57);
+    if (cnt == 8 || stPhaseTick >= 24) {
+        stressBurstCnt = cnt;
+        if (cnt == 8 && dwread(stDepot + 0xC0) == stDepotC0 && stBurstCd == 0) {
+            stressMask |= 2;
+        }
+        stressPhase = 2;
+        stPhaseTick = 0;
+    }
+}
+
+function stressPhase2() {
+    if (stPhaseTick == 1) {
+        clearArenaUnits();
+        stTempU1 = spawnAt(P1, 0, 848, 928, 4);
+        stTempU2 = spawnAt(P1, 0, 848, 976, 4);
+        holdPos(stTempU1);
+        holdPos(stTempU2);
+        stDepot = spawnAt(P2, 109, 1152, 896, 4);
+        stTempAnchor = spawnAt(P2, 109, 1152, 1008, 4);
+    } else if (stPhaseTick == 2) {
+        // 패킷 비행 중 승객 사망 안전성
+        T.anchorWarp(stTempU1, stDepot);
+        setLocBox($L("Location 1"), wread(stTempU1 + 0x28), wread(stTempU1 + 0x2A), 16);
+        KillUnitAt(1, 0, $L("Location 1"), P1);
+
+        // 패킷 비행 중 앵커 사망 시 연결 정리 안전성
+        T.anchorWarp(stTempU2, stTempAnchor);
+        setLocBox($L("Location 1"), wread(stTempAnchor + 0x28), wread(stTempAnchor + 0x2A), 16);
+        KillUnitAt(1, 109, $L("Location 1"), P2);
+        T.cancelWarpIfAnchorDead(stTempU2);
+    } else if (stPhaseTick >= 3 && stPhaseTick <= 10) {
+        T.cancelWarpIfAnchorDead(stTempU2);
+    } else if (stPhaseTick == 11) {
+        if (T.isAliveUnit(stTempU1) == 0 && T.isAliveUnit(stTempU2) == 1) {
+            if (dwread(stTempU2 + 0x80) == 0 && (dwread(stTempU2 + 0xDC) & 0x40) == 0 && wread(stTempU2 + 0x28) < 920) {
+                stressMask |= 4;
+            }
+        }
+        stressPhase = 3;
+        stPhaseTick = 0;
+    }
+}
+
+function stressPhase3() {
+    if (stPhaseTick != 1) return;
+    clearArenaUnits();
+    var ok = 1;
+    if (bread(T.DAT_SPACE_PROVIDED + 109) != 0) ok = 0;
+    if (bread(T.DAT_SPACE_PROVIDED + 66) != 0) ok = 0;
+    if (bread(T.DAT_SPACE_PROVIDED + 11) != 8) ok = 0;
+    if (T.isAliveUnit(hero) != 1) ok = 0;
+    if (dwread(SYNC_SEL) != hero) ok = 0;
+    if (dwread(LOC_SEL) != hero) ok = 0;
+    if (selChg != 0) ok = 0;
+    if (ok == 1) stressMask |= 8;
+    if (stressMask == 15) stressDone = 1;
+    stressPhase = 4;
+}
+
+function tickStress() {
+    stPhaseTick += 1;
+    if (stressPhase == 0) stressPhase0();
+    else if (stressPhase == 1) stressPhase1();
+    else if (stressPhase == 2) stressPhase2();
+    else if (stressPhase == 3) stressPhase3();
+}
+
+// ---------- 매 프레임 ----------
+
+function updateStage() {
+    t += 1;
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    sceneTick += 1;
+    if (sceneId == 1) updateScene1();
+    else if (sceneId == 2) updateScene2();
+}
+
+function observe() {
+    const curSync = dwread(SYNC_SEL);
+    const curLoc = dwread(LOC_SEL);
+    if (selInit == 0) {
+        if (curSync == hero && curLoc == hero) selInit = 1;
+    } else {
+        if (curSync != hero || curLoc != hero) selChg += 1;
+    }
+    selKept = 0;
+    if (selInit == 1 && selChg == 0) selKept = 1;
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, selInit, 201);
+    SetDeaths(P8, SetTo, selChg, 202);
+    SetDeaths(P8, SetTo, s1WarpedMax, 203);
+    SetDeaths(P8, SetTo, s1BurstSameFrame, 204);
+    SetDeaths(P8, SetTo, s1TurretAligned, 205);
+    SetDeaths(P8, SetTo, sceneId, 206);
+    SetDeaths(P8, SetTo, s1ZeroCdOk, 207);
+    SetDeaths(P8, SetTo, s1Engaged, 208);
+    SetDeaths(P8, SetTo, s2WarpedMax, 209);
+    SetDeaths(P8, SetTo, s2NonBldgTmrPeak, 210);
+    SetDeaths(P8, SetTo, s2NonBldgSpellCd, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressBurstCnt, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, s2AirLanded, 216);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (sceneId == 1) {
+        eprintf("\x03[Building Anchor]   \x07Warped:\x04{}/4   \x04Burst:\x07{}f   \x04Cooldown:\x07{}   \x04Turret Gap:\x07{}px   \x04Sel Kept:\x07{}", liveS1Warped, liveS1Dt, liveS1Cd, liveS1Gap, selKept);
+    } else {
+        eprintf("\x03[Moving Anchor]   \x07Warped:\x04{}/3   \x04Anchor Timer:\x07{}   \x04Spell CD:\x07{}   \x04Sel Kept:\x07{}", liveS2Warped, liveS2Tmr, liveS2Cd, selKept);
+    }
+
+    var hl = sceneId;
+    if (flashTimer > 0) {
+        hl = flashKey;
+        flashTimer -= 1;
+    }
+    if (hl == 3) {
+        printAt(10, "\x04[J] Building Burst   [K] Moving Anchor   \x07[L] Reset");
+    } else if (hl == 2) {
+        printAt(10, "\x04[J] Building Burst   \x07[K] Moving Anchor   \x04[L] Reset");
+    } else {
+        printAt(10, "\x07[J] Building Burst   \x04[K] Moving Anchor   [L] Reset");
+    }
+    setcurpl(cp);
+}

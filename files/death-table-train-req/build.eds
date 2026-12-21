@@ -1,0 +1,8 @@
+[main]
+input: death-table-train-req-base.scx
+output: death-table-train-req.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

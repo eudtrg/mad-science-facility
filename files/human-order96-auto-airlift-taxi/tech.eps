@@ -1,0 +1,161 @@
+// human-order96-auto-airlift-taxi: 명령 카드 1클릭 공수 버튼과 Order 96 해금으로 인간 플레이어 자동 공수를 구현한다.
+// units.dat 0B 수정, RunAIScript 0회, 수송 비행 중 트리거 개입 0줄로 75% 체력 필터, 동일 구역 합승, 다회 왕복을 유지한다.
+
+const CUNIT_BASE           = 0x59CCA8;
+const CUNIT_END            = 0x6283E8;
+const CUNIT_STRIDE         = 336;
+const FIRST_ACTIVE_UNIT    = 0x628430; // 활성 가시 유닛 연결 리스트 머리 (다음: CUnit+0x04)
+
+const ORDER_REQ_TABLE      = 0x514CF8; // 오더 요구조건 opcode 표 (2B 단위)
+const ORDERS_REQ_INDEX     = 0x665580; // orders.dat[17] (2B x 189)
+const ORDERS_REQ_112       = 0x665660; // orders.dat[17][112] (Move Unload 요구조건 번호)
+const ORDERS_CAN_QUEUE     = 0x665700; // orders.dat[8]  (1B x 189, Shift 예약 가능 여부)
+
+const UNITS_SPACE_REQUIRED = 0x664410; // units.dat[47]  (1B x 228, 읽기 전용, 1..8 탑승 가능 / 255 불가)
+const UNITS_SPACE_PROVIDED = 0x660988; // units.dat[48]  (1B x 228, 읽기 전용, >0 수송 유닛)
+
+const S_BUTTON_BASE        = 0x5187E8; // s_button[0..249] (12B x 250)
+const CIMAGE_VAR_BASE      = 0x52F568; // 원판 버튼 버퍼를 침범하지 않는 커스텀 버튼 저장 공간
+const CUR_BUTTON_SET       = 0x68C14C; // 현재 열린 명령 카드 ID (0xFFFF 기록 시 즉시 재구축)
+
+const ORDER_GUARD          = 3;
+const ORDER_PICKUP1        = 0x5D;     // Order 93 (인간 수송선 1px 도착 대기 및 유휴 기본 오더)
+const ORDER_PICKUP2        = 0x5E;     // Order 94 (수송선 승객 접근)
+const ORDER_PICKUP4        = 0x60;     // Order 96 (지상 승객 자동 배차 요청)
+const ORDER_UNLOAD         = 0x6F;     // Order 111 (도착지 나선 자동 하차)
+const ORDER_MOVE_UNLOAD    = 0x70;     // Order 112 (공식 0x15 공수 호출 및 수송선 비행 하차)
+
+// BW 1.16 논리 버튼 함수 포인터
+const FN_COND_MOVE         = 0x00428670;
+const FN_ACT_MOVE          = 0x00424440;
+const FN_COND_STOP         = 0x00428640;
+const FN_ACT_STOP          = 0x004233F0;
+const FN_COND_ATTACK       = 0x00428610;
+const FN_ACT_ATTACK        = 0x00424380;
+const FN_ACT_PATROL        = 0x00424140;
+const FN_ACT_HOLD          = 0x00423370;
+const FN_COND_AIRLIFT      = 0x004285A0; // 비건물 지상 선택 유닛에서 항상 활성화
+const FN_ACT_AIRLIFT       = 0x00423B00; // 비건물 유닛에서 Order 112(0x70) 지점 지정 조준 모드 진입
+
+const ICON_AIRLIFT         = 312;
+const STR_AIRLIFT          = 684;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 가드 1 선행 초기화: 프레임 0에 orders.dat[17] 189칸 전체를 엔진 지연 초기화와 같은 순서로 채워
+// 멀티 창별 비동기 덮어쓰기를 차단한 뒤, Order 112의 요구조건 번호를 2(무조건 허용)로 열고 Shift 예약을 막는다.
+function initOrders17Airlift() {
+    var idx = 1;
+    var oid = wread(ORDER_REQ_TABLE + 2);
+    while (oid != 0xFFFF && idx < 1024) {
+        if (oid < 189) wwrite(ORDERS_REQ_INDEX + oid * 2, idx + 1);
+        var cur = oid;
+        while (cur != 0xFFFF && idx < 1024) {
+            idx += 1;
+            cur = wread(ORDER_REQ_TABLE + idx * 2);
+        }
+        oid = wread(ORDER_REQ_TABLE + (idx + 1) * 2);
+        idx += 1;
+    }
+    for (var o = 0; o < 189; o++) {
+        if (wread(ORDERS_REQ_INDEX + o * 2) == 0xFFFF) {
+            wwrite(ORDERS_REQ_INDEX + o * 2, 0);
+        }
+    }
+    wwrite(ORDERS_REQ_112, 2);
+    bwrite(ORDERS_CAN_QUEUE + ORDER_MOVE_UNLOAD, 0);
+}
+
+// 가드 1 매 틱 방어: Order 112 요구조건 번호 2를 항시 유지한다.
+function guardOrders17Airlift() {
+    if (wread(ORDERS_REQ_112) != 2) wwrite(ORDERS_REQ_112, 2);
+}
+
+function writeButtonEntry(addr, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    dwwrite(addr + 0,  pos + icon * 65536);
+    dwwrite(addr + 4,  reqFn);
+    dwwrite(addr + 8,  actFn);
+    dwwrite(addr + 12, reqVar + actVar * 65536);
+    dwwrite(addr + 16, enaStr + disStr * 65536);
+}
+
+function bindAirliftCard(uid, bufAddr) {
+    const row = S_BUTTON_BASE + uid * 12;
+    dwwrite(row + 0, 6);
+    dwwrite(row + 4, bufAddr);
+    dwwrite(row + 8, 0x0000FFFF);
+}
+
+// 테란 지상 전투 유닛 명령 카드에 기본 5명령 + 9번 슬롯 1클릭 공수 버튼을 배치하고 즉시 갱신한다.
+function installAirliftButtons() {
+    const buf = CIMAGE_VAR_BASE;
+    writeButtonEntry(buf + 0,   1, 228,          FN_COND_MOVE,    FN_ACT_MOVE,    0, 0, 664,         0);
+    writeButtonEntry(buf + 20,  2, 229,          FN_COND_STOP,    FN_ACT_STOP,    0, 0, 665,         0);
+    writeButtonEntry(buf + 40,  3, 230,          FN_COND_ATTACK,  FN_ACT_ATTACK,  0, 0, 666,         0);
+    writeButtonEntry(buf + 60,  4, 254,          FN_COND_MOVE,    FN_ACT_PATROL,  0, 0, 667,         0);
+    writeButtonEntry(buf + 80,  5, 255,          FN_COND_MOVE,    FN_ACT_HOLD,    0, 0, 668,         0);
+    writeButtonEntry(buf + 100, 9, ICON_AIRLIFT, FN_COND_AIRLIFT, FN_ACT_AIRLIFT, 0, 0, STR_AIRLIFT, 0);
+
+    bindAirliftCard(0,  buf); // Marine
+    bindAirliftCard(1,  buf); // Ghost
+    bindAirliftCard(2,  buf); // Vulture
+    bindAirliftCard(3,  buf); // Goliath
+    bindAirliftCard(5,  buf); // Siege Tank (Tank Mode)
+    bindAirliftCard(32, buf); // Firebat
+    bindAirliftCard(34, buf); // Medic
+
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// 가드 2 필터: 완성된 비건물 비공중 비잠복 비탑승 상태의 탑승 가능 지상 유닛(space_provided==0, space_required 1..8)만 허용한다.
+function canConvertToAirlift(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (bread(UNITS_SPACE_PROVIDED + uid) != 0) return 0;
+    const spReq = bread(UNITS_SPACE_REQUIRED + uid);
+    if (spReq == 0 || spReq > 8) return 0;
+    if ((dwread(u + 0xDC) & 0x77) != 0x01) return 0;
+    return 1;
+}
+
+// 매 틱 실행: 가드 1 유지 + 가드 2(지상 탑승 가능 유닛 0x70->0x60 전환) + 가드 3(Order 93 9틱 강탈 창 제거 및 고아 복귀)
+function tickAirliftDispatch() {
+    guardOrders17Airlift();
+    var u = dwread(FIRST_ACTIVE_UNIT);
+    var steps = 0;
+    while (u != 0 && steps < 1700) {
+        const nxt = dwread(u + 0x04);
+        const ord = bread(u + 0x4D);
+        if (ord == ORDER_MOVE_UNLOAD && canConvertToAirlift(u) == 1) {
+            dwwrite(u + 0x5C, 0);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x85, 0);
+            bwrite(u + 0x4D, ORDER_PICKUP4);
+        } else if (ord == ORDER_PICKUP1) {
+            const uid = wread(u + 0x64);
+            if (uid < 228 && bread(UNITS_SPACE_PROVIDED + uid) > 0) {
+                const tgt = dwread(u + 0x5C);
+                if (tgt != 0) {
+                    if (isAliveUnit(tgt) == 1 && bread(tgt + 0x4D) == ORDER_PICKUP4) {
+                        bwrite(tgt + 0x85, 0);
+                    } else if (isAliveUnit(tgt) == 0) {
+                        dwwrite(u + 0x5C, 0);
+                        bwrite(u + 0x4D, ORDER_GUARD);
+                    }
+                } else {
+                    bwrite(u + 0x4D, ORDER_GUARD);
+                }
+            }
+        }
+        u = nxt;
+        steps += 1;
+    }
+}

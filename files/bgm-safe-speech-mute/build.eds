@@ -1,0 +1,8 @@
+[main]
+input: bgm-safe-speech-mute-base.scx
+output: bgm-safe-speech-mute.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

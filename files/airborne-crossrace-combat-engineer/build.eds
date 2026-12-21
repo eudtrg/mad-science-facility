@@ -1,0 +1,8 @@
+[main]
+input: airborne-crossrace-combat-engineer-base.scx
+output: airborne-crossrace-combat-engineer.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

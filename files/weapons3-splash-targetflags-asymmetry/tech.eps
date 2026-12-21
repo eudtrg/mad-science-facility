@@ -1,0 +1,133 @@
+// weapons3-splash-targetflags-asymmetry:
+// weapons.dat[3](표적 플래그, 2B) 쓰기만으로 평타 표적 판정과 4종 스플래시(exp 2, 3, 5, 24)
+// 폭발 판정의 비대칭을 구동하고 원본을 백업·복원하는 순수 기법 모듈
+
+const DAT_WEAP_TARGET_FLAGS = 0x657998; // weapons.dat[3] 표적 플래그 (2B x 130)
+const DAT_WEAP_EXP_TYPE     = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130, 안전 가드 읽기 전용)
+
+// 대표 스플래시 무기 ID (주의: 핵무기는 31번이며 30번은 야마토포로 금지 대상)
+const WEP_SIEGE_SHOCK = 27;  // 시즈 탱크 아클라이트 충격포 (exp=2 방사형, 아군 오사 있음)
+const WEP_YAMATO      = 30;  // 야마토포 (exp=15, 무기 표적 판정 주문 — 금지 대조용)
+const WEP_NUKE        = 31;  // 핵 미사일 (exp=5 핵폭발, 아군 오사 있음)
+const WEP_PSI_STORM   = 84;  // 사이오닉 스톰 (exp=2 방사형, 아군 오사 있음)
+const WEP_VALK_HALO   = 103; // 발키리 헤일로 로켓 (exp=24 공중 스플래시, 동일 플레이어만 제외)
+
+// 허용 스플래시 폭발 분류 (orders.dat[1]==1 표적 주문 무기를 구조적으로 배제)
+const EXP_RADIAL_SPLASH = 2;
+const EXP_ENEMY_SPLASH  = 3;
+const EXP_NUKE_SPLASH   = 5;
+const EXP_AIR_SPLASH    = 24;
+
+// weapons.dat[3] 9비트 마스크
+const TF_AIR          = 0x0001; // 공중 유닛
+const TF_GROUND       = 0x0002; // 지상 유닛
+const TF_MECHANICAL   = 0x0004; // 기계 속성 (AND 조건)
+const TF_ORGANIC      = 0x0008; // 생체 속성 (AND 조건, SCV #7은 기계·생체 동시 보유)
+const TF_NON_BUILDING = 0x0010; // 건물 제외
+const TF_NON_ROBOTIC  = 0x0020; // 로봇 제외
+const TF_TERRAIN      = 0x0040; // 지형 시전 허용
+const TF_ORG_OR_MECH  = 0x0080; // 생체 또는 기계 (아콘 #68, 다크아콘 #63, 스파이더마인 #13 제외)
+const TF_OWN          = 0x0100; // 자군 전용 (스플래시 콜백에서는 피격자 자신을 대조해 항상 참 — 무효)
+
+// 검증된 핵심 프리셋
+const PRESET_AIR_ONLY        = 0x0001; // W27 대공 시즈포 (지상 미끼 0피해, 상공 공중 격추)
+const PRESET_GROUND_ONLY     = 0x0002; // W103 발키리 하부 융단폭격 (공중 미끼 0피해, 하부 지상 150% 2중 타격·잠복 직격·동맹 오사)
+const PRESET_GROUND_NON_BLDG = 0x0012; // W103 발키리 건물 보호 하부 융단폭격
+const PRESET_GROUND_MECH     = 0x0006; // W27 기계 선별 포격 (생체 무피해, 단 SCV #7 이중 태그로 피격)
+const PRESET_GROUND_ORG      = 0x000A; // W27 생체 선별 포격 (기계 무피해, 단 SCV #7 이중 태그로 피격)
+const PRESET_NEUTRON_NUKE    = 0x0013; // W31 중성자 핵 (건물 0피해, 공중·지상 비건물 전멸)
+const PRESET_SCV_ONLY_STORM  = 0x000E; // W84 기계·생체 논리곱 SCV(#7) 단독 핀셋 스톰
+const PRESET_NO_ARCHON_STORM = 0x0082; // W84 아콘(#68)·다크아콘(#63) 면역 스톰
+
+var origSaved = 0;
+var origW27   = 2;
+var origW31   = 3;
+var origW84   = 83;
+var origW103  = 1;
+
+// CUnit 포인터 생존 4중 가드
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 4종 대표 무기의 원본 weapons.dat[3] 값을 1회 백업한다
+function saveOriginals() {
+    if (origSaved != 0) return;
+    origW27  = wread(DAT_WEAP_TARGET_FLAGS + WEP_SIEGE_SHOCK * 2);
+    origW31  = wread(DAT_WEAP_TARGET_FLAGS + WEP_NUKE * 2);
+    origW84  = wread(DAT_WEAP_TARGET_FLAGS + WEP_PSI_STORM * 2);
+    origW103 = wread(DAT_WEAP_TARGET_FLAGS + WEP_VALK_HALO * 2);
+    origSaved = 1;
+}
+
+// 4종 대표 무기의 weapons.dat[3] 값을 원본으로 복원한다
+function restoreOriginals() {
+    if (origSaved == 0) return;
+    wwrite(DAT_WEAP_TARGET_FLAGS + WEP_SIEGE_SHOCK * 2, origW27);
+    wwrite(DAT_WEAP_TARGET_FLAGS + WEP_NUKE * 2, origW31);
+    wwrite(DAT_WEAP_TARGET_FLAGS + WEP_PSI_STORM * 2, origW84);
+    wwrite(DAT_WEAP_TARGET_FLAGS + WEP_VALK_HALO * 2, origW103);
+}
+
+// 안전 가드: 4종 스플래시 폭발 분류(exp 2, 3, 5, 24) 무기만 허용하고 표적 주문 무기를 거부한다
+function isSafeSplashWeapon(w) {
+    if (w >= 130) return 0;
+    var exp = bread(DAT_WEAP_EXP_TYPE + w);
+    if (
+        exp == EXP_RADIAL_SPLASH ||
+        exp == EXP_ENEMY_SPLASH ||
+        exp == EXP_NUKE_SPLASH ||
+        exp == EXP_AIR_SPLASH
+    ) {
+        return 1;
+    }
+    return 0;
+}
+
+// 안전 가드 통과 후 2바이트 weapons.dat[3][w]를 기록한다 (무효 비트 0x0100 차단)
+function setSplashTargetFlags(w, flags) {
+    if (isSafeSplashWeapon(w) == 0) return 0;
+    if (flags == 0 || (flags & TF_OWN) != 0) return 0;
+    saveOriginals();
+    wwrite(DAT_WEAP_TARGET_FLAGS + w * 2, flags);
+    return 1;
+}
+
+function getWeaponTargetFlags(w) {
+    if (w >= 130) return 0;
+    return wread(DAT_WEAP_TARGET_FLAGS + w * 2);
+}
+
+// ---- 핵심 프리셋 도우미 ----
+function applyAirSiege() {
+    return setSplashTargetFlags(WEP_SIEGE_SHOCK, PRESET_AIR_ONLY);
+}
+
+function applyMechSiege() {
+    return setSplashTargetFlags(WEP_SIEGE_SHOCK, PRESET_GROUND_MECH);
+}
+
+function applyOrgSiege() {
+    return setSplashTargetFlags(WEP_SIEGE_SHOCK, PRESET_GROUND_ORG);
+}
+
+function applyGroundValkyrie(protectBuildings) {
+    var mask = (protectBuildings != 0) ? PRESET_GROUND_NON_BLDG : PRESET_GROUND_ONLY;
+    return setSplashTargetFlags(WEP_VALK_HALO, mask);
+}
+
+function applyNeutronNuke() {
+    return setSplashTargetFlags(WEP_NUKE, PRESET_NEUTRON_NUKE);
+}
+
+function applyScvOnlyStorm() {
+    return setSplashTargetFlags(WEP_PSI_STORM, PRESET_SCV_ONLY_STORM);
+}
+
+function applyNoArchonStorm() {
+    return setSplashTargetFlags(WEP_PSI_STORM, PRESET_NO_ARCHON_STORM);
+}

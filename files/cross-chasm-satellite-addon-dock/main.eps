@@ -1,0 +1,29 @@
+// cross-chasm-satellite-addon-dock: Cross-chasm Satellite Factory addon dock and 1-pixel hijack demo
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1. Apply the 5 coupled engine writes before any Factory instance exists:
+    //    Command Card button, Addon flag, (160, 0) cross-chasm offset, UnitReq, and 65px spatial bridge.
+    const reqOk = T.initCrossChasmSatelliteFactory();
+
+    // 2. Build the 2P space-chasm stage (P1 landed CC on West Bank, P2 flying CC ready to hijack).
+    S.initStage(reqOk);
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // Lift P2's staging Command Center into hover on tick 2;
+    // all cross-chasm ghosts, fabrication, liftoff neutralization, and re-docking run natively in engine.
+    if (t == 2) {
+        S.launchP2CommandCenter();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

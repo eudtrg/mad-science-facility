@@ -1,0 +1,8 @@
+[main]
+input: fog-gas-bypass-crossrace-extractor-geyser-base.scx
+output: fog-gas-bypass-crossrace-extractor-geyser.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

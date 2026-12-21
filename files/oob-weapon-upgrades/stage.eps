@@ -1,0 +1,591 @@
+// oob-weapon-upgrades: 3열 사격 대조 무대, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797) ---
+// 좌측 (864,  940 -> 160, 143): P1 고스트       (원판 보병 공격업 7번 고정 = 6 피해)
+// 중앙 (1024, 940 -> 320, 143): P1 마린         (신규 OOB 슬롯 166 = 6 -> 16 -> 31 피해, 상태창 선택 주연)
+// 우측 (1184, 940 -> 480, 143): P1 히드라리스크 (신규 OOB 슬롯 167 = 6 -> 6 -> 21 피해, 다중 슬롯 독립 대조)
+// 하단 (각 열 3기, y=1038..1052 -> screen y=241..255): 적 P4 벌처(80 HP, 방어 0, 이동/반격 고정)
+const CAM_X            = 1024;
+const CAM_Y            = 988;
+const LEFT_X           = 864;
+const CENTER_X         = 1024;
+const RIGHT_X          = 1184;
+const SHOOTER_Y        = 940;
+const TGT_FRONT_Y      = 1038;
+const TGT_BACK_Y       = 1052;
+const TGT_SPREAD_X     = 36;
+
+const UID_MARINE       = 0;
+const UID_GHOST        = 1;
+const UID_VULTURE      = 2;
+const UID_BATTLECRUISER = 12;
+const UID_HYDRA        = 38;
+
+const WPN_MARINE       = 0;
+const WPN_GHOST        = 2;
+const WPN_HYDRA        = 38;
+
+const SLOT_MAIN        = 166;
+const SLOT_ALT         = 167;
+const P2_CANARY_VAL    = 77;
+
+const VOLLEY_CD        = 6;
+
+const tgtArr           = EUDArray(9);
+const prevHpArr        = EUDArray(9);
+
+var t           = 0;
+var shooterL    = 0;
+var shooterC    = 0;
+var shooterR    = 0;
+
+var expLvMain   = 0;
+var expLvAlt    = 0;
+
+// 원시 관측값 (Deaths P8 200..215)
+var obsHitL     = 0;
+var obsHitC     = 0;
+var obsHitR     = 0;
+var aliveL      = 0;
+var aliveC      = 0;
+var aliveR      = 0;
+var persistErr  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase        = 0;
+var stTick         = 0;
+var stGuardRejects = 0;
+var stMatrixOk     = 0;
+var stHitLv1       = 0;
+var stHitLv255     = 0;
+var stHitP2        = 0;
+var stCleanMask    = 0;
+var stMarineP2     = 0;
+var stBcP1         = 0;
+var stBcP2         = 0;
+var stPrevP1       = 0;
+var stPrevP2       = 0;
+
+function freezeUnit(u) {
+    if (isAlive(u) == 0) return;
+    if (bread(u + 0x4D) != 23) {
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x54, 0);
+        bwrite(u + 0x4D, 23); // Nothing 2: 제자리 완전 고정
+    }
+}
+
+function lockShooter(u, tgt) {
+    if (isAlive(u) == 0 || isAlive(tgt) == 0) return;
+    if (bread(u + 0x4D) != 10 || dwread(u + 0x5C) != tgt) {
+        wwrite(u + 0x58, wread(tgt + 0x28));
+        wwrite(u + 0x5A, wread(tgt + 0x2A));
+        dwwrite(u + 0x5C, tgt);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x54, 0);
+        bwrite(u + 0x85, 0);
+        bwrite(u + 0x4D, 10);
+    }
+}
+
+function setShooterCd(u, cd) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x55, cd);
+    bwrite(u + 0x56, cd);
+}
+
+function makeInvincibleAt(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    SetInvincibility(Enable, uid, owner, $L("Location 1"));
+}
+
+function configureArenaDat() {
+    // 좌/중/우 3종 무기를 동일한 기준(일반형 피해 6, 보너스 1, 쿨다운 15, 사거리 128)으로 정렬
+    bwrite(0x657258 + WPN_MARINE,     3);
+    wwrite(0x656EB0 + WPN_MARINE * 2, 6);
+    wwrite(0x657678 + WPN_MARINE * 2, 1);
+    bwrite(0x656FB8 + WPN_MARINE,     15);
+    dwwrite(0x657470 + WPN_MARINE * 4, 128);
+
+    bwrite(0x6571D0 + WPN_GHOST,      7); // 좌측 고스트는 원판 테란 보병 공격력(7번) 유지
+    bwrite(0x657258 + WPN_GHOST,      3);
+    wwrite(0x656EB0 + WPN_GHOST * 2,  6);
+    wwrite(0x657678 + WPN_GHOST * 2,  1);
+    bwrite(0x656FB8 + WPN_GHOST,      15);
+    dwwrite(0x657470 + WPN_GHOST * 4, 128);
+
+    bwrite(0x657258 + WPN_HYDRA,      3);
+    wwrite(0x656EB0 + WPN_HYDRA * 2,  6);
+    wwrite(0x657678 + WPN_HYDRA * 2,  1);
+    bwrite(0x656FB8 + WPN_HYDRA,      15);
+    dwwrite(0x657470 + WPN_HYDRA * 4, 128);
+
+    // 표적 기본 방어력 0 명시 (벌처 0, 스트레스용 배틀크루저 0)
+    bwrite(0x65FEC8 + UID_VULTURE,       0);
+    bwrite(0x65FEC8 + UID_BATTLECRUISER, 0);
+
+    // 원판 업그레이드(0=보병 방어, 1=차량 방어, 2=함선 방어, 7=보병 공격) 0 고정
+    for (var p = 0; p < 5; p++) {
+        bwrite(0x58D2B0 + 46 * p + 0, 0);
+        bwrite(0x58D2B0 + 46 * p + 1, 0);
+        bwrite(0x58D2B0 + 46 * p + 2, 0);
+        bwrite(0x58D2B0 + 46 * p + 7, 0);
+    }
+
+    // 4인 OOB 대역(0x58F3A4..0x58F3DF) 초기화 후 P2 카나리(77) 설정
+    for (var pl = 0; pl < 4; pl++) {
+        for (var u = 166; u <= 180; u++) {
+            T.setWeaponUpgradeLv(pl, u, 0);
+        }
+    }
+    T.setWeaponUpgradeLv(1, SLOT_MAIN, P2_CANARY_VAL);
+}
+
+function spawnTargetSquad(baseIdx, colX) {
+    const u0 = spawnPtr(UID_VULTURE, P4, colX,                TGT_FRONT_Y);
+    const u1 = spawnPtr(UID_VULTURE, P4, colX - TGT_SPREAD_X, TGT_BACK_Y);
+    const u2 = spawnPtr(UID_VULTURE, P4, colX + TGT_SPREAD_X, TGT_BACK_Y);
+
+    tgtArr[baseIdx + 0] = u0;
+    tgtArr[baseIdx + 1] = u1;
+    tgtArr[baseIdx + 2] = u2;
+
+    for (var k = 0; k < 3; k++) {
+        const u = tgtArr[baseIdx + k];
+        if (isAlive(u) == 1) {
+            freezeUnit(u);
+            prevHpArr[baseIdx + k] = dwread(u + 0x08);
+        } else {
+            prevHpArr[baseIdx + k] = 0;
+        }
+    }
+}
+
+function firstAliveInColumn(baseIdx) {
+    for (var k = 0; k < 3; k++) {
+        const u = tgtArr[baseIdx + k];
+        if (isAlive(u) == 1) return u;
+    }
+    return 0;
+}
+
+function sampleColumn(baseIdx, shooter, colId) {
+    var live = 0;
+    var hit  = 0;
+
+    for (var k = 0; k < 3; k++) {
+        const u = tgtArr[baseIdx + k];
+        if (isAlive(u) == 1) {
+            live += 1;
+            freezeUnit(u);
+            const cur  = dwread(u + 0x08);
+            var   prev = prevHpArr[baseIdx + k];
+            if (cur < prev) {
+                const dmg = (prev - cur) / 256;
+                if (dmg > 0) hit = dmg;
+            }
+            prevHpArr[baseIdx + k] = cur;
+        } else {
+            prevHpArr[baseIdx + k] = 0;
+        }
+    }
+
+    const nextTgt = firstAliveInColumn(baseIdx);
+    if (nextTgt != 0) lockShooter(shooter, nextTgt);
+    else              freezeUnit(shooter);
+
+    if (colId == 0) {
+        aliveL = live;
+        if (hit > 0) obsHitL = hit;
+    } else if (colId == 1) {
+        aliveC = live;
+        if (hit > 0) obsHitC = hit;
+    } else {
+        aliveR = live;
+        if (hit > 0) obsHitR = hit;
+    }
+}
+
+function respawnAllTargets() {
+    RemoveUnit(UID_VULTURE, P4);
+    spawnTargetSquad(0, LEFT_X);
+    spawnTargetSquad(3, CENTER_X);
+    spawnTargetSquad(6, RIGHT_X);
+
+    aliveL  = 3;
+    aliveC  = 3;
+    aliveR  = 3;
+    obsHitL = 0;
+    obsHitC = 0;
+    obsHitR = 0;
+
+    setShooterCd(shooterL, VOLLEY_CD);
+    setShooterCd(shooterC, VOLLEY_CD);
+    setShooterCd(shooterR, VOLLEY_CD);
+
+    lockShooter(shooterL, tgtArr[0]);
+    lockShooter(shooterC, tgtArr[3]);
+    lockShooter(shooterR, tgtArr[6]);
+}
+
+function checkPersistence() {
+    const lvMain  = T.getWeaponUpgradeLv(0, SLOT_MAIN);
+    const lvAlt   = T.getWeaponUpgradeLv(0, SLOT_ALT);
+    const lvP2    = T.getWeaponUpgradeLv(1, SLOT_MAIN);
+    const vanWpn  = bread(0x58D2B0 + 7);
+    const vanArm  = bread(0x58D2B0 + 0);
+
+    if (lvMain != expLvMain || lvAlt != expLvAlt || lvP2 != P2_CANARY_VAL || vanWpn != 0 || vanArm != 0) {
+        persistErr += 1;
+    }
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P4);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P4, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P4, Enemy);
+    setcurpl(P4); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), LEFT_X,   CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), CENTER_X, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), RIGHT_X,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1232,     CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    configureArenaDat();
+
+    shooterL = spawnPtr(UID_GHOST,  P1, LEFT_X,   SHOOTER_Y);
+    shooterC = spawnPtr(UID_MARINE, P1, CENTER_X, SHOOTER_Y);
+    shooterR = spawnPtr(UID_HYDRA,  P1, RIGHT_X,  SHOOTER_Y);
+
+    makeInvincibleAt(UID_GHOST,  P1, LEFT_X,   SHOOTER_Y);
+    makeInvincibleAt(UID_MARINE, P1, CENTER_X, SHOOTER_Y);
+    makeInvincibleAt(UID_HYDRA,  P1, RIGHT_X,  SHOOTER_Y);
+
+    respawnAllTargets();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function resetArenaVolley() {
+    expLvMain = T.getWeaponUpgradeLv(0, SLOT_MAIN);
+    expLvAlt  = T.getWeaponUpgradeLv(0, SLOT_ALT);
+    respawnAllTargets();
+}
+
+function nextTick() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    if (t == 1) {
+        expLvMain = T.getWeaponUpgradeLv(0, SLOT_MAIN);
+        expLvAlt  = T.getWeaponUpgradeLv(0, SLOT_ALT);
+    }
+    return t;
+}
+
+function pressedLv10() {
+    return keyPressed(0, KEY_J);
+}
+
+function pressedLv25() {
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    return keyPressed(2, KEY_L);
+}
+
+// Deaths P8 219 == 1 전용 스트레스 (가드 5종 + 4인x15슬롯 60칸 독립 매트릭스 + Lv1/255 vs P2 실전 사격 + 클린 원복)
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        stGuardRejects = 0;
+        stMatrixOk     = 0;
+        stHitLv1       = 0;
+        stHitLv255     = 0;
+        stHitP2        = 0;
+        stCleanMask    = 0;
+
+        // 가드 1: weaponId >= 130 차단
+        if (T.bindWeaponUpgrade(130, 166) == 0) stGuardRejects += 1;
+        // 가드 2: bindWeaponUpgrade 슬롯 범위 밖(165, 181) 차단
+        if (T.bindWeaponUpgrade(0, 165) == 0 && T.bindWeaponUpgrade(0, 181) == 0) stGuardRejects += 1;
+        // 가드 3: p >= 4 차단 (0x58F3E0 연구 중 표 보호)
+        if (T.setWeaponUpgradeLv(4, 166, 10) == 0 && T.setWeaponUpgradeLv(7, 180, 10) == 0) stGuardRejects += 1;
+        // 가드 4: setWeaponUpgradeLv 슬롯 범위 밖(165, 181) 차단
+        if (T.setWeaponUpgradeLv(0, 165, 10) == 0 && T.setWeaponUpgradeLv(0, 181, 10) == 0) stGuardRejects += 1;
+        // 가드 5: lv > 255 차단
+        if (T.setWeaponUpgradeLv(0, 166, 256) == 0) stGuardRejects += 1;
+
+        // 4인(p=0..3) x 15슬롯(u=166..180) = 60칸 고유값 동시 기록 후 교차 누수 0 검증
+        for (var p = 0; p < 4; p++) {
+            for (var u = 166; u <= 180; u++) {
+                const v = p * 17 + (u - 166) * 5 + 11;
+                T.setWeaponUpgradeLv(p, u, v);
+            }
+        }
+        for (var p2 = 0; p2 < 4; p2++) {
+            for (var u2 = 166; u2 <= 180; u2++) {
+                const expectV = p2 * 17 + (u2 - 166) * 5 + 11;
+                if (T.getWeaponUpgradeLv(p2, u2) == expectV) stMatrixOk += 1;
+            }
+        }
+
+        // 연구 중 표(0x58F3E0..0x58F41F) 및 원판 업그레이드(0, 7) 무오염 확인
+        var dirty = 0;
+        for (var off = 0; off < 64; off++) {
+            if (bread(0x58F3E0 + off) != 0) dirty += 1;
+        }
+        if (bread(0x58D2B0 + 0) != 0 || bread(0x58D2B0 + 7) != 0) dirty += 1;
+        if (dirty == 0) stCleanMask |= 1;
+
+        // 경계 단계 0, 1, 10, 25, 255 왕복 읽기/쓰기 확인
+        var bOk = 1;
+        T.setWeaponUpgradeLv(0, SLOT_MAIN, 0);   if (T.getWeaponUpgradeLv(0, SLOT_MAIN) != 0)   bOk = 0;
+        T.setWeaponUpgradeLv(0, SLOT_MAIN, 1);   if (T.getWeaponUpgradeLv(0, SLOT_MAIN) != 1)   bOk = 0;
+        T.setWeaponUpgradeLv(0, SLOT_MAIN, 10);  if (T.getWeaponUpgradeLv(0, SLOT_MAIN) != 10)  bOk = 0;
+        T.setWeaponUpgradeLv(0, SLOT_MAIN, 25);  if (T.getWeaponUpgradeLv(0, SLOT_MAIN) != 25)  bOk = 0;
+        T.setWeaponUpgradeLv(0, SLOT_MAIN, 255); if (T.getWeaponUpgradeLv(0, SLOT_MAIN) != 255) bOk = 0;
+        if (bOk == 1) stCleanMask |= 2;
+
+        // 전체 60칸 초기화 후 실전 사격 검증(P1 Lv1 -> Lv255 vs P2 Lv0 동시 격리) 준비
+        for (var pz = 0; pz < 4; pz++) {
+            for (var uz = 166; uz <= 180; uz++) {
+                T.setWeaponUpgradeLv(pz, uz, 0);
+            }
+        }
+
+        RemoveUnit(UID_VULTURE, P4);
+        RemoveUnit(UID_BATTLECRUISER, P4);
+        RemoveUnit(UID_MARINE, P2);
+        freezeUnit(shooterL);
+        freezeUnit(shooterR);
+
+        stMarineP2 = spawnPtr(UID_MARINE, P2, 1232, SHOOTER_Y);
+        makeInvincibleAt(UID_MARINE, P2, 1232, SHOOTER_Y);
+        stBcP1     = spawnPtr(UID_BATTLECRUISER, P4, CENTER_X, 1020);
+        stBcP2     = spawnPtr(UID_BATTLECRUISER, P4, 1232,     1020);
+        if (isAlive(stBcP1) == 1) { freezeUnit(stBcP1); stPrevP1 = dwread(stBcP1 + 0x08); }
+        if (isAlive(stBcP2) == 1) { freezeUnit(stBcP2); stPrevP2 = dwread(stBcP2 + 0x08); }
+
+        T.setWeaponUpgradeLv(0, SLOT_MAIN, 1);
+        T.setWeaponUpgradeLv(1, SLOT_MAIN, 0);
+        setShooterCd(shooterC,   4);
+        setShooterCd(stMarineP2, 4);
+        lockShooter(shooterC,   stBcP1);
+        lockShooter(stMarineP2, stBcP2);
+
+        stPhase = 1;
+        return;
+    }
+
+    if (stPhase == 1) {
+        freezeUnit(shooterL);
+        freezeUnit(shooterR);
+        freezeUnit(stBcP1);
+        freezeUnit(stBcP2);
+        lockShooter(shooterC,   stBcP1);
+        lockShooter(stMarineP2, stBcP2);
+
+        if (isAlive(stBcP1) == 1) {
+            const cur1 = dwread(stBcP1 + 0x08);
+            if (cur1 < stPrevP1 && stHitLv1 == 0) stHitLv1 = (stPrevP1 - cur1) / 256;
+            stPrevP1 = cur1;
+        }
+        if (isAlive(stBcP2) == 1) {
+            const cur2 = dwread(stBcP2 + 0x08);
+            if (cur2 < stPrevP2 && stHitP2 == 0) stHitP2 = (stPrevP2 - cur2) / 256;
+            stPrevP2 = cur2;
+        }
+
+        if ((stHitLv1 > 0 && stHitP2 > 0) || stTick >= 80) {
+            // 2단계: P1 Lv 255 (261 피해) vs P2 Lv 0 (6 피해) 동시 실전 격리 계측
+            T.setWeaponUpgradeLv(0, SLOT_MAIN, 255);
+            T.setWeaponUpgradeLv(1, SLOT_MAIN, 0);
+            if (isAlive(stBcP1) == 1) stPrevP1 = dwread(stBcP1 + 0x08);
+            if (isAlive(stBcP2) == 1) stPrevP2 = dwread(stBcP2 + 0x08);
+            stHitP2  = 0;
+            setShooterCd(shooterC,   6);
+            setShooterCd(stMarineP2, 6);
+            stPhase = 2;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        freezeUnit(shooterL);
+        freezeUnit(shooterR);
+        freezeUnit(stBcP1);
+        freezeUnit(stBcP2);
+        lockShooter(shooterC,   stBcP1);
+        lockShooter(stMarineP2, stBcP2);
+
+        if (isAlive(stBcP1) == 1) {
+            const cur1 = dwread(stBcP1 + 0x08);
+            if (cur1 < stPrevP1 && stHitLv255 == 0) stHitLv255 = (stPrevP1 - cur1) / 256;
+            stPrevP1 = cur1;
+        }
+        if (isAlive(stBcP2) == 1) {
+            const cur2 = dwread(stBcP2 + 0x08);
+            if (cur2 < stPrevP2 && stHitP2 == 0) stHitP2 = (stPrevP2 - cur2) / 256;
+            stPrevP2 = cur2;
+        }
+
+        if ((stHitLv255 > 0 && stHitP2 > 0) || stTick >= 160) {
+            // 깔끔한 원복
+            RemoveUnit(UID_BATTLECRUISER, P4);
+            RemoveUnit(UID_MARINE, P2);
+            stBcP1     = 0;
+            stBcP2     = 0;
+            stMarineP2 = 0;
+            for (var pr = 0; pr < 4; pr++) {
+                for (var ur = 166; ur <= 180; ur++) {
+                    T.setWeaponUpgradeLv(pr, ur, 0);
+                }
+            }
+            freezeUnit(shooterC);
+            if (T.getWeaponUpgradeLv(0, SLOT_MAIN) == 0 && T.getWeaponUpgradeLv(0, SLOT_ALT) == 0 && bread(0x58D2B0 + 0) == 0 && bread(0x58D2B0 + 7) == 0) {
+                stCleanMask |= 4;
+            }
+            stPhase = 3;
+        }
+        return;
+    }
+
+    freezeUnit(shooterL);
+    freezeUnit(shooterC);
+    freezeUnit(shooterR);
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    checkPersistence();
+    sampleColumn(0, shooterL, 0);
+    sampleColumn(3, shooterC, 1);
+    sampleColumn(6, shooterR, 2);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                                    200);
+    SetDeaths(P8, SetTo, T.getWeaponUpgradeLv(0, SLOT_MAIN),   201);
+    SetDeaths(P8, SetTo, T.getWeaponUpgradeLv(0, SLOT_ALT),    202);
+    SetDeaths(P8, SetTo, obsHitL,                              203);
+    SetDeaths(P8, SetTo, obsHitC,                              204);
+    SetDeaths(P8, SetTo, obsHitR,                              205);
+    SetDeaths(P8, SetTo, bread(0x58D2B0 + 7),                  206);
+    SetDeaths(P8, SetTo, bread(0x58D2B0 + 0),                  207);
+    SetDeaths(P8, SetTo, persistErr,                           208);
+    SetDeaths(P8, SetTo, aliveC,                               209);
+    SetDeaths(P8, SetTo, stGuardRejects,                       210);
+    SetDeaths(P8, SetTo, stMatrixOk,                           211);
+    SetDeaths(P8, SetTo, stHitLv1,                             212);
+    SetDeaths(P8, SetTo, stHitLv255,                           213);
+    SetDeaths(P8, SetTo, stHitP2,                              214);
+    SetDeaths(P8, SetTo, stCleanMask,                          215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const lvMain = T.getWeaponUpgradeLv(0, SLOT_MAIN);
+        const lvAlt  = T.getWeaponUpgradeLv(0, SLOT_ALT);
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (lvMain == 0 && lvAlt == 0) {
+            eprintf("\x04L: Ghost \x03Vanilla 6  \x04|  C: Marine \x03Slot 166 6+0  \x04|  R: Hydra \x03Slot 167 6+0");
+        } else if (lvAlt == 0) {
+            eprintf("\x04L: Ghost \x03Vanilla 6  \x04|  C: Marine \x07Slot 166 6+{}  \x04|  R: Hydra \x03Slot 167 6+0", lvMain);
+        } else {
+            eprintf("\x04L: Ghost \x03Vanilla 6  \x04|  C: Marine \x07Slot 166 6+{}  \x04|  R: Hydra \x07Slot 167 6+{}", lvMain, lvAlt);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Slot 166 Lv 10\x04   [K] Slot 166 Lv 25 + 167 Lv 15   [L] Reset Lv 0");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Slot 166 Lv 10   \x07[K] Slot 166 Lv 25 + 167 Lv 15\x04   [L] Reset Lv 0");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Slot 166 Lv 10   [K] Slot 166 Lv 25 + 167 Lv 15   \x07[L] Reset Lv 0");
+        else                        printAt(10, "\x04[J] Slot 166 Lv 10   [K] Slot 166 Lv 25 + 167 Lv 15   [L] Reset Lv 0");
+
+        setcurpl(cp);
+    }
+    observe();
+}

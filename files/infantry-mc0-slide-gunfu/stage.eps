@@ -1,0 +1,323 @@
+// infantry-mc0-slide-gunfu: 3막 순차 시연, 샌드박스([J]/[K]/[L]), 영문 HUD, P8 관측
+import tech as T;
+
+const LOC_WORK, LOC_DST, LOC_CAM = $L("Location 1"), $L("Location 2"), $L("Location 3");
+const NEXT_UNIT, VK_ARRAY = 0x628438, 0x596A18; // 스폰 슬롯 / 1인 체험 키 배열 (stage.eps 전용)
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const UID_MARINE, UID_HYDRALISK, UID_ULTRALISK, UID_REVEALER, UID_PYLON = 0, 38, 39, 101, 156;
+const CAM_X, CAM_Y = 1024, 960;
+
+const _keyPrev = EUDArray(4);
+const mEng     = EUDArray(6); // 슬롯별 첫 사격 진입 여부
+const mEngX    = EUDArray(6); // 슬롯별 첫 사격 X 좌표
+const mPrevCd  = EUDArray(6); // 슬롯별 직전 무기 쿨다운
+const mSlidePx = EUDArray(6); // 슬롯별 활주 최대 변위(px)
+const mShots   = EUDArray(6); // 슬롯별 활주 중 발사 탄수
+
+var totalTick, act, actT, actDone = 0, 0, 0, 0;
+var techReq, reqU, reqA, reqS, uBag1, uBag2 = 0, 0, 0, 0, 0, 0;
+
+// Act 1 상태 및 관측
+var uVan, uIce, uObs, uPylon, obsPhase = 0, 0, 0, 0, 0;
+var obsPylonLeft, obsEngX, obsMaxX, obsZeroSeen, obsRetreatX0 = 992, 0, 0, 0, 0;
+var a1IceModeOk, a1ObsSafeStop, a1ObsRetreatPx = 0, 0, 0;
+
+// Act 2 상태 및 관측
+var uFricHigh, uStimIce, uUtVan, uUtIce, a2Phase = 0, 0, 0, 0, 0;
+var a2StimSpeedRead, utVanY0, utIceY0, a2UtVanDriftPx, a2UtIceDriftPx = 0, 900, 988, 0, 0;
+
+// Act 3 상태 및 관측
+var uRest, uHydra, a3AccelGuardVal, a3RestoredOk, sandboxReady = 0, 0, 0, 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function boxLoc(loc, x, y, r) { setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r); }
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_WORK, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function spawnSandbag(x, y) {
+    var u = spawnPtr(UID_ULTRALISK, P3, x, y);
+    if (u != 0) { bwrite(u + 0x4D, 107); bwrite(u + 0x21, 192); bwrite(u + 0x55, 60); }
+    return u;
+}
+function keepSandbag(u) {
+    if (T.isUnitAlive(u) == 0) return;
+    bwrite(u + 0x55, 60);
+    if (bread(u + 0x4D) != 107) bwrite(u + 0x4D, 107);
+    if (dwread(u + 0x08) < 200 * 256) {
+        boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 24);
+        ModifyUnitHitPoints(1, UID_ULTRALISK, P3, LOC_WORK, 100);
+    }
+}
+function spawnNeutralPylon(x, y) {
+    boxLoc(LOC_WORK, x, y, 32);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_PYLON, LOC_WORK, P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, UID_PYLON, P1, LOC_WORK, P12);
+    SetInvincibility(Enable, UID_PYLON, P12, LOC_WORK);
+    return u;
+}
+function issueOrder(u, uid, dstX, dstY, isAtk) {
+    if (T.isUnitAlive(u) == 0) return;
+    boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc(LOC_DST, dstX, dstY, 8);
+    if (isAtk != 0) Order(uid, P1, LOC_WORK, Attack, LOC_DST);
+    else            Order(uid, P1, LOC_WORK, Move, LOC_DST);
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req, u, accel, spd) { techReq = req; reqU = u; reqA = accel; reqS = spd; }
+function resetMetric(slot) { mEng[slot] = 0; mEngX[slot] = 0; mPrevCd[slot] = 0; mSlidePx[slot] = 0; mShots[slot] = 0; }
+
+function sampleSlide(slot, u) {
+    if (T.isUnitAlive(u) == 0) return;
+    var x = wread(u + 0x28);
+    var cd = bread(u + 0x55);
+    var fl = bread(u + 0x20);
+    if (mEng[slot] == 0 && ((fl & 0x08) != 0 || cd > 0)) { mEng[slot] = 1; mEngX[slot] = x; }
+    if (mEng[slot] != 0) {
+        var dx = (x > mEngX[slot]) ? (x - mEngX[slot]) : 0;
+        if (dx > mSlidePx[slot]) mSlidePx[slot] = dx;
+        if (cd > mPrevCd[slot] && dx > 4 && dwread(u + 0x3C) > 0) mShots[slot] = mShots[slot] + 1;
+    }
+    mPrevCd[slot] = cd;
+}
+
+function clearArena() {
+    techReq = 0;
+    RemoveUnit(UID_MARINE, P1); RemoveUnit(UID_HYDRALISK, P1);
+    RemoveUnit(UID_ULTRALISK, P3); RemoveUnit(UID_PYLON, P12);
+    uVan, uIce, uObs, uPylon, uFricHigh, uStimIce = 0, 0, 0, 0, 0, 0;
+    uUtVan, uUtIce, uRest, uHydra, uBag1, uBag2 = 0, 0, 0, 0, 0, 0;
+}
+
+// --- 막별 무대 세팅 ---
+function setupAct1() {
+    clearArena();
+    act, actT, actDone, obsPhase = 1, 0, 0, 0;
+    a1IceModeOk, a1ObsSafeStop, a1ObsRetreatPx = 0, 0, 0;
+    obsEngX, obsMaxX, obsZeroSeen, obsRetreatX0 = 0, 0, 0, 0;
+    resetMetric(0); resetMetric(1);
+    uVan = spawnPtr(UID_MARINE, P1, 768, 884);  uIce = spawnPtr(UID_MARINE, P1, 768, 996);
+    if (uVan != 0) { bwrite(uVan + 0x21, 64); bwrite(uVan + 0x23, 64); }
+    if (uIce != 0) { bwrite(uIce + 0x21, 64); bwrite(uIce + 0x23, 64); }
+    uBag1 = spawnSandbag(1136, 884);            uBag2 = spawnSandbag(1136, 996);
+    lookAt(CAM_X, CAM_Y);
+}
+function setupAct1Obstacle() {
+    clearArena();
+    obsPhase = 1;
+    obsEngX, obsMaxX, obsZeroSeen, obsRetreatX0 = 0, 0, 0, 0;
+    uObs = spawnPtr(UID_MARINE, P1, 824, 960);
+    if (uObs != 0) { bwrite(uObs + 0x21, 64); bwrite(uObs + 0x23, 64); }
+    uPylon = spawnNeutralPylon(1056, 960);
+    obsPylonLeft = (uPylon != 0) ? (wread(uPylon + 0x28) - 8) : 1048;
+    uBag1 = spawnSandbag(1112, 960);
+}
+function setupAct2() {
+    clearArena();
+    act, actT, actDone, a2Phase = 2, 0, 0, 0;
+    a2StimSpeedRead, a2UtVanDriftPx, a2UtIceDriftPx = 0, 0, 0;
+    resetMetric(2); resetMetric(3);
+    uFricHigh = spawnPtr(UID_MARINE, P1, 768, 884); uStimIce = spawnPtr(UID_MARINE, P1, 768, 988);
+    if (uFricHigh != 0) { bwrite(uFricHigh + 0x21, 64); bwrite(uFricHigh + 0x23, 64); }
+    if (uStimIce != 0)  { bwrite(uStimIce + 0x21, 64);  bwrite(uStimIce + 0x23, 64); }
+    uBag1 = spawnSandbag(1104, 836);                uBag2 = spawnSandbag(1104, 1036);
+    lookAt(CAM_X, CAM_Y);
+}
+function setupAct2UTurn() {
+    clearArena();
+    a2Phase = 1;
+    uUtVan = spawnPtr(UID_MARINE, P1, 832, 900); uUtIce = spawnPtr(UID_MARINE, P1, 832, 988);
+}
+function setupAct3() {
+    clearArena();
+    act, actT, actDone, a3AccelGuardVal, a3RestoredOk, sandboxReady = 3, 0, 0, 0, 0, 0;
+    resetMetric(4); resetMetric(5);
+    uRest = spawnPtr(UID_MARINE, P1, 768, 888);  uHydra = spawnPtr(UID_HYDRALISK, P1, 768, 996);
+    if (uRest != 0)  { bwrite(uRest + 0x21, 64);  bwrite(uRest + 0x23, 64); }
+    if (uHydra != 0) { bwrite(uHydra + 0x21, 64); bwrite(uHydra + 0x23, 64); }
+    uBag1 = spawnSandbag(1136, 888);             uBag2 = spawnSandbag(1136, 996);
+    lookAt(CAM_X, CAM_Y);
+}
+
+// --- Act 1: 2-Lane Sliding Gun-Fu vs Vanilla + P12 Pylon Obstacle Safe Stop ---
+function tickAct1() {
+    keepSandbag(uBag1); keepSandbag(uBag2);
+    if (obsPhase == 0) {
+        if (actT == 2) queueTech(1, uIce, T.DEFAULT_ACCEL, 0);
+        if (actT == 3 && T.isSlideGunfuActive(uIce) != 0 && wread(uIce + 0x48) == T.DEFAULT_ACCEL) a1IceModeOk = 1;
+        if (actT == 4) { issueOrder(uVan, UID_MARINE, 1248, 884, 1); issueOrder(uIce, UID_MARINE, 1248, 996, 1); }
+        if (actT >= 5 && actT <= 154) {
+            if (mEng[0] == 0 && T.isUnitAlive(uVan) != 0 && bread(uVan + 0x54) > 1) bwrite(uVan + 0x54, 1);
+            if (mEng[1] == 0 && T.isUnitAlive(uIce) != 0 && bread(uIce + 0x54) > 1) bwrite(uIce + 0x54, 1);
+            sampleSlide(0, uVan); sampleSlide(1, uIce);
+        }
+        if (actT == 156) setupAct1Obstacle();
+    } else {
+        if (actT == 158) queueTech(1, uObs, T.DEFAULT_ACCEL, 0);
+        if (actT == 160) issueOrder(uObs, UID_MARINE, 1008, 960, 1);
+        if (actT >= 161 && actT <= 223 && T.isUnitAlive(uObs) != 0) {
+            if (obsEngX == 0 && bread(uObs + 0x54) > 1) bwrite(uObs + 0x54, 1);
+            var ox = wread(uObs + 0x28);
+            if (obsEngX == 0 && ((bread(uObs + 0x20) & 0x08) != 0 || bread(uObs + 0x55) > 0)) obsEngX = ox;
+            if (obsEngX != 0) {
+                if (ox > obsMaxX) obsMaxX = ox;
+                if (ox > obsEngX + 12 && dwread(uObs + 0x3C) == 0) obsZeroSeen = 1;
+            }
+        }
+        if (actT == 224 && T.isUnitAlive(uObs) != 0) {
+            if (obsEngX != 0 && obsMaxX > obsEngX + 12 && obsMaxX <= obsPylonLeft && obsZeroSeen != 0) a1ObsSafeStop = 1;
+            obsRetreatX0 = wread(uObs + 0x28);
+            issueOrder(uObs, UID_MARINE, 824, 960, 0);
+        }
+        if (actT == 240 && T.isUnitAlive(uObs) != 0) {
+            var rx = wread(uObs + 0x28);
+            a1ObsRetreatPx = (obsRetreatX0 > rx) ? (obsRetreatX0 - rx) : 0;
+        }
+        if (actT >= 242 && actDone == 0) actDone = 1;
+    }
+}
+
+// --- Act 2: Friction Tiers & Stim 2.25x Slide + 180-deg Drift U-Turn ---
+function tickAct2() {
+    keepSandbag(uBag1); keepSandbag(uBag2);
+    if (a2Phase == 0) {
+        if (actT == 2) queueTech(1, uFricHigh, T.HIGH_FRIC_ACCEL, 0);
+        if (actT == 3) queueTech(2, uStimIce, T.DEFAULT_ACCEL, T.STIM_MARINE_SPEED);
+        if (actT == 4) {
+            if (uStimIce != 0) a2StimSpeedRead = dwread(uStimIce + 0x34);
+            issueOrder(uFricHigh, UID_MARINE, 1248, 884, 1); issueOrder(uStimIce, UID_MARINE, 1248, 988, 1);
+        }
+        if (actT >= 5 && actT <= 156) {
+            if (mEng[2] == 0 && T.isUnitAlive(uFricHigh) != 0 && bread(uFricHigh + 0x54) > 1) bwrite(uFricHigh + 0x54, 1);
+            if (mEng[3] == 0 && T.isUnitAlive(uStimIce) != 0 && bread(uStimIce + 0x54) > 1) bwrite(uStimIce + 0x54, 1);
+            sampleSlide(2, uFricHigh); sampleSlide(3, uStimIce);
+        }
+        if (actT == 158) setupAct2UTurn();
+    } else {
+        if (actT == 160) queueTech(1, uUtIce, T.DEFAULT_ACCEL, 0);
+        if (actT == 162) { issueOrder(uUtVan, UID_MARINE, 1216, 900, 0); issueOrder(uUtIce, UID_MARINE, 1216, 988, 0); }
+        if (actT == 186) {
+            if (uUtVan != 0) utVanY0 = wread(uUtVan + 0x2A);
+            if (uUtIce != 0) utIceY0 = wread(uUtIce + 0x2A);
+            issueOrder(uUtVan, UID_MARINE, 768, 900, 0); issueOrder(uUtIce, UID_MARINE, 768, 988, 0);
+        }
+        if (actT == 210) { issueOrder(uUtVan, UID_MARINE, 1216, 900, 0); issueOrder(uUtIce, UID_MARINE, 1216, 988, 0); }
+        if (actT >= 187 && actT <= 234) {
+            if (T.isUnitAlive(uUtVan) != 0) {
+                var dv = absDiff(wread(uUtVan + 0x2A), utVanY0);
+                if (dv > a2UtVanDriftPx) a2UtVanDriftPx = dv;
+            }
+            if (T.isUnitAlive(uUtIce) != 0) {
+                var di = absDiff(wread(uUtIce + 0x2A), utIceY0);
+                if (di > a2UtIceDriftPx) a2UtIceDriftPx = di;
+            }
+        }
+        if (actT >= 238 && actDone == 0) actDone = 2;
+    }
+}
+
+// --- Act 3: Restore Control + Guard Check + Hydralisk Slide ---
+function tickAct3() {
+    keepSandbag(uBag1); keepSandbag(uBag2);
+    if (actT == 2) queueTech(1, uRest, 0, 0);
+    if (actT == 3) {
+        if (uRest != 0) a3AccelGuardVal = wread(uRest + 0x48);
+        queueTech(1, uHydra, T.DEFAULT_ACCEL, 0);
+    }
+    if (actT == 4) queueTech(1, uRest, T.DEFAULT_ACCEL, 0);
+    if (actT == 6) queueTech(3, uRest, 0, 0);
+    if (actT == 7 && uRest != 0) {
+        if (bread(uRest + 0x27) == T.MC_ISCRIPT && wread(uRest + 0x48) == T.VANILLA_ACCEL && dwread(uRest + 0x34) == T.DEFAULT_MARINE_SPEED) a3RestoredOk = 1;
+    }
+    if (actT == 8) { issueOrder(uRest, UID_MARINE, 1232, 888, 1); issueOrder(uHydra, UID_HYDRALISK, 1232, 996, 1); }
+    if (actT >= 9 && actT <= 122) {
+        if (mEng[4] == 0 && T.isUnitAlive(uRest) != 0 && bread(uRest + 0x54) > 1) bwrite(uRest + 0x54, 1);
+        if (mEng[5] == 0 && T.isUnitAlive(uHydra) != 0 && bread(uHydra + 0x54) > 1) bwrite(uHydra + 0x54, 1);
+        sampleSlide(4, uRest); sampleSlide(5, uHydra);
+    }
+    if (actT >= 124 && sandboxReady == 0) {
+        if (T.isSlideGunfuActive(uHydra) != 0) sandboxReady = 1;
+        actDone = 3;
+    }
+}
+
+function pollKeys() {
+    if (keyPressed(0, KEY_J) != 0) { setupAct1(); return 1; }
+    if (keyPressed(1, KEY_K) != 0) { setupAct2(); return 1; }
+    if (keyPressed(2, KEY_L) != 0) { setupAct3(); return 1; }
+    return 0;
+}
+
+// --- main.eps 공개 인터페이스 ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+    spawnPtr(UID_REVEALER, P1, 832, 960); spawnPtr(UID_REVEALER, P1, 1024, 960); spawnPtr(UID_REVEALER, P1, 1216, 960);
+    spawnPtr(UID_REVEALER, P3, 832, 960); spawnPtr(UID_REVEALER, P3, 1024, 960); spawnPtr(UID_REVEALER, P3, 1216, 960);
+    act, actT = 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+function nextTick() {
+    totalTick += 1; actT += 1;
+}
+function updateStage() {
+    if (act == 0) { if (actT >= 1) setupAct1(); return; }
+    if (pollKeys() != 0) return;
+    if (act == 1) tickAct1();
+    else if (act == 2) tickAct2();
+    else tickAct3();
+}
+function takeTechReq() { var r = techReq; techReq = 0; return r; }
+function reqTarget() { return reqU; }
+function reqAccel() { return reqA; }
+function reqSpeed() { return reqS; }
+
+function observe() {
+    SetDeaths(P8, SetTo, totalTick, 200);       SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, a1IceModeOk, 202);     SetDeaths(P8, SetTo, mSlidePx[0], 203);
+    SetDeaths(P8, SetTo, mSlidePx[1], 204);     SetDeaths(P8, SetTo, mShots[1], 205);
+    SetDeaths(P8, SetTo, mShots[0], 206);       SetDeaths(P8, SetTo, a1ObsSafeStop, 207);
+    SetDeaths(P8, SetTo, a1ObsRetreatPx, 208);  SetDeaths(P8, SetTo, mSlidePx[2], 209);
+    SetDeaths(P8, SetTo, mSlidePx[3], 210);     SetDeaths(P8, SetTo, a2StimSpeedRead, 211);
+    SetDeaths(P8, SetTo, a2UtVanDriftPx, 212);  SetDeaths(P8, SetTo, a2UtIceDriftPx, 213);
+    SetDeaths(P8, SetTo, a3AccelGuardVal, 214); SetDeaths(P8, SetTo, a3RestoredOk, 215);
+    SetDeaths(P8, SetTo, mSlidePx[4], 216);     SetDeaths(P8, SetTo, mSlidePx[5], 217);
+    SetDeaths(P8, SetTo, sandboxReady, 218);    SetDeaths(P8, SetTo, actDone, 219);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act <= 1) {
+        if (obsPhase == 0) eprintf("\x03[Act 1/3] \x04Top: Vanilla ({} px)   \x07Bottom: Ice Slide Gun-Fu ({} px, {} shots)", mSlidePx[0], mSlidePx[1], mShots[1]);
+        else               eprintf("\x03[Act 1/3] \x04Obstacle Collision   \x07Ice Marine halts cleanly at Neutral Pylon");
+        printAt(10, "\x07[J] Slide Gun-Fu   \x04[K] Friction & Drift   \x04[L] Restore & Reset");
+    } else if (act == 2) {
+        if (a2Phase == 0)  eprintf("\x03[Act 2/3] \x04Top: High Grip ({} px)   \x07Bottom: Stim Ice Slide ({} px)", mSlidePx[2], mSlidePx[3]);
+        else               eprintf("\x03[Act 2/3] \x04180-deg Reverse   Top: Snap Turn   \x07Bottom: Curved Drift U-Turn");
+        printAt(10, "\x04[J] Slide Gun-Fu   \x07[K] Friction & Drift   \x04[L] Restore & Reset");
+    } else {
+        eprintf("\x03[Act 3/3] \x04Top: Restored Vanilla ({} px)   \x07Bottom: Hydralisk Slide ({} px)", mSlidePx[4], mSlidePx[5]);
+        printAt(10, "\x04[J] Slide Gun-Fu   \x04[K] Friction & Drift   \x07[L] Restore & Reset");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,557 @@
+// parallel-multibay-upgrade-pipeline:
+// 업그레이드 진행 뮤텍스 비트(Game+0x102F0, 0x58F3E0) 해제와 건물별 목표 단계(CUnit+0xCD) 스태거 배정,
+// 6대 안전 가드(차액 선차감 및 취소/파괴 정산, 완료 시 뮤텍스 재잠금, 잔여 시간 하향 전용,
+// 진행 중 소유권 변경 차단, +0xCD 1바이트 쓰기, 조건부 단조 배정) 라이브러리
+// 전역 DAT 0바이트 수정, 버튼셋 0바이트 수정, 직접 Order 76 주입 0건.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// 자원 및 업그레이드 관련 공유 메모리 (읽기 전용 조회 + 뮤텍스 비트만 제어)
+const RES_MIN_BASE = 0x57F0F0;
+const RES_GAS_BASE = 0x57F120;
+const UPG_MAX_SC_BASE = 0x58D088;      // 46B x 12 (ID 0..45)
+const UPG_LVL_SC_BASE = 0x58D2B0;      // 46B x 12 (ID 0..45)
+const UPG_MAX_BW_BASE = 0x58F278;      // 15B x 12 (ID 46..60)
+const UPG_LVL_BW_BASE = 0x58F32C;      // 15B x 12 (ID 46..60)
+const UPG_MUTEX_BASE = 0x58F3E0;       // Game+0x102F0 (8B x 12 = 96B, 진행 중 뮤텍스 비트맵)
+
+// 유휴 베이 선택 중 업그레이드 버튼 즉시 재점등용 로컬 상태창 갱신 플래그
+const UI_REFRESH_FLAG = 0x59723C;
+
+// upgrades.dat[0..5] 및 s_button (읽기 전용 참조 및 무변조 체크섬용)
+const DAT_UPG_MIN_BASE = 0x655740;
+const DAT_UPG_MIN_FACTOR = 0x6559C0;
+const DAT_UPG_GAS_BASE = 0x655840;
+const DAT_UPG_GAS_FACTOR = 0x6557C0;
+const DAT_UPG_TIME_BASE = 0x655B80;
+const DAT_UPG_TIME_FACTOR = 0x655940;
+const S_BUTTON_BASE = 0x5187E8;
+
+const UPG_COUNT = 61;
+const UPG_IDLE_ID = 61;                // CUnit+0xC9 비연구 상태 센티널 (0x3D)
+const UPG_INF_WEAPONS = 7;             // Terran Infantry Weapons (100/100, +75/+75, 4000+480t, max 3)
+
+const MAX_BAYS = 6;
+
+const EV_NONE = 0;
+const EV_STARTED = 1;
+const EV_COMPLETED = 2;
+const EV_CANCELED = 3;
+const EV_DESTROYED = 4;
+const EV_EVAPORATED = 5;
+const EV_REJECTED = 6;
+
+const bayPtr = EUDArray(MAX_BAYS);
+const bayActive = EUDArray(MAX_BAYS);
+const bayUpgId = EUDArray(MAX_BAYS);
+const bayTarget = EUDArray(MAX_BAYS);
+const bayPaidMin = EUDArray(MAX_BAYS);
+const bayPaidGas = EUDArray(MAX_BAYS);
+const bayLastTimer = EUDArray(MAX_BAYS);
+const bayPendingReject = EUDArray(MAX_BAYS);
+
+var prevTrackedLvl = 0;
+var prevResMin = 0;
+var prevResGas = 0;
+
+var activeParallelCount = 0;
+var lastEvent = EV_NONE;
+var lastEventSlot = 0;
+var lastEventPrevLvl = 0;
+var lastEventNewLvl = 0;
+var lastCancelDupeMin = 0;
+var lastCancelDupeGas = 0;
+var relockCount = 0;
+var evapCount = 0;
+var ccCorruptCount = 0;
+var capRejectCount = 0;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 가드 4: 업그레이드 진행 중 건물의 소유권 변경 차단 (관전자 UI NULL 역참조 방지)
+function canGiveBuilding(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0xC9) != UPG_IDLE_ID) return 0;
+    return 1;
+}
+
+function readUpgradeMinBase(u) {
+    if (u >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_MIN_BASE + u * 2);
+}
+
+function readUpgradeMinFactor(u) {
+    if (u >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_MIN_FACTOR + u * 2);
+}
+
+function readUpgradeGasBase(u) {
+    if (u >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_GAS_BASE + u * 2);
+}
+
+function readUpgradeGasFactor(u) {
+    if (u >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_GAS_FACTOR + u * 2);
+}
+
+function readUpgradeTimeBase(u) {
+    if (u >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_TIME_BASE + u * 2);
+}
+
+function readUpgradeTimeFactor(u) {
+    if (u >= UPG_COUNT) return 0;
+    return wread(DAT_UPG_TIME_FACTOR + u * 2);
+}
+
+function calcMinCost(u, lvl) {
+    return (readUpgradeMinBase(u) + readUpgradeMinFactor(u) * lvl) & 0xFFFF;
+}
+
+function calcGasCost(u, lvl) {
+    return (readUpgradeGasBase(u) + readUpgradeGasFactor(u) * lvl) & 0xFFFF;
+}
+
+function calcTotalTime(u, lvl) {
+    return (readUpgradeTimeBase(u) + readUpgradeTimeFactor(u) * lvl) & 0xFFFF;
+}
+
+function calcDestroyRefund75(cost) {
+    return ((cost & 0xFFFF) * 3) / 4;
+}
+
+function readUpgradeLevel(owner, u) {
+    if (owner >= 12 || u >= UPG_COUNT) return 0;
+    if (u < 46) return bread(UPG_LVL_SC_BASE + owner * 46 + u);
+    return bread(UPG_LVL_BW_BASE + owner * 15 + (u - 46));
+}
+
+function readUpgradeMaxLevel(owner, u) {
+    if (owner >= 12 || u >= UPG_COUNT) return 0;
+    if (u < 46) return bread(UPG_MAX_SC_BASE + owner * 46 + u);
+    return bread(UPG_MAX_BW_BASE + owner * 15 + (u - 46));
+}
+
+// Game+0x102F0 (0x58F3E0) 업그레이드 진행 뮤텍스 1비트 조회/해제/재잠금
+function mutexByteAddr(owner, u) {
+    return UPG_MUTEX_BASE + owner * 8 + (u / 8);
+}
+
+function mutexBitMask(u) {
+    var b = u & 7;
+    if (b == 0) return 1;
+    if (b == 1) return 2;
+    if (b == 2) return 4;
+    if (b == 3) return 8;
+    if (b == 4) return 16;
+    if (b == 5) return 32;
+    if (b == 6) return 64;
+    return 128;
+}
+
+function readUpgradeMutexBit(owner, u) {
+    if (owner >= 12 || u >= UPG_COUNT) return 0;
+    const addr = mutexByteAddr(owner, u);
+    const mask = mutexBitMask(u);
+    if ((bread(addr) & mask) != 0) return 1;
+    return 0;
+}
+
+function clearUpgradeMutexBit(owner, u) {
+    if (owner >= 12 || u >= UPG_COUNT) return;
+    const addr = mutexByteAddr(owner, u);
+    const mask = mutexBitMask(u);
+    var cur = bread(addr);
+    if ((cur & mask) != 0) {
+        bwrite(addr, cur & (255 - mask));
+    }
+}
+
+function setUpgradeMutexBit(owner, u) {
+    if (owner >= 12 || u >= UPG_COUNT) return;
+    const addr = mutexByteAddr(owner, u);
+    const mask = mutexBitMask(u);
+    var cur = bread(addr);
+    if ((cur & mask) == 0) {
+        bwrite(addr, cur | mask);
+    }
+}
+
+// 로컬 소유자 클라이언트에서만 UI 갱신 플래그(0x59723C)를 1로 설정 (공유 시뮬레이션 무변경)
+function refreshLocalUiForOwner(owner) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getcurpl() == owner) {
+        bwrite(UI_REFRESH_FLAG, 1);
+    }
+    setcurpl(cp);
+}
+
+// 가드 5: CUnit+0xCD 1바이트 쓰기 강제 (+0xCC 크립 타이머 무오염 확인)
+function writeUpgradeTargetTier(bldg, tier) {
+    if (isAliveUnit(bldg) == 0) return 0;
+    var ccBefore = bread(bldg + 0xCC);
+    bwrite(bldg + 0xCD, tier);
+    if (bread(bldg + 0xCC) != ccBefore) {
+        ccCorruptCount += 1;
+    }
+    return 1;
+}
+
+// 가드 3: CUnit+0xC6 하향 단축만 허용 (현재 값 및 현재 단계 원판 총 시간 초과 상향 차단)
+function capUpgradeTimer(bldg, owner, upgId, targetTicks) {
+    if (isAliveUnit(bldg) == 0 || targetTicks == 0) {
+        capRejectCount += 1;
+        return 0;
+    }
+    var curT = wread(bldg + 0xC6);
+    var curLvl = readUpgradeLevel(owner, upgId);
+    var maxSafeT = calcTotalTime(upgId, curLvl);
+    if (targetTicks >= curT || targetTicks > maxSafeT) {
+        capRejectCount += 1;
+        return 0;
+    }
+    wwrite(bldg + 0xC6, targetTicks);
+    return 1;
+}
+
+function initPipeline() {
+    for (var i = 0; i < MAX_BAYS; i++) {
+        bayPtr[i] = 0;
+        bayActive[i] = 0;
+        bayUpgId[i] = UPG_IDLE_ID;
+        bayTarget[i] = 0;
+        bayPaidMin[i] = 0;
+        bayPaidGas[i] = 0;
+        bayLastTimer[i] = 0;
+        bayPendingReject[i] = 0;
+    }
+    prevTrackedLvl = 0;
+    prevResMin = 0;
+    prevResGas = 0;
+    activeParallelCount = 0;
+    lastEvent = EV_NONE;
+    lastEventSlot = 0;
+    lastEventPrevLvl = 0;
+    lastEventNewLvl = 0;
+    lastCancelDupeMin = 0;
+    lastCancelDupeGas = 0;
+    relockCount = 0;
+    evapCount = 0;
+    ccCorruptCount = 0;
+    capRejectCount = 0;
+}
+
+function registerBay(slot, bldg) {
+    if (slot >= MAX_BAYS) return;
+    bayPtr[slot] = bldg;
+    bayActive[slot] = 0;
+    bayUpgId[slot] = UPG_IDLE_ID;
+    bayTarget[slot] = 0;
+    bayPaidMin[slot] = 0;
+    bayPaidGas[slot] = 0;
+    bayLastTimer[slot] = 0;
+    bayPendingReject[slot] = 0;
+}
+
+function clearBaySlot(slot) {
+    if (slot >= MAX_BAYS) return;
+    bayActive[slot] = 0;
+    bayUpgId[slot] = UPG_IDLE_ID;
+    bayTarget[slot] = 0;
+    bayPaidMin[slot] = 0;
+    bayPaidGas[slot] = 0;
+    bayLastTimer[slot] = 0;
+    bayPendingReject[slot] = 0;
+}
+
+function snapshotResources(owner, upgId) {
+    prevResMin = dwread(RES_MIN_BASE + owner * 4);
+    prevResGas = dwread(RES_GAS_BASE + owner * 4);
+    prevTrackedLvl = readUpgradeLevel(owner, upgId);
+}
+
+function addResources(owner, minAmt, gasAmt) {
+    const cp = getcurpl();
+    setcurpl(owner);
+    if (minAmt > 0) SetResources(CurrentPlayer, Add, minAmt, Ore);
+    if (gasAmt > 0) SetResources(CurrentPlayer, Add, gasAmt, Gas);
+    setcurpl(cp);
+}
+
+function subResources(owner, minAmt, gasAmt) {
+    const cp = getcurpl();
+    setcurpl(owner);
+    if (minAmt > 0) SetResources(CurrentPlayer, Subtract, minAmt, Ore);
+    if (gasAmt > 0) SetResources(CurrentPlayer, Subtract, gasAmt, Gas);
+    setcurpl(cp);
+}
+
+// 가드 1 보조: 취소(100%) 및 파괴(75%) 환불 차액 정산으로 순이익 0원 보장
+function reconcileRefund(owner, engRefM, engRefG, fairRefM, fairRefG) {
+    if (engRefM > fairRefM) subResources(owner, engRefM - fairRefM, 0);
+    else if (fairRefM > engRefM) addResources(owner, fairRefM - engRefM, 0);
+    if (engRefG > fairRefG) subResources(owner, 0, engRefG - fairRefG);
+    else if (fairRefG > engRefG) addResources(owner, 0, fairRefG - engRefG);
+}
+
+function computeMaxReserved(curLvl, upgId) {
+    var mx = curLvl;
+    for (var i = 0; i < MAX_BAYS; i++) {
+        if (bayActive[i] == 1 && bayUpgId[i] == upgId && bayPendingReject[i] == 0) {
+            if (bayTarget[i] > mx) mx = bayTarget[i];
+        }
+    }
+    return mx;
+}
+
+function stepParallelPipeline(owner, upgId, parallelEnabled, guardMode, pace1, pace2, pace3) {
+    var curLvl = readUpgradeLevel(owner, upgId);
+    var maxLvl = readUpgradeMaxLevel(owner, upgId);
+    var curMin = dwread(RES_MIN_BASE + owner * 4);
+    var curGas = dwread(RES_GAS_BASE + owner * 4);
+    var deltaGainMin = (curMin > prevResMin) ? (curMin - prevResMin) : 0;
+    var deltaGainGas = (curGas > prevResGas) ? (curGas - prevResGas) : 0;
+
+    lastEvent = EV_NONE;
+
+    // 1단계: 기존 진행 중 베이의 파괴, 완료, 취소, 0환불 증발 감지 및 경제 정산
+    for (var i = 0; i < MAX_BAYS; i++) {
+        if (bayActive[i] != 1 || bayUpgId[i] != upgId) continue;
+        var u = bayPtr[i];
+        var oldTarget = bayTarget[i];
+        var paidM = bayPaidMin[i];
+        var paidG = bayPaidGas[i];
+        var prevT = bayLastTimer[i];
+        var wasReject = bayPendingReject[i];
+
+        if (isAliveUnit(u) == 0) {
+            if (guardMode == 1 && wasReject == 0) {
+                var engDM = calcDestroyRefund75(calcMinCost(upgId, curLvl));
+                var engDG = calcDestroyRefund75(calcGasCost(upgId, curLvl));
+                var fairDM = calcDestroyRefund75(paidM);
+                var fairDG = calcDestroyRefund75(paidG);
+                reconcileRefund(owner, engDM, engDG, fairDM, fairDG);
+            }
+            bayPtr[i] = 0;
+            clearBaySlot(i);
+            lastEvent = EV_DESTROYED;
+            lastEventSlot = i;
+            continue;
+        }
+
+        if (bread(u + 0xC9) == UPG_IDLE_ID) {
+            if (wasReject == 1) {
+                addResources(owner, paidM, paidG);
+                clearBaySlot(i);
+                lastEvent = EV_REJECTED;
+                lastEventSlot = i;
+                continue;
+            }
+
+            if (curLvl < oldTarget) {
+                // 네이티브 취소 환불 경로: 현재 레벨 기준 100% 환불 vs 실제 지불 원금 정산
+                if (guardMode == 1) {
+                    var engCM = calcMinCost(upgId, curLvl);
+                    var engCG = calcGasCost(upgId, curLvl);
+                    reconcileRefund(owner, engCM, engCG, paidM, paidG);
+                    lastCancelDupeMin = 0;
+                    lastCancelDupeGas = 0;
+                } else {
+                    lastCancelDupeMin = (deltaGainMin > paidM) ? (deltaGainMin - paidM) : 0;
+                    lastCancelDupeGas = (deltaGainGas > paidG) ? (deltaGainGas - paidG) : 0;
+                }
+                clearBaySlot(i);
+                lastEvent = EV_CANCELED;
+                lastEventSlot = i;
+                continue;
+            }
+
+            // curLvl >= oldTarget: 잔여 시간이 크게 남은 채 강제 종료되면 0환불 증발
+            if (prevT > 5) {
+                evapCount += 1;
+                clearBaySlot(i);
+                lastEvent = EV_EVAPORATED;
+                lastEventSlot = i;
+                continue;
+            }
+
+            clearBaySlot(i);
+            lastEvent = EV_COMPLETED;
+            lastEventSlot = i;
+            lastEventPrevLvl = prevTrackedLvl;
+            lastEventNewLvl = curLvl;
+        }
+    }
+
+    // 2단계: 신규 업그레이드 개시 베이 감지, 목표 단계 스태거 배정 및 차액 선차감
+    for (var j = 0; j < MAX_BAYS; j++) {
+        var b = bayPtr[j];
+        if (b == 0 || bayActive[j] != 0) continue;
+        if (isAliveUnit(b) == 0) {
+            bayPtr[j] = 0;
+            continue;
+        }
+        if (bread(b + 0xC9) != upgId) continue;
+
+        var baseM = calcMinCost(upgId, curLvl);
+        var baseG = calcGasCost(upgId, curLvl);
+
+        if (parallelEnabled == 0) {
+            bayActive[j] = 1;
+            bayUpgId[j] = upgId;
+            bayTarget[j] = bread(b + 0xCD);
+            bayPaidMin[j] = baseM;
+            bayPaidGas[j] = baseG;
+            bayLastTimer[j] = wread(b + 0xC6);
+            bayPendingReject[j] = 0;
+            lastEvent = EV_STARTED;
+            lastEventSlot = j;
+            continue;
+        }
+
+        var maxRes = computeMaxReserved(curLvl, upgId);
+        var assignedTier = maxRes + 1;
+
+        if (assignedTier > maxLvl) {
+            if (guardMode == 0) {
+                // 가드 OFF 대조군: 초과 착수 베이를 엔진 기본 +0xCD 그대로 추적해 0환불 증발 재현
+                bayActive[j] = 1;
+                bayUpgId[j] = upgId;
+                bayTarget[j] = bread(b + 0xCD);
+                bayPaidMin[j] = baseM;
+                bayPaidGas[j] = baseG;
+                bayLastTimer[j] = wread(b + 0xC6);
+                bayPendingReject[j] = 0;
+                lastEvent = EV_STARTED;
+                lastEventSlot = j;
+            } else {
+                // 가드 ON 안전 거부: +0xCD = curLvl 기록으로 다음 틱 엔진이 관전자 UI까지 자동 정리 후 환불
+                writeUpgradeTargetTier(b, curLvl);
+                bayActive[j] = 1;
+                bayUpgId[j] = upgId;
+                bayTarget[j] = curLvl;
+                bayPaidMin[j] = baseM;
+                bayPaidGas[j] = baseG;
+                bayLastTimer[j] = 0;
+                bayPendingReject[j] = 1;
+            }
+            continue;
+        }
+
+        var fullM = calcMinCost(upgId, assignedTier - 1);
+        var fullG = calcGasCost(upgId, assignedTier - 1);
+        var diffM = (fullM > baseM) ? (fullM - baseM) : 0;
+        var diffG = (fullG > baseG) ? (fullG - baseG) : 0;
+
+        if (guardMode == 1) {
+            var nowMin = dwread(RES_MIN_BASE + owner * 4);
+            var nowGas = dwread(RES_GAS_BASE + owner * 4);
+            if (nowMin < diffM || nowGas < diffG) {
+                writeUpgradeTargetTier(b, curLvl);
+                bayActive[j] = 1;
+                bayUpgId[j] = upgId;
+                bayTarget[j] = curLvl;
+                bayPaidMin[j] = baseM;
+                bayPaidGas[j] = baseG;
+                bayLastTimer[j] = 0;
+                bayPendingReject[j] = 1;
+                continue;
+            }
+            subResources(owner, diffM, diffG);
+            bayPaidMin[j] = fullM;
+            bayPaidGas[j] = fullG;
+        } else {
+            bayPaidMin[j] = baseM;
+            bayPaidGas[j] = baseG;
+        }
+
+        writeUpgradeTargetTier(b, assignedTier);
+
+        var pTicks = 0;
+        if (assignedTier == 1) pTicks = pace1;
+        else if (assignedTier == 2) pTicks = pace2;
+        else if (assignedTier == 3) pTicks = pace3;
+        if (pTicks > 0) {
+            capUpgradeTimer(b, owner, upgId, pTicks);
+        }
+
+        bayActive[j] = 1;
+        bayUpgId[j] = upgId;
+        bayTarget[j] = assignedTier;
+        bayLastTimer[j] = wread(b + 0xC6);
+        bayPendingReject[j] = 0;
+        lastEvent = EV_STARTED;
+        lastEventSlot = j;
+    }
+
+    // 3단계: 활성 병렬 수 집계 및 뮤텍스 조건부 해제 / 완료 시 재잠금
+    var actCnt = 0;
+    var maxReservedNow = curLvl;
+    for (var k = 0; k < MAX_BAYS; k++) {
+        if (bayActive[k] == 1 && bayUpgId[k] == upgId && bayPendingReject[k] == 0) {
+            actCnt += 1;
+            if (bayTarget[k] > maxReservedNow) maxReservedNow = bayTarget[k];
+            if (isAliveUnit(bayPtr[k]) == 1) {
+                bayLastTimer[k] = wread(bayPtr[k] + 0xC6);
+            }
+        }
+    }
+    activeParallelCount = actCnt;
+
+    if (parallelEnabled == 1) {
+        if (maxReservedNow < maxLvl) {
+            if (readUpgradeMutexBit(owner, upgId) != 0) {
+                clearUpgradeMutexBit(owner, upgId);
+                refreshLocalUiForOwner(owner);
+            }
+        } else if (actCnt > 0 && guardMode == 1) {
+            // 가드 2: 선행 완료가 뮤텍스를 0으로 내리더라도 최대 단계 예약 상태면 즉시 1로 재잠금
+            if (readUpgradeMutexBit(owner, upgId) == 0) {
+                setUpgradeMutexBit(owner, upgId);
+                refreshLocalUiForOwner(owner);
+                relockCount += 1;
+            }
+        }
+    }
+}
+
+function getActiveParallelCount() { return activeParallelCount; }
+function getLastEvent() { return lastEvent; }
+function getLastEventSlot() { return lastEventSlot; }
+function getLastEventPrevLvl() { return lastEventPrevLvl; }
+function getLastEventNewLvl() { return lastEventNewLvl; }
+function getLastCancelDupeMin() { return lastCancelDupeMin; }
+function getLastCancelDupeGas() { return lastCancelDupeGas; }
+function getRelockCount() { return relockCount; }
+function getEvapCount() { return evapCount; }
+function getCcCorruptCount() { return ccCorruptCount; }
+function getCapRejectCount() { return capRejectCount; }
+
+function getBayPtr(slot) {
+    if (slot >= MAX_BAYS) return 0;
+    return bayPtr[slot];
+}
+
+function getBayTarget(slot) {
+    if (slot >= MAX_BAYS) return 0;
+    return bayTarget[slot];
+}
+
+function isBayUpgrading(slot, upgId) {
+    if (slot >= MAX_BAYS) return 0;
+    var u = bayPtr[slot];
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0xC9) == upgId) return 1;
+    return 0;
+}

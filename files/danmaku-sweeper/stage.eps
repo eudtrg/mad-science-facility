@@ -1,0 +1,74 @@
+// danmaku-sweeper: 시연 무대, 고정 더미 표적·저글링 웨이브, HUD, P8 관측 격리 모듈
+const WEP_DEMO = 66; // 드라군 무기
+
+var f      = 0;
+var anchor = 0;
+var kills  = 0;
+
+function place(x, y) {
+    setloc($L("Location 1"), x - 24, y - 24, x + 24, y + 24);
+}
+
+function spawnTargets() {
+    for (var i = 0; i < 8; i++) {
+        place(784 + i * 68, 816);
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+        place(784 + i * 68, 1104);
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+    }
+    setloc($L("Location 2"), 992, 928, 1056, 992);
+    Order("Zerg Zergling", P2, $L("Anywhere"), Attack, $L("Location 2"));
+}
+
+function initStage() {
+    place(1024, 960); CreateUnit(1, "Protoss Dragoon", $L("Location 1"), P1);
+    place(1024, 800); CreateUnit(1, "Zerg Overlord", $L("Location 1"), P2);
+    spawnTargets();
+
+    place(1024, 960);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    var cp = getcurpl();
+    setcurpl(P1);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function nextTick() {
+    f += 1;
+    return f;
+}
+
+function updateStage() {
+    if (f == 1) {
+        foreach (u : EUDLoopCUnit()) {
+            if (u.owner == P2 && u.unitType == $U("Zerg Overlord")) { anchor = u; }
+        }
+    }
+    if (anchor) { CUnit(anchor).hp = 5000 * 256; }
+    foreach (u : EUDLoopCUnit()) {
+        if (u.owner == P1 && u.unitType == $U("Protoss Dragoon")) {
+            u.hp = 2000 * 256; u.shield = 2000 * 256;
+            kills = u.killCount;
+            if (f == 1 && anchor) { u.order = 10; u.orderState = 0; u.orderTarget = CUnit(anchor); }
+        }
+    }
+    if (f == 120 || f == 240) { spawnTargets(); }
+}
+
+function observe(spin) {
+    SetDeaths(P8, SetTo, f, 200);
+    SetDeaths(P8, SetTo, spin, 201);
+    SetDeaths(P8, SetTo, kills, 202);
+}
+
+function drawHud(spin) {
+    var cp = getcurpl();
+    setcurpl(P1);
+    if (f < 180) {
+        eprintf("\x03[1/2] \x04Twin-Fan Danmaku (beh=9)  \x07spin = {} (+7/f)  \x04Kills: {}", spin, kills);
+    } else {
+        eprintf("\x03[2/2] \x04Double Spiral Danmaku (beh=9)  \x07spin = {} (+15/f)  \x04Kills: {}", spin, kills);
+    }
+    setcurpl(cp);
+    observe(spin);
+}

@@ -1,0 +1,53 @@
+// startingattack-clear-iscript-afterdelay-cut: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function applyActMode(req) {
+    T.resetAllPhases();
+    if (req == 1) S.spawnAct1();
+    else if (req == 2) S.spawnAct2();
+    else if (req == 3) S.spawnAct3();
+}
+
+function applyFrameCuts() {
+    var mode = S.getCutMode();
+    if (mode == 1) {
+        S.clearCooldownOnly(S.getActor(1));       // Row 2: cooldown-only (9f limit)
+        T.cutAfterdelay(S.getActor(2));           // Row 3: full 4-field cut (1f)
+    } else if (mode == 2) {
+        T.cutAfterdelayPeriodic(S.getActor(0), 1, 0); // Safe cut (move-cancel OK)
+        T.cutAfterdelayNoUnstick(S.getActor(1));      // Unstick omitted (locked)
+        T.cutAfterdelayPeriodic(S.getActor(2), 2, 1); // Valkyrie 2f rocket guard
+    } else if (mode == 3) {
+        T.cutAfterdelayPeriodic(S.getActor(0), 1, 0); // Dragoon 1f fake lock
+        T.cutAfterdelayPeriodic(S.getActor(1), 2, 1); // Zealot 2f fake lock
+    } else if (mode == 4) {
+        T.cutAfterdelayPeriodic(S.getActor(0), 2, 0); // Dragoon 2f real burst
+        T.cutAfterdelayPeriodic(S.getActor(1), 3, 1); // Zealot 3f real melee
+    } else if (mode == 5) {
+        T.cutAfterdelay(S.getActor(0));           // Act 3 pre-release rapid burst
+    }
+}
+
+function onPluginStart() {
+    var guardOk = 1;
+    if (T.cutAfterdelay(0) != 0 || T.cutAfterdelay(T.CUNIT_END) != 0) guardOk = 0;
+    if (T.safePeriodForType(T.UID_VALKYRIE, 1) != 2 || T.safePeriodForType(0, 0) != 1) guardOk = 0;
+    if (T.cutAfterdelayPeriodic(0, 1, 0) != 0 || T.cutAfterdelayPeriodic(T.CUNIT_BASE, 1, T.MAX_SLOTS) != 0) guardOk = 0;
+    S.initStage(guardOk);
+    applyActMode(1);
+}
+
+function beforeTriggerExec() {
+    S.nextTick(); S.pollKeys();
+    var req = S.consumeActReq();
+    if (req != 0) applyActMode(req);
+    S.sampleBeforeCut(); applyFrameCuts(); S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

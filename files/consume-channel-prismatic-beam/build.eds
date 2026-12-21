@@ -1,0 +1,8 @@
+[main]
+input: consume-channel-prismatic-beam-base.scx
+output: consume-channel-prismatic-beam.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

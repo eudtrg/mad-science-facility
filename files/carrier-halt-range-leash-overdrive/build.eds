@@ -1,0 +1,8 @@
+[main]
+input: carrier-halt-range-leash-overdrive-base.scx
+output: carrier-halt-range-leash-overdrive.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

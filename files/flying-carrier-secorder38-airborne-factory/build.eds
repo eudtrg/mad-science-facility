@@ -1,0 +1,8 @@
+[main]
+input: flying-carrier-secorder38-airborne-factory-base.scx
+output: flying-carrier-secorder38-airborne-factory.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

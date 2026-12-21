@@ -1,0 +1,8 @@
+[main]
+input: chain-glaive-base.scx
+output: chain-glaive.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

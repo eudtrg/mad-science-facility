@@ -1,0 +1,343 @@
+// 인스톨레이션 실내 바닥 비콘 슬롯 일꾼 건설 시연 (무대, 키 입력, HUD, 관측, 스트레스 격리 모듈)
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit 할당 CUnit 포인터
+const MINERALS_0 = 0x57F0F0; // P1 미네랄
+const ALL_CNT    = 0x582324; // All Unit Counts Table: (uid * 12 + p) * 4
+const DONE_CNT   = 0x584DE4; // Completed Unit Counts Table: (uid * 12 + p) * 4
+const KILL_CNT   = 0x5878A4; // Killed Unit Counts Table: (uid * 12 + p) * 4
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (1인 검증 스트레스 진입)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 무대 좌표 (640x480 기준 CenterView(1024, 988) -> 플레이 영역 x:[780..1268], y:[840..1100])
+const CAM_X     = 1024;
+const CAM_Y     = 988;
+const START_ORE = 2000;
+
+const PROBE_UID    = 64;
+const ZERGLING_UID = 37;
+
+const L_PROBE_X = 896;
+const L_PROBE_Y = 876;
+const R_PROBE_X = 1152;
+const R_PROBE_Y = 876;
+
+const L_SPOTS_X = [896,  896,  832,  832];
+const L_SPOTS_Y = [960,  1024, 960,  1024];
+const R_SPOTS_X = [1152, 1152, 1088, 1088];
+const R_SPOTS_Y = [960,  1024, 960,  1024];
+
+var t = 0;
+var spotIdx = 0;
+var leftProbe  = 0;
+var rightProbe = 0;
+var vanillaBuiltMax = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick       = 0;
+var stPhase      = 0;
+var stSub        = 0;
+var stWait       = 0;
+var stLeftProbe  = 0;
+var stRightProbe = 0;
+var stBuildPeak  = 0;
+var stGuardMask  = 0;
+var stDone       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function countAllP1(uid) {
+    return dwread(ALL_CNT + (uid * 12 + 0) * 4);
+}
+
+function countDoneP1(uid) {
+    return dwread(DONE_CNT + (uid * 12 + 0) * 4);
+}
+
+function countZergKillsP1() {
+    return dwread(KILL_CNT + (ZERGLING_UID * 12 + 0) * 4);
+}
+
+function spawnProbePair() {
+    leftProbe = spawnPtr(PROBE_UID, P1, L_PROBE_X, L_PROBE_Y);
+    if (isAlive(leftProbe) == 1) {
+        boxLoc($L("Location 1"), L_PROBE_X, L_PROBE_Y, 16);
+        SetInvincibility(Enable, PROBE_UID, P1, $L("Location 1"));
+    }
+    rightProbe = spawnPtr(PROBE_UID, P1, R_PROBE_X, R_PROBE_Y);
+    if (isAlive(rightProbe) == 1) {
+        boxLoc($L("Location 1"), R_PROBE_X, R_PROBE_Y, 16);
+        SetInvincibility(Enable, PROBE_UID, P1, $L("Location 1"));
+    }
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    // P1 <-> P2 적대 관계 확정
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // 실내 전장 전체 시야 확보 (타일 배치 검사 시야 통과)
+    boxLoc($L("Location 1"), 832,  960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+    spotIdx = 0;
+    spawnProbePair();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedBuildPair() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedSpawnWave() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function nextBuildSlot() {
+    const idx = spotIdx;
+    spotIdx += 1;
+    if (spotIdx >= 4) spotIdx = 0;
+    return idx;
+}
+
+function leftSpotX(idx)  { return L_SPOTS_X[idx]; }
+function leftSpotY(idx)  { return L_SPOTS_Y[idx]; }
+function rightSpotX(idx) { return R_SPOTS_X[idx]; }
+function rightSpotY(idx) { return R_SPOTS_Y[idx]; }
+
+function spawnZerglingWave() {
+    const ys = [924, 944, 960, 976];
+    boxLoc($L("Location 2"), 1152, 952, 24);
+    for (var i = 0; i < 4; i++) {
+        spawnPtr(ZERGLING_UID, P2, 1260, ys[i]);
+        boxLoc($L("Location 1"), 1260, ys[i], 24);
+        Order(ZERGLING_UID, P2, $L("Location 1"), Attack, $L("Location 2"));
+    }
+}
+
+function resetArena() {
+    RemoveUnit(T.BEACON_CANNON,  P1);
+    RemoveUnit(T.VANILLA_CANNON, P1);
+    RemoveUnit(ZERGLING_UID,     P2);
+    RemoveUnit(PROBE_UID,        P1);
+    SetResources(P1, SetTo, START_ORE, Ore);
+    spotIdx = 0;
+    spawnProbePair();
+}
+
+// 스트레스 검증 (Deaths P8 219 == 1 전용: 3기 연속 실내 건설 + 162 전수 차단 + KillUnit 정리)
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            RemoveUnit(T.BEACON_CANNON,  P1);
+            RemoveUnit(T.VANILLA_CANNON, P1);
+            RemoveUnit(ZERGLING_UID,     P2);
+            RemoveUnit(PROBE_UID,        P1);
+            SetResources(P1, SetTo, START_ORE, Ore);
+            leftProbe = 0;
+            rightProbe = 0;
+        } else if (stTick == 3) {
+            stLeftProbe  = spawnPtr(PROBE_UID, P1, L_PROBE_X, L_PROBE_Y);
+            stRightProbe = spawnPtr(PROBE_UID, P1, R_PROBE_X, R_PROBE_Y);
+        } else if (stTick == 5) {
+            // 가드 검증: NULL, OOB uid(228), 맵 경계 미만(32, 32)
+            if (T.orderProbeBuild(0, T.BEACON_CANNON, 1152, 960) == 0
+                && T.orderProbeBuild(stRightProbe, 228, 1152, 960) == 0
+                && T.orderProbeBuild(stRightProbe, T.BEACON_CANNON, 32, 32) == 0) {
+                stGuardMask |= 1;
+            }
+            stPhase = 1;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        const all196  = countAllP1(T.BEACON_CANNON);
+        const done196 = countDoneP1(T.BEACON_CANNON);
+        if (done196 > stBuildPeak) stBuildPeak = done196;
+
+        if (stSub == 0) {
+            T.orderProbeBuild(stLeftProbe,  T.VANILLA_CANNON, 896,  960);
+            T.orderProbeBuild(stRightProbe, T.BEACON_CANNON,  1152, 960);
+            stSub = 1;
+            stWait = 0;
+        } else if (stSub == 1 && all196 >= 1 && bread(stRightProbe + 0x4D) != 31 && stWait >= 6) {
+            T.orderProbeBuild(stLeftProbe,  T.VANILLA_CANNON, 896,  1024);
+            T.orderProbeBuild(stRightProbe, T.BEACON_CANNON,  1152, 1024);
+            stSub = 2;
+            stWait = 0;
+        } else if (stSub == 2 && all196 >= 2 && bread(stRightProbe + 0x4D) != 31 && stWait >= 6) {
+            T.orderProbeBuild(stLeftProbe,  T.VANILLA_CANNON, 832,  960);
+            T.orderProbeBuild(stRightProbe, T.BEACON_CANNON,  1088, 960);
+            stSub = 3;
+            stWait = 0;
+        } else if (stSub == 3 && done196 >= 3) {
+            if (vanillaBuiltMax == 0) stGuardMask |= 2;
+            stPhase = 2;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 2) {
+            // 완공된 3기 일괄 KillUnit -> Death(1) 애니 무크래시 종료 검증
+            KillUnit(T.BEACON_CANNON, P1);
+        } else if (stWait == 28) {
+            if (countAllP1(T.BEACON_CANNON) == 0 && vanillaBuiltMax == 0) {
+                stGuardMask |= 4;
+            }
+            stDone = 1;
+            stPhase = 3;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+}
+
+function observe() {
+    const all162 = countAllP1(T.VANILLA_CANNON);
+    if (all162 > vanillaBuiltMax) vanillaBuiltMax = all162;
+
+    const done196 = countDoneP1(T.BEACON_CANNON);
+    const all196  = countAllP1(T.BEACON_CANNON);
+    const kills   = countZergKillsP1();
+
+    const ore = dwread(MINERALS_0);
+    var spent = 0;
+    if (ore < START_ORE) spent = START_ORE - ore;
+
+    SetDeaths(P8, SetTo, t,               200);
+    SetDeaths(P8, SetTo, vanillaBuiltMax, 201);
+    SetDeaths(P8, SetTo, done196,         202);
+    SetDeaths(P8, SetTo, spent,           203);
+    SetDeaths(P8, SetTo, kills,           204);
+    SetDeaths(P8, SetTo, all196,          205);
+    SetDeaths(P8, SetTo, stBuildPeak,     206);
+    SetDeaths(P8, SetTo, stGuardMask,     207);
+    SetDeaths(P8, SetTo, stDone,          215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const done196 = countDoneP1(T.BEACON_CANNON);
+        const all196  = countAllP1(T.BEACON_CANNON);
+        const kills   = countZergKillsP1();
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (done196 > 0) {
+            eprintf("\x04Left Vanilla Cannon: \x030 (Blocked)  \x04|  Right Beacon Cannon: \x07{} Ready  \x04Kills: {}", done196, kills);
+        } else if (all196 > 0) {
+            eprintf("\x04Left Vanilla Cannon: \x030 (Blocked)  \x04|  Right Beacon Cannon: \x07Warping ({})  \x04Kills: {}", all196, kills);
+        } else {
+            eprintf("\x04Left Vanilla Cannon: \x030  \x04|  Right Beacon Cannon: \x07Indoor Floor Ready  \x04Kills: {}", kills);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Build Pair\x04   [K] Zergling Wave   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Build Pair   \x07[K] Zergling Wave\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Build Pair   [K] Zergling Wave   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Build Pair   [K] Zergling Wave   [L] Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

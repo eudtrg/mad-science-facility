@@ -1,0 +1,120 @@
+// plague-true-hp-step-drain-and-irradiate-burst: Pure core technique module
+// 1) Plague true-HP non-lethal modular step drain: weapons.dat[14][60] = 76 * stepHp
+// 2) Irradiate 1-cycle (<=8f) 65535 HP stealth bio-bomb: weapons.dat[14][34] = 65535, [16][34] = 1
+
+const WEP_PLAGUE_DMG  = 0x656F28; // weapons.dat[14][60] Plague damage (2B, step = dmg / 76 HP)
+const WEP_IRR_DMG     = 0x656EF4; // weapons.dat[14][34] Irradiate damage (2B, max 65535)
+const WEP_IRR_CD      = 0x656FDA; // weapons.dat[16][34] Irradiate cooldown (1B, MUST be >= 1)
+
+const CUNIT_BASE      = 0x59CCA8;
+const CUNIT_END       = 0x6283E8;
+const PLAGUE_DIVISOR  = 76;       // Exact engine divisor for Plague per-tick HP step
+const PLAGUE_MAX_STEP = 862;      // floor(65535 / 76): max integer HP step fitting in u16
+const IRR_MAX_DMG     = 65535;
+const ORDER_IRRADIATE = 143;      // CastIrradiate (Science Vessel, tech 7)
+const ORDER_PLAGUE    = 144;      // CastPlague (Defiler, tech 15)
+
+var bakPlagueSaved = 0;  var bakPlagueDmg = 0;
+var bakIrrSaved    = 0;  var bakIrrDmg    = 0;  var bakIrrCd = 0;
+
+// 4-way CUnit bounds and liveness guard
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Configure Plague true-HP non-lethal step size (ignores Shield, Matrix, Armor, DamageFactor)
+function setPlagueStepHp(stepHp) {
+    if (stepHp == 0 || stepHp > PLAGUE_MAX_STEP) return 0;
+    if (bakPlagueSaved == 0) {
+        bakPlagueDmg = wread(WEP_PLAGUE_DMG);
+        bakPlagueSaved = 1;
+    }
+    wwrite(WEP_PLAGUE_DMG, stepHp * PLAGUE_DIVISOR);
+    return 1;
+}
+
+// Predict modular resting HP in [1, stepHp] for an integer initial HP
+function predictPlagueFloorHp(initHp, stepHp) {
+    if (initHp == 0 || stepHp == 0) return initHp;
+    return ((initHp - 1) % stepHp) + 1;
+}
+
+// Directly inject Plague timer (+0x11A); also works on buildings and burrowed units
+function applyPlagueTimer(u, ticks, immediate) {
+    if (isUnitAlive(u) == 0 || ticks == 0) return 0;
+    if (ticks > 255) ticks = 255;
+    bwrite(u + 0x11A, ticks);
+    if (immediate != 0) bwrite(u + 0x122, 7);
+    return 1;
+}
+
+// Issue native Defiler Plague cast (Order 144) at ground point (tx, ty)
+function castPlagueAt(caster, tx, ty) {
+    if (isUnitAlive(caster) == 0) return 0;
+    wwrite(caster + 0xA2, 200 * 256);
+    dwwrite(caster + 0x5C, 0);
+    wwrite(caster + 0x58, tx);
+    wwrite(caster + 0x5A, ty);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x57, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, ORDER_PLAGUE);
+    return 1;
+}
+
+// Configure Irradiate burst damage and cooldown (HARD GUARD: cd >= 1 prevents DIV-0 crash)
+function setIrradiateBurst(dmg, cd) {
+    if (cd < 1) cd = 1;
+    if (cd > 255) cd = 255;
+    if (dmg > IRR_MAX_DMG) dmg = IRR_MAX_DMG;
+    if (bakIrrSaved == 0) {
+        bakIrrDmg = wread(WEP_IRR_DMG);
+        bakIrrCd = bread(WEP_IRR_CD);
+        bakIrrSaved = 1;
+    }
+    wwrite(WEP_IRR_DMG, dmg);
+    bwrite(WEP_IRR_CD, cd);
+    return 1;
+}
+
+// Issue native Science Vessel Irradiate cast (Order 143) onto any host (organic or mechanical)
+function castIrradiateUnit(caster, host) {
+    if (isUnitAlive(caster) == 0 || isUnitAlive(host) == 0) return 0;
+    if (bread(WEP_IRR_CD) < 1) bwrite(WEP_IRR_CD, 1);
+    wwrite(caster + 0xA2, 200 * 256);
+    wwrite(caster + 0x58, wread(host + 0x28));
+    wwrite(caster + 0x5A, wread(host + 0x2A));
+    dwwrite(caster + 0x5C, host);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x57, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, ORDER_IRRADIATE);
+    return 1;
+}
+
+// Silent direct timer injection (+0x118 = 1): zero cast sound, zero cloud, zero fog/alert
+// Setting immediate != 0 also writes +0x122 = 7 to detonate on the exact next status tick (1f)
+function injectIrradiateBurst(host, immediate) {
+    if (isUnitAlive(host) == 0) return 0;
+    if (bread(WEP_IRR_CD) < 1) bwrite(WEP_IRR_CD, 1);
+    bwrite(host + 0x118, 1);
+    if (immediate != 0) bwrite(host + 0x122, 7);
+    return 1;
+}
+
+// Restore all modified Plague and Irradiate global DAT entries
+function restoreAll() {
+    if (bakPlagueSaved != 0) {
+        wwrite(WEP_PLAGUE_DMG, bakPlagueDmg);
+        bakPlagueSaved = 0;
+    }
+    if (bakIrrSaved != 0) {
+        var safeCd = bakIrrCd;
+        if (safeCd < 1) safeCd = 1;
+        wwrite(WEP_IRR_DMG, bakIrrDmg);
+        bwrite(WEP_IRR_CD, safeCd);
+        bakIrrSaved = 0;
+    }
+}

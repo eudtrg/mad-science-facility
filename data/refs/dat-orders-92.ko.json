@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-92","table":"orders","index":92,"name":"Move/Enter Transport","does":"대상 수송 유닛(CUnit+0x5C)으로 다가가 1 안에 들면 탐. 대상이 움직이는 수송 유닛이면 대상에 Load Unit (Mobile Transport)(94)를 줘 데리러 오게 함","ends":"탄 뒤에는 오더를 바꾸지 않음. 대상이 없거나 환상이거나 Ventral Sacs 없는 Overlord거나 탈 자리가 없으면 다음 오더로 넘어감","runs":"9프레임마다"}

@@ -1,0 +1,946 @@
+// flee-distance-table: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, absDiff, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const FLEE_TABLE = 0x51ABFC; // 피격 도주 거리 5단계 표 (int32[5], 20B)
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 테스트 PC 단축키(STR_MOVE=q, STR_WAYPOINTS=w) 및 유닛 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnNeutralBeacon(x, y) {
+    boxLoc($L("Location 1"), x, y, 32);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, 196, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, 196, P1, $L("Location 1"), P12);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, wread(u + 0x28));
+    wwrite(u + 0x5A, wread(u + 0x2A));
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function patrolUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 152);
+}
+
+function isVanillaTable() {
+    if (dwread(FLEE_TABLE + 0)  != 192) return 0;
+    if (dwread(FLEE_TABLE + 4)  != 128) return 0;
+    if (dwread(FLEE_TABLE + 8)  != 64)  return 0;
+    if (dwread(FLEE_TABLE + 12) != 32)  return 0;
+    if (dwread(FLEE_TABLE + 16) != 16)  return 0;
+    return 1;
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797) ---
+// 중앙 기준선 x=1008 (중립 프로토스 비콘 1008, 928): 동쪽(+X) 후퇴 / 서쪽(-X) 역돌진 / 제자리 고정 대조
+// 상단 라인 (y=812, 834): P2 뮤탈 2기(912/956, 동일 y=812 수평 정렬 -> 하방 반발 0) vs P1 질럿·파이어뱃 4기(1008/1034)
+// 하단 라인 (y=1026, 1066, 1106): P2 은폐 닥템 3기(976/1076/876) vs P1 드라군 3기(1016/1116/916)
+// 드라군 간 |dx|>=100px(> +-96px 전파 범위) 완전 격리 + 비짝 닥템 최소 33px(> 15px) + 상단 뮤탈과 수직 178px(> 128px) 격리
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+var t = 0;
+var curMode = 1;       // 1=원판(+192), 2=역도주(-192), 3=봉쇄(0), 4=장거리(+448)
+var resetPending = 0;
+
+// 상단 분대 4기 (0,2 질럿 / 1,3 파이어뱃)
+const topSquad    = EUDArray(4);
+const topHomeX    = EUDArray(4);
+const topHomeY    = EUDArray(4);
+const topPrevHp   = EUDArray(4);
+const topPrevShd  = EUDArray(4);
+const topFledFlag = EUDArray(4);
+const topEastFlag = EUDArray(4);
+const topWestFlag = EUDArray(4);
+const topWideFlag = EUDArray(4);
+
+// 하단 분대 3기 (드라군 3기)
+const botSquad    = EUDArray(3);
+const botHomeX    = EUDArray(3);
+const botHomeY    = EUDArray(3);
+const botPrevHp   = EUDArray(3);
+const botPrevShd  = EUDArray(3);
+const botFledFlag = EUDArray(3);
+const botEastFlag = EUDArray(3);
+const botWestFlag = EUDArray(3);
+const botWideFlag = EUDArray(3);
+
+// P2 공격자
+var mutaA = 0;
+var mutaB = 0;
+const botDts = EUDArray(3);
+
+// 현재 모드 구간 관측 누적값
+var topHitCount = 0;
+var botHitCount = 0;
+var maxDriftPx  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick       = 0;
+var stPhase      = 0;
+var stSub        = 0;
+var stWait       = 0;
+var stGuardMask  = 0;
+var stClampMask  = 0;
+var stPatrolMask = 0;
+var stLethalMask = 0;
+var stDone       = 0;
+
+// 스트레스 Phase 1: 극한 +-16384 클램프 (지상 질럿 + 공중 오버로드)
+var stZeaA     = 0;
+var stOvlA     = 0;
+var stMutaA    = 0;
+var stMutaB    = 0;
+var stPrevHpA  = 0;
+var stPrevShA  = 0;
+var stPrevHpB  = 0;
+var stHitA     = 0;
+var stHitB     = 0;
+var stOrdB     = 0;
+var stBoundsOk = 0;
+
+// 스트레스 Phase 2: Order 152 Patrol + 0px 봉쇄 제자리 Order 3 정지
+var stPatrolZea          = 0;
+var stPatrolMuta         = 0;
+var stPatrolSeen         = 0;
+var stPatrolHit          = 0;
+var stPatrolStopped      = 0;
+var stPatrolStopX        = 0;
+var stPatrolStopY        = 0;
+var stPatrolStopTick     = 0;
+var stPatrolNeverResumed = 0;
+var stPatrolMaxDrift     = 0;
+
+// 스트레스 Phase 3: 4프리셋 20회 고속 순환 + 치명타 즉사 6기 + 원복
+const stDeadZea     = EUDArray(6);
+const stLethalMutas = EUDArray(3);
+var stCycleOk  = 0;
+var stCycleIdx = 0;
+
+function clearStageUnits() {
+    RemoveUnit(32, P1);
+    RemoveUnit(42, P1);
+    RemoveUnit(65, P1);
+    RemoveUnit(66, P1);
+
+    RemoveUnit(43, P2);
+    RemoveUnit(61, P2);
+
+    mutaA = 0;
+    mutaB = 0;
+    for (var i = 0; i < 4; i++) topSquad[i] = 0;
+    for (var j = 0; j < 3; j++) {
+        botSquad[j] = 0;
+        botDts[j]   = 0;
+    }
+}
+
+function resetStageMetrics() {
+    topHitCount = 0;
+    botHitCount = 0;
+    maxDriftPx  = 0;
+    for (var i = 0; i < 4; i++) {
+        topFledFlag[i] = 0;
+        topEastFlag[i] = 0;
+        topWestFlag[i] = 0;
+        topWideFlag[i] = 0;
+    }
+    for (var j = 0; j < 3; j++) {
+        botFledFlag[j] = 0;
+        botEastFlag[j] = 0;
+        botWestFlag[j] = 0;
+        botWideFlag[j] = 0;
+    }
+}
+
+function spawnStageActors() {
+    resetStageMetrics();
+
+    // 상단 P1 분대 4기 (질럿 2 + 파이어뱃 2, 원판 기본 유휴 Order 2->3 그대로 사용)
+    topSquad[0] = spawnPtr(65, P1, 1008, 812);
+    topSquad[1] = spawnPtr(32, P1, 1034, 812);
+    topSquad[2] = spawnPtr(65, P1, 1008, 834);
+    topSquad[3] = spawnPtr(32, P1, 1034, 834);
+    for (var i = 0; i < 4; i++) {
+        var tu = topSquad[i];
+        if (isAlive(tu) == 1) {
+            topHomeX[i]   = wread(tu + 0x28);
+            topHomeY[i]   = wread(tu + 0x2A);
+            topPrevHp[i]  = dwread(tu + 0x08);
+            topPrevShd[i] = dwread(tu + 0x60);
+        }
+    }
+
+    // 하단 P1 드라군 3기 (레인 간 |dx|>=100px > 96px 전파 격리 + 레인별 독립 수평 통로 + 상단 뮤탈과 수직 178px 격리)
+    botSquad[0] = spawnPtr(66, P1, 1016, 1026);
+    botSquad[1] = spawnPtr(66, P1, 1116, 1066);
+    botSquad[2] = spawnPtr(66, P1, 916,  1106);
+    for (var j = 0; j < 3; j++) {
+        var bu = botSquad[j];
+        if (isAlive(bu) == 1) {
+            botHomeX[j]   = wread(bu + 0x28);
+            botHomeY[j]   = wread(bu + 0x2A);
+            botPrevHp[j]  = dwread(bu + 0x08);
+            botPrevShd[j] = dwread(bu + 0x60);
+        }
+    }
+
+    // 상단 P2 뮤탈리스크 2기 (동일 y=812 수평 44px 이격 -> 하방 반발·스웁 0, 전 상단 유닛 사거리 96px 내)
+    mutaA = spawnPtr(43, P2, 912, 812);
+    mutaB = spawnPtr(43, P2, 956, 812);
+    attackTarget(mutaA, topSquad[2]);
+    attackTarget(mutaB, topSquad[0]);
+
+    // 하단 P2 영구 은폐 다크템플러 3기 (각 드라군 좌측 40px, 에지 14px<=15px 즉각 베기, 비짝 최소 33px 격리)
+    botDts[0] = spawnPtr(61, P2, 976,  1026);
+    botDts[1] = spawnPtr(61, P2, 1076, 1066);
+    botDts[2] = spawnPtr(61, P2, 876,  1106);
+    for (var d = 0; d < 3; d++) {
+        attackTarget(botDts[d], botSquad[d]);
+    }
+}
+
+function pickTopUnfled(preferLower) {
+    var fallback = 0;
+    for (var i = 0; i < 4; i++) {
+        var u = topSquad[i];
+        if (isAlive(u) == 1 && topFledFlag[i] == 0 && absDiff(wread(u + 0x28), topHomeX[i]) <= 32) {
+            if ((preferLower == 0 && i < 2) || (preferLower == 1 && i >= 2)) return u;
+            if (fallback == 0) fallback = u;
+        }
+    }
+    return fallback;
+}
+
+function steerTopMuta(muta, preferLower) {
+    if (isAlive(muta) == 0) return;
+    if (dwread(muta + 0x08) < 80 * 256) dwwrite(muta + 0x08, 120 * 256);
+    if ((dwread(muta + 0xDC) & 0x2000) != 0) return;
+
+    if (curMode == 3) {
+        var tgtB = (preferLower == 0) ? topSquad[0] : topSquad[2];
+        if (isAlive(tgtB) == 1 && (bread(muta + 0x4D) != 10 || dwread(muta + 0x5C) != tgtB)) {
+            attackTarget(muta, tgtB);
+        }
+        return;
+    }
+
+    var nxt = pickTopUnfled(preferLower);
+    if (nxt != 0) {
+        if (bread(muta + 0x4D) != 10 || dwread(muta + 0x5C) != nxt) {
+            attackTarget(muta, nxt);
+        }
+    } else if (bread(muta + 0x4D) != 107) {
+        holdUnit(muta);
+    }
+}
+
+function steerBotDt(idx) {
+    var dt  = botDts[idx];
+    var tgt = botSquad[idx];
+    if (isAlive(dt) == 0) return;
+    if (dwread(dt + 0x08) < 60 * 256) dwwrite(dt + 0x08, 80 * 256);
+    if (dwread(dt + 0x60) < 20 * 256) dwwrite(dt + 0x60, 40 * 256);
+    if ((dwread(dt + 0xDC) & 0x2000) != 0) return;
+
+    if (curMode != 3 && botFledFlag[idx] == 1 && isAlive(tgt) == 1
+        && absDiff(wread(tgt + 0x28), botHomeX[idx]) >= 32) {
+        if (bread(dt + 0x4D) != 107) holdUnit(dt);
+        return;
+    }
+    if (isAlive(tgt) == 1 && (bread(dt + 0x4D) != 10 || dwread(dt + 0x5C) != tgt)) {
+        attackTarget(dt, tgt);
+    }
+}
+
+function maintainCombatAndMetrics() {
+    // 1) 상단 질럿/파이어뱃 4기 피격·방향·거리 계측 및 체력 보전
+    for (var i = 0; i < 4; i++) {
+        var tu = topSquad[i];
+        if (isAlive(tu) == 1) {
+            var hp  = dwread(tu + 0x08);
+            var sh  = dwread(tu + 0x60);
+            var ux  = wread(tu + 0x28);
+            var uy  = wread(tu + 0x2A);
+            var hx  = topHomeX[i];
+            var hy  = topHomeY[i];
+            if (hp < topPrevHp[i] || sh < topPrevShd[i]) topHitCount += 1;
+            if (bread(tu + 0x4D) == 6) topFledFlag[i] = 1;
+            if (ux >= hx + 96)  topEastFlag[i] = 1;
+            if (ux + 96 <= hx)  topWestFlag[i] = 1;
+            if (ux >= hx + 260) topWideFlag[i] = 1;
+            var dx = absDiff(ux, hx);
+            var dy = absDiff(uy, hy);
+            var dr = (dx >= dy) ? dx : dy;
+            if (dr > maxDriftPx) maxDriftPx = dr;
+
+            if (i == 0 || i == 2) {
+                if (sh < 20 * 256) dwwrite(tu + 0x60, 60 * 256);
+                if (hp < 60 * 256) dwwrite(tu + 0x08, 100 * 256);
+            } else {
+                if (hp < 26 * 256) dwwrite(tu + 0x08, 50 * 256);
+            }
+            topPrevHp[i]  = dwread(tu + 0x08);
+            topPrevShd[i] = dwread(tu + 0x60);
+        }
+    }
+
+    // 2) 하단 드라군 3기 피격·방향·거리 계측 및 체력/실드 보전
+    for (var j = 0; j < 3; j++) {
+        var bu = botSquad[j];
+        if (isAlive(bu) == 1) {
+            var hp2 = dwread(bu + 0x08);
+            var sh2 = dwread(bu + 0x60);
+            var bx  = wread(bu + 0x28);
+            var by  = wread(bu + 0x2A);
+            var bhx = botHomeX[j];
+            var bhy = botHomeY[j];
+            if (hp2 < botPrevHp[j] || sh2 < botPrevShd[j]) botHitCount += 1;
+            if (bread(bu + 0x4D) == 6) botFledFlag[j] = 1;
+            if (bx >= bhx + 96)  botEastFlag[j] = 1;
+            if (bx + 96 <= bhx)  botWestFlag[j] = 1;
+            if (bx >= bhx + 260) botWideFlag[j] = 1;
+            var bdx = absDiff(bx, bhx);
+            var bdy = absDiff(by, bhy);
+            var bdr = (bdx >= bdy) ? bdx : bdy;
+            if (bdr > maxDriftPx) maxDriftPx = bdr;
+
+            if (sh2 < 80 * 256)  dwwrite(bu + 0x60, 80 * 256);
+            if (hp2 < 100 * 256) dwwrite(bu + 0x08, 100 * 256);
+            botPrevHp[j]  = dwread(bu + 0x08);
+            botPrevShd[j] = dwread(bu + 0x60);
+        }
+    }
+
+    // 3) P2 공격자 조향 (미도주 대상 우선 타격 후 정위치 홀드로 원판/장거리/역도주 궤적 대조 유지)
+    steerTopMuta(mutaA, 1);
+    steerTopMuta(mutaB, 0);
+    for (var d = 0; d < 3; d++) {
+        steerBotDt(d);
+    }
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보 (P1 활주로 전체 + P2 즉각 공격 시야)
+    boxLoc($L("Location 1"), 800,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1248, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1472, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // 중앙 x=1008 기준선 표식 (중립 프로토스 비콘, 상/하단 라인 사이 빈 회랑 배치)
+    spawnNeutralBeacon(1008, 928);
+
+    curMode = 1;
+    resetPending = 0;
+    spawnStageActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function resetStage(nextMode) {
+    curMode = nextMode;
+    clearStageUnits();
+    resetStageMetrics();
+    resetPending = 3;
+}
+
+function isBlockMode() {
+    if (curMode == 3) return 1;
+    return 0;
+}
+
+function pressedVanillaFlee() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedReverseCharge() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedToggleBlockWide() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function firstAliveDeadZea() {
+    for (var i = 0; i < 6; i++) {
+        if (isAlive(stDeadZea[i]) == 1) return stDeadZea[i];
+    }
+    return 0;
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 Phase 0: idx>=5 / 범위 밖 차단 + setFleeDistances 원자성 + +-16384 경계 허용
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            resetPending = 0;
+            clearStageUnits();
+            T.restoreFleeDistances();
+            // Phase 1 구석 스트레스용 P1/P2 시야 전개
+            boxLoc($L("Location 1"), 96,   96,   16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            boxLoc($L("Location 1"), 1888, 1888, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            boxLoc($L("Location 1"), 96,   96,   16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+            boxLoc($L("Location 1"), 1888, 1888, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+        } else if (stTick == 3) {
+            if (T.setFleeStep(5, 192) == 0
+                && T.setFleeStep(0, 16385) == 0
+                && T.setFleeStep(0, 32767) == 0
+                && T.setFleeStep(0, 0x00800000) == 0
+                && T.setFleeStep(0, 0x7FFFFFFF) == 0
+                && T.setFleeStep(0, 0xFFFFBFFF) == 0
+                && T.setFleeStep(0, 0x80000000) == 0
+                && isVanillaTable() == 1) {
+                stGuardMask |= 1;
+            }
+            if (T.setFleeDistances(100, 90, 80, 70, 60) == 1
+                && T.setFleeDistances(192, 128, 64, 32, 32767) == 0
+                && dwread(FLEE_TABLE + 0)  == 100
+                && dwread(FLEE_TABLE + 4)  == 90
+                && dwread(FLEE_TABLE + 8)  == 80
+                && dwread(FLEE_TABLE + 12) == 70
+                && dwread(FLEE_TABLE + 16) == 60) {
+                stGuardMask |= 2;
+            }
+            if (T.setFleeStep(0, 16384) == 1 && dwread(FLEE_TABLE + 0) == 16384) {
+                stGuardMask |= 4;
+            }
+            if (T.setFleeStep(0, 0xFFFFC000) == 1 && dwread(FLEE_TABLE + 0) == 0xFFFFC000) {
+                stGuardMask |= 8;
+            }
+            T.restoreFleeDistances();
+        } else if (stTick == 5) {
+            stPhase = 1;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 Phase 1: +-16384 극한 경계 클램프 + 통행 불가 폴백 (지상 질럿 + 공중 오버로드)
+    if (stPhase == 1) {
+        if (stSub == 0) {
+            clearStageUnits();
+            T.setFleeDistances(16384, 16384, 16384, 16384, 16384);
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stSub == 1) {
+            if (stWait == 4) {
+                stZeaA  = spawnPtr(65, P1, 64,   64);
+                stOvlA  = spawnPtr(42, P1, 1920, 1920);
+                stMutaA = spawnPtr(43, P2, 120,  120);
+                stMutaB = spawnPtr(43, P2, 1864, 1864);
+                attackTarget(stMutaA, stZeaA);
+                attackTarget(stMutaB, stOvlA);
+
+                stPrevHpA = 0;
+                stPrevShA = 0;
+                stPrevHpB = 0;
+                if (isAlive(stZeaA) == 1) {
+                    stPrevHpA = dwread(stZeaA + 0x08);
+                    stPrevShA = dwread(stZeaA + 0x60);
+                }
+                if (isAlive(stOvlA) == 1) {
+                    stPrevHpB = dwread(stOvlA + 0x08);
+                }
+                stHitA = 0;
+                stHitB = 0;
+                stOrdB = 0;
+                stBoundsOk = 1;
+                stSub = 2;
+                stWait = 0;
+            }
+            return;
+        }
+        if (stSub == 2 || stSub == 4) {
+            if (isAlive(stZeaA) == 1) {
+                var hpA = dwread(stZeaA + 0x08);
+                var shA = dwread(stZeaA + 0x60);
+                if (hpA < stPrevHpA || shA < stPrevShA) stHitA = 1;
+                if (shA < 20 * 256) dwwrite(stZeaA + 0x60, 60 * 256);
+                if (hpA < 60 * 256) dwwrite(stZeaA + 0x08, 100 * 256);
+                stPrevHpA = dwread(stZeaA + 0x08);
+                stPrevShA = dwread(stZeaA + 0x60);
+                if (wread(stZeaA + 0x28) >= 2048 || wread(stZeaA + 0x2A) >= 2048) stBoundsOk = 0;
+            }
+            if (isAlive(stOvlA) == 1) {
+                var hpB = dwread(stOvlA + 0x08);
+                if (hpB < stPrevHpB) stHitB = 1;
+                if (bread(stOvlA + 0x4D) == 6) stOrdB = 1;
+                if (hpB < 100 * 256) dwwrite(stOvlA + 0x08, 200 * 256);
+                stPrevHpB = dwread(stOvlA + 0x08);
+                if (wread(stOvlA + 0x28) >= 2048 || wread(stOvlA + 0x2A) >= 2048) stBoundsOk = 0;
+            }
+            if (isAlive(stMutaA) == 1 && (bread(stMutaA + 0x4D) != 10 || dwread(stMutaA + 0x5C) != stZeaA)) {
+                attackTarget(stMutaA, stZeaA);
+            }
+            if (isAlive(stMutaB) == 1 && (bread(stMutaB + 0x4D) != 10 || dwread(stMutaB + 0x5C) != stOvlA)) {
+                attackTarget(stMutaB, stOvlA);
+            }
+            if ((stHitA == 1 && stHitB == 1 && stWait >= 40) || stWait >= 140) {
+                if (stSub == 2) {
+                    if (isAlive(stZeaA) == 1 && stHitA == 1 && stBoundsOk == 1) stClampMask |= 1;
+                    if (isAlive(stOvlA) == 1 && stHitB == 1 && stOrdB == 1 && stBoundsOk == 1) stClampMask |= 2;
+                    clearStageUnits();
+                    T.setFleeDistances(0xFFFFC000, 0xFFFFC000, 0xFFFFC000, 0xFFFFC000, 0xFFFFC000);
+                    stSub = 3;
+                    stWait = 0;
+                } else {
+                    if (isAlive(stZeaA) == 1 && stHitA == 1 && stBoundsOk == 1) stClampMask |= 4;
+                    if (isAlive(stOvlA) == 1 && stHitB == 1 && stOrdB == 1 && stBoundsOk == 1) stClampMask |= 8;
+                    stPhase = 2;
+                    stSub = 0;
+                    stWait = 0;
+                }
+            }
+            return;
+        }
+        if (stSub == 3) {
+            if (stWait == 4) {
+                stZeaA  = spawnPtr(65, P1, 120,  120);
+                stOvlA  = spawnPtr(42, P1, 1864, 1864);
+                stMutaA = spawnPtr(43, P2, 64,   64);
+                stMutaB = spawnPtr(43, P2, 1920, 1920);
+                attackTarget(stMutaA, stZeaA);
+                attackTarget(stMutaB, stOvlA);
+
+                stPrevHpA = 0;
+                stPrevShA = 0;
+                stPrevHpB = 0;
+                if (isAlive(stZeaA) == 1) {
+                    stPrevHpA = dwread(stZeaA + 0x08);
+                    stPrevShA = dwread(stZeaA + 0x60);
+                }
+                if (isAlive(stOvlA) == 1) {
+                    stPrevHpB = dwread(stOvlA + 0x08);
+                }
+                stHitA = 0;
+                stHitB = 0;
+                stOrdB = 0;
+                stBoundsOk = 1;
+                stSub = 4;
+                stWait = 0;
+            }
+            return;
+        }
+        return;
+    }
+
+    // 스트레스 Phase 2: Order 152 (Patrol) 유닛이 0px 봉쇄 피격 시 도주 없이 제자리(Order 3) 정지
+    if (stPhase == 2) {
+        if (stSub == 0) {
+            clearStageUnits();
+            T.setFleeBlock();
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stSub == 1) {
+            if (stWait == 4) {
+                stPatrolZea = spawnPtr(65, P1, 800, 840);
+                patrolUnit(stPatrolZea, 1280, 840);
+                stPatrolMuta         = 0;
+                stPatrolSeen         = 0;
+                stPatrolHit          = 0;
+                stPatrolStopped      = 0;
+                stPatrolStopX        = 0;
+                stPatrolStopY        = 0;
+                stPatrolStopTick     = 0;
+                stPatrolNeverResumed = 1;
+                stPatrolMaxDrift     = 0;
+                stSub = 2;
+                stWait = 0;
+            }
+            return;
+        }
+        if (stSub == 2) {
+            if (isAlive(stPatrolZea) == 1 && bread(stPatrolZea + 0x4D) == 152) {
+                stPatrolSeen = 1;
+            }
+            if (stWait == 8) {
+                if (stPatrolSeen == 1) stPatrolMask |= 1;
+                if (isAlive(stPatrolZea) == 1) {
+                    var px = wread(stPatrolZea + 0x28);
+                    var py = wread(stPatrolZea + 0x2A);
+                    stPrevHpA = dwread(stPatrolZea + 0x08);
+                    stPrevShA = dwread(stPatrolZea + 0x60);
+                    stPatrolMuta = spawnPtr(43, P2, px + 56, py);
+                    attackTarget(stPatrolMuta, stPatrolZea);
+                }
+                stSub = 3;
+                stWait = 0;
+            }
+            return;
+        }
+        if (stSub == 3) {
+            if (isAlive(stPatrolZea) == 1) {
+                var hpP = dwread(stPatrolZea + 0x08);
+                var shP = dwread(stPatrolZea + 0x60);
+                if (hpP < stPrevHpA || shP < stPrevShA) stPatrolHit = 1;
+                if (shP < 20 * 256) dwwrite(stPatrolZea + 0x60, 60 * 256);
+                if (hpP < 60 * 256) dwwrite(stPatrolZea + 0x08, 100 * 256);
+                stPrevHpA = dwread(stPatrolZea + 0x08);
+                stPrevShA = dwread(stPatrolZea + 0x60);
+
+                var curOrdP = bread(stPatrolZea + 0x4D);
+                if (stPatrolHit == 1 && stPatrolStopped == 0 && curOrdP == 3) {
+                    stPatrolStopped  = 1;
+                    stPatrolStopX    = wread(stPatrolZea + 0x28);
+                    stPatrolStopY    = wread(stPatrolZea + 0x2A);
+                    stPatrolStopTick = stWait;
+                    stPatrolMask    |= 2;
+                } else if (stPatrolStopped == 1) {
+                    if (curOrdP == 152) stPatrolNeverResumed = 0;
+                    var pdx = absDiff(wread(stPatrolZea + 0x28), stPatrolStopX);
+                    var pdy = absDiff(wread(stPatrolZea + 0x2A), stPatrolStopY);
+                    var pdr = (pdx >= pdy) ? pdx : pdy;
+                    if (pdr > stPatrolMaxDrift) stPatrolMaxDrift = pdr;
+                }
+            }
+            if (isAlive(stPatrolMuta) == 1 && (bread(stPatrolMuta + 0x4D) != 10 || dwread(stPatrolMuta + 0x5C) != stPatrolZea)) {
+                attackTarget(stPatrolMuta, stPatrolZea);
+            }
+            // 2타 재피격 순간의 1~2틱 Order 6(0px)->Order 2->Order 3 순환을 피해 Order 3 안착 시점에 전 구간 정지 여부 판정
+            if ((stPatrolStopped == 1 && stWait >= stPatrolStopTick + 24 && isAlive(stPatrolZea) == 1 && bread(stPatrolZea + 0x4D) == 3)
+                || stWait >= 120) {
+                if (stPatrolStopped == 1 && isAlive(stPatrolZea) == 1
+                    && bread(stPatrolZea + 0x4D) == 3
+                    && stPatrolNeverResumed == 1
+                    && stPatrolMaxDrift <= 8
+                    && wread(stPatrolZea + 0x28) < 1200) {
+                    stPatrolMask |= 4;
+                }
+                stPhase = 3;
+                stSub = 0;
+                stWait = 0;
+            }
+            return;
+        }
+        return;
+    }
+
+    // 스트레스 Phase 3: 4프리셋 20회 고속 순환 피격 + 치명타 즉사 6기 + 5칸 원복 확인
+    if (stPhase == 3) {
+        if (stSub == 0) {
+            clearStageUnits();
+            T.restoreFleeDistances();
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stSub == 1) {
+            if (stWait == 4) {
+                stDeadZea[0] = spawnPtr(65, P1, 952, 816);
+                stDeadZea[1] = spawnPtr(65, P1, 952, 840);
+                stDeadZea[2] = spawnPtr(65, P1, 952, 864);
+                stDeadZea[3] = spawnPtr(65, P1, 976, 816);
+                stDeadZea[4] = spawnPtr(65, P1, 976, 840);
+                stDeadZea[5] = spawnPtr(65, P1, 976, 864);
+                stLethalMutas[0] = spawnPtr(43, P2, 888, 816);
+                stLethalMutas[1] = spawnPtr(43, P2, 888, 840);
+                stLethalMutas[2] = spawnPtr(43, P2, 888, 864);
+                attackTarget(stLethalMutas[0], stDeadZea[0]);
+                attackTarget(stLethalMutas[1], stDeadZea[1]);
+                attackTarget(stLethalMutas[2], stDeadZea[2]);
+                stCycleOk  = 1;
+                stCycleIdx = 0;
+                stSub = 2;
+                stWait = 0;
+            }
+            return;
+        }
+        if (stSub == 2) {
+            if (stCycleIdx < 20) {
+                T.setFleeBlock();
+                if (dwread(FLEE_TABLE + 0) != 0) stCycleOk = 0;
+                T.setFleeWideScatter();
+                if (dwread(FLEE_TABLE + 0) != 448) stCycleOk = 0;
+                T.setFleeReverseCharge();
+                if (dwread(FLEE_TABLE + 0) != 0xFFFFFF40) stCycleOk = 0;
+                T.restoreFleeDistances();
+                if (isVanillaTable() == 0) stCycleOk = 0;
+
+                var active = stCycleIdx & 3;
+                if (active == 1)      T.setFleeReverseCharge();
+                else if (active == 2) T.setFleeBlock();
+                else if (active == 3) T.setFleeWideScatter();
+
+                var aliveTgt = firstAliveDeadZea();
+                if (aliveTgt != 0) {
+                    for (var m = 0; m < 3; m++) {
+                        var mu = stLethalMutas[m];
+                        if (isAlive(mu) == 1 && (bread(mu + 0x4D) != 10 || isAlive(dwread(mu + 0x5C)) == 0)) {
+                            attackTarget(mu, aliveTgt);
+                        }
+                    }
+                }
+                stCycleIdx += 1;
+                return;
+            }
+            if (stCycleOk == 1) stLethalMask |= 1;
+            T.setFleeReverseCharge();
+            for (var z = 0; z < 6; z++) {
+                var zu = stDeadZea[z];
+                if (isAlive(zu) == 1) {
+                    dwwrite(zu + 0x08, 128); // HP = 0.5 (바운스 피격에도 즉시 치명타 사망)
+                    dwwrite(zu + 0x60, 0);
+                }
+            }
+            stSub = 3;
+            stWait = 0;
+            return;
+        }
+        if (stSub == 3) {
+            var aliveCnt = 0;
+            var firstU   = 0;
+            for (var k = 0; k < 6; k++) {
+                var zu2 = stDeadZea[k];
+                if (isAlive(zu2) == 1) {
+                    aliveCnt += 1;
+                    if (firstU == 0) firstU = zu2;
+                    if (dwread(zu2 + 0x08) > 128) dwwrite(zu2 + 0x08, 128);
+                    if (dwread(zu2 + 0x60) > 0)   dwwrite(zu2 + 0x60, 0);
+                }
+            }
+            if (firstU != 0) {
+                for (var m2 = 0; m2 < 3; m2++) {
+                    var mu2 = stLethalMutas[m2];
+                    if (isAlive(mu2) == 1 && (bread(mu2 + 0x4D) != 10 || isAlive(dwread(mu2 + 0x5C)) == 0)) {
+                        attackTarget(mu2, firstU);
+                    }
+                }
+            }
+            if (aliveCnt == 0 || stWait >= 180) {
+                if (aliveCnt == 0) stLethalMask |= 2;
+                stSub = 4;
+                stWait = 0;
+            }
+            return;
+        }
+        if (stSub == 4) {
+            if (stWait == 8) {
+                T.restoreFleeDistances();
+                if (isVanillaTable() == 1) stLethalMask |= 4;
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) {
+            spawnStageActors();
+        }
+        return;
+    }
+
+    maintainCombatAndMetrics();
+}
+
+function observe() {
+    var activeMode = (resetPending == 0) ? curMode : 0;
+    var tbl0Biased = dwread(FLEE_TABLE + 0);
+    tbl0Biased += 16384;
+
+    var topEast = 0;
+    var botEast = 0;
+    var topWest = 0;
+    var botWest = 0;
+    var wideFar = 0;
+    if (resetPending == 0) {
+        for (var i = 0; i < 4; i++) {
+            if (topEastFlag[i] == 1) topEast += 1;
+            if (topWestFlag[i] == 1) topWest += 1;
+            if (topWideFlag[i] == 1) wideFar += 1;
+        }
+        for (var j = 0; j < 3; j++) {
+            if (botEastFlag[j] == 1) botEast += 1;
+            if (botWestFlag[j] == 1) botWest += 1;
+            if (botWideFlag[j] == 1) wideFar += 1;
+        }
+    }
+
+    SetDeaths(P8, SetTo, t,            200);
+    SetDeaths(P8, SetTo, activeMode,   201);
+    SetDeaths(P8, SetTo, tbl0Biased,   202);
+    SetDeaths(P8, SetTo, topHitCount,  203);
+    SetDeaths(P8, SetTo, botHitCount,  204);
+    SetDeaths(P8, SetTo, topEast,      205);
+    SetDeaths(P8, SetTo, botEast,      206);
+    SetDeaths(P8, SetTo, topWest,      207);
+    SetDeaths(P8, SetTo, botWest,      208);
+    SetDeaths(P8, SetTo, wideFar,      209);
+    SetDeaths(P8, SetTo, maxDriftPx,   210);
+    SetDeaths(P8, SetTo, stGuardMask,  211);
+    SetDeaths(P8, SetTo, stClampMask,  212);
+    SetDeaths(P8, SetTo, stPatrolMask, 213);
+    SetDeaths(P8, SetTo, stLethalMask, 214);
+    SetDeaths(P8, SetTo, stDone,       215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var eastCnt = 0;
+        var westCnt = 0;
+        var farCnt  = 0;
+        if (resetPending == 0) {
+            for (var i = 0; i < 4; i++) {
+                if (topEastFlag[i] == 1) eastCnt += 1;
+                if (topWestFlag[i] == 1) westCnt += 1;
+                if (topWideFlag[i] == 1) farCnt  += 1;
+            }
+            for (var j = 0; j < 3; j++) {
+                if (botEastFlag[j] == 1) eastCnt += 1;
+                if (botWestFlag[j] == 1) westCnt += 1;
+                if (botWideFlag[j] == 1) farCnt  += 1;
+            }
+        }
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (curMode == 2) {
+            eprintf("\x07[Reverse -192px] \x04Negative Table: Charge West Into Attacker  |  West \x07{}/7", westCnt);
+        } else if (curMode == 3) {
+            eprintf("\x07[Block 0px] \x04Zero Flee Distance: Hold Spot Under Fire  |  Drift \x07{}px", maxDriftPx);
+        } else if (curMode == 4) {
+            eprintf("\x07[Wide +448px] \x04Long Scatter East (14 Tiles)  |  Far East \x07{}/7", farCnt);
+        } else {
+            eprintf("\x03[Vanilla +192px] \x04Standard Flee East (6 Tiles)  |  East \x03{}/7", eastCnt);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Vanilla +192\x04   [K] Reverse -192   [L] Block 0 / Wide +448");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Vanilla +192   \x07[K] Reverse -192\x04   [L] Block 0 / Wide +448");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Vanilla +192   [K] Reverse -192   \x07[L] Block 0 / Wide +448");
+        else                        printAt(10, "\x04[J] Vanilla +192   [K] Reverse -192   [L] Block 0 / Wide +448");
+        setcurpl(cp);
+    }
+    observe();
+}

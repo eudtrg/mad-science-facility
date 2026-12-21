@@ -1,0 +1,740 @@
+// chk-forc-ff-shadow-force-zero-multi-hidden-ai: 3막 무대, 관전자 겸용 HUD, 100% 동기 관측, [F12] 추가 점검
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+const LOC_ORDER = $L("Location 4");
+
+const NEXT_UNIT = 0x628438;
+const FIRST_ACTIVE = 0x628430;
+const RNG_SEED = 0x51CA14;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_HYDRA = 38;
+const UID_ZEALOT = 65;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_INF_CC = 130;
+const UID_PYLON = 156;
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const _keyPrev = EUDArray(4);
+const shadowSlots = EUDArray(8);
+const a2HumPtrs = EUDArray(4);
+const a2HumInitHp = EUDArray(4);
+const a2AiPtrs = EUDArray(8);
+const a2AiInitHp = EUDArray(8);
+
+// ---- 무대 전역 상태 (100% 동기) ----
+var t = 0;
+var act = 0;            // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- Frame 0 헤더 및 자동 스폰 감사 ----
+var initShadowCount = 0;
+var initForce1Count = 0;
+var initAutoSpawn = 0;
+var initAlly2Pairs = 0;
+var initHumEnemyPairs = 0;
+var postAllyPairs = 0;
+var headerAuditOk = 0;
+
+// ---- 막 1: 숨김 AI 6~7세력 동시 가동 ----
+var a1Step = 0;
+var act1ActiveCount = 0;
+
+// ---- 막 2: Force 1 면역 vs Foes 전원 제어 ----
+var a2Step = 0;
+var a2WantForce1 = 0;
+var a2WantFoes = 0;
+var act2Force1AiHits = 0;
+var act2Force1HumHits = 0;
+var act2FoesAiHits = 0;
+
+// ---- 막 3 & 샌드박스: 팀색 전환과 관전 무대 ----
+var a3Step = 0;
+var act3Ready = 0;
+var sandboxReady = 0;
+
+// ---- [F12] 추가 점검 (1인 전용) ----
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stBit0Ok = 0;
+var stBit1Ok = 0;
+var stBit2Ok = 0;
+var stBit3Ok = 0;
+var stPhase = 0;
+var stStepT = 0;
+var stB2FoesOk = 1;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 표준 CreateUnit 액션으로 지정 플레이어(0..7)의 유닛 1기를 생성하고 포인터를 반환한다
+function spawnForPlayer(uid, p, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    if (p == 0) CreateUnit(1, uid, LOC_SRC, P1);
+    else if (p == 1) CreateUnit(1, uid, LOC_SRC, P2);
+    else if (p == 2) CreateUnit(1, uid, LOC_SRC, P3);
+    else if (p == 3) CreateUnit(1, uid, LOC_SRC, P4);
+    else if (p == 4) CreateUnit(1, uid, LOC_SRC, P5);
+    else if (p == 5) CreateUnit(1, uid, LOC_SRC, P6);
+    else if (p == 6) CreateUnit(1, uid, LOC_SRC, P7);
+    else if (p == 7) CreateUnit(1, uid, LOC_SRC, P8);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function patrolForPlayer(uid, p, sx, sy, dx, dy) {
+    boxLoc(LOC_SRC, sx, sy, 68);
+    boxLoc(LOC_ORDER, dx, dy, 16);
+    if (p == 0) Order(uid, P1, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 1) Order(uid, P2, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 2) Order(uid, P3, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 3) Order(uid, P4, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 4) Order(uid, P5, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 5) Order(uid, P6, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 6) Order(uid, P7, LOC_SRC, Patrol, LOC_ORDER);
+    else if (p == 7) Order(uid, P8, LOC_SRC, Patrol, LOC_ORDER);
+}
+
+function attackMoveForPlayer(uid, p, sx, sy, dx, dy) {
+    boxLoc(LOC_SRC, sx, sy, 96);
+    boxLoc(LOC_ORDER, dx, dy, 24);
+    if (p == 0) Order(uid, P1, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 1) Order(uid, P2, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 2) Order(uid, P3, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 3) Order(uid, P4, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 4) Order(uid, P5, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 5) Order(uid, P6, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 6) Order(uid, P7, LOC_SRC, Attack, LOC_ORDER);
+    else if (p == 7) Order(uid, P8, LOC_SRC, Attack, LOC_ORDER);
+}
+
+function removeUidEveryPlayer(uid) {
+    setloc(LOC_ARENA, 640, 680, 1408, 1240);
+    RemoveUnitAt(All, uid, LOC_ARENA, P1);
+    RemoveUnitAt(All, uid, LOC_ARENA, P2);
+    RemoveUnitAt(All, uid, LOC_ARENA, P3);
+    RemoveUnitAt(All, uid, LOC_ARENA, P4);
+    RemoveUnitAt(All, uid, LOC_ARENA, P5);
+    RemoveUnitAt(All, uid, LOC_ARENA, P6);
+    RemoveUnitAt(All, uid, LOC_ARENA, P7);
+    RemoveUnitAt(All, uid, LOC_ARENA, P8);
+}
+
+function clearArenaUnits() {
+    removeUidEveryPlayer(UID_MARINE);
+    removeUidEveryPlayer(UID_HYDRA);
+    removeUidEveryPlayer(UID_ZEALOT);
+    removeUidEveryPlayer(UID_DEPOT);
+    removeUidEveryPlayer(UID_INF_CC);
+    removeUidEveryPlayer(UID_PYLON);
+}
+
+function raceBuildingUid(race) {
+    if (race == T.RACE_ZERG) return UID_INF_CC;
+    if (race == T.RACE_PROTOSS) return UID_PYLON;
+    return UID_DEPOT;
+}
+
+function raceInfantryUid(race) {
+    if (race == T.RACE_ZERG) return UID_HYDRA;
+    if (race == T.RACE_PROTOSS) return UID_ZEALOT;
+    return UID_MARINE;
+}
+
+// Frame 0 유닛 생성 전 P1..P8 활성 유닛 전체를 센다
+function countActivePlayerUnits() {
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x4C) < 8) {
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+// 지정 플레이어가 무대 안에 보유한 생존 유닛(Map Revealer 제외) 수를 센다
+function countPlayerDemoUnits(p) {
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x4C) == p && wread(u + 0x64) != UID_REVEALER) {
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- 숨김 AI 격자 좌표 계산 (6세력 2x3, 7세력 4+3) ----
+function act1BaseX(k) {
+    if (initShadowCount <= 6) {
+        const col = k % 3;
+        if (col == 0) return 832;
+        if (col == 1) return 1024;
+        return 1216;
+    }
+    if (k == 0) return 784;
+    if (k == 1) return 944;
+    if (k == 2) return 1104;
+    if (k == 3) return 1264;
+    if (k == 4) return 864;
+    if (k == 5) return 1024;
+    return 1184;
+}
+
+function act1BaseY(k) {
+    if (initShadowCount <= 6) {
+        if (k < 3) return 828;
+        return 972;
+    }
+    if (k < 4) return 828;
+    return 972;
+}
+
+// ---- 무대 진입 및 전환 ----
+function spawnAct3Arena() {
+    clearArenaUnits();
+    // 좌측 인간 Force 1 전위 분대 + 보급고
+    spawnForPlayer(UID_DEPOT, 0, 752, 924);
+    const hasP2 = (T.readPlayerType(1) == T.PTYPE_HUMAN) ? 1 : 0;
+    if (hasP2 == 1) {
+        spawnForPlayer(UID_MARINE, 0, 816, 856);
+        spawnForPlayer(UID_MARINE, 0, 816, 900);
+        spawnForPlayer(UID_MARINE, 1, 816, 944);
+        spawnForPlayer(UID_MARINE, 1, 816, 988);
+    } else {
+        spawnForPlayer(UID_MARINE, 0, 816, 856);
+        spawnForPlayer(UID_MARINE, 0, 816, 900);
+        spawnForPlayer(UID_MARINE, 0, 816, 944);
+        spawnForPlayer(UID_MARINE, 0, 816, 988);
+    }
+    // 우측 숨김 AI 전 세력 2열 정렬 (인간과 240px 이상 이격해 사격 전 조용히 대열 유지)
+    const rowStep = (initShadowCount <= 6) ? 68 : 54;
+    const rowBase = (initShadowCount <= 6) ? 836 : 828;
+    for (var k = 0; k < initShadowCount; k++) {
+        const p = shadowSlots[k];
+        const uid = raceInfantryUid(T.readPlayerRace(p));
+        const col = (k >= 3) ? 1 : 0;
+        const row = (k >= 3) ? (k - 3) : k;
+        const bx = (col == 0) ? 1056 : 1200;
+        const by = rowBase + row * rowStep;
+        spawnForPlayer(uid, p, bx - 24, by);
+        spawnForPlayer(uid, p, bx + 4, by);
+        spawnForPlayer(uid, p, bx + 32, by);
+    }
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    sandboxReady = 1;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    clearArenaUnits();
+    act = n;
+    actT = 0;
+    a2WantForce1 = 0;
+    a2WantFoes = 0;
+    if (n == 1) {
+        a1Step = 0;
+        if (replay == 1) act1ActiveCount = 0;
+    } else if (n == 2) {
+        a2Step = 0;
+        if (replay == 1) {
+            act2Force1AiHits = 0;
+            act2Force1HumHits = 0;
+            act2FoesAiHits = 0;
+        }
+    } else if (n == 3) {
+        a3Step = 0;
+        if (replay == 1) act3Ready = 0;
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- Frame 0 초기화 (유닛 생성 전 자동 스폰 0기와 초기 FFA 적대쌍 선측정) ----
+function initStage() {
+    RemoveUnit("(any unit)", P12);
+
+    // 1) 유닛 생성 전 초기 자동 스폰 수 (기대: 0)
+    initAutoSpawn = countActivePlayerUnits();
+
+    // 2) 동적 슬롯 스캔 (2H+6C: P3..P8 6개 / 1H+7C: P2..P8 7개)
+    var sc = 0;
+    for (var p = 0; p < 8; p++) {
+        if (T.isShadowAiSlot(p) == 1) {
+            shadowSlots[sc] = p;
+            sc += 1;
+        }
+    }
+    initShadowCount = sc;
+    initForce1Count = T.countForce1Slots();
+    headerAuditOk = T.auditShadowForceHeader();
+
+    // 2인 이상 인간 접속(win2) 시 로컬 키 입력을 원천 비활성화한다
+    if (initForce1Count >= 2) isMulti = 1;
+
+    // 3) SetAllianceStatus 호출 전 초기 동맹 행렬 선측정
+    // UMS 기본 초기화는 컴퓨터끼리 Allied Victory(2), 인간과 컴퓨터는 적대(0)로 설정하고 Force 0 루프를 건너뛴다
+    initAlly2Pairs = T.countAlliedVictoryPairsBetweenShadowAis();
+    initHumEnemyPairs = T.countHumanShadowEnemyPairs();
+
+    // 4) 상시 시야 (표준 Map Revealer, EUD 쓰기 0B)
+    for (var h = 0; h < 8; h++) {
+        if (T.readPlayerType(h) == T.PTYPE_HUMAN) {
+            spawnForPlayer(UID_REVEALER, h, 832, 928);
+            spawnForPlayer(UID_REVEALER, h, 1024, 928);
+            spawnForPlayer(UID_REVEALER, h, 1216, 928);
+        }
+    }
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// main.eps가 T.initShadowAiAlliances()를 호출한 직후 동맹 쌍 수를 기록한다
+function recordPostAlliance() {
+    postAllyPairs = T.countAllyPairsBetweenShadowAis();
+}
+
+// ---- 막 0: 시작 ----
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1: 대기실 0줄 숨김 AI 6~7세력 동시 미니 기지 가동 ----
+function runAct1() {
+    if (a1Step == 0) {
+        for (var k = 0; k < initShadowCount; k++) {
+            const p = shadowSlots[k];
+            const race = T.readPlayerRace(p);
+            const bx = act1BaseX(k);
+            const by = act1BaseY(k);
+            const buid = raceBuildingUid(race);
+            const iuid = raceInfantryUid(race);
+            spawnForPlayer(buid, p, bx, by);
+            spawnForPlayer(iuid, p, bx - 44, by + 56);
+            spawnForPlayer(iuid, p, bx + 44, by + 56);
+            patrolForPlayer(iuid, p, bx, by + 56, bx + 52, by + 56);
+        }
+        a1Step = 1;
+    } else if (a1Step == 1) {
+        if (actT == 16) {
+            var active = 0;
+            for (var k = 0; k < initShadowCount; k++) {
+                if (countPlayerDemoUnits(shadowSlots[k]) >= 3) active += 1;
+            }
+            act1ActiveCount = active;
+        } else if (actT == 72) {
+            for (var k = 0; k < initShadowCount; k++) {
+                const p = shadowSlots[k];
+                const iuid = raceInfantryUid(T.readPlayerRace(p));
+                const bx = act1BaseX(k);
+                const by = act1BaseY(k);
+                patrolForPlayer(iuid, p, bx, by + 56, bx - 52, by + 56);
+            }
+        } else if (isMulti != 0 && replay == 0 && actT >= 144) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2: Force 1 트리거 면역(0% 반응) vs Foes 트리거 전원 제어 대조 ----
+function runAct2() {
+    if (a2Step == 0) {
+        SetDeaths(AllPlayers, SetTo, 0, T.TEST_FORCE1_DEATH_UID);
+        SetDeaths(AllPlayers, SetTo, 0, T.TEST_FOES_DEATH_UID);
+
+        // 좌측 인간 Force 1 마린 분대 (4기)
+        const hasP2 = (T.readPlayerType(1) == T.PTYPE_HUMAN) ? 1 : 0;
+        if (hasP2 == 1) {
+            a2HumPtrs[0] = spawnForPlayer(UID_MARINE, 0, 776, 856);
+            a2HumPtrs[1] = spawnForPlayer(UID_MARINE, 0, 776, 904);
+            a2HumPtrs[2] = spawnForPlayer(UID_MARINE, 1, 776, 952);
+            a2HumPtrs[3] = spawnForPlayer(UID_MARINE, 1, 776, 1000);
+        } else {
+            a2HumPtrs[0] = spawnForPlayer(UID_MARINE, 0, 776, 856);
+            a2HumPtrs[1] = spawnForPlayer(UID_MARINE, 0, 776, 904);
+            a2HumPtrs[2] = spawnForPlayer(UID_MARINE, 0, 776, 952);
+            a2HumPtrs[3] = spawnForPlayer(UID_MARINE, 0, 776, 1000);
+        }
+        for (var i = 0; i < 4; i++) {
+            a2HumInitHp[i] = (a2HumPtrs[i] != 0) ? dwread(a2HumPtrs[i] + 0x08) : 0;
+        }
+
+        // 우측 숨김 AI 6~7세력 분대 (좌측과 296px 이격해 교전 간섭 차단)
+        const yStep = (initShadowCount <= 6) ? 36 : 32;
+        const yBase = (initShadowCount <= 6) ? 828 : 816;
+        for (var k = 0; k < initShadowCount; k++) {
+            const p = shadowSlots[k];
+            const uid = raceInfantryUid(T.readPlayerRace(p));
+            const uy = yBase + k * yStep;
+            const u0 = spawnForPlayer(uid, p, 1072, uy);
+            spawnForPlayer(uid, p, 1120, uy);
+            a2AiPtrs[k] = u0;
+            a2AiInitHp[k] = (u0 != 0) ? dwread(u0 + 0x08) : 0;
+        }
+        a2Step = 1;
+    } else if (a2Step == 1) {
+        if (actT == 16) {
+            boxLoc(LOC_ORDER, 752, 928, 24);
+            a2WantForce1 = 1;
+        }
+    } else if (a2Step == 2) {
+        if (actT == 24) {
+            var aiHits = 0;
+            for (var k = 0; k < initShadowCount; k++) {
+                const p = shadowSlots[k];
+                const u = a2AiPtrs[k];
+                const d = T.readDeaths(p, T.TEST_FORCE1_DEATH_UID);
+                const hpDrop = (u != 0 && dwread(u + 0x08) < a2AiInitHp[k]) ? 1 : 0;
+                if (d != 0 || hpDrop == 1) aiHits += 1;
+            }
+            var humHits = 0;
+            const humHpDropped = (a2HumPtrs[0] != 0 && dwread(a2HumPtrs[0] + 0x08) <= a2HumInitHp[0] / 2) ? 1 : 0;
+            for (var h = 0; h < 8; h++) {
+                if (T.readPlayerType(h) == T.PTYPE_HUMAN && T.readDeaths(h, T.TEST_FORCE1_DEATH_UID) >= 1 && humHpDropped == 1) {
+                    humHits += 1;
+                }
+            }
+            act2Force1AiHits = aiHits;
+            act2Force1HumHits = humHits;
+        } else if (actT == 84) {
+            boxLoc(LOC_ORDER, 1232, 920, 32);
+            a2WantFoes = 1;
+        }
+    } else if (a2Step == 3) {
+        if (actT == 92) {
+            var foesOk = 0;
+            for (var k = 0; k < initShadowCount; k++) {
+                const p = shadowSlots[k];
+                const u = a2AiPtrs[k];
+                const d = T.readDeaths(p, T.TEST_FOES_DEATH_UID);
+                const hpHalf = (u != 0 && dwread(u + 0x08) < (a2AiInitHp[k] * 3) / 4) ? 1 : 0;
+                if (d >= 1 && hpHalf == 1) foesOk += 1;
+            }
+            act2FoesAiHits = foesOk;
+        } else if (isMulti != 0 && replay == 0 && actT >= 168) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3: Shift+Tab 팀색 전환과 관전/점수판 무대 ----
+function runAct3() {
+    if (a3Step == 0) {
+        spawnAct3Arena();
+        a3Step = 1;
+    } else if (a3Step == 1) {
+        if (actT == 16) {
+            var allOk = 1;
+            if (countPlayerDemoUnits(0) < 3) allOk = 0;
+            for (var k = 0; k < initShadowCount; k++) {
+                if (countPlayerDemoUnits(shadowSlots[k]) < 3) allOk = 0;
+            }
+            act3Ready = allOk;
+            if (isMulti == 0 && allOk == 1) sandboxReady = 1;
+        } else if (isMulti != 0 && replay == 0 && actT >= 132) {
+            enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1 || act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 4비트 (1인 전용) ----
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    stStepT += 1;
+
+    if (stressT == 1) {
+        stPhase = 1;
+        stStepT = 0;
+        stBit0Ok = 0;
+        stBit1Ok = 0;
+        stBit2Ok = 0;
+        stBit3Ok = 0;
+        stB2FoesOk = 1;
+        clearArenaUnits();
+        SetDeaths(AllPlayers, SetTo, 0, T.TEST_FORCE1_DEATH_UID);
+        SetDeaths(AllPlayers, SetTo, 0, T.TEST_FOES_DEATH_UID);
+        // Bit 0 (1): 0x58D5B0 헤더 불변 + 자동 스폰 0 + 초기 컴퓨터 동맹승리(2) 및 인간 적대(0) + 재설정 동맹 일치
+        const expectedPairs = initShadowCount * (initShadowCount - 1);
+        if (
+            T.auditShadowForceHeader() == 1 &&
+            T.countForce1Slots() >= 1 &&
+            T.countShadowAiSlots() >= 6 &&
+            T.countShadowAiSlots() == initShadowCount &&
+            initAutoSpawn == 0 &&
+            initAlly2Pairs == expectedPairs &&
+            initHumEnemyPairs == initForce1Count * initShadowCount &&
+            postAllyPairs == expectedPairs
+        ) {
+            stBit0Ok = 1;
+        }
+        // Bit 1 준비용 유닛 배치
+        spawnForPlayer(UID_MARINE, 0, 776, 920);
+        for (var k = 0; k < initShadowCount; k++) {
+            spawnForPlayer(UID_ZEALOT, shadowSlots[k], 1120, 824 + k * 32);
+        }
+        return;
+    }
+
+    // Phase 1 -> Bit 1 (2): Force1 트리거 10회 반복 시 숨김 AI 영향 0회, 인간 10회
+    if (stPhase == 1) {
+        if (stStepT <= 10) {
+            boxLoc(LOC_ORDER, 760, 920, 24);
+            T.applyForce1Test(LOC_ORDER);
+        } else {
+            var ok1 = 1;
+            if (T.readDeaths(0, T.TEST_FORCE1_DEATH_UID) != 10) ok1 = 0;
+            for (var k = 0; k < initShadowCount; k++) {
+                if (T.readDeaths(shadowSlots[k], T.TEST_FORCE1_DEATH_UID) != 0) ok1 = 0;
+            }
+            stBit1Ok = ok1;
+            SetDeaths(AllPlayers, SetTo, 0, T.TEST_FOES_DEATH_UID);
+            stPhase = 2;
+            stStepT = 0;
+        }
+        return;
+    }
+
+    // Phase 2 -> Bit 2 (4): SetAllianceStatus 적대<->동맹 토글 + Foes 트리거 10회 전 세력 응답
+    if (stPhase == 2) {
+        if (stStepT <= 20) {
+            boxLoc(LOC_ORDER, 1184, 920, 24);
+            if ((stStepT & 1) == 1) {
+                // 홀수 틱: 적대 상태에서 Foes 발사 (+1)
+                T.setHumanToShadowAllied(0);
+                T.applyFoesAndSlotTest(LOC_ORDER);
+            } else {
+                // 짝수 틱: 동맹 상태에서 Foes 발사 (+0이어야 정상)
+                T.setHumanToShadowAllied(1);
+                const cp = getcurpl();
+                setcurpl(P1);
+                SetDeaths(Foes, Add, 1, T.TEST_FOES_DEATH_UID);
+                setcurpl(cp);
+            }
+        } else {
+            T.initShadowAiAlliances();
+            var ok2 = stB2FoesOk;
+            if (T.readDeaths(0, T.TEST_FOES_DEATH_UID) != 0) ok2 = 0;
+            for (var k = 0; k < initShadowCount; k++) {
+                if (T.readDeaths(shadowSlots[k], T.TEST_FOES_DEATH_UID) != 10) ok2 = 0;
+            }
+            const expectedPairs = initShadowCount * (initShadowCount - 1);
+            if (T.countAllyPairsBetweenShadowAis() != expectedPairs) ok2 = 0;
+            stBit2Ok = ok2;
+
+            // Phase 3 교전 무대 구성
+            clearArenaUnits();
+            for (var i = 0; i < 4; i++) {
+                spawnForPlayer(UID_MARINE, 0, 912, 864 + i * 36);
+            }
+            for (var k = 0; k < initShadowCount; k++) {
+                const p = shadowSlots[k];
+                const uid = raceInfantryUid(T.readPlayerRace(p));
+                const uy = 832 + k * 32;
+                spawnForPlayer(uid, p, 1072, uy);
+                spawnForPlayer(uid, p, 1112, uy);
+                spawnForPlayer(uid, p, 1152, uy);
+                attackMoveForPlayer(uid, p, 1112, uy, 912, 920);
+            }
+            stPhase = 3;
+            stStepT = 0;
+        }
+        return;
+    }
+
+    // Phase 3 -> Bit 3 (8): 숨김 AI 6~7세력 동시 교전 60프레임 무크래시 + 정리/복구
+    if (stPhase == 3) {
+        if (stStepT >= 60) {
+            clearArenaUnits();
+            spawnAct3Arena();
+            if (T.auditShadowForceHeader() == 1 && T.countShadowAiSlots() == initShadowCount) {
+                stBit3Ok = 1;
+            }
+            var m = 0;
+            if (stBit0Ok == 1) m = m | 1;
+            if (stBit1Ok == 1) m = m | 2;
+            if (stBit2Ok == 1) m = m | 4;
+            if (stBit3Ok == 1) m = m | 8;
+            stressMask = m;
+            if (m == 15) stressPass = 1;
+            stressDone = 1;
+            stPhase = 4;
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function wantsAct2Force1() { return a2WantForce1; }
+function act2OrderLoc() { return LOC_ORDER; }
+function onAct2Force1Done() {
+    a2WantForce1 = 0;
+    a2Step = 2;
+}
+
+function wantsAct2Foes() { return a2WantFoes; }
+function onAct2FoesDone() {
+    a2WantFoes = 0;
+    a2Step = 3;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+// 100% 동기 관측값만 P8 200..218에 기록한다 (로컬 값 혼입 0건)
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, initShadowCount, 202);
+    SetDeaths(P8, SetTo, initAutoSpawn, 203);
+    SetDeaths(P8, SetTo, initAlly2Pairs, 204);
+    SetDeaths(P8, SetTo, postAllyPairs, 205);
+    SetDeaths(P8, SetTo, act1ActiveCount, 206);
+    SetDeaths(P8, SetTo, act2Force1AiHits, 207);
+    SetDeaths(P8, SetTo, act2Force1HumHits, 208);
+    SetDeaths(P8, SetTo, act2FoesAiHits, 209);
+    SetDeaths(P8, SetTo, act3Ready, 210);
+    SetDeaths(P8, SetTo, initForce1Count, 211);
+    SetDeaths(P8, SetTo, headerAuditOk, 212);
+    SetDeaths(P8, SetTo, initHumEnemyPairs, 213);
+    SetDeaths(P8, SetTo, sandboxReady, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    if ((act >= 4 || sandboxReady == 1) && syncRng == 0) syncRng = dwread(RNG_SEED);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(RNG_SEED), 218);
+}
+
+// 관전자 창(0x80..0x83)과 플레이어 창 모두 동일하게 출력되도록 DisplayText 기반 printAt만 사용한다
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Header, Force1, Foes toggle, and 60-tick skirmish  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Verifying repeated triggers, alliance toggles, and multi-AI combat");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Auditing hidden Shadow Force 0 computer slots");
+        printAt(9, "\x04Lobby rows hidden while all computer factions initialize cleanly");
+        printAt(10, "\x07[J] Hidden Factions   \x04[K] Force1 vs Foes   [L] Team Color");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Hidden AI Factions Active  \x07Hidden:{}/{}  AutoSpawn:{}", act1ActiveCount, initShadowCount, initAutoSpawn);
+        printAt(9, "\x04{} independent AI colors running with zero lobby rows exposed", initShadowCount);
+        printAt(10, "\x07[J] Hidden Factions   \x04[K] Force1 vs Foes   [L] Team Color");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Force1 Immune vs Foes Control  \x07F1->AI:{}  Foes->AI:{}/{}", act2Force1AiHits, act2FoesAiHits, initShadowCount);
+        printAt(9, "\x04Force1 affects humans only; Foes commands every hidden AI faction");
+        printAt(10, "\x04[J] Hidden Factions   \x07[K] Force1 vs Foes   \x04[L] Team Color");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Team Color and Observer Stage  \x07Press Shift+Tab to toggle");
+        printAt(9, "\x04All hidden AI colors switch safely under team colors and observer view");
+        printAt(10, "\x04[J] Hidden Factions   [K] Force1 vs Foes   \x07[L] Team Color");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Command your marines or press Shift+Tab to test team color switching");
+        printAt(10, "\x07[J] Hidden Factions   \x04[K] Force1 vs Foes   [L] Team Color");
+    }
+    setcurpl(cp);
+}

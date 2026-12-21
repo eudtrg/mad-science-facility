@@ -1,0 +1,31 @@
+// 비행 중 소유권 이관 시연 진입점 (장면 배치, 발사 관측, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 무적 앵커, 시야, 세 플레이어 적대, 시연용 기술 연구를 세운다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 키 입력, 장면 배치, 발사 관측을 한 프레임 진행한다
+    S.stepFrame();
+
+    // 이번 프레임에 무대가 요청한 이관 하나 (모든 플레이어가 같은 값)
+    var req = S.pollTransferRequest();
+    var u = S.getTransferUnit();
+    var uid = S.getTransferUid();
+
+    if (req == S.REQ_GIVE_P1) {
+        // 탄이 날아가는 동안 쏜 유닛만 P1에게 넘긴다. 탄은 P2 번호를 들고 계속 난다
+        if (T.transferP2ToP1At(u, uid, S.L_GIVE) == 1) S.onTransferDone();
+    } else if (req == S.REQ_MIND_CONTROL) {
+        // 같은 이관을 다크 아콘 Mind Control로 건다
+        if (T.castMindControl(S.getMcCaster(), u) == 1) S.onTransferDone();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

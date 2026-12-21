@@ -1,0 +1,572 @@
+// pylon-shader2a-psifield-morph: 무대 배치, 키 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (로케이션, 스폰, 생존, 카메라, 로컬 키 입력) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 -> Deaths P8 219 = 1
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 988)) ---
+const UID_VULTURE  = 2;
+const UID_ZEALOT   = 65;
+const UID_DRAGOON  = 66;
+const UID_HTEMPLAR = 67;
+const UID_PYLON    = 156;
+
+const CAM_X        = 1024;
+const CAM_Y        = 988;
+
+const X_LEFT       = 840;
+const X_CENTER     = 1024;
+const X_RIGHT      = 1208;
+const Y_MID        = 960;
+
+const X_PYLON      = 1024;
+const Y_PYLON      = 835;
+
+const Y_PATROL_TOP = 900;
+const Y_PATROL_BOT = 1024;
+
+var t = 0;
+
+// 무대 주연 3기 + 상단 원판 파일런 대조군 1기
+var uLeft   = 0;
+var uCenter = 0;
+var uRight  = 0;
+var uPylon  = 0;
+
+// 1틱 1기 부착 큐 상태
+var initQueued      = 0;
+var queueKind       = 0; // 0=유휴, 1=초기 3기 일괄, 2=중앙 df=17, 3=중앙 df=9
+var queueStep       = 0;
+var queueWait       = 0;
+var queueCompleting = 0;
+
+// 순찰 및 표시 상태
+var patrolEnabled        = 0;
+var leftDir              = 1; // 1=아래(1024), 0=위(900)
+var rightDir             = 0; // 0=위(900), 1=아래(1024)
+var centerHasBright      = 0;
+var fadeActive           = 0;
+var fadeElapsed          = 0;
+var fadeSurvivedRecorded = 0;
+
+// 관측 누적치 (Deaths P8 200..215)
+var spawnOkCount      = 0;
+var cloakRejectCount  = 0;
+var fadePulseCount    = 0;
+var fadeSurvivedCount = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase        = 0;
+var stStep         = 0;
+var stWait         = 0;
+var stHero         = 0;
+var stPairA        = 0;
+var stPairB        = 0;
+var stVult         = 0;
+var stPylon        = 0;
+var stPulseSent    = 0;
+var stPulseOk      = 0;
+var stRestoreOk    = 1;
+var stExtraGuard   = 0;
+var stHeroSurvived = 0;
+var stCleanupOk    = 0;
+var stDone         = 0;
+
+function orderMove(u, uid, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    boxLoc($L("Location 2"), tx, ty, 12);
+    Order(uid, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function removeSingleP1(u, uid) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    RemoveUnitAt(1, uid, $L("Location 1"), P1);
+}
+
+function spawnShowcaseUnits() {
+    uLeft   = spawnPtr(UID_ZEALOT,   P1, X_LEFT,   Y_MID);
+    uCenter = spawnPtr(UID_HTEMPLAR, P1, X_CENTER, Y_MID);
+    uRight  = spawnPtr(UID_DRAGOON,  P1, X_RIGHT,  Y_MID);
+    if (isAlive(uPylon) == 0) {
+        uPylon = spawnPtr(UID_PYLON, P1, X_PYLON, Y_PYLON);
+    }
+}
+
+function clearAllStageUnits() {
+    RemoveUnit(UID_ZEALOT,   P1);
+    RemoveUnit(UID_HTEMPLAR, P1);
+    RemoveUnit(UID_DRAGOON,  P1);
+    RemoveUnit(UID_PYLON,    P1);
+    RemoveUnit(UID_VULTURE,  P1);
+    uLeft = 0; uCenter = 0; uRight = 0; uPylon = 0;
+}
+
+function startPatrol() {
+    patrolEnabled = 1;
+    leftDir = 1;
+    rightDir = 0;
+    orderMove(uLeft,  UID_ZEALOT,  X_LEFT,  Y_PATROL_BOT);
+    orderMove(uRight, UID_DRAGOON, X_RIGHT, Y_PATROL_TOP);
+}
+
+function updatePatrol() {
+    if (patrolEnabled == 0 || queueKind != 0 || T.isPending() != 0) return;
+
+    if (isAlive(uLeft) == 1) {
+        const ly = wread(uLeft + 0x2A);
+        const lord = bread(uLeft + 0x4D);
+        if (leftDir == 1) {
+            if (ly >= Y_PATROL_BOT - 12) {
+                leftDir = 0;
+                orderMove(uLeft, UID_ZEALOT, X_LEFT, Y_PATROL_TOP);
+            } else if (lord == 2 || lord == 3) {
+                orderMove(uLeft, UID_ZEALOT, X_LEFT, Y_PATROL_BOT);
+            }
+        } else {
+            if (ly <= Y_PATROL_TOP + 12) {
+                leftDir = 1;
+                orderMove(uLeft, UID_ZEALOT, X_LEFT, Y_PATROL_BOT);
+            } else if (lord == 2 || lord == 3) {
+                orderMove(uLeft, UID_ZEALOT, X_LEFT, Y_PATROL_TOP);
+            }
+        }
+    }
+
+    if (isAlive(uRight) == 1) {
+        const ry = wread(uRight + 0x2A);
+        const rord = bread(uRight + 0x4D);
+        if (rightDir == 0) {
+            if (ry <= Y_PATROL_TOP + 12) {
+                rightDir = 1;
+                orderMove(uRight, UID_DRAGOON, X_RIGHT, Y_PATROL_BOT);
+            } else if (rord == 2 || rord == 3) {
+                orderMove(uRight, UID_DRAGOON, X_RIGHT, Y_PATROL_TOP);
+            }
+        } else {
+            if (ry >= Y_PATROL_BOT - 12) {
+                rightDir = 0;
+                orderMove(uRight, UID_DRAGOON, X_RIGHT, Y_PATROL_TOP);
+            } else if (rord == 2 || rord == 3) {
+                orderMove(uRight, UID_DRAGOON, X_RIGHT, Y_PATROL_BOT);
+            }
+        }
+    }
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnShowcaseUnits();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedPulse() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedBright() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function queuePulse() {
+    if (queueKind != 0 || queueCompleting != 0 || T.isPending() != 0) return;
+    if (centerHasBright == 1) {
+        removeSingleP1(uCenter, UID_HTEMPLAR);
+        uCenter = spawnPtr(UID_HTEMPLAR, P1, X_CENTER, Y_MID);
+        centerHasBright = 0;
+        queueKind = 2;
+        queueStep = 1;
+        queueWait = 1;
+    } else {
+        queueKind = 2;
+        queueStep = 1;
+        queueWait = 0;
+    }
+}
+
+function queueBrightToggle() {
+    if (queueKind != 0 || queueCompleting != 0 || T.isPending() != 0) return;
+    if (centerHasBright == 0) {
+        queueKind = 3;
+        queueStep = 1;
+        queueWait = 0;
+    } else {
+        removeSingleP1(uCenter, UID_HTEMPLAR);
+        uCenter = spawnPtr(UID_HTEMPLAR, P1, X_CENTER, Y_MID);
+        centerHasBright = 0;
+        fadeActive = 0;
+    }
+}
+
+function resetStage() {
+    if (queueKind != 0 || queueCompleting != 0 || T.isPending() != 0) return;
+    RemoveUnit(UID_ZEALOT,   P1);
+    RemoveUnit(UID_HTEMPLAR, P1);
+    RemoveUnit(UID_DRAGOON,  P1);
+    uLeft = 0; uCenter = 0; uRight = 0;
+    spawnShowcaseUnits();
+
+    patrolEnabled        = 0;
+    leftDir              = 1;
+    rightDir             = 0;
+    centerHasBright      = 0;
+    fadeActive           = 0;
+    fadeElapsed          = 0;
+    fadeSurvivedRecorded = 0;
+
+    queueKind = 1;
+    queueStep = 1;
+    queueWait = 1;
+}
+
+function nextQueueUnit() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (queueWait > 0) return 0;
+    if (queueKind == 1) {
+        if (queueStep == 1) return uLeft;
+        if (queueStep == 2) return uRight;
+        if (queueStep == 3) return uCenter;
+    } else if (queueKind == 2 || queueKind == 3) {
+        if (queueStep == 1) return uCenter;
+    }
+    return 0;
+}
+
+function nextQueueMode() {
+    if (queueKind == 1) {
+        if (queueStep == 1) return T.PSI_HALF_CYAN;
+        if (queueStep == 2) return T.PSI_ECLIPSE;
+        if (queueStep == 3) return T.PSI_FADE_48;
+    } else if (queueKind == 2) {
+        return T.PSI_FADE_48;
+    } else if (queueKind == 3) {
+        return T.PSI_FULL_CYAN;
+    }
+    return T.PSI_FULL_CYAN;
+}
+
+function commitQueueStep(ok) {
+    if (ok == 1) spawnOkCount += 1;
+
+    if (queueKind == 1) {
+        if (queueStep == 1) {
+            queueStep = 2;
+        } else if (queueStep == 2) {
+            queueStep = 3;
+        } else if (queueStep == 3) {
+            if (ok == 1) {
+                fadePulseCount += 1;
+                fadeActive = 1;
+                fadeElapsed = 0;
+                fadeSurvivedRecorded = 0;
+                centerHasBright = 0;
+            }
+            queueKind = 0;
+            queueStep = 0;
+            queueCompleting = 1;
+        }
+    } else if (queueKind == 2) {
+        if (ok == 1) {
+            fadePulseCount += 1;
+            fadeActive = 1;
+            fadeElapsed = 0;
+            fadeSurvivedRecorded = 0;
+            centerHasBright = 0;
+        }
+        queueKind = 0;
+        queueStep = 0;
+        queueCompleting = 2;
+    } else if (queueKind == 3) {
+        if (ok == 1) {
+            centerHasBright = 1;
+            fadeActive = 0;
+        }
+        queueKind = 0;
+        queueStep = 0;
+        queueCompleting = 2;
+    }
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    // 0단계: 무대 정리 및 스트레스 피험체 4기 배치
+    if (stPhase == 0) {
+        if (stStep == 0) {
+            if (T.isPending() != 0) return;
+            clearAllStageUnits();
+            cloakRejectCount = 0;
+            stPulseSent      = 0;
+            stPulseOk        = 0;
+            stRestoreOk      = 1;
+            stExtraGuard     = 0;
+            stHeroSurvived   = 0;
+            stCleanupOk      = 0;
+            stDone           = 0;
+
+            stHero  = spawnPtr(UID_HTEMPLAR, P1, 960,  960);
+            stPairA = spawnPtr(UID_ZEALOT,   P1, 880,  1020);
+            stPairB = spawnPtr(UID_DRAGOON,  P1, 1080, 1020);
+            stVult  = spawnPtr(UID_VULTURE,  P1, 1160, 960);
+            stStep  = 1;
+        } else {
+            stPhase = 1;
+            stStep  = 0;
+        }
+        return;
+    }
+
+    // 1단계: 금지 클로킹 모드(2, 4, 5, 7) 4종 거부 + 벌처(+0xC0) 및 sigorder 1 오더(0x26) 차단 확인
+    if (stPhase == 1) {
+        if (isAlive(stHero) == 1 && T.isPending() == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) {
+            if (T.spawnPsiField(stHero, 0x02020202) == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) cloakRejectCount += 1;
+            if (T.spawnPsiField(stHero, 0x04040404) == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) cloakRejectCount += 1;
+            if (T.spawnPsiField(stHero, 0x05050505) == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) cloakRejectCount += 1;
+            if (T.spawnPsiField(stHero, 0x07070707) == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) cloakRejectCount += 1;
+        }
+        if (isAlive(stVult) == 1 && dwread(stVult + 0xC0) != 0 && T.spawnPsiField(stVult, T.PSI_FADE_48) == 0) {
+            stExtraGuard |= 1;
+        }
+        if (isAlive(stPairA) == 1) {
+            const oldOrd = bread(stPairA + 0x4D);
+            bwrite(stPairA + 0x4D, 0x26);
+            if (T.spawnPsiField(stPairA, T.PSI_FADE_48) == 0) {
+                stExtraGuard |= 2;
+            }
+            bwrite(stPairA + 0x4D, oldOrd);
+        }
+        if (T.isPending() != 0 || dwread(T.DRAW_PYLON4) != T.PSI_FULL_CYAN) stRestoreOk = 0;
+        stPhase = 2;
+        stStep  = 0;
+        return;
+    }
+
+    // 2단계: df=17 연속 10회 발사 + df=6 / df=10 부착, 매 복원 직후 0x66A070 == 0x09090909 검증
+    if (stPhase == 2) {
+        if (T.isPending() != 0 || dwread(T.DRAW_PYLON4) != T.PSI_FULL_CYAN) stRestoreOk = 0;
+
+        if (stPulseSent < 10) {
+            if (T.spawnPsiField(stHero, T.PSI_FADE_48) == 1) stPulseOk += 1;
+            stPulseSent += 1;
+        } else if (stPulseSent == 10) {
+            T.spawnPsiField(stPairA, T.PSI_HALF_CYAN);
+            stPulseSent = 11;
+        } else if (stPulseSent == 11) {
+            T.spawnPsiField(stPairB, T.PSI_ECLIPSE);
+            stPulseSent = 12;
+        } else {
+            stPhase = 3;
+            stStep  = 0;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    // 3단계: 10회 자동 소멸 생존 후, 활성 df=17 도중 KillUnit / RemoveUnit 정리 + 파일런 복원 생존 검증
+    if (stPhase == 3) {
+        if (stStep == 0) {
+            stWait += 1;
+            if (stWait >= 60) {
+                if (isAlive(stHero) == 1) stHeroSurvived = 1;
+                T.spawnPsiField(stPairA, T.PSI_FADE_48);
+                stStep = 1;
+            }
+        } else if (stStep == 1) {
+            if (T.isPending() != 0 || dwread(T.DRAW_PYLON4) != T.PSI_FULL_CYAN) stRestoreOk = 0;
+            T.spawnPsiField(stPairB, T.PSI_FADE_48);
+            stStep = 2;
+        } else if (stStep == 2) {
+            if (T.isPending() != 0 || dwread(T.DRAW_PYLON4) != T.PSI_FULL_CYAN) stRestoreOk = 0;
+            KillUnit(UID_ZEALOT,   P1);
+            RemoveUnit(UID_DRAGOON, P1);
+            KillUnit(UID_HTEMPLAR, P1);
+            RemoveUnit(UID_VULTURE, P1);
+            stPylon = spawnPtr(UID_PYLON, P1, X_PYLON, Y_PYLON);
+            stWait = 0;
+            stStep = 3;
+        } else if (stStep == 3) {
+            stWait += 1;
+            if (stWait >= 35) {
+                if (stHeroSurvived == 1
+                    && isAlive(stHero) == 0 && isAlive(stPairA) == 0 && isAlive(stPairB) == 0
+                    && isAlive(stPylon) == 1
+                    && T.isPending() == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) {
+                    stCleanupOk = 1;
+                }
+                if (cloakRejectCount == 4 && stPulseOk == 10 && stRestoreOk == 1
+                    && stExtraGuard == 3 && stCleanupOk == 1) {
+                    stDone = 1;
+                }
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    t += 1;
+
+    if (queueWait > 0) {
+        queueWait -= 1;
+    }
+
+    // t=6에 좌측 df=6, 우측 df=10, 중앙 df=17 초기 3모드 부착을 1틱 1기씩 예약한다.
+    if (initQueued == 0 && t == 6) {
+        initQueued = 1;
+        queueKind  = 1;
+        queueStep  = 1;
+        queueWait  = 0;
+    }
+
+    // 직전 프레임 마지막 부착 원복이 끝나면 좌우 수직 순찰을 개시한다.
+    if (queueCompleting != 0 && T.isPending() == 0) {
+        const doneKind = queueCompleting;
+        queueCompleting = 0;
+        if (doneKind == 1) {
+            startPatrol();
+        }
+    }
+
+    // df=17 발사 후 48틱 자동 소멸 및 만료 후 60프레임(총 108프레임) 중앙 유닛 생존 확인
+    if (fadeActive == 1 || (fadePulseCount > 0 && fadeSurvivedRecorded == 0)) {
+        fadeElapsed += 1;
+        if (fadeElapsed >= 50) {
+            fadeActive = 0;
+        }
+        if (fadeElapsed >= 108 && fadeSurvivedRecorded == 0) {
+            fadeSurvivedRecorded = 1;
+            if (isAlive(uCenter) == 1) {
+                fadeSurvivedCount += 1;
+            }
+        }
+    }
+
+    updatePatrol();
+}
+
+function observe() {
+    const datRestored = (T.isPending() == 0 && dwread(T.DRAW_PYLON4) == T.PSI_FULL_CYAN) ? 1 : 0;
+
+    var aliveMobile = 0;
+    if (isAlive(uLeft) == 1)   aliveMobile += 1;
+    if (isAlive(uCenter) == 1) aliveMobile += 1;
+    if (isAlive(uRight) == 1)  aliveMobile += 1;
+
+    SetDeaths(P8, SetTo, t,                 200);
+    SetDeaths(P8, SetTo, spawnOkCount,      201);
+    SetDeaths(P8, SetTo, datRestored,       202);
+    SetDeaths(P8, SetTo, aliveMobile,       203);
+    SetDeaths(P8, SetTo, cloakRejectCount,  204);
+    SetDeaths(P8, SetTo, fadePulseCount,    205);
+    SetDeaths(P8, SetTo, fadeSurvivedCount, 206);
+    SetDeaths(P8, SetTo, stPulseOk,         207);
+    SetDeaths(P8, SetTo, stRestoreOk,       208);
+    SetDeaths(P8, SetTo, stExtraGuard,      209);
+    SetDeaths(P8, SetTo, stCleanupOk,       210);
+    SetDeaths(P8, SetTo, stDone,            215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (centerHasBright == 1) {
+            eprintf("\x04Left: \x0350% Cyan  \x04|  Center: \x07100% Bright Cyan  \x04|  Right: \x03Eclipse Shadow");
+        } else if (fadeActive == 1) {
+            eprintf("\x04Left: \x0350% Cyan  \x04|  Center: \x07Cyan Fadeout (48t)  \x04|  Right: \x03Eclipse Shadow");
+        } else if (fadePulseCount > 0) {
+            eprintf("\x04Left: \x0350% Cyan  \x04|  Center: \x04Auto-Cleared  \x04|  Right: \x03Eclipse Shadow");
+        } else {
+            eprintf("\x04Left: \x0350% Cyan  \x04|  Center: \x03Cyan Fadeout  \x04|  Right: \x03Eclipse Shadow");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Cyan Fade Pulse\x04   [K] Bright Cyan   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Cyan Fade Pulse   \x07[K] Bright Cyan\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Cyan Fade Pulse   [K] Bright Cyan   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Cyan Fade Pulse   [K] Bright Cyan   [L] Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

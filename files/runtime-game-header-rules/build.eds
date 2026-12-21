@@ -1,0 +1,8 @@
+[main]
+input: runtime-game-header-rules-base.scx
+output: runtime-game-header-rules.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: squad-synergy-card-base.scx
+output: squad-synergy-card.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

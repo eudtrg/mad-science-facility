@@ -1,0 +1,8 @@
+[main]
+input: instant-modeswitch-6order-suite-base.scx
+output: instant-modeswitch-6order-suite.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

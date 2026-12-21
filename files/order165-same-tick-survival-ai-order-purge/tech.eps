@@ -1,0 +1,157 @@
+// order165-same-tick-survival-ai-order-purge:
+// 전역 DAT 수정 0B, 소유자 이양 0회, 금지 칸 직접 접근 0회로
+// 대상 유닛에 오더 165를 투입하고 다음 프레임 트리거 최선두에서 생환해
+// 실행 중 4종 AI 구조체 언링크와 예약 오더 큐 전량 반납을 1프레임에 완결한다.
+
+const ORDER_DIE           = 0;
+const ORDER_STOP          = 1;
+const ORDER_GUARD         = 2;
+const ORDER_PLAYER_GUARD  = 3;
+const ORDER_MOVE          = 6;
+const ORDER_ATTACK_MOVE   = 14;
+const ORDER_NOTHING2      = 23;
+const ORDER_HOLD          = 107;
+const ORDER_COMPUTER_AI   = 156;
+const ORDER_ATK_MOVE_EP   = 157;
+const ORDER_SELF_DESTRUCT = 165;
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_END         = 0x6283E8;
+const CUNIT_STRIDE      = 336;
+const FIRST_HIDDEN_UNIT = 0x628428; // 숨김 유닛 목록 머리 (읽기 전용 가드)
+const DAT_HUMAN_IDLE    = 0x662268; // units.dat[13] 사람 기본 명령 (읽기 전용)
+
+const ST_COMPLETED       = 0x00000001;
+const ST_IN_BUILDING     = 0x00000020;
+const ST_IN_TRANSPORT    = 0x00000040;
+const ST_DISABLED        = 0x00000400;
+const ST_NO_ORDERS       = 0x00001000;
+const ST_CLEAR_NO_ORDERS = 0xFFFFEFFF;
+
+const MAX_PURGE = 16;
+
+// 가드 1: 명시적 마킹 배열로 오더 165 투입 대상만 선별 생환해 전투 사망자 오생환 차단
+const purgePtrs       = EUDArray(MAX_PURGE);
+const purgeRestoreOrd = EUDArray(MAX_PURGE);
+var   purgeCount      = 0;
+var   totalRequested  = 0;
+var   totalRescued    = 0;
+var   lastTickRescued = 0;
+
+function isValidUnitPtr(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORDER_DIE) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 숨김 목록에 들어 있는 유닛인지 읽기 전용으로 확인
+function isInHiddenUnitList(u) {
+    var cur = dwread(FIRST_HIDDEN_UNIT);
+    var guard = 0;
+    while (cur != 0 && guard < 64) {
+        if (cur == u) return 1;
+        cur = dwread(cur + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// 가드 2: 미완성, 비활성, 탑승/숨김, 행동불가(락다운·스테이시스·마엘스트롬) 상태 차단
+function isSafeForOrder165Purge(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    var spr = dwread(u + 0x0C);
+    if (spr == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+
+    var ord = bread(u + 0x4D);
+    if (ord == ORDER_DIE || ord == ORDER_SELF_DESTRUCT) return 0;
+
+    var fl = dwread(u + 0xDC);
+    if ((fl & 0x401) != ST_COMPLETED) return 0;
+    if ((fl & 0x60) != 0) return 0;
+    if ((fl & ST_NO_ORDERS) != 0) return 0;
+
+    if (bread(u + 0x117) != 0) return 0; // 락다운
+    if (bread(u + 0x119) != 0) return 0; // 스테이시스
+    if (bread(u + 0x124) != 0) return 0; // 마엘스트롬
+    if (isInHiddenUnitList(u) != 0) return 0;
+    return 1;
+}
+
+function getHumanIdleOrder(u) {
+    if (isValidUnitPtr(u) == 0) return ORDER_GUARD;
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return ORDER_GUARD;
+    var idleOrd = bread(DAT_HUMAN_IDLE + uid);
+    if (idleOrd == 0) return ORDER_GUARD;
+    return idleOrd;
+}
+
+function resetPurgeQueue() {
+    for (var i = 0; i < MAX_PURGE; i++) {
+        purgePtrs[i] = 0;
+        purgeRestoreOrd[i] = 0;
+    }
+    purgeCount = 0;
+    lastTickRescued = 0;
+}
+
+// 프레임 T: 안전 가드 통과 유닛을 마킹하고 오더 165를 투입
+function requestOrder165Purge(u, restoreOrd) {
+    if (isSafeForOrder165Purge(u) == 0) return 0;
+
+    // 중복 예약 차단
+    for (var i = 0; i < purgeCount; i++) {
+        if (purgePtrs[i] == u) return 0;
+    }
+    if (purgeCount >= MAX_PURGE) return 0;
+
+    var ro = restoreOrd;
+    if (ro == 0) ro = getHumanIdleOrder(u);
+
+    purgePtrs[purgeCount] = u;
+    purgeRestoreOrd[purgeCount] = ro;
+    purgeCount += 1;
+
+    bwrite(u + 0x4D, ORDER_SELF_DESTRUCT);
+    totalRequested += 1;
+    return 1;
+}
+
+// 프레임 T+1 최선두: 어떤 표준 트리거보다 먼저 호출해 마킹 대상의 오더 0과 명령불가 비트를 복원
+function rescuePurgedUnits() {
+    var rescued = 0;
+    var cnt = purgeCount;
+    for (var i = 0; i < cnt; i++) {
+        var u = purgePtrs[i];
+        var ro = purgeRestoreOrd[i];
+        purgePtrs[i] = 0;
+        purgeRestoreOrd[i] = 0;
+        if (u != 0 && dwread(u + 0x0C) != 0 && bread(u + 0x4D) == ORDER_DIE) {
+            bwrite(u + 0x4D, ro);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x85, 0);
+            dwwrite(u + 0xDC, dwread(u + 0xDC) & ST_CLEAR_NO_ORDERS);
+            rescued += 1;
+        }
+    }
+    purgeCount = 0;
+    lastTickRescued = rescued;
+    totalRescued += rescued;
+    return rescued;
+}
+
+// ---- 상태 조회 ----
+function getPendingPurgeCount() { return purgeCount; }
+function getTotalRequested()    { return totalRequested; }
+function getTotalRescued()      { return totalRescued; }
+function getLastTickRescued()   { return lastTickRescued; }

@@ -1,0 +1,455 @@
+// runtime-game-header-rules: 무대 스폰, 대조 연출, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18; // 1인 샌드박스 체험 및 테스트 press F12 스트레스 점화 전용
+const KEY_Q      = 0x51;
+const KEY_W      = 0x57;
+const KEY_E      = 0x45;
+const KEY_R      = 0x52;
+const KEY_STRESS = 0x7B;
+
+const PUBLIC_END = 336;
+const BASE_COUNT = 7;
+
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = 255;
+var keyFlashTick = 0;
+
+var t = 0;
+
+// 게임 시작 원본 헤더 백업 (복원 검증용)
+var origV = 0;
+var origA = 0;
+var origC = 0;
+var origT = 0;
+
+// 좌측 P2(UMS 중립화) / 우측 P3(Sudden Death 전멸) 7기 포인터
+const leftUnits  = EUDArray(7);
+const rightUnits = EUDArray(7);
+var scoutMarine  = 0;
+
+// 실시간 HUD 및 관측 수치 (P8 200..210)
+var leftLive          = 0;
+var leftNeutralLive   = 0;
+var rightLive         = 0;
+var rightNeutralLive  = 0;
+
+var initAliveSum      = 0;
+var leftNeutralAfter  = 0;
+var leftP2RemainAfter = 0;
+var rightAliveAfter   = 0;
+var rightNeutralAfter = 0;
+var lockedSnapshot    = 0;
+var openSnapshot      = 0;
+var restoredMatch     = 0;
+
+// 스트레스 검증 상태 (F12 -> Deaths P8 219 == 1 전용)
+var stressTick = 0;
+var stPhase    = 0;
+var stWait     = 0;
+var stressMask = 0;
+var p4Bunker   = 0;
+var p4Marine   = 0;
+var p4Tank     = 0;
+var p4Flag     = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnTank(owner, x, y) {
+    var u = spawnPtr(5, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 6) u = dwread(u + 0x70);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 255;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function packHeaderRules() {
+    return bread(0x59686D) * 1000
+         + bread(0x596874) * 100
+         + bread(0x596876) * 10
+         + bread(0x596877);
+}
+
+function countOriginalMatch() {
+    var m = 0;
+    if (bread(0x59686D) == origV) m += 1;
+    if (bread(0x596874) == origA) m += 1;
+    if (bread(0x596876) == origC) m += 1;
+    if (bread(0x596877) == origT) m += 1;
+    return m;
+}
+
+function countLeftAlive(ownerFilter) {
+    var cnt = 0;
+    for (var i = 0; i < BASE_COUNT; i++) {
+        const u = leftUnits[i];
+        if (isAlive(u) == 1) {
+            if (ownerFilter >= 12 || bread(u + 0x4C) == ownerFilter) cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function countRightAlive(ownerFilter) {
+    var cnt = 0;
+    for (var i = 0; i < BASE_COUNT; i++) {
+        const u = rightUnits[i];
+        if (isAlive(u) == 1) {
+            if (ownerFilter >= 12 || bread(u + 0x4C) == ownerFilter) cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function defeatPlayer(p) {
+    const cp = getcurpl();
+    setcurpl(p);
+    Defeat();
+    setcurpl(cp);
+}
+
+function clearDemoUnits() {
+    RemoveUnit(106, P2);
+    RemoveUnit(111, P2);
+    RemoveUnit(5,   P2);
+    RemoveUnit(0,   P2);
+    RemoveUnit(106, P3);
+    RemoveUnit(111, P3);
+    RemoveUnit(5,   P3);
+    RemoveUnit(0,   P3);
+    RemoveUnit(106, P12);
+    RemoveUnit(111, P12);
+    RemoveUnit(5,   P12);
+    RemoveUnit(0,   P12);
+}
+
+// --- main.eps에서 호출하는 무대 제어 API ---
+
+function initStage() {
+    origV = bread(0x59686D);
+    origA = bread(0x596874);
+    origC = bread(0x596876);
+    origT = bread(0x596877);
+
+    // P1과 P2/P3/P4를 상호 동맹으로 묶어 불필요한 교전 없이 전초기지를 유지한다.
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Ally);
+    SetAllianceStatus(P4, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(P4);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    // 전체 시야 영구 확보 (P2/P3 탈락 뒤에도 밝게 유지)
+    boxLoc($L("Location 1"), 768,  944, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 960,  944, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1152, 944, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌측 P2 전초기지 7기 (커맨드 센터 + 배럭 + 시즈 탱크 1 + 마린 4)
+    leftUnits[0] = spawnPtr(106, P2, 768, 880);
+    leftUnits[1] = spawnPtr(111, P2, 768, 1008);
+    leftUnits[2] = spawnTank(P2, 872, 944);
+    leftUnits[3] = spawnPtr(0,   P2, 864, 880);
+    leftUnits[4] = spawnPtr(0,   P2, 904, 912);
+    leftUnits[5] = spawnPtr(0,   P2, 904, 976);
+    leftUnits[6] = spawnPtr(0,   P2, 864, 1008);
+    for (var i = 2; i < BASE_COUNT; i++) holdUnit(leftUnits[i]);
+
+    // 우측 P3 전초기지 7기 (좌측과 완전 거울 대칭)
+    rightUnits[0] = spawnPtr(106, P3, 1152, 880);
+    rightUnits[1] = spawnPtr(111, P3, 1152, 1008);
+    rightUnits[2] = spawnTank(P3, 1048, 944);
+    rightUnits[3] = spawnPtr(0,   P3, 1056, 880);
+    rightUnits[4] = spawnPtr(0,   P3, 1016, 912);
+    rightUnits[5] = spawnPtr(0,   P3, 1016, 976);
+    rightUnits[6] = spawnPtr(0,   P3, 1056, 1008);
+    for (var i = 2; i < BASE_COUNT; i++) holdUnit(rightUnits[i]);
+
+    // 중앙 하단 P1 정찰 마린 1기 (게임 유지 + 종료 후 자유 조작)
+    scoutMarine = spawnPtr(0, P1, 960, 1024);
+    boxLoc($L("Location 1"), 960, 1024, 16);
+    SetInvincibility(Enable, 0, P1, $L("Location 1"));
+
+    lookAt(960, 960);
+}
+
+function nextTick() {
+    if (t >= PUBLIC_END + 6) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function defeatLeftBase() {
+    defeatPlayer(P2);
+}
+
+function defeatRightBase() {
+    defeatPlayer(P3);
+}
+
+// 공개 시연 종료 후 샌드박스 체험 키 (공개 재생/스트레스 중에는 0 반환)
+function pressedQ() {
+    if (t <= PUBLIC_END || Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_Q);
+}
+
+function pressedW() {
+    if (t <= PUBLIC_END || Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_W);
+}
+
+function pressedE() {
+    if (t <= PUBLIC_END || Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_E);
+}
+
+function pressedR() {
+    if (t <= PUBLIC_END || Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(3, KEY_R);
+}
+
+function nextVictoryPreset() {
+    const cur = bread(0x59686D);
+    if (cur == T.VICTORY_UMS) return T.VICTORY_SUDDEN_DEATH;
+    if (cur == T.VICTORY_SUDDEN_DEATH) return T.VICTORY_CTF;
+    if (cur == T.VICTORY_CTF) return T.VICTORY_MELEE;
+    return T.VICTORY_UMS;
+}
+
+function toggleTournamentPreset() {
+    if (bread(0x596877) == 0) return 1;
+    return 0;
+}
+
+function toggleAlliesPreset() {
+    if (bread(0x596874) == 0) return 1;
+    return 0;
+}
+
+function tickActors() {
+    leftLive         = countLeftAlive(1);
+    leftNeutralLive  = countLeftAlive(11);
+    rightLive        = countRightAlive(2);
+    rightNeutralLive = countRightAlive(11);
+
+    if (t == 30)  initAliveSum = leftLive + rightLive;
+    if (t == 80) {
+        leftNeutralAfter  = leftNeutralLive;
+        leftP2RemainAfter = leftLive;
+    }
+    if (t == 160) {
+        rightAliveAfter   = countRightAlive(255);
+        rightNeutralAfter = rightNeutralLive;
+    }
+    if (t == 234) lockedSnapshot = packHeaderRules();
+    if (t == 270) openSnapshot   = packHeaderRules();
+    if (t == 302) restoredMatch  = countOriginalMatch();
+
+    if (t > PUBLIC_END) tickKeyFlash();
+}
+
+function tickStress() {
+    t += 1;
+    stressTick += 1;
+
+    // 스트레스 1: 범위 밖 setVictoryRule 차단 + 4바이트 20회 왕복 토글 무크래시
+    if (stressTick == 1) {
+        clearDemoUnits();
+        const prevV = bread(0x59686D);
+        const r8    = T.setVictoryRule(8);
+        const r255  = T.setVictoryRule(255);
+        if (r8 == 0 && r255 == 0 && bread(0x59686D) == prevV) stressMask |= 1;
+
+        var okToggle = 1;
+        for (var i = 0; i < 20; i++) {
+            if ((i & 1) == 0) {
+                T.setVictoryRule(T.VICTORY_SUDDEN_DEATH);
+                T.setAlliesAllowed(0);
+                T.setCheatsAllowed(0);
+                T.setTournamentLock(1);
+                if (packHeaderRules() != 5001) okToggle = 0;
+            } else {
+                T.setVictoryRule(T.VICTORY_UMS);
+                T.setAlliesAllowed(1);
+                T.setCheatsAllowed(1);
+                T.setTournamentLock(0);
+                if (packHeaderRules() != 110) okToggle = 0;
+            }
+        }
+        if (okToggle == 1) stressMask |= 2;
+    }
+
+    // 스트레스 2: P4 복합 유닛(벙커 + 탑승 마린 + 시즈 탱크/포탑 + 깃발 215) 준비
+    if (stressTick == 3) {
+        p4Bunker = spawnPtr(125, P4, 880, 928);
+        p4Marine = spawnPtr(0,   P4, 880, 976);
+        p4Tank   = spawnTank(P4, 992, 928);
+        p4Flag   = spawnPtr(215, P4, 1056, 928);
+        stPhase  = 1;
+        stWait   = 0;
+    } else if (stPhase == 1) {
+        stWait += 1;
+        if (stWait == 1 && p4Bunker != 0 && p4Marine != 0) {
+            dwwrite(p4Marine + 0x5C, p4Bunker);
+            wwrite(p4Marine + 0x58, wread(p4Bunker + 0x28));
+            wwrite(p4Marine + 0x5A, wread(p4Bunker + 0x2A));
+            bwrite(p4Marine + 0x4E, 0);
+            bwrite(p4Marine + 0x54, 0);
+            bwrite(p4Marine + 0x85, 0);
+            bwrite(p4Marine + 0x4D, 92);
+        }
+        var boarded = 0;
+        if (p4Marine != 0 && dwread(p4Marine + 0x08) > 0 && bread(p4Marine + 0x4D) != 0) {
+            if ((dwread(p4Marine + 0xDC) & 0x60) != 0 || dwread(p4Marine + 0x80) == p4Bunker) {
+                boarded = 1;
+            }
+        }
+        if (boarded == 1 && p4Bunker != 0 && p4Tank != 0 && p4Flag != 0) {
+            stressMask |= 4;
+            T.setVictoryRule(T.VICTORY_CTF);
+            defeatPlayer(P4);
+            stPhase = 2;
+            stWait  = 0;
+        } else if (stWait >= 48) {
+            T.setVictoryRule(T.VICTORY_CTF);
+            defeatPlayer(P4);
+            stPhase = 2;
+            stWait  = 0;
+        }
+    } else if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 8) {
+            var p4Alive = 0;
+            if (isAlive(p4Bunker) == 1) p4Alive += 1;
+            if (p4Marine != 0 && bread(p4Marine + 0x4D) != 0 && dwread(p4Marine + 0x08) != 0) p4Alive += 1;
+            if (isAlive(p4Tank) == 1)   p4Alive += 1;
+            if (isAlive(p4Flag) == 1)   p4Alive += 1;
+            if (p4Alive == 0) stressMask |= 8;
+
+            T.restoreGameHeaderRules();
+            if (countOriginalMatch() == 4) stressMask |= 16;
+            stPhase = 3;
+        }
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    tickActors();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, initAliveSum,      200);
+    SetDeaths(P8, SetTo, leftNeutralAfter,  201);
+    SetDeaths(P8, SetTo, leftP2RemainAfter, 202);
+    SetDeaths(P8, SetTo, rightAliveAfter,   203);
+    SetDeaths(P8, SetTo, rightNeutralAfter, 204);
+    SetDeaths(P8, SetTo, lockedSnapshot,    205);
+    SetDeaths(P8, SetTo, openSnapshot,      206);
+    SetDeaths(P8, SetTo, restoredMatch,     207);
+    SetDeaths(P8, SetTo, leftNeutralLive,   208);
+    SetDeaths(P8, SetTo, t,                 209);
+    SetDeaths(P8, SetTo, stressMask,        210);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 56) {
+            eprintf("\x03[1/2] \x04Defeat Rule  Left P2: {}/7  Right P3: {}/7", leftLive, rightLive);
+        } else if (t < 140) {
+            eprintf("\x03[1/2] \x04UMS Defeat  \x03Left Neutralized: {}/7  \x04Right P3: {}/7", leftNeutralLive, rightLive);
+        } else if (t < 228) {
+            eprintf("\x03[1/2] \x07Sudden Death Defeat  \x03Left Neutral: {}/7  \x07Right Alive: {}/7", leftNeutralLive, rightLive);
+        } else if (t < 264) {
+            eprintf("\x03[2/2] \x07Rules Locked  \x04Allies: OFF  Cheats: OFF  Save: LOCKED");
+        } else if (t < 296) {
+            eprintf("\x03[2/2] \x07CTF Rules Open  \x04Allies: ON  Cheats: ON  Save: OPEN");
+        } else if (t <= PUBLIC_END) {
+            eprintf("\x03[2/2] \x03Rules Restored  \x04Left Neutral: {}/7  Right Alive: {}/7", leftNeutralLive, rightLive);
+        } else {
+            eprintf("\x03[Sandbox] \x04Victory: {}  Allies: {}  SaveLock: {}", bread(0x59686D), bread(0x596874), bread(0x596877));
+            if (keyFlashSlot == 0) {
+                printAt(10, "\x07[Q] Victory\x04   [W] SaveLock   [E] Allies   [R] Restore");
+            } else if (keyFlashSlot == 1) {
+                printAt(10, "\x04[Q] Victory   \x07[W] SaveLock\x04   [E] Allies   [R] Restore");
+            } else if (keyFlashSlot == 2) {
+                printAt(10, "\x04[Q] Victory   [W] SaveLock   \x07[E] Allies\x04   [R] Restore");
+            } else if (keyFlashSlot == 3) {
+                printAt(10, "\x04[Q] Victory   [W] SaveLock   [E] Allies   \x07[R] Restore");
+            } else {
+                printAt(10, "\x04[Q] Victory   [W] SaveLock   [E] Allies   [R] Restore");
+            }
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

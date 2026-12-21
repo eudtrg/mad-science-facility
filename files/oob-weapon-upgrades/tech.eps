@@ -1,0 +1,55 @@
+// oob-weapon-upgrades: 4인 이하 맵 전용 신규 OOB 무기 업그레이드 15종
+//
+// 사용 순서:
+//   1) bindWeaponUpgrade(weaponId, upgSlot)
+//      - weapons.dat[6][weaponId](0x6571D0)에 범위 밖 슬롯 166..180 지정
+//   2) setWeaponUpgradeLv(player, upgSlot, lv)
+//      - 미사용 브루드워 업그레이드 영역(0x58F2FE + 15*player + upgSlot)에 0..255 단계 기록
+//
+// 안전 범위 (4인 이하 맵, p = 0..3):
+//   - P1 (p=0): 0x58F3A4..0x58F3B2 (15종, u = 166..180)
+//   - P2 (p=1): 0x58F3B3..0x58F3C1 (15종, u = 166..180)
+//   - P3 (p=2): 0x58F3C2..0x58F3D0 (15종, u = 166..180)
+//   - P4 (p=3): 0x58F3D1..0x58F3DF (15종, u = 166..180)
+//   - p >= 4는 0x58F3E0 연구 중 비트 표와 겹치므로 차단한다.
+
+const WEAP_UPG_ADDR = 0x6571D0; // weapons.dat[6] 무기 업그레이드 번호 (1B x 130)
+const BW_UPG_BASE   = 0x58F2FE; // 브루드워 업그레이드 단계 기저 (0x58F2FE + 15*p + u)
+const UI_REFRESH    = 0x59723C; // 선택 상태창 무기 뱃지 즉시 갱신 플래그 (로컬 UI)
+
+const OOB_MIN       = 166;      // P1 기준 0x58F3A4 (P1..P8 원판 BW 업그레이드 직후)
+const OOB_MAX       = 180;      // P4 기준 0x58F3DF (0x58F3E0 연구 중 표 직전)
+const MAX_PLAYERS   = 4;        // 무충돌 4인 한계 (p = 0..3)
+const MAX_WEAPONS   = 130;
+
+// 대상 무기(0..129)에 신규 OOB 업그레이드 슬롯(166..180) 연결
+function bindWeaponUpgrade(weaponId, upgSlot) {
+    if (weaponId >= MAX_WEAPONS) return 0;
+    if (upgSlot < OOB_MIN || upgSlot > OOB_MAX) return 0;
+    bwrite(WEAP_UPG_ADDR + weaponId, upgSlot);
+    bwrite(UI_REFRESH, 1);
+    return 1;
+}
+
+// 플레이어(0..3)의 신규 무기 업그레이드 슬롯(166..180) 단계(0..255) 기록
+function setWeaponUpgradeLv(player, upgSlot, lv) {
+    if (player >= MAX_PLAYERS) return 0;
+    if (upgSlot < OOB_MIN || upgSlot > OOB_MAX) return 0;
+    if (lv > 255) return 0;
+    bwrite(BW_UPG_BASE + 15 * player + upgSlot, lv);
+    bwrite(UI_REFRESH, 1);
+    return 1;
+}
+
+// 플레이어(0..3)의 신규 무기 업그레이드 단계 조회
+function getWeaponUpgradeLv(player, upgSlot) {
+    if (player >= MAX_PLAYERS) return 0;
+    if (upgSlot < OOB_MIN || upgSlot > OOB_MAX) return 0;
+    return bread(BW_UPG_BASE + 15 * player + upgSlot);
+}
+
+// 무기에 현재 연결된 업그레이드 번호 조회
+function getWeaponUpgradeId(weaponId) {
+    if (weaponId >= MAX_WEAPONS) return 0;
+    return bread(WEAP_UPG_ADDR + weaponId);
+}

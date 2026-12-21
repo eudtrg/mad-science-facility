@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-148","table":"orders","index":148,"name":"Use Ability (Hallucination)","does":"대상(CUnit+0x5C)에게 다가가 방향을 맞춘 뒤 에너지를 쓰고, 대상의 환상 2기를 곁 빈자리에 만듦. 환상은 보조 오더 Script (Hallucination)(149)와 정해진 수명을 받음","ends":"만들고 나면 다음 오더로 넘어감. 대상이 맞지 않거나 에너지가 모자라면 오류 문구를 띄우고 다음 오더로 넘어감","runs":"9프레임마다"}

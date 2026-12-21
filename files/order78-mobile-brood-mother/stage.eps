@@ -1,0 +1,1013 @@
+// order78-mobile-brood-mother: 무대 배치, 3막 연출, 키 입력, HUD, 관측, 추가 점검 격리 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+const LOC_AUX = $L("Location 3");
+const LOC_TABLE = 0x58DC60;
+
+const NEXT_UNIT = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const UPGRADE_RESEARCHED = 0x58D2B0;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_GHOST = 1;
+const UID_SCV = 7;
+const UID_BC = 12;
+const UID_LARVA = 35;
+const UID_EGG = 36;
+const UID_ZERGLING = 37;
+const UID_ULTRALISK = 39;
+const UID_DRONE = 41;
+const UID_OVERLORD = 42;
+const UID_MUTALISK = 43;
+const UID_PROBE = 64;
+const UID_ARCHON = 68;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+const UID_ACADEMY = 112;
+const UID_CREEP_COLONY = 143;
+const UID_GATEWAY = 160;
+
+const ST_INVINCIBLE = 0x04000000;
+const MASK_CLEAR_INVINCIBLE = 0xFBFFFFFF;
+
+const CAM_X = 992;
+const CAM_Y = 960;
+
+// 북쪽 및 남쪽 크립 제공용 무적 크립 콜로니 (해처리 없음)
+const CREEP_NORTH_X = 768;
+const CREEP_NORTH_Y = 768;
+const CREEP_SOUTH_X = 768;
+const CREEP_SOUTH_Y = 1216;
+
+// Act 1 울트라리스크 비크립 순찰 4꼭짓점
+const ULTRA_X = [1040, 1152, 1152, 1040];
+const ULTRA_Y = [784, 784, 864, 864];
+
+const _keyPrev = EUDArray(4);
+const datBase = EUDArray(16);
+const sbMothers = EUDArray(5);
+
+// ---- 무대 전역 상태 ----
+var t = 0;
+var act = 0;                // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var datBad = 0;
+var syncRng = 0;
+var creepNorth = 0;
+var creepSouth = 0;
+
+// ---- Act 1: 1바이트 저그 이동 모체 + 256px 3유충 제한 초과 + 수면 횡단 생존 ----
+var a1Step = 0;
+var a1MarkT = 0;
+var a1Ov = 0;
+var a1Ultra = 0;
+var a1UltraWp = 0;
+var a1WaterDir = 0;
+var a1WantAttach = 0;
+var act1MaxLarvae = 0;
+var act1WaterOk = 0;
+
+// ---- Act 2: 타 종족 모체(배틀크루저/아콘/벙커) + 비저그 오버로드 선변태 -> 저글링 ----
+var a2Step = 0;
+var a2MarkT = 0;
+var a2Bc = 0;
+var a2Archon = 0;
+var a2Bunker = 0;
+var a2BcLarva = 0;
+var a2ArchonLarva = 0;
+var a2BunkerLarva = 0;
+var a2WantAttach = 0;
+var a2WantZeroTest = 0;
+var a2WantOvMorph = 0;
+var a2WantLingMorph = 0;
+var a2ZeroBlocked = 0;
+var act2CrossRace = 0;
+var act2OverlordOk = 0;
+var act2ZerglingOk = 0;
+
+// ---- Act 3: 비크립 선회 생존 vs 정지 자살 대조 + 모체 격추 0크래시 정리 ----
+var a3Step = 0;
+var a3MarkT = 0;
+var a3Mover = 0;
+var a3Stopper = 0;
+var a3MoveLarva = 0;
+var a3StopLarva = 0;
+var a3WantAttach = 0;
+var a3WantDetach = 0;
+var a3StopDieT = 0;
+var act3OrbitAlive = 0;
+var act3StopDied = 0;
+var act3KillOk = 0;
+
+// ---- Act 4: 샌드박스 ----
+var sbWantAttach = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stressPhase = 0;
+var stMarkT = 0;
+var stOv = 0;
+var stKillRound = 0;
+var stBc = 0;
+var stStopLarva = 0;
+var stDet = 0;
+var stDetCnt0 = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function clearLocFlags(loc) {
+    wwrite(LOC_TABLE + 20 * loc - 2, 0);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    clearLocFlags(LOC_SRC);
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function clearInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_CLEAR_INVINCIBLE);
+}
+
+function moveTo(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function capEggBuildTime(u, maxFrames) {
+    if (T.isAliveUnit(u) == 0) return;
+    if (wread(u + 0x64) == UID_EGG && wread(u + 0xAC) > maxFrames) {
+        wwrite(u + 0xAC, maxFrames);
+    }
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- 전역 DAT 16구간 무수정 감시 ----
+function sumRange(epd, n) {
+    var s = 0;
+    for (var k = 0; k < n; k++) {
+        s += dwread_epd(epd + k);
+    }
+    return s;
+}
+
+function datChunk(k) {
+    if (k == 0) return sumRange(EPD(0x6644F8), 57);
+    if (k == 1) return sumRange(EPD(0x664410), 57);
+    if (k == 2) return sumRange(EPD(0x6607C0), 114);
+    if (k == 3) return sumRange(EPD(0x6636B8), 57);
+    if (k == 4) return sumRange(EPD(0x6616E0), 57);
+    if (k == 5) return sumRange(EPD(0x660428), 114);
+    if (k == 6) return sumRange(EPD(0x656EB0), 65);
+    if (k == 7) return sumRange(EPD(0x656FB8), 32);
+    if (k == 8) return sumRange(EPD(0x657470), 130);
+    if (k == 9) return sumRange(EPD(0x664B00), 47);
+    if (k == 10) return sumRange(EPD(0x665880), 47);
+    if (k == 11) return sumRange(EPD(0x664A40), 47);
+    if (k == 12) return sumRange(EPD(0x6C9EF8), 209);
+    if (k == 13) return sumRange(EPD(0x6C9C78), 104);
+    if (k == 14) return sumRange(EPD(0x6C9858), 52);
+    return sumRange(EPD(0x660988), 57);
+}
+
+function datTick() {
+    const k = t % 16;
+    const s = datChunk(k);
+    if (t <= 16) datBase[k] = s;
+    else if (s != datBase[k]) datBad = 1;
+}
+
+function datClean() {
+    if (t <= 32) return 0;
+    if (datBad == 1) return 0;
+    return 1;
+}
+
+// ---- 무대 정리 ----
+function clearArenaUnits() {
+    RemoveUnit(UID_OVERLORD, P1);
+    RemoveUnit(UID_MUTALISK, P1);
+    RemoveUnit(UID_ULTRALISK, P1);
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_ARCHON, P1);
+    RemoveUnit(UID_ACADEMY, P1);
+    RemoveUnit(UID_LARVA, P1);
+    RemoveUnit(UID_EGG, P1);
+    RemoveUnit(UID_ZERGLING, P1);
+    RemoveUnit(UID_SCV, P1);
+    RemoveUnit(UID_DRONE, P1);
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_BARRACKS, P1);
+    RemoveUnit(UID_GATEWAY, P1);
+    RemoveUnit(UID_GHOST, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P12);
+}
+
+function startAct(n) {
+    clearArenaUnits();
+    act = n;
+    actT = 0;
+    a1WantAttach = 0;
+    a2WantAttach = 0;
+    a2WantZeroTest = 0;
+    a2WantOvMorph = 0;
+    a2WantLingMorph = 0;
+    a3WantAttach = 0;
+    a3WantDetach = 0;
+    sbWantAttach = 0;
+
+    if (n == 1) {
+        a1Step = 0;
+        a1MarkT = 0;
+        a1Ov = 0;
+        a1Ultra = 0;
+        a1UltraWp = 0;
+        if (replay == 1) {
+            act1MaxLarvae = 0;
+            act1WaterOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2MarkT = 0;
+        a2Bc = 0;
+        a2Archon = 0;
+        a2Bunker = 0;
+        a2BcLarva = 0;
+        a2ArchonLarva = 0;
+        a2BunkerLarva = 0;
+        a2ZeroBlocked = 0;
+        if (replay == 1) {
+            act2CrossRace = 0;
+            act2OverlordOk = 0;
+            act2ZerglingOk = 0;
+        }
+        lookAt(816, 800);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3MarkT = 0;
+        a3Mover = 0;
+        a3Stopper = 0;
+        a3MoveLarva = 0;
+        a3StopLarva = 0;
+        a3StopDieT = 0;
+        if (replay == 1) {
+            act3OrbitAlive = 0;
+            act3StopDied = 0;
+            act3KillOk = 0;
+        }
+        lookAt(1024, 800);
+    } else if (n == 4) {
+        sbMothers[0] = spawnPtr(UID_MUTALISK, P1, 704, 816);
+        sbMothers[1] = spawnPtr(UID_ULTRALISK, P1, 800, 832);
+        sbMothers[2] = spawnPtr(UID_BC, P1, 720, 752);
+        sbMothers[3] = spawnPtr(UID_ARCHON, P1, 864, 816);
+        sbMothers[4] = spawnPtr(UID_ACADEMY, P1, 944, 768);
+        if (sbMothers[4] == 0) sbMothers[4] = spawnPtr(UID_ACADEMY, P1, 976, 768);
+        if (sbMothers[4] == 0) sbMothers[4] = spawnPtr(UID_ACADEMY, P1, 1008, 768);
+        for (var i = 0; i < 5; i++) {
+            makeInvincible(sbMothers[i]);
+        }
+        sbWantAttach = 1;
+        lookAt(848, 864);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    clearLocFlags(LOC_SRC);
+    clearLocFlags(LOC_DST);
+    clearLocFlags(LOC_AUX);
+
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 테란 보급고(저그 보급 0 유지) 및 승패 방지 앵커
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 192, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 288, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 192, 192));
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 96, 192));
+
+    // 전장 시야 확보
+    spawnPtr(UID_REVEALER, P1, CAM_X, 864);
+    spawnPtr(UID_REVEALER, P1, CAM_X, 1184);
+    spawnPtr(UID_REVEALER, P2, CAM_X, 864);
+    spawnPtr(UID_REVEALER, P2, CAM_X, 1184);
+
+    // 해처리 없이 순수 크립 바닥만 제공하는 북쪽과 남쪽 무적 크립 콜로니
+    creepNorth = spawnPtr(UID_CREEP_COLONY, P1, CREEP_NORTH_X, CREEP_NORTH_Y);
+    makeInvincible(creepNorth);
+    if (creepNorth != 0) bwrite(creepNorth + 0xA6, 102);
+    creepSouth = spawnPtr(UID_CREEP_COLONY, P1, CREEP_SOUTH_X, CREEP_SOUTH_Y);
+    makeInvincible(creepSouth);
+    if (creepSouth != 0) bwrite(creepSouth + 0xA6, 102);
+
+    act = 0;
+    actT = 0;
+    lookAt(880, 960);
+}
+
+// ---- 막 0: 크립 75타일 고속 도포(3.1초) 후 경계 동결 뒤 막 1 자동 시작 ----
+function runSetup() {
+    if (actT < 75) {
+        if (creepNorth != 0) bwrite(creepNorth + 0xCC, 0);
+        if (creepSouth != 0) bwrite(creepSouth + 0xCC, 0);
+    } else {
+        if (creepNorth != 0) bwrite(creepNorth + 0xA6, T.ORDER_NOTHING);
+        if (creepSouth != 0) bwrite(creepSouth + 0xA6, T.ORDER_NOTHING);
+        startAct(1);
+    }
+}
+
+// ---- 막 1: 1바이트 저그 이동 모체 + 256px 3유충 제한 초과 + 수면 횡단 생존 ----
+function stepUltraPatrol() {
+    if (T.isAliveUnit(a1Ultra) == 0) return;
+    const ux = wread(a1Ultra + 0x28);
+    const uy = wread(a1Ultra + 0x2A);
+    const tx = ULTRA_X[a1UltraWp];
+    const ty = ULTRA_Y[a1UltraWp];
+    if (absDiff(ux, tx) <= 28 && absDiff(uy, ty) <= 28) {
+        a1UltraWp = (a1UltraWp + 1) % 4;
+        moveTo(a1Ultra, ULTRA_X[a1UltraWp], ULTRA_Y[a1UltraWp]);
+    } else if (bread(a1Ultra + 0x4D) != 6) {
+        moveTo(a1Ultra, tx, ty);
+    }
+}
+
+function stepMutaRiverPatrol() {
+    if (T.isAliveUnit(a1Ov) == 0) return;
+    const ox = wread(a1Ov + 0x28);
+    const tx = (a1WaterDir == 0) ? 688 : 960;
+    if (absDiff(ox, tx) <= 28) {
+        a1WaterDir = 1 - a1WaterDir;
+        moveTo(a1Ov, (a1WaterDir == 0) ? 688 : 960, 976);
+    } else if (bread(a1Ov + 0x4D) != 6) {
+        moveTo(a1Ov, tx, 976);
+    }
+}
+
+function runAct1() {
+    if (a1Step == 0) {
+        a1Ov = spawnPtr(UID_MUTALISK, P1, 816, 816);
+        a1Ultra = spawnPtr(UID_ULTRALISK, P1, 864, 800);
+        makeInvincible(a1Ov);
+        makeInvincible(a1Ultra);
+        a1WantAttach = 1;
+        a1Step = 1;
+        a1MarkT = actT;
+        lookAt(880, 960);
+    } else if (a1Step == 2) {
+        // 첫 유충은 타이머 조작 없이 순수 자연 산란으로 확인한다
+        const cOv = T.countMotherLarvae(a1Ov);
+        const cUl = T.countMotherLarvae(a1Ultra);
+        if (cOv > act1MaxLarvae) act1MaxLarvae = cOv;
+        if ((cOv >= 1 && cUl >= 1) || actT > a1MarkT + 42) {
+            a1Step = 3;
+            a1MarkT = actT;
+        }
+    } else if (a1Step == 3) {
+        // 시연 호흡 유지를 위해 2~3번째 유충 대기만 2느린틱(18f)으로 압축
+        T.clampMotherCooldown(a1Ov, 2);
+        const cOv = T.countMotherLarvae(a1Ov);
+        if (cOv > act1MaxLarvae) act1MaxLarvae = cOv;
+        if (cOv >= 3 || actT > a1MarkT + 80) {
+            a1Step = 4;
+            a1MarkT = actT;
+        }
+    } else if (a1Step == 4) {
+        // 제자리 3유충 제한 유지 확인(24f) 뒤 강 너머 256px+ 남안 크립으로 고속 비행
+        T.clampMotherCooldown(a1Ov, 2);
+        const cOv = T.countMotherLarvae(a1Ov);
+        if (cOv > act1MaxLarvae) act1MaxLarvae = cOv;
+        if (actT >= a1MarkT + 24) {
+            moveTo(a1Ov, 816, 1280);
+            a1UltraWp = 0;
+            moveTo(a1Ultra, ULTRA_X[0], ULTRA_Y[0]);
+            a1Step = 5;
+            a1MarkT = actT;
+            lookAt(880, 1024);
+        }
+    } else if (a1Step == 5) {
+        T.clampMotherCooldown(a1Ov, 0);
+        stepUltraPatrol();
+        const cOv = T.countMotherLarvae(a1Ov);
+        if (cOv > act1MaxLarvae) act1MaxLarvae = cOv;
+        if (cOv >= 4 || actT > a1MarkT + 200) {
+            a1WaterDir = 0;
+            moveTo(a1Ov, 688, 976);
+            a1Step = 6;
+            a1MarkT = actT;
+            lookAt(864, 992);
+        }
+    } else if (a1Step == 6) {
+        stepUltraPatrol();
+        stepMutaRiverPatrol();
+        const cOv = T.countMotherLarvae(a1Ov);
+        if (cOv > act1MaxLarvae) act1MaxLarvae = cOv;
+        const oy = wread(a1Ov + 0x2A);
+        if (absDiff(oy, 976) <= 28 || actT > a1MarkT + 100) {
+            a1Step = 7;
+            a1MarkT = actT;
+        }
+    } else if (a1Step == 7) {
+        // 강물 위 비크립 경계에서 60f 이상 순회하며 4기 이상 유충의 수면 추격 생존을 입증
+        stepUltraPatrol();
+        stepMutaRiverPatrol();
+        const cOv = T.countMotherLarvae(a1Ov);
+        if (cOv > act1MaxLarvae) act1MaxLarvae = cOv;
+        const borderChase = T.countChasingBorderLarvae(a1Ov, 9999, 928);
+        if (actT >= a1MarkT + 60 && cOv >= 4 && borderChase >= 1) {
+            act1WaterOk = 1;
+            a1Step = 8;
+            a1MarkT = actT;
+        } else if (actT > a1MarkT + 130) {
+            if (cOv >= 4 && borderChase >= 1) act1WaterOk = 1;
+            a1Step = 8;
+            a1MarkT = actT;
+        }
+    } else if (a1Step == 8) {
+        stepUltraPatrol();
+        stepMutaRiverPatrol();
+        if (isMulti != 0 && replay == 0 && actT >= a1MarkT + 30) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2: 타 종족 모체(배틀크루저/아콘/아카데미) + 비저그 오버로드 선변태 ----
+function runAct2() {
+    if (a2Step == 0) {
+        // 막 1 정리 뒤 P1 저그 제공 보급이 0으로 복귀할 때까지 2프레임 대기
+        if (actT < 2) return;
+        a2Bc = spawnPtr(UID_BC, P1, 704, 816);
+        a2Archon = spawnPtr(UID_ARCHON, P1, 816, 816);
+        a2Bunker = spawnPtr(UID_ACADEMY, P1, 944, 768);
+        if (a2Bunker == 0) a2Bunker = spawnPtr(UID_ACADEMY, P1, 976, 768);
+        if (a2Bunker == 0) a2Bunker = spawnPtr(UID_ACADEMY, P1, 1008, 768);
+        makeInvincible(a2Bc);
+        makeInvincible(a2Archon);
+        makeInvincible(a2Bunker);
+        a2WantAttach = 1;
+        a2Step = 1;
+        a2MarkT = actT;
+    } else if (a2Step == 2) {
+        // 타 종족 3모체 모두 타이머 조작 없이 자연 첫 유충 산란 확인
+        if (a2BcLarva == 0) a2BcLarva = T.findMotherLarva(a2Bc);
+        if (a2ArchonLarva == 0) a2ArchonLarva = T.findMotherLarva(a2Archon);
+        if (a2BunkerLarva == 0) a2BunkerLarva = T.findMotherLarva(a2Bunker);
+        var cnt = 0;
+        if (a2BcLarva != 0) cnt += 1;
+        if (a2ArchonLarva != 0) cnt += 1;
+        if (a2BunkerLarva != 0) cnt += 1;
+        if (cnt > act2CrossRace) act2CrossRace = cnt;
+        if (cnt == 3 || actT > a2MarkT + 48) {
+            T.detachBroodMother(a2Bc);
+            T.detachBroodMother(a2Archon);
+            T.detachBroodMother(a2Bunker);
+            a2Step = 3;
+            a2MarkT = actT;
+        }
+    } else if (a2Step == 3) {
+        if (actT < a2MarkT + 12) return;
+        // 저그 보급 0 상태에서 저글링 변태 시도가 차단됨을 실증
+        if (dwread(T.ZERG_SUPPLY_AVAIL) == 0 && T.canMorphZergUnit(0, UID_ZERGLING) == 0) {
+            a2WantZeroTest = 1;
+            a2Step = 4;
+            a2MarkT = actT;
+        } else {
+            a2Step = 5;
+            a2MarkT = actT;
+        }
+    } else if (a2Step == 5) {
+        if (actT < a2MarkT + 6) return;
+        if (a2ArchonLarva != 0 && wread(a2ArchonLarva + 0x64) == UID_LARVA && bread(a2ArchonLarva + 0x4D) == T.ORDER_LARVA_IDLE) {
+            a2ZeroBlocked = 1;
+        }
+        // 보급 0인 오버로드(42)로 선변태 시작
+        a2WantOvMorph = 1;
+        a2Step = 6;
+        a2MarkT = actT;
+    } else if (a2Step == 7) {
+        capEggBuildTime(a2BcLarva, 20);
+        const ovReady = (a2BcLarva != 0 && wread(a2BcLarva + 0x64) == UID_OVERLORD) ? 1 : 0;
+        const supReady = (dwread(T.ZERG_SUPPLY_AVAIL) >= 16) ? 1 : 0;
+        if (ovReady == 1 && supReady == 1) {
+            if (a2ZeroBlocked == 1) act2OverlordOk = 1;
+            a2WantLingMorph = 1;
+            a2Step = 8;
+            a2MarkT = actT;
+        } else if (actT > a2MarkT + 120) {
+            a2Step = 8;
+            a2MarkT = actT;
+        }
+    } else if (a2Step == 9) {
+        capEggBuildTime(a2ArchonLarva, 20);
+        capEggBuildTime(a2BunkerLarva, 20);
+        if (T.countLiveUnits(0, UID_ZERGLING) >= 1) {
+            act2ZerglingOk = 1;
+            a2Step = 10;
+            a2MarkT = actT;
+        } else if (actT > a2MarkT + 120) {
+            a2Step = 10;
+            a2MarkT = actT;
+        }
+    } else if (a2Step == 10) {
+        if (isMulti != 0 && replay == 0 && actT >= a2MarkT + 42) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3: 비크립 정차 생존(+0x14==+0x80 보존) vs 모체 격추 시 비크립 자살·크립 생존 대조 ----
+function runAct3() {
+    if (a3Step == 0) {
+        a3Mover = spawnPtr(UID_BC, P1, 880, 816);
+        a3Stopper = spawnPtr(UID_BC, P1, 720, 816);
+        makeInvincible(a3Mover);
+        makeInvincible(a3Stopper);
+        a3WantAttach = 1;
+        a3Step = 1;
+        a3MarkT = actT;
+    } else if (a3Step == 2) {
+        if (a3MoveLarva == 0) a3MoveLarva = T.findMotherLarva(a3Mover);
+        if (a3StopLarva == 0) a3StopLarva = T.findMotherLarva(a3Stopper);
+        if ((a3MoveLarva != 0 && a3StopLarva != 0) || actT > a3MarkT + 48) {
+            a3WantDetach = 1;
+            a3Step = 3;
+            a3MarkT = actT;
+        }
+    } else if (a3Step == 4) {
+        // 우측 모체는 비크립 (1152, 816)으로 이동해 정차, 좌측 모체는 크립 위 유지
+        moveTo(a3Mover, 1152, 816);
+        a3Step = 5;
+        a3MarkT = actT;
+    } else if (a3Step == 5) {
+        // 비크립 정차 모체 아래에 유충이 도착한 뒤 48f 동안 자살 없이 생존함을 실증
+        if (act3OrbitAlive == 0 && T.isAliveUnit(a3MoveLarva) == 1 && wread(a3MoveLarva + 0x28) >= 1104) {
+            if (a3StopDieT == 0) a3StopDieT = actT;
+            if (actT >= a3StopDieT + 48) {
+                act3OrbitAlive = 1;
+                a3Step = 6;
+                a3MarkT = actT;
+            }
+        } else if (actT > a3MarkT + 320) {
+            if (T.isAliveUnit(a3MoveLarva) == 1 && wread(a3MoveLarva + 0x28) >= 1104) act3OrbitAlive = 1;
+            a3Step = 6;
+            a3MarkT = actT;
+        }
+    } else if (a3Step == 6) {
+        // 양 모체 동시 격추(KillUnit) -> 연결 포인터 해제(+0x80=0) 후 비크립 유충 즉시 자살 vs 크립 유충 생존 대조
+        clearInvincible(a3Mover);
+        clearInvincible(a3Stopper);
+        KillUnit(UID_BC, P1);
+        a3Step = 7;
+        a3MarkT = actT;
+    } else if (a3Step == 7) {
+        if (actT >= a3MarkT + 18) {
+            if (T.isAliveUnit(a3Mover) == 0 && T.isAliveUnit(a3Stopper) == 0) {
+                if (T.isAliveUnit(a3MoveLarva) == 0) act3StopDied = 1;
+                if (T.isAliveUnit(a3StopLarva) == 1 && dwread(a3StopLarva + 0x80) == 0) act3KillOk = 1;
+            }
+            if ((act3StopDied == 1 && act3KillOk == 1) || actT >= a3MarkT + 48) {
+                a3Step = 8;
+                a3MarkT = actT;
+            }
+        }
+    } else if (a3Step == 8) {
+        if (syncRng == 0) syncRng = dwread(0x51CA14);
+        if (isMulti != 0 && replay == 0 && actT >= a3MarkT + 30) {
+            startAct(4);
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 막 재체험 (1인 전용) ----
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 4비트 추가 점검 (1인 전용) ----
+function tickStress() {
+    if (stressDone == 1) return;
+
+    if (stressPhase == 0) {
+        clearArenaUnits();
+        // Bit 0: Act 1..3 전 관측 통과 + 전역 DAT 16표 불변
+        if (act1MaxLarvae >= 4 && act1WaterOk == 1 && act2CrossRace == 3 && act2OverlordOk == 1 && act2ZerglingOk == 1 && act3OrbitAlive == 1 && act3StopDied == 1 && act3KillOk == 1 && datClean() == 1) {
+            stressMask |= 1;
+        }
+        stressPhase = 1;
+        stMarkT = stressT;
+        return;
+    }
+
+    if (stressPhase == 1) {
+        // Bit 1: 가드 거부 행렬 (일꾼 3종, 생산 건물 2종, 은폐 유닛, P12 모두 0 반환 + 벙커 1 반환)
+        const uScv = spawnPtr(UID_SCV, P1, 768, 864);
+        const uDrone = spawnPtr(UID_DRONE, P1, 800, 864);
+        const uProbe = spawnPtr(UID_PROBE, P1, 832, 864);
+        const uRax = spawnPtr(UID_BARRACKS, P1, 1152, 752);
+        const uGate = spawnPtr(UID_GATEWAY, P1, 1312, 752);
+        const uGhost = spawnPtr(UID_GHOST, P1, 864, 864);
+        const uNeutral = spawnPtr(UID_MARINE, P1, 896, 864);
+        const uBunker = spawnPtr(UID_ACADEMY, P1, 1104, 1200);
+
+        if (uGhost != 0) dwwrite(uGhost + 0xDC, dwread(uGhost + 0xDC) | 0x300);
+        if (uNeutral != 0) {
+            clearLocFlags(LOC_AUX);
+            boxLoc(LOC_AUX, wread(uNeutral + 0x28), wread(uNeutral + 0x2A), 16);
+            GiveUnits(1, UID_MARINE, P1, LOC_AUX, P12);
+        }
+
+        var gOk = 1;
+        if (uScv == 0 || T.attachBroodMother(uScv) != 0) gOk = 0;
+        if (uDrone == 0 || T.attachBroodMother(uDrone) != 0) gOk = 0;
+        if (uProbe == 0 || T.attachBroodMother(uProbe) != 0) gOk = 0;
+        if (uRax == 0 || T.attachBroodMother(uRax) != 0) gOk = 0;
+        if (uGate == 0 || T.attachBroodMother(uGate) != 0) gOk = 0;
+        if (uGhost == 0 || T.attachBroodMother(uGhost) != 0) gOk = 0;
+        if (uNeutral == 0 || T.attachBroodMother(uNeutral) != 0) gOk = 0;
+        if (uBunker == 0 || T.attachBroodMother(uBunker) != 1 || bread(uBunker + 0xA6) != T.ORDER_SPAWN_LARVA) gOk = 0;
+
+        if (gOk == 1) stressMask |= 2;
+        clearArenaUnits();
+
+        // Bit 2 시작: 단일 고속 모체 256px 이동 연쇄 산란 >= 5기
+        stOv = spawnPtr(UID_MUTALISK, P1, 816, 816);
+        makeInvincible(stOv);
+        T.attachBroodMother(stOv);
+        stressPhase = 2;
+        stMarkT = stressT;
+        return;
+    }
+
+    if (stressPhase == 2) {
+        T.clampMotherCooldown(stOv, 2);
+        if (T.countMotherLarvae(stOv) >= 3 || stressT > stMarkT + 80) {
+            moveTo(stOv, 816, 1280);
+            stressPhase = 3;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    if (stressPhase == 3) {
+        T.clampMotherCooldown(stOv, 0);
+        if (T.countMotherLarvae(stOv) >= 5) {
+            stKillRound = 0;
+            stressPhase = 4;
+            stMarkT = stressT;
+        } else if (stressT > stMarkT + 220) {
+            stressPhase = 6;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    if (stressPhase == 4) {
+        // 모체 3연속 격추 후 재부착 무크래시 확인
+        clearInvincible(stOv);
+        KillUnit(UID_MUTALISK, P1);
+        stressPhase = 5;
+        stMarkT = stressT;
+        return;
+    }
+
+    if (stressPhase == 5) {
+        if (stressT < stMarkT + 4) return;
+        if (stressT == stMarkT + 4) {
+            RemoveUnit(UID_LARVA, P1);
+            stOv = spawnPtr(UID_MUTALISK, P1, 816, 816);
+            makeInvincible(stOv);
+            T.attachBroodMother(stOv);
+            return;
+        }
+        if (T.countMotherLarvae(stOv) >= 1 || stressT > stMarkT + 24) {
+            stKillRound += 1;
+            if (stKillRound >= 3) {
+                stressMask |= 4;
+                stressPhase = 6;
+                stMarkT = stressT;
+            } else {
+                stressPhase = 4;
+                stMarkT = stressT;
+            }
+        }
+        return;
+    }
+
+    if (stressPhase == 6) {
+        // Bit 3-A: 비크립 정차 생존 -> 모체 격추 후 즉시 비크립 자살 확인
+        clearArenaUnits();
+        stBc = spawnPtr(UID_BC, P1, 880, 816);
+        makeInvincible(stBc);
+        T.attachBroodMother(stBc);
+        stStopLarva = 0;
+        stressPhase = 7;
+        stMarkT = stressT;
+        return;
+    }
+
+    if (stressPhase == 7) {
+        if (stStopLarva == 0) stStopLarva = T.findMotherLarva(stBc);
+        if (stStopLarva != 0) {
+            T.detachBroodMother(stBc);
+            moveTo(stBc, 1152, 816);
+            stressPhase = 8;
+            stMarkT = stressT;
+        } else if (stressT > stMarkT + 48) {
+            stressPhase = 11;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    if (stressPhase == 8) {
+        if (T.isAliveUnit(stStopLarva) == 1 && wread(stStopLarva + 0x28) >= 1104) {
+            clearInvincible(stBc);
+            KillUnit(UID_BC, P1);
+            stressPhase = 12;
+            stMarkT = stressT;
+        } else if (stressT > stMarkT + 320) {
+            stressPhase = 11;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    if (stressPhase == 12) {
+        if (stressT >= stMarkT + 12 && T.isAliveUnit(stStopLarva) == 0) {
+            // Bit 3-B: +0xA6=23 해제 시 쿨타임 0이어도 추가 산란 0건 정지 확인
+            clearArenaUnits();
+            stDet = spawnPtr(UID_OVERLORD, P1, 816, 816);
+            makeInvincible(stDet);
+            T.attachBroodMother(stDet);
+            stDetCnt0 = 0;
+            stressPhase = 9;
+            stMarkT = stressT;
+        } else if (stressT > stMarkT + 48) {
+            stressPhase = 11;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    if (stressPhase == 9) {
+        const c = T.countMotherLarvae(stDet);
+        if (c >= 1) {
+            stDetCnt0 = c;
+            T.detachBroodMother(stDet);
+            T.resetMotherUnion(stDet);
+            stressPhase = 10;
+            stMarkT = stressT;
+        } else if (stressT > stMarkT + 24) {
+            stressPhase = 11;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    if (stressPhase == 10) {
+        if (stressT >= stMarkT + 36) {
+            if (T.countMotherLarvae(stDet) == stDetCnt0 && bread(stDet + 0xA6) == T.ORDER_NOTHING) {
+                stressMask |= 8;
+            }
+            stressPhase = 11;
+            stMarkT = stressT;
+        }
+        return;
+    }
+
+    clearArenaUnits();
+    if (stressMask == 15 && datClean() == 1) stressPass = 1;
+    stressDone = 1;
+}
+
+// ---- main.eps 인터페이스 ----
+function wantsAct1Attach() { return a1WantAttach; }
+function act1Overlord() { return a1Ov; }
+function act1Ultralisk() { return a1Ultra; }
+function onAct1Attached(r1, r2) {
+    a1WantAttach = 0;
+    if (r1 == 1 && r2 == 1) a1Step = 2;
+    else a1Step = 2;
+    a1MarkT = actT;
+}
+
+function wantsAct2Attach() { return a2WantAttach; }
+function act2Bc() { return a2Bc; }
+function act2Archon() { return a2Archon; }
+function act2Bunker() { return a2Bunker; }
+function onAct2Attached(r1, r2, r3) {
+    a2WantAttach = 0;
+    a2Step = 2;
+    a2MarkT = actT;
+}
+
+function wantsAct2ZeroTest() { return a2WantZeroTest; }
+function act2ArchonLarva() { return a2ArchonLarva; }
+function onAct2ZeroTestIssued() {
+    a2WantZeroTest = 0;
+    a2Step = 5;
+    a2MarkT = actT;
+}
+
+function wantsAct2OverlordMorph() { return a2WantOvMorph; }
+function act2BcLarva() { return a2BcLarva; }
+function onAct2OverlordMorphIssued(ok) {
+    a2WantOvMorph = 0;
+    a2Step = 7;
+    a2MarkT = actT;
+}
+
+function wantsAct2ZerglingMorph() { return a2WantLingMorph; }
+function act2BunkerLarva() { return a2BunkerLarva; }
+function onAct2ZerglingMorphIssued(ok1, ok2) {
+    a2WantLingMorph = 0;
+    a2Step = 9;
+    a2MarkT = actT;
+}
+
+function wantsAct3Attach() { return a3WantAttach; }
+function act3Mover() { return a3Mover; }
+function act3Stopper() { return a3Stopper; }
+function onAct3Attached(r1, r2) {
+    a3WantAttach = 0;
+    a3Step = 2;
+    a3MarkT = actT;
+}
+
+function wantsAct3Detach() { return a3WantDetach; }
+function onAct3Detached() {
+    a3WantDetach = 0;
+    a3Step = 4;
+    a3MarkT = actT;
+}
+
+function wantsSandboxAttach() { return sbWantAttach; }
+function sandboxMother(i) { return sbMothers[i]; }
+function onSandboxAttached() { sbWantAttach = 0; }
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    datTick();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1MaxLarvae, 202);
+    SetDeaths(P8, SetTo, act1WaterOk, 203);
+    SetDeaths(P8, SetTo, act2CrossRace, 204);
+    SetDeaths(P8, SetTo, act2OverlordOk, 205);
+    SetDeaths(P8, SetTo, act2ZerglingOk, 206);
+    SetDeaths(P8, SetTo, act3OrbitAlive, 207);
+    SetDeaths(P8, SetTo, act3StopDied, 208);
+    SetDeaths(P8, SetTo, act3KillOk, 209);
+    SetDeaths(P8, SetTo, datClean(), 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(0x51CA14);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Guard matrix, 5-larva chain, stop suicide, detach  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Validating worker/building guards, repeated mother kills, and stop rule");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing creep lanes across the river (zero Hatcheries)");
+        printAt(9, "\x04Single-byte secondary order turns any unit into a mobile brood mother");
+        printAt(10, "\x07[J] Mobile Brood   \x04[K] Cross-Race Morph   [L] Stop Rule");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Mobile Zerg Mothers  \x07Peak Larvae: {}   River Chase: {}", act1MaxLarvae, act1WaterOk);
+        printAt(9, "\x04Mutalisk crosses 256px river to exceed 3-larva limit while larvae swim across");
+        printAt(10, "\x07[J] Mobile Brood   \x04[K] Cross-Race Morph   [L] Stop Rule");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Cross-Race Mothers  \x07Spawned: {}/3   Overlord: {}   Zergling: {}", act2CrossRace, act2OverlordOk, act2ZerglingOk);
+        printAt(9, "\x04Terran Battlecruiser, Archon, and Academy spawn larvae; Overlord unlocks Zerg supply");
+        printAt(10, "\x04[J] Mobile Brood   \x07[K] Cross-Race Morph   \x04[L] Stop Rule");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Non-Creep Rule  \x07OffCreep Live: {}   OffKill Pop: {}   Creep Keep: {}", act3OrbitAlive, act3StopDied, act3KillOk);
+        printAt(9, "\x04Alive mother protects larva off-creep; mother death pops off-creep larva only");
+        printAt(10, "\x04[J] Mobile Brood   [K] Cross-Race Morph   \x07[L] Stop Rule");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Move mothers or press J, K, L to replay");
+        printAt(9, "\x04Mutalisk, Ultralisk, Battlecruiser, Archon, and Academy spawn larvae on creep");
+        printAt(10, "\x07[J] Mobile Brood   \x04[K] Cross-Race Morph   [L] Stop Rule");
+    }
+    setcurpl(cp);
+}

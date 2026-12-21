@@ -1,0 +1,607 @@
+// 수신 채팅 방화벽 매트릭스 및 근접 무전기 3씬 시연과 대조 검증 무대
+// [J] 양방향 개방, [K] 단방향 방화벽(P1만 상대 차단), [L] 256px 근접 무전기, [F12] 2B/4B 및 빈 슬롯 가드 대조
+import tech as T;
+
+const L_CAM = 1;
+const L_WORK = 2;
+
+const NEXT_UNIT = 0x628438;
+const RNG_SEED = 0x51CA14;
+const LOC_TABLE = 0x58DC60;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+const CHAT_OPEN_FLAG = 0x68C144;
+
+const TEXT_CURSOR = 0x640B58;
+const TEXT_BUF = 0x640B60;
+const TEXT_LINE_STRIDE = 218;
+const TEXT_LINE_COUNT = 11;
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+// 2창 이상 멀티 동기 키 중계용 패킷 (선택 저장 -> 중계 유닛 우클릭 -> 선택 복원)
+const PKT_RELAY = Db(b"\x13\x00\x11\x09\x01\x00\x00\x14\x00\x00\x00\x00\x00\x00\xE4\x00\x00\x13\x01\x11");
+
+const MARINE = 0;
+const DROPSHIP = 11;
+const REVEALER = 101;
+const BEACON = 194;
+
+const ORDER_GUARD = 3;
+const ORDER_MOVE = 6;
+const ORDER_NOTHING = 23;
+const INVINCIBLE = 0x04000000;
+
+const CAM_X = 1008;
+const CAM_Y = 928;
+const HOST_FAR_X = 800;
+const HOST_NEAR_X = 1088;
+const HOST_Y = 928;
+const GUEST_X = 1216;
+const GUEST_Y = 928;
+const RADIO_LINE_X = 960;
+const PROX_RANGE_PX = 256;
+const WALK_START_DELAY = 56;
+
+// 동기 상태 (전 창 동일)
+var t = 0;
+var sceneId = 0;
+var sceneEpoch = 0;
+var hostPlayer = 0;
+var guestPlayer = 255;
+var hostUnit = 0;
+var guestUnit = 0;
+var lTimer = 0;
+var lWalkIssued = 0;
+var syncRngSnapshot = 0;
+
+const sigUnit = EUDArray(4);
+const sigLastX = EUDArray(4);
+const sigLastY = EUDArray(4);
+
+// 로컬 상태 (동기 분기 금지)
+const _keyPrev = EUDArray(4);
+var locSigSeq = 0;
+var locChatLock = 0;
+var locLastEpoch = 0;
+var locProxState = 0;
+var locPrevProxState = 0;
+var locF12Pass2B = 0;
+var locF12Pass4B = 0;
+var locF12PassGuard = 0;
+var locF12RanEpoch = 0;
+var locLastCursor = 255;
+var locScanLine = 0;
+var locTokenMask = 0;
+var locTokenCount = 0;
+
+function rectLoc(loc, l, tp, r, b) {
+    const a = LOC_TABLE + (loc - 1) * 20;
+    dwwrite(a, l);
+    dwwrite(a + 4, tp);
+    dwwrite(a + 8, r);
+    dwwrite(a + 12, b);
+}
+
+function boxLoc(loc, x, y, r) {
+    var l = 0;
+    var tp = 0;
+    if (x >= r) l = x - r;
+    if (y >= r) tp = y - r;
+    rectLoc(loc, l, tp, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_CAM);
+    setcurpl(cp);
+}
+
+function setInvincible(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    const before = dwread(NEXT_UNIT);
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (T.isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function spawnNeutralBeacon(x, y) {
+    const u = spawnPtr(BEACON, P1, x, y);
+    if (u != 0) {
+        setInvincible(u);
+        boxLoc(L_WORK, x, y, 24);
+        GiveUnits(1, BEACON, P1, L_WORK, P12);
+    }
+    return u;
+}
+
+function orderMove(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_MOVE);
+    bwrite(u + 0x85, 0);
+}
+
+function resetUnitPositions() {
+    if (T.isAliveUnit(hostUnit) == 1) {
+        boxLoc(L_WORK, HOST_FAR_X, HOST_Y, 16);
+        MoveUnit(All, MARINE, hostPlayer, 64, L_WORK);
+        bwrite(hostUnit + 0x4D, ORDER_GUARD);
+        bwrite(hostUnit + 0x4E, 0);
+        dwwrite(hostUnit + 0x5C, 0);
+    }
+    var gOwner = P2;
+    if (guestPlayer < 4) gOwner = guestPlayer;
+    if (T.isAliveUnit(guestUnit) == 1) {
+        boxLoc(L_WORK, GUEST_X, GUEST_Y, 16);
+        MoveUnit(All, MARINE, gOwner, 64, L_WORK);
+        bwrite(guestUnit + 0x4D, ORDER_GUARD);
+        bwrite(guestUnit + 0x4E, 0);
+        dwwrite(guestUnit + 0x5C, 0);
+    }
+}
+
+function startSceneJ() {
+    sceneId = 1;
+    sceneEpoch += 1;
+    lTimer = 0;
+    lWalkIssued = 0;
+    syncRngSnapshot = dwread(RNG_SEED);
+    resetUnitPositions();
+}
+
+function startSceneK() {
+    sceneId = 2;
+    sceneEpoch += 1;
+    lTimer = 0;
+    lWalkIssued = 0;
+    syncRngSnapshot = dwread(RNG_SEED);
+    resetUnitPositions();
+}
+
+function startSceneL() {
+    sceneId = 3;
+    sceneEpoch += 1;
+    lTimer = 0;
+    lWalkIssued = 0;
+    syncRngSnapshot = dwread(RNG_SEED);
+    resetUnitPositions();
+}
+
+function startSceneF12() {
+    sceneId = 4;
+    sceneEpoch += 1;
+    lTimer = 0;
+    lWalkIssued = 0;
+    syncRngSnapshot = dwread(RNG_SEED);
+    resetUnitPositions();
+}
+
+function initStage() {
+    // 4개 사람 슬롯(P1..P4) 중 실제 접속한 호스트와 상대를 동기 판별 (Player+0x4는 전 창 공유)
+    hostPlayer = 0;
+    guestPlayer = 255;
+    var foundHost = 0;
+    for (var p = 0; p < 4; p++) {
+        if (T.getStormId(p) < 8) {
+            if (foundHost == 0) {
+                hostPlayer = p;
+                foundHost = 1;
+            } else if (guestPlayer == 255) {
+                guestPlayer = p;
+            }
+        }
+    }
+
+    // P1..P4 중앙 무대 시야 확보 및 동기 키 중계용 화면 밖 드랍십 생성
+    for (var i = 0; i < 4; i++) {
+        spawnPtr(REVEALER, i, 864, 928);
+        spawnPtr(REVEALER, i, 1184, 928);
+        const su = spawnPtr(DROPSHIP, i, 64 + i * 48, 64);
+        sigUnit[i] = su;
+        if (su != 0) {
+            setInvincible(su);
+            bwrite(su + 0x4D, ORDER_NOTHING);
+            bwrite(su + 0x4E, 0);
+            sigLastX[i] = wread(su + 0x58);
+            sigLastY[i] = wread(su + 0x5A);
+        }
+    }
+
+    // 256px 근접 무전 경계선(x=960)과 수신 기지(x=1216) 중립 비컨 표식
+    spawnNeutralBeacon(RADIO_LINE_X, 832);
+    spawnNeutralBeacon(RADIO_LINE_X, 928);
+    spawnNeutralBeacon(RADIO_LINE_X, 1024);
+    spawnNeutralBeacon(GUEST_X, GUEST_Y);
+
+    // 좌측 호스트 마린(416px 간격) + 우측 상대 마린
+    hostUnit = spawnPtr(MARINE, hostPlayer, HOST_FAR_X, HOST_Y);
+    setInvincible(hostUnit);
+
+    var gOwner = P2;
+    if (guestPlayer < 4) gOwner = guestPlayer;
+    guestUnit = spawnPtr(MARINE, gOwner, GUEST_X, GUEST_Y);
+    setInvincible(guestUnit);
+
+    lookAt(CAM_X, CAM_Y);
+    T.allowAllChat();
+}
+
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    const prev = _keyPrev[slot];
+    _keyPrev[slot] = cur;
+    if (cur >= 1 && prev == 0) return 1;
+    return 0;
+}
+
+function relaySyncCode(code) {
+    const me = getuserplayerid();
+    if (me >= 4) return;
+    const su = sigUnit[me];
+    if (T.isAliveUnit(su) == 0) return;
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 22) return;
+    const tag = (((su - T.CUNIT_BASE) / T.CUNIT_STRIDE + 1) + bread(su + 0xA5) * 2048) & 0xFFFF;
+    locSigSeq = (locSigSeq % 12) + 1;
+    wwrite(PKT_RELAY + 5, tag);
+    wwrite(PKT_RELAY + 8, 256 + code * 32);
+    wwrite(PKT_RELAY + 10, 96 + locSigSeq * 24);
+    QueueGameCommand(PKT_RELAY, 20);
+}
+
+function pollLocalKeys() {
+    // 채팅 입력창이 열려 있거나 닫힌 직후에는 J/K/L 단축키 오작동을 차단한다.
+    if (bread(CHAT_OPEN_FLAG) != 0) {
+        locChatLock = 4;
+        _keyPrev[0] = 1;
+        _keyPrev[1] = 1;
+        _keyPrev[2] = 1;
+        _keyPrev[3] = 1;
+        return;
+    }
+    if (locChatLock > 0) {
+        locChatLock -= 1;
+        _keyPrev[0] = bread(VK_ARRAY + VK_J);
+        _keyPrev[1] = bread(VK_ARRAY + VK_K);
+        _keyPrev[2] = bread(VK_ARRAY + VK_L);
+        _keyPrev[3] = bread(VK_ARRAY + VK_F12);
+        return;
+    }
+
+    if (t < 4) return;
+    const me = getuserplayerid();
+    if (me == hostPlayer) {
+        if (keyPressed(3, VK_F12) == 1) {
+            relaySyncCode(4);
+            return;
+        }
+    }
+    if (keyPressed(0, VK_J) == 1) relaySyncCode(1);
+    if (keyPressed(1, VK_K) == 1) relaySyncCode(2);
+    if (keyPressed(2, VK_L) == 1) relaySyncCode(3);
+}
+
+function consumeSyncCommand() {
+    for (var i = 0; i < 4; i++) {
+        const su = sigUnit[i];
+        if (T.isAliveUnit(su) == 1) {
+            const sx = wread(su + 0x58);
+            const sy = wread(su + 0x5A);
+            if (sx != sigLastX[i] || sy != sigLastY[i]) {
+                if (sx >= 288 && sx <= 416 && sy >= 120) {
+                    sigLastX[i] = sx;
+                    sigLastY[i] = sy;
+                    bwrite(su + 0x4D, ORDER_NOTHING);
+                    bwrite(su + 0x4E, 0);
+                    return (sx - 256) / 32;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// [F12] 전용 대조 검증: 2B 송신 마스크 보존 vs 4B 덮어쓰기 송신 무음화 + 빈 슬롯 가드
+function runLocalF12Contrast() {
+    locF12Pass2B = 0;
+    locF12Pass4B = 0;
+    locF12PassGuard = 0;
+
+    const origTx = T.getTxMask();
+    // 게임 초기에는 송신 마스크(0x57F1DA)가 0일 수 있으므로 테스트용 비영 TX 마스크(0x00FF)를 설정해 대조한다.
+    const testTx = 0x00FF;
+    wwrite(T.TX_CHAT_MASK, testTx);
+
+    // 1) 안전 2B 쓰기: 0x57F1D8만 변경하고 인접 0x57F1DA 송신 마스크는 원형 보존
+    T.setRxMask(0xFFFE);
+    const after2B = T.getTxMask();
+    if (after2B == testTx && T.getRxMask() == 0xFFFE) {
+        locF12Pass2B = 1;
+    }
+
+    // 2) 금지 4B 쓰기 대조: dwwrite(0x57F1D8, 0xFFFE)로 상위 2B(0x57F1DA)가 0으로 덮임을 재현 후 즉시 원복
+    dwwrite(T.RX_CHAT_MASK, 0xFFFE);
+    const after4B = T.getTxMask();
+    wwrite(T.TX_CHAT_MASK, origTx);
+    T.allowAllChat();
+    if (after4B == 0 && T.getTxMask() == origTx && T.getRxMask() == 0xFFFF) {
+        locF12Pass4B = 1;
+    }
+
+    // 3) 빈 슬롯(P8=7), 컴퓨터 슬롯(P5=4), 범위 밖(8) sid < 8 가드 검증
+    const beforeRx = T.getRxMask();
+    const rEmpty = T.blockPlayerChat(7);
+    const rComp = T.blockPlayerChat(4);
+    const rOob = T.blockPlayerChat(8);
+    if (
+        rEmpty == 0 && rComp == 0 && rOob == 0
+        && T.getRxMask() == beforeRx
+        && T.getStormId(7) == T.INVALID_STORM_ID
+        && T.getStormId(4) == T.INVALID_STORM_ID
+    ) {
+        locF12PassGuard = 1;
+    }
+}
+
+function calcHostGuestProxSolo() {
+    if (T.isAliveUnit(hostUnit) == 0 || T.isAliveUnit(guestUnit) == 0) return 0;
+    const x1 = wread(hostUnit + 0x28);
+    const y1 = wread(hostUnit + 0x2A);
+    const x2 = wread(guestUnit + 0x28);
+    const y2 = wread(guestUnit + 0x2A);
+    var dx = 0;
+    if (x1 >= x2) dx = x1 - x2;
+    else dx = x2 - x1;
+    var dy = 0;
+    if (y1 >= y2) dy = y1 - y2;
+    else dy = y2 - y1;
+    if (dx * dx + dy * dy <= PROX_RANGE_PX * PROX_RANGE_PX) {
+        T.allowAllChat();
+        return 2;
+    }
+    T.setRxMask(0xFFFD);
+    return 1;
+}
+
+// 로컬 수신 채팅 방화벽 매 프레임 갱신 (절대 동기 로직으로 역류시키지 않는다)
+function updateLocalFirewall() {
+    const me = getuserplayerid();
+    const peer = T.findPeerPlayer(me);
+
+    if (sceneId == 1) {
+        T.allowAllChat();
+        locProxState = 0;
+    } else if (sceneId == 2) {
+        // 단방향 방화벽: 호스트(P1) 창만 상대(P2 또는 P4)의 dwStormId 비트를 차단, 상대 창은 개방 유지
+        T.allowAllChat();
+        if (me == hostPlayer) {
+            if (peer < 8) {
+                T.blockPlayerChat(peer);
+                T.keepSelfEcho();
+            } else {
+                // 1인 검증용 단독 시뮬레이션: stormId 1 비트 차단(0xFFFD), 본인 에코 유지
+                T.setRxMask(0xFFFD);
+            }
+        }
+        locProxState = 0;
+    } else if (sceneId == 3) {
+        if (peer < 8) {
+            var myU = guestUnit;
+            var peerU = hostUnit;
+            if (me == hostPlayer) {
+                myU = hostUnit;
+                peerU = guestUnit;
+            }
+            locProxState = T.updateProximityChat(myU, peer, peerU, PROX_RANGE_PX);
+        } else {
+            locProxState = calcHostGuestProxSolo();
+        }
+    } else if (sceneId == 4) {
+        if (locF12RanEpoch != sceneEpoch) {
+            locF12RanEpoch = sceneEpoch;
+            runLocalF12Contrast();
+        }
+        locProxState = 0;
+    }
+}
+
+// 씬 전환 시점에만 깔끔한 1줄 배너를 좌측 채팅창에 출력해 실제 채팅 가독성을 유지한다.
+function emitTransitionBanner() {
+    const me = getuserplayerid();
+    const cp = getcurpl();
+    setcurpl(me);
+
+    if (locLastEpoch != sceneEpoch) {
+        locLastEpoch = sceneEpoch;
+        locPrevProxState = locProxState;
+        if (sceneId == 1) {
+            DisplayText("\x07=== [J] ALL OPEN: Both Players Receive Chat ===");
+        } else if (sceneId == 2) {
+            if (me == hostPlayer) {
+                DisplayText("\x06=== [K] 1-WAY FIREWALL: P1 Filters Peer RX ===");
+            } else {
+                DisplayText("\x03=== [K] 1-WAY FIREWALL: Peer RX Open ===");
+            }
+        } else if (sceneId == 3) {
+            DisplayText("\x03=== [L] 256px PROXIMITY RADIO (Walk Inside Beacons) ===");
+        }
+    } else if (sceneId == 3 && locPrevProxState == 1 && locProxState == 2) {
+        locPrevProxState = 2;
+        DisplayText("\x07--- [L] RADIO LINK ACTIVE (Within 256px) ---");
+    } else if (sceneId == 3 && locPrevProxState == 2 && locProxState == 1) {
+        locPrevProxState = 1;
+        DisplayText("\x06--- [L] RADIO SIGNAL LOST (Beyond 256px) ---");
+    }
+
+    setcurpl(cp);
+}
+
+// 하단 상태 줄(에러 슬롯 12번, 좌측 채팅 0..10번과 분리)에 현재 모드와 마스크 상태를 표시한다.
+function drawBottomStatus() {
+    if (sceneId == 4) return;
+    const me = getuserplayerid();
+    const cp = getcurpl();
+    setcurpl(me);
+
+    if (sceneId == 1) {
+        eprintf("\x07[J] ALL OPEN   \x04[K] 1-Way Firewall   [L] 256px Radio   \x03| RX: OPEN");
+    } else if (sceneId == 2) {
+        if (me == hostPlayer) {
+            eprintf("\x04[J] All Open   \x08[K] 1-WAY FIREWALL   \x04[L] 256px Radio   \x08| Peer RX: FILTERED");
+        } else {
+            eprintf("\x04[J] All Open   \x03[K] 1-WAY FIREWALL   \x04[L] 256px Radio   \x07| Peer RX: OPEN");
+        }
+    } else if (sceneId == 3) {
+        if (locProxState == 2) {
+            eprintf("\x04[J] All Open   [K] 1-Way   \x07[L] 256px RADIO: LINK ACTIVE (<=256px)");
+        } else {
+            eprintf("\x04[J] All Open   [K] 1-Way   \x08[L] 256px RADIO: OUT OF RANGE (>256px)");
+        }
+    } else {
+        eprintf("\x04[J] All Open   [K] 1-Way Firewall   [L] 256px Radio");
+    }
+
+    setcurpl(cp);
+}
+
+// 진단 전용: 0x640B60(11줄 x 218B) 단일 줄에서 수신 채팅 토큰을 검사한다.
+function scanOneChatLine(line) {
+    if (line >= TEXT_LINE_COUNT) return;
+    const base = TEXT_BUF + line * TEXT_LINE_STRIDE;
+    if (bread(base) == 0) return;
+
+    var mask = locTokenMask;
+    for (var pos = 0; pos < 64; pos++) {
+        const c0 = bread(base + pos);
+        if (c0 == 0) break;
+        if (c0 == 0x48) {
+            if (bread(base + pos + 1) == 0x45 && bread(base + pos + 2) == 0x4C && bread(base + pos + 3) == 0x4C) {
+                mask |= 1;
+            }
+        } else if (c0 == 0x52) {
+            if (bread(base + pos + 1) == 0x45 && bread(base + pos + 2) == 0x50 && bread(base + pos + 3) == 0x4C) {
+                mask |= 2;
+            }
+        } else if (c0 == 0x54) {
+            if (bread(base + pos + 1) == 0x58 && bread(base + pos + 2) == 0x20 && bread(base + pos + 3) == 0x4F) {
+                mask |= 4;
+            }
+        } else if (c0 == 0x42) {
+            if (bread(base + pos + 1) == 0x4C && bread(base + pos + 2) == 0x4F && bread(base + pos + 3) == 0x43) {
+                mask |= 8;
+            }
+        } else if (c0 == 0x4D) {
+            if (bread(base + pos + 1) == 0x55 && bread(base + pos + 2) == 0x54 && bread(base + pos + 3) == 0x45) {
+                mask |= 16;
+            }
+        } else if (c0 == 0x4E) {
+            if (bread(base + pos + 1) == 0x45 && bread(base + pos + 2) == 0x41 && bread(base + pos + 3) == 0x52) {
+                mask |= 32;
+            }
+        }
+    }
+
+    if (mask != locTokenMask) {
+        locTokenMask = mask;
+        var cnt = 0;
+        for (var b = 0; b < 6; b++) {
+            if ((mask & (1 << b)) != 0) cnt += 1;
+        }
+        locTokenCount = cnt;
+    }
+}
+
+function scanChatBufferTokens() {
+    const curCursor = bread(TEXT_CURSOR);
+    if (curCursor != locLastCursor) {
+        locLastCursor = curCursor;
+        if (curCursor < TEXT_LINE_COUNT) scanOneChatLine(curCursor);
+    }
+    scanOneChatLine(locScanLine);
+    locScanLine += 1;
+    if (locScanLine >= TEXT_LINE_COUNT) locScanLine = 0;
+}
+
+function observeDeaths() {
+    const me = getuserplayerid();
+    const mySid = T.getStormId(me);
+    const peer = T.findPeerPlayer(me);
+    var peerSid = T.INVALID_STORM_ID;
+    if (peer < 8) peerSid = T.getStormId(peer);
+
+    var mySidOut = 0;
+    if (mySid < 8) mySidOut = mySid + 1;
+
+    var peerOut = 0;
+    if (peer < 8) peerOut = peer + 1;
+
+    var peerSidOut = 0;
+    if (peerSid < 8) peerSidOut = peerSid + 1;
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, sceneId, 201);
+    SetDeaths(P8, SetTo, T.getRxMask(), 202);
+    SetDeaths(P8, SetTo, T.getTxMask(), 203);
+    SetDeaths(P8, SetTo, mySidOut, 204);
+    SetDeaths(P8, SetTo, peerOut, 205);
+    SetDeaths(P8, SetTo, peerSidOut, 206);
+    SetDeaths(P8, SetTo, locProxState, 207);
+    SetDeaths(P8, SetTo, locF12Pass2B, 208);
+    SetDeaths(P8, SetTo, locF12Pass4B, 209);
+    SetDeaths(P8, SetTo, locF12PassGuard, 210);
+    SetDeaths(P8, SetTo, locTokenCount, 211);
+    SetDeaths(P8, SetTo, locTokenMask, 212);
+    SetDeaths(P8, SetTo, bread(CHAT_OPEN_FLAG), 213);
+    SetDeaths(P8, SetTo, syncRngSnapshot, 218);
+}
+
+function onPluginStart() {
+    initStage();
+}
+
+function beforeTriggerExec() {
+    pollLocalKeys();
+    const cmd = consumeSyncCommand();
+    if (cmd == 1) startSceneJ();
+    else if (cmd == 2) startSceneK();
+    else if (cmd == 3) startSceneL();
+    else if (cmd == 4) startSceneF12();
+
+    t += 1;
+    if (t == 4 && sceneId == 0) {
+        startSceneJ();
+    }
+
+    if (sceneId == 3) {
+        lTimer += 1;
+        if (lTimer == WALK_START_DELAY && lWalkIssued == 0) {
+            lWalkIssued = 1;
+            orderMove(hostUnit, HOST_NEAR_X, HOST_Y);
+        }
+    }
+
+    updateLocalFirewall();
+    emitTransitionBanner();
+    scanChatBufferTokens();
+}
+
+function afterTriggerExec() {
+    drawBottomStatus();
+    observeDeaths();
+    SetMemory(0x6509A0, SetTo, 0);
+}

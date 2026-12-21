@@ -1,0 +1,140 @@
+// images.dat[2] 0-tick clickable spawn bracket and units.dat[22] 0x100 overlay hitbox library
+// Snapshots per-image clickable bit at spawn and restores images.dat[2] within the same tick.
+
+const IMAGES_CLICKABLE     = 0x66C150; // images.dat[2] (1B x 999, Clickable)
+const UNITS_SPECIAL        = 0x664080; // units.dat[22] (4B x 228, SpecialAbilityFlags)
+const FLAG_CLICK_OVERLAY   = 0x100;    // units.dat[22] HasClickableOverlays bit
+const MASK_CLEAR_OVERLAY   = 0xFFFFFEFF;
+
+const IMAGE_LIMIT          = 999;
+const UNIT_LIMIT           = 228;
+const NO_IMG               = 0xFFFF;
+
+// Verified weakpoint boss unit and image IDs
+const UID_VESSEL           = 9;        // Science Vessel (vanilla 0x100 = 1)
+const UID_BC               = 12;       // Battlecruiser  (vanilla 0x100 = 0)
+const UID_ARCHON           = 68;       // Archon         (vanilla 0x100 = 1)
+
+const IMG_BC_BODY          = 218;
+const IMG_BC_SHADOW        = 219;
+const IMG_VESSEL_BODY      = 260;
+const IMG_VESSEL_DOME      = 261;
+const IMG_ARCHON_AURA      = 134;
+const IMG_ARCHON_CORE      = 135;
+const IMG_ARCHON_SHADOW    = 136;      // Mandatory guard: must stay 0
+
+var _bracketOpen = 0;
+var _bImg0 = NO_IMG;
+var _bImg1 = NO_IMG;
+var _bImg2 = NO_IMG;
+var _bOrig0 = 0;
+var _bOrig1 = 0;
+var _bOrig2 = 0;
+
+function readClickable(imgId) {
+    if (imgId >= IMAGE_LIMIT) return 0xFF;
+    return bread(IMAGES_CLICKABLE + imgId);
+}
+
+// Opens a 0-tick images.dat[2] bracket for up to 3 image IDs; caller must call endClickableBracket()
+// in the same tick right after CreateUnit. Blocks re-entrancy, OOB IDs, and Archon img 136 = 1.
+function beginClickableBracket3(img0, val0, img1, val1, img2, val2) {
+    if (_bracketOpen != 0) return 0;
+    if (img0 >= IMAGE_LIMIT) return 0;
+    if (img1 != NO_IMG && img1 >= IMAGE_LIMIT) return 0;
+    if (img2 != NO_IMG && img2 >= IMAGE_LIMIT) return 0;
+    if (img0 == IMG_ARCHON_SHADOW && (val0 & 1) != 0) return 0;
+    if (img1 == IMG_ARCHON_SHADOW && (val1 & 1) != 0) return 0;
+    if (img2 == IMG_ARCHON_SHADOW && (val2 & 1) != 0) return 0;
+
+    _bImg0 = img0;
+    _bOrig0 = bread(IMAGES_CLICKABLE + img0);
+    bwrite(IMAGES_CLICKABLE + img0, val0 & 1);
+
+    if (img1 < IMAGE_LIMIT) {
+        _bImg1 = img1;
+        _bOrig1 = bread(IMAGES_CLICKABLE + img1);
+        bwrite(IMAGES_CLICKABLE + img1, val1 & 1);
+    } else {
+        _bImg1 = NO_IMG;
+    }
+
+    if (img2 < IMAGE_LIMIT) {
+        _bImg2 = img2;
+        _bOrig2 = bread(IMAGES_CLICKABLE + img2);
+        bwrite(IMAGES_CLICKABLE + img2, val2 & 1);
+    } else {
+        _bImg2 = NO_IMG;
+    }
+
+    _bracketOpen = 1;
+    return 1;
+}
+
+// Restores all bracketed images.dat[2] bytes back to their pre-spawn values in the same tick.
+function endClickableBracket() {
+    if (_bracketOpen == 0) return 0;
+    if (_bImg2 < IMAGE_LIMIT) bwrite(IMAGES_CLICKABLE + _bImg2, _bOrig2);
+    if (_bImg1 < IMAGE_LIMIT) bwrite(IMAGES_CLICKABLE + _bImg1, _bOrig1);
+    if (_bImg0 < IMAGE_LIMIT) bwrite(IMAGES_CLICKABLE + _bImg0, _bOrig0);
+    _bImg0 = NO_IMG;
+    _bImg1 = NO_IMG;
+    _bImg2 = NO_IMG;
+    _bracketOpen = 0;
+    return 1;
+}
+
+function beginClickThroughBc() {
+    return beginClickableBracket3(IMG_BC_BODY, 0, IMG_BC_SHADOW, 0, NO_IMG, 0);
+}
+
+function beginBcShadowBoss() {
+    return beginClickableBracket3(IMG_BC_BODY, 0, IMG_BC_SHADOW, 1, NO_IMG, 0);
+}
+
+function beginVesselDomeBoss() {
+    return beginClickableBracket3(IMG_VESSEL_BODY, 0, IMG_VESSEL_DOME, 1, NO_IMG, 0);
+}
+
+function beginArchonCoreBoss() {
+    // Archon main aura(134) is spawned at tick 0; inner core(135) is spawned by Init imgol at tick +18.
+    return beginClickableBracket3(IMG_ARCHON_AURA, 0, NO_IMG, 0, IMG_ARCHON_SHADOW, 0);
+}
+
+// Opens/closes the delayed images.dat[2][135] window for Archon's tick+18 Init imgol 135.
+function setArchonCoreClickable(enable) {
+    bwrite(IMAGES_CLICKABLE + IMG_ARCHON_CORE, enable & 1);
+    return 1;
+}
+
+function hasClickableOverlayFlag(uid) {
+    if (uid >= UNIT_LIMIT) return 0;
+    return ((dwread(UNITS_SPECIAL + uid * 4) & FLAG_CLICK_OVERLAY) != 0) ? 1 : 0;
+}
+
+function saveUnitOverlayFlag(uid) {
+    if (uid >= UNIT_LIMIT) return 0xFFFF;
+    return dwread(UNITS_SPECIAL + uid * 4) & FLAG_CLICK_OVERLAY;
+}
+
+// Toggles units.dat[22] bit 0x100 globally for boss uid (realtime weakpoint shieldgate).
+function setUnitOverlayFlag(uid, enable) {
+    if (uid >= UNIT_LIMIT) return 0;
+    const addr = UNITS_SPECIAL + uid * 4;
+    const cur = dwread(addr);
+    if (enable != 0) {
+        dwwrite(addr, cur | FLAG_CLICK_OVERLAY);
+    } else {
+        dwwrite(addr, cur & MASK_CLEAR_OVERLAY);
+    }
+    return 1;
+}
+
+// Restores units.dat[22] bit 0x100 for uid to a previously saved bit without altering other flags.
+function restoreUnitOverlayFlag(uid, savedFlag) {
+    if (uid >= UNIT_LIMIT) return 0;
+    const addr = UNITS_SPECIAL + uid * 4;
+    const base = dwread(addr) & MASK_CLEAR_OVERLAY;
+    dwwrite(addr, base | (savedFlag & FLAG_CLICK_OVERLAY));
+    return 1;
+}

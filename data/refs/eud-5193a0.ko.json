@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-5193a0","name":"Unit Information","ko":"유닛 정보","address":"0x5193A0","size":12,"count":228,"perm":"RW*","writeNote":"+0x00 유닛 ID 직접 반영 · +0x04/+0x08은 0 또는 허용 함수 18개만 반영","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

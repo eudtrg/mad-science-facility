@@ -1,0 +1,8 @@
+[main]
+input: placement-oracle-base.scx
+output: placement-oracle.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

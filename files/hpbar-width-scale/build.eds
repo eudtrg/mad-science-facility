@@ -1,0 +1,8 @@
+[main]
+input: hpbar-width-scale-base.scx
+output: hpbar-width-scale.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

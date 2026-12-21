@@ -1,0 +1,47 @@
+// completed-bit0-human-2tier-aggro-taunt:
+// 전역 DAT 0바이트 수정 상태에서 개별 적군 CUnit+0xDC bit 0(Completed)만으로
+// 무장 적군 2단계 어그로 분리와 교전 중 0-루프 즉발 도발을 구현하는 3막 시연
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 새로 배치된 앞줄 무장 적군에 화이트리스트 가드 통과 후 Tier 1(Completed=0) 적용
+    if (S.wantsApplyMobLowAggro() == 1) {
+        for (var i = 0; i < S.mobCount(); i += 1) {
+            T.applyLowAggro(S.mobUnit(i), S.friendlyPlayerMask());
+        }
+        S.onMobLowAggroApplied();
+    }
+
+    // 보스 어그로 상태 전환 요청 처리 (1줄 쓰기: 어그로 드롭 또는 0-루프 즉발 도발)
+    var bossCmd = S.pendingBossCommand();
+    if (bossCmd == 1) {
+        T.setLowAggro(S.bossUnit());
+        S.onBossCommandApplied();
+    } else if (bossCmd == 2) {
+        T.setHighAggroTaunt(S.bossUnit());
+        S.onBossCommandApplied();
+    }
+
+    // 사망 직전 Completed |= 1 복원 가드 (완성 유닛 집계 영구 +1 누수 방지)
+    for (var j = 0; j < S.mobCount(); j += 1) {
+        T.guardDeathRestore(S.mobUnit(j));
+    }
+    T.guardDeathRestore(S.bossUnit());
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

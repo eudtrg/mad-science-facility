@@ -1,0 +1,475 @@
+// oob-space21-dynamic-11slot-irradiate-hijack 무대·관측·스트레스:
+//   - [J] Part 1: space_provided=21 중계기 T + CUnit+0xC4..+0xD9 11슬롯 원격 이레디에이트
+//                 (화면 8기 히드라 + 적 벙커 내부 마린 1기 + 미탐색 검은 안개 2400px 너머 마린 2기 = 11기 동시 피격)
+//                 + 슬롯 0 라이브 해제 시 0번만 즉각 피격 중단 검증
+//   - [K] Part 2: 중계기 T 클릭(HUD 크래시 0) -> GiveUnits(T, P1) 1회로 적 건물 3채·무적 영웅 3기·전투 5기
+//                 총 11기 1틱 일괄 탈취 -> T 파괴 시 11기 100% 생존 -> 외과적 2B 0-라이터(비공개 +0xB0 및 +0x114)
+//   - [F12] 스트레스: DAG 순환/수송선/범위 가드 거부 + 20회 11슬롯 동적 교체 + 안전 해제 + DAT 원복
+import tech as T;
+
+const KEY_BASE     = 0x596A18;
+const UID_MARINE   = 0;
+const UID_FIREBAT  = 32;
+const UID_GOLIATH  = 3;
+const UID_TANK     = 5;
+const UID_DROPSHIP = 11;
+const UID_BATTLE   = 12;
+const UID_CIVILIAN = 15;
+const UID_ZERGLING = 37;
+const UID_HYDRA    = 38;
+const UID_ULTRA    = 39;
+const UID_ARCHON   = 68;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+const UID_TURRET   = 124;
+const UID_BUNKER   = 125;
+const UID_PYLON    = 156;
+
+const CAM_X = 960;
+const CAM_Y = 960;
+
+var t            = 0;
+var prevJ        = 0;
+var prevK        = 0;
+var prevL        = 0;
+var prevF12      = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+var phase        = 0; // 1=Part1(이레디11기), 2=Part2(탈취11기+0-라이터)
+var subStep      = 0;
+var subTimer     = 0;
+
+var uRelayT      = 0;
+var uEmitterS    = 0;
+var uAttacker    = 0;
+var uEnemyBunk   = 0;
+var uZeroBunk    = 0;
+var uZeroPass    = 0;
+var uMatMar      = 0;
+var zeroTokBunk  = 0;
+var zeroTokMat   = 0;
+var zeroPassIn   = 0;
+const slotU      = EUDArray(11);
+const initHp     = EUDArray(11);
+var slot0SnapHp  = 0;
+var slot1SnapHp  = 0;
+
+// 관측 지표 (Deaths P8 200..215)
+var irradHitCnt  = 0; // 201: 11기 동시 원격 이레디에이트 피격 수 (목표 11, 벙커내부+검은안개 포함)
+var hotUnbindOk  = 0; // 202: 슬롯 0 해제 후 0번 체력 동결 + 1번 계속 감소 확인
+var hijackCnt    = 0; // 203: GiveUnits(T) 1회로 P1 전향된 11기 수 (건물 3+무적 3+전투 5)
+var surviveCnt   = 0; // 204: T 파괴 후 11기 생존 수 (목표 11)
+var zeroB0Ok     = 0; // 205: 비공개 +0xB0 2B 0-라이터로 벙커 파괴 시 승객 생존 확인
+var zeroMatOk    = 0; // 206: +0x114(디펜시브 매트릭스) 2B 0-라이터 즉시 0 확인
+var stressMode   = 0;
+var stressTick   = 0;
+var stressMask   = 0; // 213: bit1 가드거부 + bit2 20회 동적교체 + bit4 안전해제·DAT원복
+var stressDone   = 0; // 215
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    CenterView($L("Location 1"));
+}
+
+function spawnRaw(uid, owner, x, y, invinc) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(T.NEXT_UNIT) == u) return 0;
+    if (invinc != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+    }
+    return u;
+}
+
+function clearStageUnits() {
+    if (uEmitterS != 0) T.disarmIrradiateEmitter(uEmitterS);
+    if (uRelayT != 0 && T.isAliveUnit(uRelayT) == 1) T.clearAllRelaySlots(uRelayT);
+    T.restoreRelaySpace(UID_CIVILIAN, 0);
+
+    RemoveUnit(UID_CIVILIAN, AllPlayers);
+    RemoveUnit(UID_MARINE,   AllPlayers);
+    RemoveUnit(UID_FIREBAT,  AllPlayers);
+    RemoveUnit(UID_GOLIATH,  AllPlayers);
+    RemoveUnit(UID_TANK,     AllPlayers);
+    RemoveUnit(UID_DROPSHIP, AllPlayers);
+    RemoveUnit(UID_BATTLE,   AllPlayers);
+    RemoveUnit(UID_ZERGLING, AllPlayers);
+    RemoveUnit(UID_HYDRA,    AllPlayers);
+    RemoveUnit(UID_ULTRA,    AllPlayers);
+    RemoveUnit(UID_ARCHON,   AllPlayers);
+    RemoveUnit(UID_BARRACKS, AllPlayers);
+    RemoveUnit(UID_TURRET,   AllPlayers);
+    RemoveUnit(UID_BUNKER,   AllPlayers);
+    RemoveUnit(UID_DEPOT,    P2);
+
+    uRelayT = 0; uEmitterS = 0; uAttacker = 0;
+    uEnemyBunk = 0; uZeroBunk = 0; uZeroPass = 0; uMatMar = 0;
+    for (var i = 0; i < 11; i++) { slotU[i] = 0; initHp[i] = 0; }
+}
+
+// [J] Part 1: 전맵·검은안개·적 벙커 관통 11기 동시 원격 이레디에이트 + 라이브 슬롯 해제
+function startPart1() {
+    clearStageUnits();
+    phase = 1; subStep = 0; subTimer = 0;
+    irradHitCnt = 0; hotUnbindOk = 0;
+    slot0SnapHp = 0; slot1SnapHp = 0;
+
+    T.enableRelaySpace21(UID_CIVILIAN);
+
+    // 좌측 중계기 T(Civilian #15, space_provided=21) + 원거리 좌상단 이레디 중계기 S(160,160) + 공격자 기준점
+    uRelayT   = spawnRaw(UID_CIVILIAN, P1, 760, 960, 1);
+    uEmitterS = spawnRaw(UID_MARINE,   P1, 160, 160, 1);
+    uAttacker = spawnRaw(UID_MARINE,   P1, 192, 160, 1);
+    // 움직임 방지
+    dwwrite(uRelayT   + 0xDC, dwread(uRelayT   + 0xDC) & 0xFFFDFFFF);
+    dwwrite(uEmitterS + 0xDC, dwread(uEmitterS + 0xDC) & 0xFFFDFFFF);
+    dwwrite(uAttacker + 0xDC, dwread(uAttacker + 0xDC) & 0xFFFDFFFF);
+
+    // 화면 우측 생체 표적 8기(히드라 2x4 편대, 80HP, 이동 잠금으로 깔끔한 정렬 유지)
+    for (var i = 0; i < 8; i++) {
+        const rx = 928 + (i & 3) * 56;
+        const ry = 884 + (i / 4) * 64;
+        const h = spawnRaw(UID_HYDRA, P2, rx, ry, 0);
+        dwwrite(h + 0xDC, dwread(h + 0xDC) & 0xFFFDFFFF);
+        bwrite(h + 0x4D, 107);
+        slotU[i] = h;
+    }
+
+    // 9번 표적(슬롯 8): 화면 하단 적 P2 벙커(1000, 1044)에 탑승할 P2 마린
+    uEnemyBunk = spawnRaw(UID_BUNKER, P2, 1000, 1044, 1);
+    const bm = spawnRaw(UID_MARINE, P2, 1000, 1008, 0);
+    slotU[8] = bm;
+    dwwrite(bm + 0x5C, uEnemyBunk);
+    bwrite(bm + 0x4E, 0);
+    bwrite(bm + 0x4D, 92); // Order 92 EnterTransport
+
+    // 10~11번 표적(슬롯 9, 10): S(160,160)에서 2,400px+ 떨어진 미탐색 검은 안개 속 P2 마린 2기
+    const f1 = spawnRaw(UID_MARINE, P2, 1880, 1880, 0);
+    const f2 = spawnRaw(UID_MARINE, P2, 1920, 1880, 0);
+    dwwrite(f1 + 0xDC, dwread(f1 + 0xDC) & 0xFFFDFFFF);
+    dwwrite(f2 + 0xDC, dwread(f2 + 0xDC) & 0xFFFDFFFF);
+    bwrite(f1 + 0x4D, 107);
+    bwrite(f2 + 0x4D, 107);
+    slotU[9]  = f1;
+    slotU[10] = f2;
+
+    centerCam();
+}
+
+// [K] Part 2: 중계기 T 클릭(크래시 0) -> GiveUnits 1회 11기(건물3+무적3+전투5) 탈취 -> T 파괴 생존 -> 2B 0-라이터
+function startPart2() {
+    clearStageUnits();
+    phase = 2; subStep = 0; subTimer = 0;
+    hijackCnt = 0; surviveCnt = 0; zeroB0Ok = 0; zeroMatOk = 0;
+
+    T.enableRelaySpace21(UID_CIVILIAN);
+
+    // 중계기 T(P2 소유, (816, 944) -> 화면 (176, 174) 클릭 검증 대상)
+    uRelayT = spawnRaw(UID_CIVILIAN, P2, 816, 944, 1);
+    dwwrite(uRelayT + 0xDC, dwread(uRelayT + 0xDC) & 0xFFFDFFFF);
+    bwrite(uRelayT + 0x4D, 107);
+
+    // 적 P2 표적 11기: 건물 3채 + 무적 영웅급 3기 + 일반 전투 5기
+    slotU[0]  = spawnRaw(UID_BARRACKS, P2,  944,  864, 0);
+    slotU[1]  = spawnRaw(UID_DEPOT,    P2, 1056,  864, 0);
+    slotU[2]  = spawnRaw(UID_TURRET,   P2, 1136,  864, 0);
+    slotU[3]  = spawnRaw(UID_ULTRA,    P2,  928,  944, 1); // 무적
+    slotU[4]  = spawnRaw(UID_ARCHON,   P2, 1000,  944, 1); // 무적
+    slotU[5]  = spawnRaw(UID_BATTLE,   P2, 1080,  944, 1); // 무적
+    slotU[6]  = spawnRaw(UID_TANK,     P2,  920, 1020, 0);
+    slotU[7]  = spawnRaw(UID_GOLIATH,  P2,  976, 1020, 0);
+    slotU[8]  = spawnRaw(UID_HYDRA,    P2, 1032, 1020, 0);
+    slotU[9]  = spawnRaw(UID_FIREBAT,  P2, 1084, 1020, 0);
+    slotU[10] = spawnRaw(UID_MARINE,   P2, 1132, 1020, 0);
+
+    for (var i = 3; i < 11; i++) {
+        const u = slotU[i];
+        dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF);
+        bwrite(u + 0x4D, 107);
+    }
+
+    // T+0xC4..+0xD9 11슬롯 원시 핸들 일괄 바인딩
+    for (var j = 0; j < 11; j++) {
+        T.writeRelaySlot(uRelayT, j, slotU[j]);
+    }
+
+    // 2B 0-라이터 대상 2종: 좌하단 P1 벙커(+승객 마린 탑승) & 디펜시브 매트릭스 마린
+    uZeroBunk = spawnRaw(UID_BUNKER, P1, 744, 1044, 0);
+    uZeroPass = spawnRaw(UID_MARINE, P1, 744, 1008, 0);
+    dwwrite(uZeroPass + 0x5C, uZeroBunk);
+    bwrite(uZeroPass + 0x4E, 0);
+    bwrite(uZeroPass + 0x4D, 92);
+
+    uMatMar = spawnRaw(UID_MARINE, P1, 836, 1044, 1);
+    dwwrite(uMatMar + 0xDC, dwread(uMatMar + 0xDC) & 0xFFFDFFFF);
+    wwrite(uMatMar + 0x114, 64000); // 250 HP 디펜시브 매트릭스
+    bwrite(uMatMar + 0x116, 250);
+
+    centerCam();
+}
+
+function tickPart1() {
+    subTimer += 1;
+
+    // Step 0: 적 마린이 벙커에 탑승 완료되면(최대 20틱 대기) 초기 HP 기록 + 11슬롯 바인딩 + 이레디 가동!
+    if (subStep == 0) {
+        const bm = slotU[8];
+        if ((dwread(bm + 0xDC) & T.FLAG_IN_TRANSPORT) != 0 || subTimer >= 24) {
+            for (var i = 0; i < 11; i++) {
+                initHp[i] = dwread(slotU[i] + 0x08);
+                T.writeRelaySlot(uRelayT, i, slotU[i]);
+            }
+            T.armIrradiateEmitter(uEmitterS, uRelayT, uAttacker, 0, 250);
+            subStep  = 1;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 1: 11기 전원(화면 8 + 벙커 내부 1 + 검은 안개 2) 원격 이레디에이트 HP 감소 집계
+    if (subStep == 1) {
+        var hits = 0;
+        for (var i = 0; i < 11; i++) {
+            const u = slotU[i];
+            if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) < initHp[i]) {
+                hits += 1;
+            }
+        }
+        if (hits > irradHitCnt) irradHitCnt = hits;
+
+        // 11기 전원 피격 확인 후 슬롯 0만 0으로 라이브 언바인딩
+        if (irradHitCnt == 11 && subTimer >= 16) {
+            T.writeRelaySlot(uRelayT, 0, 0);
+            slot0SnapHp = dwread(slotU[0] + 0x08);
+            slot1SnapHp = dwread(slotU[1] + 0x08);
+            subStep  = 2;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 2: 24틱(이레디 3펄스) 뒤 슬롯 0은 피격 중단(저그 자연 재생 포함 >= 유지), 슬롯 1은 추가 감소 확인
+    if (subStep == 2 && subTimer >= 24) {
+        const hp0Now = dwread(slotU[0] + 0x08);
+        const hp1Now = dwread(slotU[1] + 0x08);
+        if (bread(slotU[0] + 0x4D) != 0 && hp0Now >= slot0SnapHp &&
+            (bread(slotU[1] + 0x4D) == 0 || hp1Now < slot1SnapHp)) {
+            hotUnbindOk = 1;
+        }
+        subStep = 3;
+    }
+}
+
+function tickPart2() {
+    subTimer += 1;
+
+    // Step 0 (0..22틱): 클릭 검증 + 벙커 승객 탑승 대기 후 GiveUnits(T, P1) 1회 발동
+    if (subStep == 0 && subTimer >= 24) {
+        boxLoc($L("Location 1"), 816, 944, 48);
+        GiveUnits(1, UID_CIVILIAN, P2, $L("Location 1"), P1);
+        subStep  = 1;
+        subTimer = 0;
+        return;
+    }
+
+    // Step 1: 1틱 만에 11기 전원(건물 3 + 무적 3 + 전투 5)이 P1로 전향됐는지 확인 -> T 파괴
+    if (subStep == 1 && subTimer == 2) {
+        var owned = 0;
+        for (var i = 0; i < 11; i++) {
+            if (T.isAliveUnit(slotU[i]) == 1 && bread(slotU[i] + 0x4C) == 0) {
+                owned += 1;
+            }
+        }
+        hijackCnt = owned;
+        subStep   = 2;
+        subTimer  = 0;
+        return;
+    }
+
+    // Step 2: T 파괴 -> 11기 전원 연쇄 사망 없이 100% 생존 확인
+    if (subStep == 2 && subTimer == 12) {
+        dwwrite(uRelayT + 0xDC, dwread(uRelayT + 0xDC) & 0xFBFFFFFF);
+        boxLoc($L("Location 1"), 816, 944, 48);
+        KillUnitAt(1, UID_CIVILIAN, $L("Location 1"), P1);
+        subStep  = 3;
+        subTimer = 0;
+        return;
+    }
+
+    if (subStep == 3 && subTimer == 4) {
+        var alive = 0;
+        for (var i = 0; i < 11; i++) {
+            if (T.isAliveUnit(slotU[i]) == 1) alive += 1;
+        }
+        surviveCnt = alive;
+        subStep    = 4;
+        subTimer   = 0;
+        return;
+    }
+
+    // Step 4: 외과적 2B 0-라이터 2종(1틱 브래킷) 실증
+    // (a) 비공개 CUnit+0xB0(space=0)을 0으로 지운 뒤 벙커 파괴 -> 탑승 중이던 승객 uZeroPass 생존!
+    // (b) CUnit+0x114(디펜시브 매트릭스 250HP, space=50)를 0으로 즉시 소거!
+    if (subStep == 4 && subTimer == 2) {
+        zeroPassIn = ((dwread(uZeroPass + 0xDC) & T.FLAG_IN_TRANSPORT) != 0) ? 1 : 0;
+        const d1 = spawnRaw(UID_ZERGLING, P1, 192, 240, 0);
+        boxLoc($L("Location 1"), 192, 240, 48);
+        zeroTokBunk = T.beginSurgicalZeroWord(uZeroBunk, 0xB0, d1, $L("Location 1"), P1);
+        return;
+    }
+
+    if (subStep == 4 && subTimer == 4) {
+        T.endSurgicalZeroWord(UID_BUNKER, zeroTokBunk);
+        zeroTokBunk = 0;
+
+        const d2 = spawnRaw(UID_ZERGLING, P1, 192, 288, 0);
+        boxLoc($L("Location 1"), 192, 288, 48);
+        zeroTokMat = T.beginSurgicalZeroWord(uMatMar, 0x114, d2, $L("Location 1"), P1);
+        return;
+    }
+
+    if (subStep == 4 && subTimer == 6) {
+        T.endSurgicalZeroWord(UID_MARINE, zeroTokMat);
+        zeroTokMat = 0;
+        if (wread(uMatMar + 0x114) == 0) {
+            zeroMatOk = 1;
+        }
+        // 비공개 +0xB0가 진짜 0으로 지워졌는지 확인: 벙커 파괴 후에도 탑승 승객 마린이 살아남음!
+        boxLoc($L("Location 1"), 744, 1044, 48);
+        KillUnitAt(1, UID_BUNKER, $L("Location 1"), P1);
+        subStep  = 5;
+        subTimer = 0;
+        return;
+    }
+
+    if (subStep == 5 && subTimer == 4) {
+        if (zeroPassIn == 1 && T.isAliveUnit(uZeroPass) == 1) {
+            zeroB0Ok = 1;
+        }
+        subStep = 6;
+    }
+}
+
+function runStress() {
+    stressTick += 1;
+    if (stressTick == 1) {
+        clearStageUnits();
+        T.enableRelaySpace21(UID_CIVILIAN);
+        uRelayT   = spawnRaw(UID_CIVILIAN, P1, 760, 960, 1);
+        uEmitterS = spawnRaw(UID_MARINE,   P1, 160, 160, 1);
+        const uDrop = spawnRaw(UID_DROPSHIP, P1, 680, 960, 1);
+        const uDum  = spawnRaw(UID_MARINE,   P2, 960, 960, 0);
+
+        // Bit 1: 안전 가드 4종 거부 (자기 순환, 수송선 순환, 슬롯>=11, 0-라이터 홀수/범위초과 오프셋)
+        const g1 = T.writeRelaySlot(uRelayT, 0, uRelayT);
+        const g2 = T.writeRelaySlot(uRelayT, 0, uDrop);
+        const g3 = T.writeRelaySlot(uRelayT, 11, uDum);
+        const g4 = T.beginSurgicalZeroWord(uDum, 0xB1, uEmitterS, $L("Location 1"), P1);
+        const g5 = T.beginSurgicalZeroWord(uDum, 0x150, uEmitterS, $L("Location 1"), P1);
+        if (g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0) {
+            stressMask |= 1;
+        }
+
+        // Bit 2: 20회 연속 11슬롯 동적 바인딩·해제 사이클
+        var ok20 = 1;
+        for (var cyc = 0; cyc < 20; cyc++) {
+            for (var s = 0; s < 11; s++) {
+                if (T.writeRelaySlot(uRelayT, s, uDum) == 0) ok20 = 0;
+            }
+            T.clearAllRelaySlots(uRelayT);
+        }
+        if (ok20 == 1 && wread(uRelayT + 0x64) == UID_CIVILIAN) {
+            stressMask |= 2;
+        }
+
+        // Bit 4: 이레디 해제 + units.dat[48] 원복 확인
+        T.armIrradiateEmitter(uEmitterS, uRelayT, uEmitterS, 0, 200);
+        T.disarmIrradiateEmitter(uEmitterS);
+        T.restoreRelaySpace(UID_CIVILIAN, 0);
+        if ((dwread(uEmitterS + 0xDC) & T.FLAG_IN_TRANSPORT) == 0 &&
+            bread(T.UNITS_SPACE_PROV + UID_CIVILIAN) == 0 &&
+            bread(T.WEP_COOLDOWN + 34) >= 1) {
+            stressMask |= 4;
+        }
+        if (stressMask == 7) stressDone = 1;
+    }
+}
+
+function initStage() {
+    // 승패 방지 무적 건물 (P1 보급고 / P2 파일런 -> clearStageUnits가 건드리지 않음)
+    RemoveUnit(UID_DEPOT, P1);
+    RemoveUnit(UID_PYLON, P2);
+    spawnRaw(UID_DEPOT, P1, 160, 240, 1);
+    spawnRaw(UID_PYLON, P2, 256, 240, 1);
+
+    // P1 <-> P2 적대 보장
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+
+    startPart1();
+}
+
+function stepFrame() {
+    const kJ   = bread(KEY_BASE + 0x4A);
+    const kK   = bread(KEY_BASE + 0x4B);
+    const kL   = bread(KEY_BASE + 0x4C);
+    const kF12 = bread(KEY_BASE + 0x7B);
+
+    if (stressMode == 0 && kF12 != 0 && prevF12 == 0) {
+        stressMode = 1;
+        stressTick = 0;
+        stressMask = 0;
+        stressDone = 0;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+    prevF12 = kF12;
+
+    if (stressMode != 0) {
+        runStress();
+        return;
+    }
+
+    t += 1;
+    if (kJ != 0 && prevJ == 0) { keyFlashSlot = 1; keyFlashTick = 18; startPart1(); }
+    if (kK != 0 && prevK == 0) { keyFlashSlot = 2; keyFlashTick = 18; startPart2(); }
+    if (kL != 0 && prevL == 0) { keyFlashSlot = 3; keyFlashTick = 18; startPart1(); }
+    prevJ = kJ; prevK = kK; prevL = kL;
+
+    if (phase == 1) tickPart1();
+    else if (phase == 2) tickPart2();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+}
+
+function drawHud() {
+    SetDeaths(P8, SetTo, t,           200);
+    SetDeaths(P8, SetTo, irradHitCnt, 201);
+    SetDeaths(P8, SetTo, hotUnbindOk, 202);
+    SetDeaths(P8, SetTo, hijackCnt,   203);
+    SetDeaths(P8, SetTo, surviveCnt,  204);
+    SetDeaths(P8, SetTo, zeroB0Ok,    205);
+    SetDeaths(P8, SetTo, zeroMatOk,   206);
+    SetDeaths(P8, SetTo, stressMask,  213);
+    SetDeaths(P8, SetTo, stressDone,  215);
+
+    if (stressMode == 0) {
+        if (phase == 1) {
+            printAt(0, "\x03[OOB Space=21 11-Slot Irradiate] \x04Hits:\x07{}/11\x04 (8 Screen+1 Bunker+2 Fog) HotUnbind:\x07{}", irradHitCnt, hotUnbindOk);
+        } else {
+            printAt(0, "\x03[1-Tick 11-Slot Hijack & 0-Writer] \x04Hijack:\x07{}/11\x04 Survive:\x07{}/11\x04 ZeroB0:\x07{}\x04 ZeroMat:\x07{}", hijackCnt, surviveCnt, zeroB0Ok, zeroMatOk);
+        }
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] 11-Slot Fog+Bunker Irradiate\x04   [K] 11-Slot Hijack + 2B 0-Writer   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] 11-Slot Fog+Bunker Irradiate   \x07[K] 11-Slot Hijack + 2B 0-Writer\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] 11-Slot Fog+Bunker Irradiate   [K] 11-Slot Hijack + 2B 0-Writer   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] 11-Slot Fog+Bunker Irradiate   [K] 11-Slot Hijack + 2B 0-Writer   [L] Reset");
+    }
+}

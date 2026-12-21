@@ -1,0 +1,303 @@
+// popup-ambush-turret: P1/P2 양시점 무대 배치, 1~2차 침입 웨이브, HUD, P8 관측, 즉사 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT       = 0x628438;
+const UPG_SC_LEVEL    = 0x58D2B0; // P1 업그레이드 레벨 (U-238 = +16, 싱귤래리티 = +33)
+const SIGHT_RANGE_DAT = 0x663238; // units.dat[24] 시야 반경 (P2 비탐지 셔틀 시야용)
+const SHARED_VISION   = 0x57F1EC; // 플레이어별 시야 공유 마스크
+const TURBO_VISION    = 0x51CE98; // 시야 갱신 가속
+
+const amb = EUDArray(6); // 0:Cannon, 1:Dragoon1, 2:Dragoon2, 3:Goliath, 4:SiegeTank, 5:Marine
+
+var t = 0;
+var pylon = 0;
+var cloakTail = 0;
+var w1Popups = 0;
+var w2Popups = 0;
+var w1Rehid = 0;
+var w2Rehid = 0;
+var stressDone = 0;
+
+function at(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function countHiddenAmbushers() {
+    var cnt = 0;
+    for (var i = 0; i < 6; i++) {
+        if (T.isCloakedAmbush(amb[i]) == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function countRevealedAmbushers() {
+    var cnt = 0;
+    for (var i = 0; i < 6; i++) {
+        if (amb[i] != 0 && bread(amb[i] + 0x4D) != 0) {
+            var fl = dwread(amb[i] + 0xDC);
+            if ((fl & T.FLAG_CLOAK_PAIR) == 0 && dwread(amb[i] + 0x08) > 0) cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function countVisibleAmbushers() {
+    var cnt = 0;
+    for (var i = 0; i < 6; i++) {
+        if (amb[i] != 0 && bread(amb[i] + 0x4D) != 0) {
+            if (bread(amb[i] + 0x4D) != T.ORD_HIDDEN_GUN && (dwread(amb[i] + 0xDC) & T.FLAG_CLOAKED) == 0) cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+// --- main.eps 공개 무대 제어 API ---
+
+function initArena() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // P1(아군 매복대)과 P2(적 침입군) 상호 적대 + 시야 공유 완전 해제
+    // Map Revealer(101)는 엔진 탐지 함수에 하드코딩된 디텍터이므로 P2 시야는 화면 밖 비탐지 셔틀로 제공
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(P1);
+    dwwrite(SHARED_VISION + 0, 1);
+    dwwrite(SHARED_VISION + 4, 2);
+    dwwrite(TURBO_VISION, 1);
+    bwrite(SIGHT_RANGE_DAT + 69, 11); // P2 시야용 화면 밖 셔틀 시야 11 (352px, 비탐지)
+
+    // P1 사거리 업그레이드(드라군 +2 -> 192px, 마린 +1 -> 160px)
+    bwrite(UPG_SC_LEVEL + 33, 1); // P1 Singularity Charge (+2)
+    bwrite(UPG_SC_LEVEL + 16, 1); // P1 U-238 Shells (+1)
+}
+
+function spawnActors() {
+    // FirstCloakedUnit 꼬리 보호 유닛 (화면 밖 무적 SCV 1기)
+    at($L("Location 1"), 64, 64, 16);
+    cloakTail = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran SCV", $L("Location 1"), P1);
+    dwwrite(cloakTail + 0xDC, dwread(cloakTail + 0xDC) | 0x04000000);
+
+    // P1은 Map Revealer로, P2는 화면 위쪽 밖(y=690) 무적 비탐지 셔틀 2기로 시야 확보
+    at($L("Location 1"), 860, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    at($L("Location 1"), 1024, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    at($L("Location 1"), 1188, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    at($L("Location 1"), 880, 690, 16);
+    var sh1 = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Shuttle", $L("Location 1"), P2);
+    dwwrite(sh1 + 0xDC, dwread(sh1 + 0xDC) | 0x04000000);
+    at($L("Location 1"), 1168, 690, 16);
+    var sh2 = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Shuttle", $L("Location 1"), P2);
+    dwwrite(sh2 + 0xDC, dwread(sh2 + 0xDC) | 0x04000000);
+
+    // 포톤 캐논 전력용 파일런 (상단 좌측, 무적)
+    at($L("Location 1"), 880, 832, 16);
+    pylon = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Pylon", $L("Location 1"), P1);
+    dwwrite(pylon + 0xDC, dwread(pylon + 0xDC) | 0x04000000);
+
+    // 매복대 6기(전부 일반 비함정 유닛): 상단 y=876(캐논, 드라군, 탱크) + 하단 y=976(드라군, 골리앗, 마린)
+    at($L("Location 1"), 992, 876, 16);
+    amb[0] = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Photon Cannon", $L("Location 1"), P1);
+
+    at($L("Location 1"), 1052, 876, 8);
+    amb[1] = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Dragoon", $L("Location 1"), P1);
+
+    at($L("Location 1"), 992, 976, 8);
+    amb[2] = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Dragoon", $L("Location 1"), P1);
+
+    at($L("Location 1"), 1052, 976, 8);
+    amb[3] = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Goliath", $L("Location 1"), P1);
+
+    at($L("Location 1"), 1112, 876, 8);
+    amb[4] = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Siege Tank (Tank Mode)", $L("Location 1"), P1);
+
+    at($L("Location 1"), 1112, 976, 8);
+    amb[5] = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", $L("Location 1"), P1);
+
+    for (var i = 0; i < 6; i++) {
+        dwwrite(amb[i] + 0xDC, dwread(amb[i] + 0xDC) | 0x04000000);
+    }
+
+    // [1/3] 화면 좌측 안쪽 정찰병(x=760, 매복대 사거리 밖 통과 -> 6/6 은폐 유지)
+    at($L("Location 1"), 760, 900, 8);
+    var scout = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", $L("Location 1"), P2);
+    dwwrite(scout + 0x08, 15 * 256);
+    at($L("Location 1"), 760, 900, 32);
+    at($L("Location 2"), 760, 980, 16);
+    Order("Terran Marine", P2, $L("Location 1"), Move, $L("Location 2"));
+
+    // P1, P2 양창 카메라 중심 (1024, 960) 동기 고정
+    at($L("Location 1"), 1024, 960, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function nextTick() {
+    t += 1;
+    if (t == 1) {
+        dwwrite(SHARED_VISION + 0, 1);
+        dwwrite(SHARED_VISION + 4, 2);
+        dwwrite(TURBO_VISION, 1);
+    }
+    return t;
+}
+
+function drawHud() {
+    if (t <= 498) {
+        var hidCnt = countHiddenAmbushers();
+        var revCnt = countVisibleAmbushers();
+        var cp = getcurpl();
+        if (t < 65) {
+            setcurpl(P1); eprintf("\x03[1/3] \x04Stealth Ambush (P1 View)  \x07Cloaked: {}/6  \x03Pop-up: {}/6", hidCnt, revCnt);
+            setcurpl(P2); eprintf("\x03[1/3] \x04Enemy Scout Pass (P2 View)  \x07Visible Ambushers: {}/6", revCnt);
+        } else if (t < 290) {
+            setcurpl(P1); eprintf("\x03[2/3] \x04Wave 1 Auto Pop-up & Re-Hide (P1)  \x07Pop-up: {}/6  \x03Cloaked: {}/6", revCnt, hidCnt);
+            setcurpl(P2); eprintf("\x03[2/3] \x04Wave 1 Ambush Triggered (P2)  \x07Visible Ambushers: {}/6", revCnt);
+        } else {
+            setcurpl(P1); eprintf("\x03[3/3] \x04Wave 2 Repeat Ambush (P1)  \x07Pop-up: {}/6  \x03Cloaked: {}/6", revCnt, hidCnt);
+            setcurpl(P2); eprintf("\x03[3/3] \x04Wave 2 Ambush Triggered (P2)  \x07Visible Ambushers: {}/6", revCnt);
+        }
+        setcurpl(cp);
+    }
+}
+
+function tickStress() {
+    // 공개 시연(496틱) 종료 후 스트레스 검증: 표적이 팝업 직후 즉시 제거돼도 6/6 재잠복 복귀
+    if (t == 504) {
+        at($L("Location 1"), 1080, 926, 8);
+        CreateUnit(1, "Terran Marine", $L("Location 1"), P2);
+    }
+    if (t == 522) {
+        KillUnit("(men)", P2);
+    }
+    if (t == 565 && stressDone == 0) {
+        if (countHiddenAmbushers() == 6) {
+            stressDone = 1;
+            SetDeaths(P8, SetTo, 1, 205);
+        }
+    }
+}
+
+function updateStage() {
+    // [1/3] 잠복 대기 검증 (35틱)
+    if (t == 35) {
+        if (countHiddenAmbushers() == 6) {
+            SetDeaths(P8, SetTo, 1, 200);
+        }
+    }
+
+    // [2/3] 1차 침입 웨이브: 저글링 2기 + 히드라 3기 통로 정중앙 돌입
+    if (t == 65) {
+        at($L("Location 1"), 840, 914, 8);
+        var w1z1 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+        dwwrite(w1z1 + 0x08, 65 * 256);
+
+        at($L("Location 1"), 840, 938, 8);
+        var w1z2 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+        dwwrite(w1z2 + 0x08, 65 * 256);
+
+        at($L("Location 1"), 816, 902, 8);
+        var w1a = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Hydralisk", $L("Location 1"), P2);
+        dwwrite(w1a + 0x08, 70 * 256);
+
+        at($L("Location 1"), 816, 926, 8);
+        var w1b = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Hydralisk", $L("Location 1"), P2);
+        dwwrite(w1b + 0x08, 70 * 256);
+
+        at($L("Location 1"), 816, 950, 8);
+        var w1c = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Hydralisk", $L("Location 1"), P2);
+        dwwrite(w1c + 0x08, 70 * 256);
+
+        at($L("Location 1"), 800, 945, 80);
+        at($L("Location 2"), 1112, 926, 24);
+        Order("(men)", P2, $L("Location 1"), Move, $L("Location 2"));
+    }
+
+    if (t >= 75 && t <= 275) {
+        var rev = countRevealedAmbushers();
+        if (rev > w1Popups) {
+            w1Popups = rev;
+            SetDeaths(P8, SetTo, w1Popups, 201);
+        }
+    }
+
+    if (t >= 145 && t <= 285 && w1Rehid == 0 && w1Popups >= 5 && countHiddenAmbushers() == 6) {
+        w1Rehid = 1;
+        SetDeaths(P8, SetTo, 6, 202);
+    }
+    if (t == 285 && w1Rehid == 0) {
+        SetDeaths(P8, SetTo, countHiddenAmbushers(), 202);
+    }
+
+    // [3/3] 2차 침입 웨이브: 우 -> 좌 역방향 정중앙 관통
+    if (t == 290) {
+        at($L("Location 1"), 1216, 914, 8);
+        var w2z1 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+        dwwrite(w2z1 + 0x08, 65 * 256);
+
+        at($L("Location 1"), 1216, 938, 8);
+        var w2z2 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+        dwwrite(w2z2 + 0x08, 65 * 256);
+
+        at($L("Location 1"), 1240, 902, 8);
+        var h1 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Hydralisk", $L("Location 1"), P2);
+        dwwrite(h1 + 0x08, 70 * 256);
+
+        at($L("Location 1"), 1240, 926, 8);
+        var h2 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Hydralisk", $L("Location 1"), P2);
+        dwwrite(h2 + 0x08, 70 * 256);
+
+        at($L("Location 1"), 1240, 950, 8);
+        var h3 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Hydralisk", $L("Location 1"), P2);
+        dwwrite(h3 + 0x08, 70 * 256);
+
+        at($L("Location 1"), 1232, 926, 64);
+        at($L("Location 2"), 992, 926, 24);
+        Order("(men)", P2, $L("Location 1"), Move, $L("Location 2"));
+    }
+
+    if (t >= 300 && t <= 480) {
+        var rev2 = countRevealedAmbushers();
+        if (rev2 > w2Popups) {
+            w2Popups = rev2;
+            SetDeaths(P8, SetTo, w2Popups, 203);
+        }
+    }
+
+    if (t >= 370 && t <= 495 && w2Rehid == 0 && w2Popups >= 5 && countHiddenAmbushers() == 6) {
+        w2Rehid = 1;
+        SetDeaths(P8, SetTo, 6, 204);
+    }
+    if (t == 495 && w2Rehid == 0) {
+        SetDeaths(P8, SetTo, countHiddenAmbushers(), 204);
+    }
+
+    drawHud();
+    tickStress();
+}

@@ -1,0 +1,431 @@
+// f5-hd-sd-dual-reality: 2창(P1 HD | P2 F5 SD) 공유 시야 무대, A1/A2/B 동시 시연, MSQC 동기 입력, P8 관측, F12 스트레스
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK   = 0x51CE98;
+
+// build.eds [MSQC] 동기 키 채널 (P1/P2 완전 동기)
+const KEY_D_J   = 220;
+const KEY_D_K   = 221;
+const KEY_D_L   = 222;
+const KEY_D_F12 = 223;
+
+const UID_ZEALOT   = 65;
+const UID_REVEALER = 101;
+const ST_INVINCIBLE = 0x04000000;
+
+// 640x480 기준 CenterView(1024, 988) -> screen = (x - 704, y - 796)
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+// Zone A1: 좌측 상단 정적 영체 성소 (Protoss Temple 174) -> screen (160, 152)
+const TEMPLE_X = 864;
+const TEMPLE_Y = 948;
+
+// Zone A2: 좌측 하단 무흔적 이동 비콘 3기 (Protoss Beacon 196) -> screen (96..256, 260)
+const BEACON_Y = 1056;
+const BEACON_BASE_X = [800, 880, 960];
+
+// Zone B: 우측 영체 전투장 (P1 질럿 2기 vs P3 영체 아콘 + 다크 아콘) -> screen (368..512, 160..248)
+const ZEALOT_X  = 1072;
+const ZEALOT_Y0 = 960;
+const ZEALOT_Y1 = 1024;
+const ARCHON_X  = 1184;
+const ARCHON_Y  = 968;
+const DARCHON_X = 1184;
+const DARCHON_Y = 1040;
+
+var t = 0;
+var templeU = 0;
+const beacons = EUDArray(3);
+const beaconCurX = EUDArray(3);
+var beaconPhase = 0;
+var beaconSteps = 0;
+
+var zealot0 = 0;
+var zealot1 = 0;
+const bossArchons  = EUDArray(2);
+const bossDArchons = EUDArray(2);
+var waveCount   = 0;
+var combatHits  = 0;
+var prevBossEhp = 0;
+var daPatrolDir = 0;
+
+var cmdCool      = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+// F12 스트레스 (Deaths P8 219 == 1 전용)
+var stTick  = 0;
+var stPhase = 0;
+var stWait  = 0;
+var stMask  = 0;
+var stDone  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isType(u, uid) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAtAll(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function contractCount() {
+    var n = 0;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_TEMPLE)    == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_BEACON_BODY) == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_BEACON_GLOW) == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_ARCHON_0)  == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_ARCHON_1)  == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_ARCHON_2)  == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_DARCHON_0) == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_DARCHON_1) == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_DRAW_FUNC + T.IMG_DARCHON_2) == T.DRAW_WARP_DUAL) n += 1;
+    if (bread(T.IMAGES_CLICKABLE + T.IMG_BEACON_BODY) == 0) n += 1;
+    if (bread(T.IMAGES_CLICKABLE + T.IMG_BEACON_GLOW) == 0) n += 1;
+    if ((dwread(T.UNITS_FLAGS + T.UID_BEACON * 4) & T.A2_FLAG_MASK) == T.A2_FLAG_MASK) n += 1;
+    return n; // 정상 12
+}
+
+function countBeaconsAlive() {
+    var c = 0;
+    for (var i = 0; i < 3; i++) {
+        if (isType(beacons[i], T.UID_BEACON) == 1) c += 1;
+    }
+    return c;
+}
+
+function countBossesAlive() {
+    var c = 0;
+    for (var i = 0; i < 2; i++) {
+        if (isType(bossArchons[i],  T.UID_ARCHON)  == 1) c += 1;
+        if (isType(bossDArchons[i], T.UID_DARCHON) == 1) c += 1;
+    }
+    return c;
+}
+
+function getPrimaryArchonEhp() {
+    const a = bossArchons[0];
+    if (isType(a, T.UID_ARCHON) == 0) return 0;
+    return (dwread(a + 0x08) / 256) + (dwread(a + 0x60) / 256);
+}
+
+// A2 무흔적 비콘 3기 순찰 이동 (공간 트리 미등록 상태에서 MoveUnit 안전 이동 실증)
+function stepBeacons() {
+    beaconPhase = (beaconPhase + 1) % 4;
+    const dx = (beaconPhase == 0) ? 0 : ((beaconPhase == 1) ? 24 : ((beaconPhase == 2) ? 48 : 24));
+    for (var i = 0; i < 3; i++) {
+        const u = beacons[i];
+        if (isType(u, T.UID_BEACON) == 1) {
+            const oldX = beaconCurX[i];
+            const newX = BEACON_BASE_X[i] + dx;
+            boxLoc($L("Location 1"), oldX, BEACON_Y, 24);
+            boxLoc($L("Location 2"), newX, BEACON_Y, 16);
+            MoveUnit(1, T.UID_BEACON, P1, $L("Location 1"), $L("Location 2"));
+            beaconCurX[i] = newX;
+        }
+    }
+    beaconSteps += 1;
+}
+
+function clearArenaUnits() {
+    RemoveUnit(T.UID_TEMPLE,  P1);
+    RemoveUnit(T.UID_BEACON,  P1);
+    RemoveUnit(UID_ZEALOT,    P1);
+    RemoveUnit(T.UID_ARCHON,  P3);
+    RemoveUnit(T.UID_DARCHON, P3);
+    templeU = 0;
+    zealot0 = 0;
+    zealot1 = 0;
+    for (var i = 0; i < 3; i++) {
+        beacons[i] = 0;
+        beaconCurX[i] = BEACON_BASE_X[i];
+    }
+    for (var j = 0; j < 2; j++) {
+        bossArchons[j]  = 0;
+        bossDArchons[j] = 0;
+    }
+    beaconPhase = 0;
+    prevBossEhp = 0;
+}
+
+function spawnArena() {
+    clearArenaUnits();
+
+    // A1: 무그림자 정적 성소 (Protoss Temple 174, Invincible)
+    templeU = spawnPtr(T.UID_TEMPLE, P1, TEMPLE_X, TEMPLE_Y);
+    if (templeU != 0) dwwrite(templeU + 0xDC, dwread(templeU + 0xDC) | ST_INVINCIBLE);
+
+    // A2: 무흔적 이동 비콘 3기 (이미 onPluginStart에서 Subunit|Flyer|Invincible + 클릭 0 설정 완료)
+    for (var i = 0; i < 3; i++) {
+        const bx = BEACON_BASE_X[i];
+        beacons[i] = spawnPtr(T.UID_BEACON, P1, bx, BEACON_Y);
+        beaconCurX[i] = bx;
+    }
+
+    // B: 전투 영체 보스 (P3 영체 아콘 + 다크 아콘) vs P1 질럿 2기
+    zealot0 = spawnPtr(UID_ZEALOT, P1, ZEALOT_X, ZEALOT_Y0);
+    zealot1 = spawnPtr(UID_ZEALOT, P1, ZEALOT_X, ZEALOT_Y1);
+    bossArchons[0]  = spawnPtr(T.UID_ARCHON,  P3, ARCHON_X,  ARCHON_Y);
+    bossDArchons[0] = spawnPtr(T.UID_DARCHON, P3, DARCHON_X, DARCHON_Y);
+
+    // 질럿들이 영체 아콘을 즉시 교전하도록 Attack-Move 명령
+    boxLoc($L("Location 1"), ZEALOT_X, 992, 96);
+    boxLoc($L("Location 2"), ARCHON_X, ARCHON_Y, 64);
+    Order(UID_ZEALOT, P1, $L("Location 1"), Attack, $L("Location 2"));
+
+    prevBossEhp = getPrimaryArchonEhp();
+}
+
+// [J] 추가 영체 보스 증원 소환 (아콘 + 다크 아콘 2호기)
+function summonSpiritWave() {
+    if (isType(bossArchons[1], T.UID_ARCHON) == 0) {
+        bossArchons[1] = spawnPtr(T.UID_ARCHON, P3, ARCHON_X + 36, ARCHON_Y - 40);
+    }
+    if (isType(bossDArchons[1], T.UID_DARCHON) == 0) {
+        bossDArchons[1] = spawnPtr(T.UID_DARCHON, P3, DARCHON_X + 36, DARCHON_Y + 24);
+    }
+    waveCount += 1;
+}
+
+// 전투 유지 루프: 질럿 체력 보충, 영체 아콘 처치 시 재생성, 다크 아콘 부드러운 순찰
+function maintainCombat() {
+    // 질럿 사망/저체력 방지 (연속 교전 연출)
+    if (isType(zealot0, UID_ZEALOT) == 1) {
+        if (dwread(zealot0 + 0x08) < 12000) dwwrite(zealot0 + 0x08, 25600);
+        if (dwread(zealot0 + 0x60) < 6000)  dwwrite(zealot0 + 0x60, 15360);
+    } else {
+        zealot0 = spawnPtr(UID_ZEALOT, P1, ZEALOT_X, ZEALOT_Y0);
+    }
+    if (isType(zealot1, UID_ZEALOT) == 1) {
+        if (dwread(zealot1 + 0x08) < 12000) dwwrite(zealot1 + 0x08, 25600);
+        if (dwread(zealot1 + 0x60) < 6000)  dwwrite(zealot1 + 0x60, 15360);
+    } else {
+        zealot1 = spawnPtr(UID_ZEALOT, P1, ZEALOT_X, ZEALOT_Y1);
+    }
+
+    // 영체 아콘 피격량 누적 관측 + 저실드 회복/재소환
+    const curEhp = getPrimaryArchonEhp();
+    if (curEhp > 0) {
+        if (prevBossEhp > curEhp) {
+            combatHits += (prevBossEhp - curEhp);
+        }
+        if (curEhp < 120 && Deaths(P8, Exactly, 0, 219)) {
+            dwwrite(bossArchons[0] + 0x60, 350 * 256);
+            dwwrite(bossArchons[0] + 0x08, 10 * 256);
+            prevBossEhp = 360;
+        } else {
+            prevBossEhp = curEhp;
+        }
+    } else if (Deaths(P8, Exactly, 0, 219)) {
+        bossArchons[0] = spawnPtr(T.UID_ARCHON, P3, ARCHON_X, ARCHON_Y);
+        prevBossEhp = getPrimaryArchonEhp();
+    }
+
+    // 다크 아콘 순찰(3이미지 소용돌이 애니메이션 지속 유지)
+    if ((t % 36) == 1 && isType(bossDArchons[0], T.UID_DARCHON) == 1) {
+        daPatrolDir = 1 - daPatrolDir;
+        const tx = (daPatrolDir == 0) ? (DARCHON_X - 48) : (DARCHON_X + 32);
+        boxLoc($L("Location 1"), wread(bossDArchons[0] + 0x28), wread(bossDArchons[0] + 0x2A), 48);
+        boxLoc($L("Location 2"), tx, DARCHON_Y, 24);
+        Order(T.UID_DARCHON, P3, $L("Location 1"), Move, $L("Location 2"));
+    }
+
+    // 주기적 A2 비콘 이동
+    if ((t % 20) == 10) {
+        stepBeacons();
+    }
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    // P1/P2 동맹 + 완전 공유 시야 (두 창이 동일한 화면을 HD vs SD로 동시 관측), P3 적대
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, AlliedVictory); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, AlliedVictory); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    RemoveUnit(UID_REVEALER, P1);
+    boxLoc($L("Location 1"), 864,  988, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 988, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 988, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    beaconSteps = 0;
+    waveCount   = 0;
+    combatHits  = 0;
+    spawnArena();
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stTick  = 0;
+        stPhase = 0;
+        stWait  = 0;
+        stMask  = 0;
+        stDone  = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    maintainCombat();
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool      = 8;
+        keyFlashSlot = 1;
+        keyFlashTick = 18;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool      = 8;
+        keyFlashSlot = 2;
+        keyFlashTick = 18;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool      = 8;
+        keyFlashSlot = 3;
+        keyFlashTick = 18;
+        return 3;
+    }
+    return 0;
+}
+
+function resetStage() {
+    spawnArena();
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+// F12 스트레스 (Deaths P8 219 == 1 전용, 2창 완전 동기)
+// Bit 1: 12계약 무결성 + tech.eps 범위/사후생성 가드 거부
+// Bit 2: A2 무흔적 비콘 3기 8연속 MoveUnit 스윕 안전성
+// Bit 4: 영체 아콘 실전 처치(KillUnit) 및 재생성 + 3이미지 무오염 확인
+// Bit 8: 전체 철거 후 재구축 완료
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        var g = 0;
+        g += T.setDualRealityImage(999, 12);
+        g += T.setDualRealityImage(207, 18);
+        g += T.setDualRealityImage(207, 25);
+        g += T.prepareZeroFootprintUnit(228, 358, 359, 0);
+        g += T.prepareZeroFootprintUnit(T.UID_BEACON, 358, 359, 1);
+        if (g == 0 && contractCount() == 12) stMask |= 1;
+        stPhase = 1;
+        stWait  = 0;
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait <= 8) {
+            stepBeacons();
+        } else {
+            if (countBeaconsAlive() == 3 && contractCount() == 12) stMask |= 2;
+            stPhase = 2;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 2) {
+            KillUnit(T.UID_ARCHON, P3);
+        } else if (stWait == 12) {
+            bossArchons[0] = spawnPtr(T.UID_ARCHON, P3, ARCHON_X, ARCHON_Y);
+        } else if (stWait == 18) {
+            if (isType(bossArchons[0], T.UID_ARCHON) == 1 && contractCount() == 12) stMask |= 4;
+            stPhase = 3;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        stWait += 1;
+        if (stWait == 2) {
+            spawnArena();
+        } else if (stWait == 12) {
+            if (isType(templeU, T.UID_TEMPLE) == 1 && countBeaconsAlive() == 3 && countBossesAlive() == 2 && contractCount() == 12) {
+                stMask |= 8;
+            }
+            stDone  = 1;
+            stPhase = 4;
+        }
+        return;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                              200);
+    SetDeaths(P8, SetTo, contractCount(),                201);
+    SetDeaths(P8, SetTo, isType(templeU, T.UID_TEMPLE),  202);
+    SetDeaths(P8, SetTo, countBeaconsAlive(),            203);
+    SetDeaths(P8, SetTo, beaconSteps,                    204);
+    SetDeaths(P8, SetTo, countBossesAlive(),             205);
+    SetDeaths(P8, SetTo, combatHits,                     206);
+    SetDeaths(P8, SetTo, waveCount,                      207);
+    SetDeaths(P8, SetTo, stMask,                         208);
+    SetDeaths(P8, SetTo, stDone,                         215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        printAt(0, "\x03[F5 Dual Reality] \x04Press \x07[F5]\x04 HD(0% Invisible) <-> SD(Blue Spirit Vision)  |  Shrine+3 Beacons+Bosses(\x07{}\x04)", countBossesAlive());
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Summon Spirit Wave\x04   [K] Sweep Beacons   [L] Reset   [F5] HD/SD Vision");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Summon Spirit Wave   \x07[K] Sweep Beacons\x04   [L] Reset   [F5] HD/SD Vision");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Summon Spirit Wave   [K] Sweep Beacons   \x07[L] Reset\x04   [F5] HD/SD Vision");
+        else                        printAt(10, "\x04[J] Summon Spirit Wave   [K] Sweep Beacons   [L] Reset   [F5] HD/SD Vision");
+        setcurpl(cp);
+    }
+}

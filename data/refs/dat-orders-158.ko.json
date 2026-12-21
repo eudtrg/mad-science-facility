@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-158","table":"orders","index":158,"name":"Move (Harass)","does":"AI의 견제 이동. 대상 좌표(CUnit+0x58)로 가며 AI가 짝지은 유닛을 따라가고, 오더 타이머가 0이 될 때마다 적을 찾아 공격함","ends":"대상 좌표와 같은 지역에 닿으면 다음 오더로 넘어감. 지역이 어긋나면 Move (Harass)(158)(Medic은 Move (Medic)(177))를 다시 받음. 적을 찾으면 공격 오더로 넘어감","runs":"9프레임마다"}

@@ -1,0 +1,148 @@
+// parasitic-boarding-flagship-hijack: 다크 템플러 기생 탑승과 무장 기함 탈취 (원판 감염 오더 27 -> 29 -> 15 재사용)
+
+const S_BUTTON       = 0x5187E8; // 버튼셋 배열 (유닛당 12B = 개수, 버튼 배열, 0xFFFF)
+const CUR_BUTTON_SET = 0x68C14C; // 현재 명령 카드 강제 갱신 (2B)
+const TECH_USE_REQ   = 0x514A48; // 기술 사용 요구 바이트코드 (2B 원소)
+const ORDER_REQ      = 0x514CF8; // 오더 요구 바이트코드 (2B 원소)
+const ORDER_REQ_END  = 0x515214;
+const TECH_AVAIL     = 0x58CE24; // 오리지널 기술 사용 가능 (플레이어당 24B)
+const TECH_RESEARCH  = 0x58CF44; // 오리지널 기술 연구 완료 (플레이어당 24B)
+
+const UNITS_FLINGY   = 0x6644F8; // units.dat[0]  flingy (1B)
+const UNITS_INFEST   = 0x664980; // units.dat[3]  감염 변환 유닛 (2B, 106번부터 시작)
+const UNITS_OVERLAY  = 0x6610B0; // units.dat[4]  건설, 감염 오버레이 이미지 (4B)
+const UNITS_MAXHP    = 0x662350; // units.dat[8]  최대 HP (4B, x256)
+const UNITS_ELEV     = 0x663150; // units.dat[9]  높이 (1B)
+const UNITS_AI_COMP  = 0x662EA0; // units.dat[12] 컴퓨터 기본 오더 (1B)
+const UNITS_AI_HUMAN = 0x662268; // units.dat[13] 사람 기본 오더 (1B)
+const UNITS_AI_IDLE  = 0x664898; // units.dat[14] 복귀 오더 (1B)
+const UNITS_ATK_UNIT = 0x663320; // units.dat[15] 대상 공격 오더 (1B)
+const UNITS_ATK_MOVE = 0x663A50; // units.dat[16] 공격 이동 오더 (1B)
+const UNITS_GND_WPN  = 0x6636B8; // units.dat[17] 지상 무기 (1B)
+const UNITS_GND_HITS = 0x6645E0; // units.dat[18] 지상 타격 수 (1B)
+const UNITS_AIR_WPN  = 0x6616E0; // units.dat[19] 공중 무기 (1B)
+const UNITS_AIR_HITS = 0x65FC18; // units.dat[20] 공중 타격 수 (1B)
+const UNITS_FLAGS    = 0x664080; // units.dat[22] 특성 플래그 (4B)
+const UNITS_SEEK     = 0x662DB8; // units.dat[23] 탐색 거리 (1B)
+const UNITS_SIGHT    = 0x663238; // units.dat[24] 시야 (1B)
+const UNITS_RCLICK   = 0x662098; // units.dat[28] 우클릭 동작 (1B)
+
+const UID_BC        = 12;
+const UID_QUEEN     = 45;
+const UID_MATRIARCH = 49;
+const UID_DT        = 61;
+const UID_FLAGSHIP  = 106; // 커맨드 센터 칸 -> 배틀크루저 외형 기함
+const UID_HIJACKED  = 130; // 감염된 커맨드 센터 칸 -> 탈취된 무장 기함
+const TECH_INFEST   = 12;
+
+const OP_OR          = 0xFF01;
+const OP_CUR_UNIT_IS = 0xFF02;
+
+const FLAGSHIP_HP        = 128000; // 500 x 256
+const IMG_INFEST_OVERLAY = 101;    // 감염 촉수 오버레이 (자식 이미지 전체 iscript 미사용)
+const FLAG_FLYER         = 0x00000004;
+const FLAG_BATTLE_REACT  = 0x08000000;
+const FLAG_FULL_AUTO     = 0x10000000;
+const HULL_CLEAR_MASK    = 0x7FFFEFDE; // Building, FlyingBuilding, ResourceDepot, ProducesUnits 해제
+const ARMED_CLEAR_MASK   = 0xFFFFFFDE; // Building, FlyingBuilding 해제
+
+var techReqWord    = 0;
+var orderReqWord27 = 0;
+var orderReqWord28 = 0;
+var orderReqWord29 = 0;
+
+function refreshCommandCard() {
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+}
+
+function setButtonSet(uid, count, buttons) {
+    dwwrite(S_BUTTON + uid * 12,     count);
+    dwwrite(S_BUTTON + uid * 12 + 4, buttons);
+    dwwrite(S_BUTTON + uid * 12 + 8, 0xFFFF);
+}
+
+// 1. 다크 템플러 명령 카드를 퀸 버튼 배열 앞 6칸(이동, 정지, 공격, 순찰, 위치 고수, 감염)으로 연결하고,
+//    기함(106)과 탈취 기함(130)에는 배틀크루저 기본 5버튼을 연결한다.
+function graftButtons() {
+    const queenButtons = dwread(S_BUTTON + UID_QUEEN * 12 + 4);
+    const bcButtons    = dwread(S_BUTTON + UID_BC * 12 + 4);
+    setButtonSet(UID_DT,       6, queenButtons);
+    setButtonSet(UID_FLAGSHIP, 5, bcButtons);
+    setButtonSet(UID_HIJACKED, 5, bcButtons);
+    refreshCommandCard();
+}
+
+// 2, 4. 요구 바이트코드 [머리, 현재 유닛, 퀸, 또는, 현재 유닛, 마트리아크]의 마지막 칸을 다크 템플러로 바꾼다.
+function patchRequirement(start, end, head) {
+    for (var p = start; p < end; p += 2) {
+        if (wread(p) == head) {
+            if (wread(p + 2) == OP_CUR_UNIT_IS && wread(p + 4) == UID_QUEEN && wread(p + 6) == OP_OR && wread(p + 8) == OP_CUR_UNIT_IS) {
+                const w = wread(p + 10);
+                if (w == UID_MATRIARCH || w == UID_DT) {
+                    wwrite(p + 10, UID_DT);
+                    return p + 10;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// 3. 감염(기술 12)을 플레이어에게 사용 가능, 연구 완료 상태로 둔다.
+function grantInfestation(player) {
+    if (player >= 12) return 0;
+    bwrite(TECH_AVAIL    + player * 24 + TECH_INFEST, 1);
+    bwrite(TECH_RESEARCH + player * 24 + TECH_INFEST, 1);
+    return 1;
+}
+
+// 5, 6, 8. 커맨드 센터(106) 칸을 HP 500 배틀크루저 외형 비행 기함으로 바꾼다 (유닛 생성 전 호출).
+function installFlagshipHull() {
+    dwwrite(UNITS_MAXHP + UID_FLAGSHIP * 4, FLAGSHIP_HP);
+    wwrite(UNITS_INFEST, UID_HIJACKED); // units.dat[3]의 첫 항목이 106번
+    bwrite(UNITS_FLINGY + UID_FLAGSHIP, bread(UNITS_FLINGY + UID_BC));
+    bwrite(UNITS_ELEV   + UID_FLAGSHIP, bread(UNITS_ELEV   + UID_BC));
+    const f = UNITS_FLAGS + UID_FLAGSHIP * 4;
+    dwwrite(f, (dwread(f) & HULL_CLEAR_MASK) | FLAG_FLYER);
+}
+
+function copyBattlecruiserByte(table) {
+    bwrite(table + UID_HIJACKED, bread(table + UID_BC));
+}
+
+// 7, 9, 10. 감염된 커맨드 센터(130) 칸을 감염 오버레이, HP 500, 레이저 무장 비행 기함으로 바꾼다.
+function armHijackedFlagship() {
+    dwwrite(UNITS_OVERLAY + UID_HIJACKED * 4, IMG_INFEST_OVERLAY);
+    dwwrite(UNITS_MAXHP   + UID_HIJACKED * 4, FLAGSHIP_HP);
+    const f = UNITS_FLAGS + UID_HIJACKED * 4;
+    dwwrite(f, (dwread(f) & ARMED_CLEAR_MASK) | FLAG_FLYER | FLAG_BATTLE_REACT | FLAG_FULL_AUTO);
+    copyBattlecruiserByte(UNITS_GND_WPN);
+    copyBattlecruiserByte(UNITS_GND_HITS);
+    copyBattlecruiserByte(UNITS_AIR_WPN);
+    copyBattlecruiserByte(UNITS_AIR_HITS);
+    copyBattlecruiserByte(UNITS_FLINGY);
+    copyBattlecruiserByte(UNITS_ELEV);
+    copyBattlecruiserByte(UNITS_AI_COMP);
+    copyBattlecruiserByte(UNITS_AI_HUMAN);
+    copyBattlecruiserByte(UNITS_AI_IDLE);
+    copyBattlecruiserByte(UNITS_ATK_UNIT);
+    copyBattlecruiserByte(UNITS_ATK_MOVE);
+    copyBattlecruiserByte(UNITS_SEEK);
+    copyBattlecruiserByte(UNITS_SIGHT);
+    copyBattlecruiserByte(UNITS_RCLICK);
+}
+
+// 1~10단계를 유닛 생성 전에 한 번에 적용한다. 다시 불러도 같은 값으로 수렴한다.
+function initParasiticBoarding(player) {
+    if (player >= 12) return 0;
+    graftButtons();
+    techReqWord    = patchRequirement(TECH_USE_REQ, ORDER_REQ, TECH_INFEST);
+    orderReqWord27 = patchRequirement(ORDER_REQ, ORDER_REQ_END, 27);
+    orderReqWord28 = patchRequirement(ORDER_REQ, ORDER_REQ_END, 28);
+    orderReqWord29 = patchRequirement(ORDER_REQ, ORDER_REQ_END, 29);
+    grantInfestation(player);
+    installFlagshipHull();
+    armHijackedFlagship();
+    if (techReqWord == 0 || orderReqWord27 == 0) return 0;
+    return 1;
+}

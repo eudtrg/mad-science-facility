@@ -1,0 +1,491 @@
+// 시연 무대: [J] 달리며 쏘기, [K] 벽과 틈 건너뛰기, [L] 초기화, [F12] 내부 시험
+import tech as T;
+
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_F12 = 0x7B;
+const W_DRAGOON = 66;
+
+const _keyPrev = EUDArray(8);
+const heroSnap = EUDArray(4);
+const dummySnap = EUDArray(4);
+
+var t = 0;
+var phase = 0;
+var subTick = 0;
+var hero = 0;
+var wepToken = 0;
+var origWepAngle = 0;
+var flashSlot = 0;
+var flashTimer = 0;
+
+var runGunShots = 0;
+var zeroDecelOk = 0;
+var s1Pass = 0;
+var s1MinSpd = 896;
+var s1Kills = 0;
+var s1PrevCd = 0;
+
+var s2BonkOk = 0;
+var s2GapOk = 0;
+var s2LandOk = 0;
+var s2WalkOk = 0;
+var s2Step = 0;
+var s2BonkTick = 0;
+var s2LandTick = 0;
+var s2LandX = 0;
+
+var stressPhase = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stTick = 0;
+var stMinSpd = 0;
+var stPrevCd = 0;
+var stFired = 0;
+var stCyclesOk = 0;
+var stStrafeOk = 0;
+var stMidOk = 0;
+var stLandOk = 0;
+var stLandX = 0;
+
+// 로케이션을 (x, y) 중심 정사각형으로 맞춘다
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+// 키가 막 눌렸으면 1
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (down != 0 && _keyPrev[slot] == 0) hit = 1;
+    _keyPrev[slot] = down;
+    return hit;
+}
+
+// [F12] 를 받으면 내부 시험을 건다
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && keyPressed(3, KEY_F12) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressPhase = 0;
+        stressMask = 0;
+        stressDone = 0;
+        stTick = 0;
+        stCyclesOk = 0;
+        stStrafeOk = 0;
+        stMidOk = 0;
+        stLandOk = 0;
+    }
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function clearSceneUnits() {
+    bwrite(T.WEP_ATK_ANGLE + W_DRAGOON, origWepAngle);
+    RemoveUnit("Protoss Pylon", P12);
+    RemoveUnit("Terran Marine", P2);
+    RemoveUnit("Zerg Zergling", P2);
+    RemoveUnit("Flag", P1);
+    RemoveUnit("Scanner Sweep", P1);
+    RemoveUnit("Protoss Dragoon", P1);
+    hero = 0;
+    wepToken = 0;
+}
+
+function spawnHero(x, y, facing) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(T.NEXT_UNIT);
+    CreateUnit(1, "Protoss Dragoon", $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == u) return 0;
+    dwwrite(u + 0x08, 500 * 256);
+    dwwrite(u + 0x60, 500 * 256);
+    T.savePhysics(u, heroSnap);
+    bwrite(u + 0x21, facing);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, T.ORDER_HOLD_POS);
+    return u;
+}
+
+function spawnPylon(x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    CreateUnit(1, "Protoss Pylon", $L("Location 1"), P1);
+    GiveUnits(1, "Protoss Pylon", P1, $L("Location 1"), P12);
+    SetInvincibility(Enable, "Protoss Pylon", P12, $L("Location 1"));
+}
+
+function spawnEnemy(isMarine, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const e = dwread(T.NEXT_UNIT);
+    if (isMarine == 1) {
+        CreateUnit(1, "Terran Marine", $L("Location 1"), P2);
+    } else {
+        CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+    }
+    if (dwread(T.NEXT_UNIT) == e) return 0;
+    dwwrite(e + 0x08, 9 * 256);
+    dwwrite(e + 0x34, 0);
+    bwrite(e + 0x4E, 0);
+    bwrite(e + 0x85, 0);
+    bwrite(e + 0x4D, T.ORDER_HOLD_POS);
+    return e;
+}
+
+function startScene1() {
+    runGunShots = 0;
+    zeroDecelOk = 0;
+    s1Pass = 0;
+    s1MinSpd = 896;
+    s1Kills = 0;
+    s1PrevCd = 0;
+    clearSceneUnits();
+    phase = 1;
+    subTick = 0;
+    lookAt(1024, 672);
+    hero = spawnHero(792, 688, 0);
+    spawnEnemy(0, 864, 592);
+    spawnEnemy(1, 976, 592);
+    spawnEnemy(0, 1088, 592);
+    spawnEnemy(1, 1200, 592);
+    spawnEnemy(1, 840, 784);
+    spawnEnemy(0, 952, 784);
+    spawnEnemy(1, 1064, 784);
+    spawnEnemy(0, 1176, 784);
+}
+
+function startScene2() {
+    s2BonkOk = 0;
+    s2GapOk = 0;
+    s2LandOk = 0;
+    s2WalkOk = 0;
+    s2Step = 0;
+    s2BonkTick = 0;
+    s2LandTick = 0;
+    s2LandX = 0;
+    clearSceneUnits();
+    phase = 2;
+    subTick = 0;
+    lookAt(1024, 960);
+    spawnPylon(960, 896);
+    spawnPylon(1024, 896);
+    spawnPylon(1088, 896);
+    hero = spawnHero(1024, 800, 128);
+}
+
+function initStage() {
+    origWepAngle = bread(T.WEP_ATK_ANGLE + W_DRAGOON);
+    boxLoc($L("Location 1"), 1024, 672, 8);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 992, 8);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+    startScene1();
+}
+
+function tickScene1() {
+    subTick += 1;
+    if (subTick == 2) {
+        bwrite(hero + 0x55, 0);
+        wepToken = T.armRunGun(hero, W_DRAGOON, 0);
+        T.launchGlide(hero, 896, 896, 0);
+        s1Pass = 1;
+        s1MinSpd = 896;
+        s1PrevCd = 0;
+        return;
+    }
+    if (subTick > 2 && T.isAliveUnit(hero) == 1) {
+        const curSpd = dwread(hero + 0x38);
+        if (curSpd < s1MinSpd) s1MinSpd = curSpd;
+        const cd = bread(hero + 0x55);
+        if (cd > s1PrevCd) runGunShots += 1;
+        s1PrevCd = cd;
+        s1Kills = bread(hero + 0x8F);
+        if (subTick == 82) {
+            s1Pass = 2;
+            T.launchGlide(hero, 896, 0 - 864, 0 - 192);
+        }
+        if (subTick == 142) {
+            s1Pass = 3;
+            T.launchGlide(hero, 896, 864, 192);
+        }
+        if (subTick == 202) {
+            subTick = 82;
+            s1Pass = 2;
+            T.launchGlide(hero, 896, 0 - 864, 0 - 192);
+        }
+        if (zeroDecelOk == 0 && runGunShots >= 4 && s1MinSpd == 896 && s1Kills >= 2 && s1Pass >= 2) {
+            zeroDecelOk = 1;
+        }
+    }
+}
+
+function tickScene2() {
+    subTick += 1;
+    if (T.isAliveUnit(hero) == 0) return;
+    if (subTick == 4) {
+        bwrite(hero + 0x21, 128);
+        T.launchGlide(hero, 1280, 0, 1280);
+        s2Step = 1;
+        return;
+    }
+    if (s2Step == 1) {
+        if (dwread(hero + 0x38) == 0) {
+            if (wread(hero + 0x2A) < 928 && (dwread(hero + 0xDC) & T.FLAG_COLLISION) != 0) {
+                s2BonkOk = 1;
+                boxLoc($L("Location 2"), wread(hero + 0x28), wread(hero + 0x2A), 8);
+                CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+            }
+            s2BonkTick = subTick;
+            s2Step = 2;
+        }
+        return;
+    }
+    if (s2Step == 2 && subTick >= s2BonkTick + 18) {
+        bwrite(hero + 0x21, 128);
+        T.launchChasmLeap(hero, 1280, 0, 1280);
+        s2Step = 3;
+        return;
+    }
+    if (s2Step == 3) {
+        const py = wread(hero + 0x2A);
+        const flg = dwread(hero + 0xDC);
+        if (s2GapOk == 0 && py >= 960 && py <= 1040 && (flg & T.FLAG_COLLISION) == 0 && (flg & T.FLAG_IN_AIR) == 0 && dwread(hero + 0x38) == 1280) {
+            s2GapOk = 1;
+        }
+        if (py >= 1104) {
+            T.restoreNormalWalk(hero, heroSnap);
+            if ((dwread(hero + 0xDC) & T.FLAG_COLLISION) != 0 && bread(hero + 0x27) == heroSnap[0] && bread(hero + 0x22) == heroSnap[1] && wread(hero + 0x48) == heroSnap[2] && dwread(hero + 0x34) == heroSnap[3]) {
+                s2LandOk = 1;
+            }
+            s2LandTick = subTick;
+            s2LandX = wread(hero + 0x28);
+            boxLoc($L("Location 2"), wread(hero + 0x28), py, 8);
+            CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+            boxLoc($L("Location 2"), 1200, 1104, 8);
+            CreateUnit(1, "Flag", $L("Location 2"), P1);
+            s2Step = 4;
+        }
+        return;
+    }
+    if (s2Step == 4 && subTick >= s2LandTick + 2) {
+        boxLoc($L("Location 2"), 1200, 1104, 8);
+        Order("Protoss Dragoon", P1, $L("Anywhere"), Move, $L("Location 2"));
+        s2Step = 5;
+        return;
+    }
+    if (s2Step == 5) {
+        if (wread(hero + 0x28) >= s2LandX + 80 && (dwread(hero + 0xDC) & T.FLAG_COLLISION) != 0) {
+            s2WalkOk = 1;
+            s2Step = 6;
+        }
+    }
+}
+
+function runStress() {
+    if (stressPhase == 0) {
+        clearSceneUnits();
+        hero = spawnHero(880, 688, 0);
+        spawnEnemy(1, 936, 768);
+
+        // bit 1: 입력 막기와 회전 반경 0 막기
+        const g1 = T.launchGlide(0, 896, 896, 0);
+        const g2 = T.launchGlide(hero, 0, 0, 0);
+        const g3 = T.armRunGun(hero, 130, 0);
+        const g4 = T.restoreWeaponAngle(130, 17);
+        const g5 = T.restoreWeaponAngle(W_DRAGOON, 0);
+        dummySnap[0] = heroSnap[0];
+        dummySnap[1] = 0;
+        dummySnap[2] = heroSnap[2];
+        dummySnap[3] = heroSnap[3];
+        var k1 = 0;
+        if (T.restoreNormalWalk(hero, dummySnap) == 1) {
+            if (bread(hero + 0x22) >= 1) k1 = 1;
+        }
+        T.restoreNormalWalk(hero, heroSnap);
+        if (g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 && k1 == 1) {
+            stressMask = stressMask | 1;
+        }
+
+        // 20번 빠르게 걸고 되돌리기
+        for (var cyc = 0; cyc < 20; cyc++) {
+            const tok = T.armRunGun(hero, W_DRAGOON, 0);
+            T.launchGlide(hero, 896, 896, 0);
+            T.launchChasmLeap(hero, 1280, 0, 1280);
+            T.restoreNormalWalk(hero, heroSnap);
+            T.restoreWeaponAngle(W_DRAGOON, tok);
+        }
+        stCyclesOk = 0;
+        if (T.isAliveUnit(hero) == 1) {
+            if ((dwread(hero + 0xDC) & T.FLAG_COLLISION) != 0 && bread(hero + 0x27) == heroSnap[0] && bread(T.WEP_ATK_ANGLE + W_DRAGOON) == origWepAngle) {
+                stCyclesOk = 1;
+            }
+        }
+
+        stMinSpd = 896;
+        stPrevCd = 0;
+        stFired = 0;
+        stTick = 0;
+        stressPhase = 1;
+        return;
+    }
+    if (stressPhase == 1) {
+        stTick += 1;
+        if (stTick == 2) {
+            bwrite(hero + 0x55, 0);
+            stPrevCd = 0;
+            wepToken = T.armRunGun(hero, W_DRAGOON, 0);
+            T.launchGlide(hero, 896, 896, 0);
+            return;
+        }
+        var hx = 0;
+        if (stTick > 2 && T.isAliveUnit(hero) == 1) {
+            const sp = dwread(hero + 0x38);
+            if (sp < stMinSpd) stMinSpd = sp;
+            const cd = bread(hero + 0x55);
+            if (cd > stPrevCd) stFired += 1;
+            stPrevCd = cd;
+            hx = wread(hero + 0x28);
+        }
+        if ((stFired != 0 && stTick >= 10) || stTick >= 42) {
+            if (stFired != 0 && stMinSpd == 896 && hx > 900) stStrafeOk = 1;
+            T.restoreWeaponAngle(W_DRAGOON, wepToken);
+            wepToken = 0;
+            clearSceneUnits();
+            spawnPylon(1024, 896);
+            hero = spawnHero(1024, 824, 128);
+            stMidOk = 0;
+            stLandOk = 0;
+            stTick = 0;
+            stressPhase = 2;
+        }
+        return;
+    }
+    if (stressPhase == 2) {
+        stTick += 1;
+        if (T.isAliveUnit(hero) == 0) {
+            stressPhase = 4;
+            return;
+        }
+        if (stTick == 2) {
+            bwrite(hero + 0x21, 128);
+            T.launchChasmLeap(hero, 2048, 0, 2048);
+            return;
+        }
+        const py = wread(hero + 0x2A);
+        const flg = dwread(hero + 0xDC);
+        if (stTick > 2 && py >= 960 && py <= 1040 && (flg & T.FLAG_COLLISION) == 0 && (flg & T.FLAG_IN_AIR) == 0) {
+            stMidOk = 1;
+        }
+        if (py >= 1104 || stTick >= 54) {
+            T.restoreNormalWalk(hero, heroSnap);
+            if (py >= 1104 && (dwread(hero + 0xDC) & T.FLAG_COLLISION) != 0 && (dwread(hero + 0xDC) & T.FLAG_HOLD_POS) == 0 && bread(hero + 0x27) == heroSnap[0] && bread(hero + 0x22) == heroSnap[1]) {
+                stLandOk = 1;
+            }
+            if (stCyclesOk == 1 && stStrafeOk == 1 && stMidOk == 1 && stLandOk == 1) {
+                stressMask = stressMask | 2;
+            }
+            stLandX = wread(hero + 0x28);
+            stTick = 0;
+            stressPhase = 3;
+        }
+        return;
+    }
+    if (stressPhase == 3) {
+        stTick += 1;
+        if (T.isAliveUnit(hero) == 0) {
+            stressPhase = 4;
+            return;
+        }
+        if (stTick == 2) {
+            boxLoc($L("Location 2"), 1184, 1104, 8);
+            Order("Protoss Dragoon", P1, $L("Anywhere"), Move, $L("Location 2"));
+        }
+        const hx3 = wread(hero + 0x28);
+        if (stTick >= 4 && (hx3 >= stLandX + 16 || stTick >= 36)) {
+            if (bread(T.WEP_ATK_ANGLE + W_DRAGOON) == origWepAngle && (dwread(hero + 0xDC) & T.FLAG_COLLISION) != 0 && hx3 >= stLandX + 16) {
+                stressMask = stressMask | 4;
+            }
+            if (stressMask == 7) stressDone = 1;
+            stressPhase = 4;
+        }
+        return;
+    }
+}
+
+function stepFrame() {
+    t += 1;
+    if (flashTimer > 0) flashTimer -= 1;
+    pollStressKey();
+    if (keyPressed(0, KEY_J) == 1) {
+        SetDeaths(P8, SetTo, 0, 219);
+        flashSlot = 0;
+        flashTimer = 18;
+        startScene1();
+    }
+    if (keyPressed(1, KEY_K) == 1) {
+        SetDeaths(P8, SetTo, 0, 219);
+        flashSlot = 1;
+        flashTimer = 18;
+        startScene2();
+    }
+    if (keyPressed(2, KEY_L) == 1) {
+        SetDeaths(P8, SetTo, 0, 219);
+        flashSlot = 2;
+        flashTimer = 18;
+        startScene1();
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        runStress();
+    } else {
+        if (phase == 1) tickScene1();
+        if (phase == 2) tickScene2();
+    }
+}
+
+function drawHud() {
+    SetDeaths(P8, SetTo, t,           200);
+    SetDeaths(P8, SetTo, runGunShots, 201);
+    SetDeaths(P8, SetTo, zeroDecelOk, 202);
+    SetDeaths(P8, SetTo, s2BonkOk,    203);
+    SetDeaths(P8, SetTo, s2GapOk,     204);
+    SetDeaths(P8, SetTo, s2LandOk,    205);
+    SetDeaths(P8, SetTo, s2WalkOk,    206);
+    SetDeaths(P8, SetTo, stressMask,  213);
+    SetDeaths(P8, SetTo, stressDone,  215);
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 1) {
+            var curSpd = 0;
+            if (T.isAliveUnit(hero) == 1) curSpd = dwread(hero + 0x38);
+            eprintf("\x03[1/2] \x04360 Strafe Run-and-Gun   \x07Spd:{}  Min:{}  Shots:{}  Kills:{}", curSpd, s1MinSpd, runGunShots, s1Kills);
+        } else {
+            eprintf("\x03[2/2] \x04Chasm & Wall Leap   \x07Stop:{}  Gap:{}  Land:{}  Walk:{}", s2BonkOk, s2GapOk, s2LandOk, s2WalkOk);
+        }
+        var hl = 3;
+        if (flashTimer > 0) hl = flashSlot;
+        if (hl == 0) {
+            printAt(10, "\x07[J] 360 Strafe Run-and-Gun   \x04[K] Chasm & Wall Leap   [L] Reset");
+        }
+        if (hl == 1) {
+            printAt(10, "\x04[J] 360 Strafe Run-and-Gun   \x07[K] Chasm & Wall Leap   \x04[L] Reset");
+        }
+        if (hl == 2) {
+            printAt(10, "\x04[J] 360 Strafe Run-and-Gun   [K] Chasm & Wall Leap   \x07[L] Reset");
+        }
+        if (hl == 3) {
+            printAt(10, "\x04[J] 360 Strafe Run-and-Gun   [K] Chasm & Wall Leap   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

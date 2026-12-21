@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-32","table":"orders","index":32,"name":"Create Building (Probe)","does":"Build (Probe)(31)의 소환 단계로 바로 들어감","ends":"곧바로 Build (Probe)(31)로 바뀌어 그 자리에서 소환을 시도함","runs":"9프레임마다"}

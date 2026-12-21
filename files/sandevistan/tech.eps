@@ -1,0 +1,116 @@
+// sandevistan: 유닛 슬롯 소모 없는 8슬롯 포즈 박제 잔상 핵심 기법
+// 호출 순서:
+//   1) 초기화(onPluginStart): initSlots()
+//   2) 찍기 프레임 T: prepareRingSlot(keepCount) -> 대상별 stampUnit(...) 또는 stampUnitSafeInit(...)
+//      - Init 무난수 유닛(질럿 65, 울트라리스크 39, 다크 템플러 61, 저글링 37, 벌처 2 등): stampUnit
+//      - Init waitrand 유닛(드라군 66, 마린 0, 히드라 38, 하이 템플러 67 등): stampUnitSafeInit
+//   3) 복구 프레임 T+1: 대상별 restoreUnit(...) / restoreUnitSafeInit(...) -> finishRingStep()
+//   4) 일괄 소거: clearAll() (재개 시 closeAllSlots())
+const UNITS_PLACE_SIZE = 0x662860; // units.dat[36] 배치 크기 XY (4B x 228)
+const UNITS_COMP_IDLE  = 0x662EA0; // units.dat[12] 컴퓨터 기본 오더 (1B x 228)
+const UNITS_HUMAN_IDLE = 0x662268; // units.dat[13] 사람 기본 오더 (1B x 228)
+const UNITS_RET_IDLE   = 0x664898; // units.dat[14] 복귀 기본 오더 (1B x 228)
+const UNITS_GND_WPN    = 0x6636B8; // units.dat[17] 지상 무기 (1B x 228)
+const IMAGES_DRAW_FUNC = 0x669E28; // images.dat[5] 그리기 방식 (1B x 999, 0..17 유효)
+const IMAGES_ISCRIPT   = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999, <411 유효)
+
+const SLOT_BASE        = 203;        // 안개 잔상 허용 더미 ID 203..210 (8슬롯 링버퍼)
+const SLOT_COUNT       = 8;
+const SLOT_LAST        = 210;
+const PLACE_OPEN       = 0x00200020; // 32x32 배치 크기 (시야 내 잔상 1프레임 자동 해제)
+const SAFE_INIT_ISC    = 340;        // 난수/자식생성/소리 없는 Init(playfram 0; wait 125)
+
+const SHADER_NORMAL    = 0;
+const SHADER_SHADOW    = 10; // 검은 그림자 실루엣
+const SHADER_GREEN     = 13; // 초록 실루엣
+const SHADER_HOLO_BLUE = 16; // 파란 홀로그램
+
+var ringSlot = 0;
+
+// --- 생존 가드 ---
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// --- 1) 초기화: 8개 더미 슬롯(203..210) 배치 크기 0 + 트랩/도어 무기 및 유휴 오더 무력화 ---
+function initSlots() {
+    for (var k = SLOT_BASE; k <= SLOT_LAST; k++) {
+        dwwrite(UNITS_PLACE_SIZE + k * 4, 0);
+        bwrite(UNITS_GND_WPN + k, 130);   // 무기 없음
+        bwrite(UNITS_COMP_IDLE + k, 2);   // Guard (트랩 숨김 오더 167 및 정지 오더 23 차단)
+        bwrite(UNITS_HUMAN_IDLE + k, 2);
+        bwrite(UNITS_RET_IDLE + k, 2);
+    }
+    ringSlot = 0;
+}
+
+// --- 2) 찍기 프레임 T: 꼬리 슬롯 1프레임 개방 + 현재 슬롯 0 잠금 ---
+// keepCount: 동시에 유지할 잔상 수 (1..7, 예: 6이면 6포즈 띠 유지)
+function prepareRingSlot(keepCount) {
+    const s = ringSlot & 7;
+    if (keepCount >= 1 && keepCount < SLOT_COUNT) {
+        const old = (s + SLOT_COUNT - keepCount) & 7;
+        dwwrite(UNITS_PLACE_SIZE + (SLOT_BASE + old) * 4, PLACE_OPEN);
+    }
+    dwwrite(UNITS_PLACE_SIZE + (SLOT_BASE + s) * 4, 0);
+    return SLOT_BASE + s;
+}
+
+// Init에 난수가 없는 유닛용 (질럿 65, 울트라리스크 39, 다크 템플러 61, 저글링 37, 벌처 2 등)
+function stampUnit(u, imgId, shader) {
+    if (!isAliveUnit(u)) return;
+    if (shader >= 18) return;
+    bwrite(IMAGES_DRAW_FUNC + imgId, shader);
+    wwrite(u + 0x64, SLOT_BASE + (ringSlot & 7));
+}
+
+// Init에 waitrand가 있는 유닛용 (드라군 66, 마린 0, 히드라 38, 하이 템플러 67 등)
+// 프레임 T 동안만 images.dat[7]을 무난수 스크립트(340)로 바꿔 비대칭 시야 동기 난수 호출을 차단
+function stampUnitSafeInit(u, imgId, shader) {
+    if (!isAliveUnit(u)) return;
+    if (shader >= 18) return;
+    dwwrite(IMAGES_ISCRIPT + imgId * 4, SAFE_INIT_ISC);
+    bwrite(IMAGES_DRAW_FUNC + imgId, shader);
+    wwrite(u + 0x64, SLOT_BASE + (ringSlot & 7));
+}
+
+// --- 3) 복구 프레임 T+1: 전역 DAT 무조건 원복 + 생존 & 동일 슬롯일 때만 unitType 복구 ---
+function restoreUnit(u, origUid, imgId, origShader) {
+    bwrite(IMAGES_DRAW_FUNC + imgId, origShader);
+    if (isAliveUnit(u) && wread(u + 0x64) == SLOT_BASE + (ringSlot & 7)) {
+        wwrite(u + 0x64, origUid);
+    }
+}
+
+function restoreUnitSafeInit(u, origUid, imgId, origShader, origIsc) {
+    dwwrite(IMAGES_ISCRIPT + imgId * 4, origIsc);
+    bwrite(IMAGES_DRAW_FUNC + imgId, origShader);
+    if (isAliveUnit(u) && wread(u + 0x64) == SLOT_BASE + (ringSlot & 7)) {
+        wwrite(u + 0x64, origUid);
+    }
+}
+
+// T+1 복구 마지막에 호출: 꼬리 슬롯을 다시 0으로 잠그고 다음 슬롯으로 이동
+function finishRingStep() {
+    for (var k = SLOT_BASE; k <= SLOT_LAST; k++) {
+        dwwrite(UNITS_PLACE_SIZE + k * 4, 0);
+    }
+    ringSlot = (ringSlot + 1) & 7;
+}
+
+// --- 4) 일괄 소거 및 재개 ---
+function clearAll() {
+    for (var k = SLOT_BASE; k <= SLOT_LAST; k++) {
+        dwwrite(UNITS_PLACE_SIZE + k * 4, PLACE_OPEN);
+    }
+}
+
+function closeAllSlots() {
+    for (var k = SLOT_BASE; k <= SLOT_LAST; k++) {
+        dwwrite(UNITS_PLACE_SIZE + k * 4, 0);
+    }
+    ringSlot = 0;
+}

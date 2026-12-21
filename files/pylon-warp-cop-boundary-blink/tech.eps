@@ -1,0 +1,188 @@
+// pylon-warp-cop-boundary-blink: Pylon-grid Warp-Blink, 600s boundary Anchor Flag drop & Order 154 purge
+
+const UID_ZEALOT = 65;
+const UID_PYLON  = 156;
+const UID_FLAG   = 215;
+
+// 1) Command card table (s_button[65]) & reusable 9-slot BUTTON buffer (180B)
+const S_BUTTON_BASE   = 0x5187E8;
+const S_BUTTON_ZEALOT = 0x518AF4; // 0x5187E8 + 65 * 12
+const BTN_BUF         = 0x517AB8; // 6 x 20B = 120B (capacity 180B)
+const CUR_BUTTON_SET  = 0x68C14C; // force command card rebuild when written 0xFFFF
+
+// Verified BW 1.16 logical button function IDs (Move/Stop/Attack/Patrol/Hold + PlaceCOP)
+const FN_REQ_ALWAYS   = 0x004282D0;
+const FN_REQ_ATTACK   = 0x00428F30;
+const FN_REQ_SINGLE   = 0x004283F0; // SelectionCount == 1 && !GroundedBuilding
+const FN_ACT_MOVE     = 0x00424440;
+const FN_ACT_STOP     = 0x004233F0;
+const FN_ACT_ATTACK   = 0x00424380;
+const FN_ACT_PATROL   = 0x00424140;
+const FN_ACT_HOLD     = 0x00423370;
+const FN_ACT_PLACECOP = 0x00423E90; // opens Order 0x9B placement ghost & sends CMD_Build
+
+// 2) Order Req bytecode table (Order 0x9B PlaceCOP: [0x009B, 0xFF02, 0x00C5, ...])
+const ORDER_REQ_BASE  = 0x514CF8;
+const ORDER_REQ_END   = 0x515214;
+const ORDER_PLACECOP  = 0x009B;
+const OP_CUR_UNIT_IS  = 0xFF02;
+const UID_FLAG_BEACON = 0x00C5;
+
+// 3) units.dat placement size, PSI flag & Flag elevation
+const UNITS_BUILD_DIM = 0x662860; // units.dat[36] (4B: w_u16 | h_u16 << 16)
+const UNITS_FLAGS     = 0x664080; // units.dat[22] (4B bitmask)
+const UNITS_ELEVATION = 0x663150; // units.dat[9]  (1B elevation level)
+const FLAG_REQ_PSI    = 0x00080000;
+const DIM_1X1_TILE    = 32 + 32 * 65536;
+const ELEV_NONCOLLIDE = 12;
+
+// 4) Elapsed game clock (seconds, ticked every 16 frames)
+const ELAPSED_TIME    = 0x58D6F8;
+const CLOCK_PURE_BLINK   = 0; // 500 (< 600): pure Pylon Warp-Blink, 0 Flag drops
+const CLOCK_ANCHOR_PURGE = 1; // 600 (== 600): Warp-Blink + Anchor Flag drop + Order 154 purge
+const CLOCK_LOCKDOWN     = 2; // 601 (>= 601): global Warp Lockdown (ghost self-closes)
+
+var installed      = 0;
+var reqWordAddr    = 0;
+var clockMode      = CLOCK_ANCHOR_PURGE;
+var origBtnCnt     = 0;
+var origBtnPtr     = 0;
+var origBtnPad     = 0;
+var origBuildDim   = 0;
+var origUnitFlags  = 0;
+var origFlagElev   = 0;
+
+function writeButtonEntry(addr, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    dwwrite(addr + 0,  pos + icon * 65536);
+    dwwrite(addr + 4,  reqFn);
+    dwwrite(addr + 8,  actFn);
+    dwwrite(addr + 12, reqVar + actVar * 65536);
+    dwwrite(addr + 16, enaStr + disStr * 65536);
+}
+
+// Dynamically locate Order 0x9B's first unit-ID operand in the Order Req bytecode table.
+function findPlaceCopReqWord() {
+    for (var p = ORDER_REQ_BASE; p < ORDER_REQ_END; p += 2) {
+        if (wread(p) == ORDER_PLACECOP && wread(p + 2) == OP_CUR_UNIT_IS) {
+            const u = wread(p + 4);
+            if (u == UID_FLAG_BEACON || u == UID_ZEALOT) {
+                return p + 4;
+            }
+        }
+    }
+    return 0;
+}
+
+// Apply active clock mode (500 / 600 / 601) to Game+0xE608.
+function applyClockValue(mode) {
+    if (mode == CLOCK_PURE_BLINK) {
+        dwwrite(ELAPSED_TIME, 500);
+    } else if (mode == CLOCK_ANCHOR_PURGE) {
+        dwwrite(ELAPSED_TIME, 600);
+    } else {
+        dwwrite(ELAPSED_TIME, 601);
+    }
+}
+
+// Switch 3-state clock gate with range guard (returns 1 on success, 0 on invalid mode).
+function setClockMode(mode) {
+    if (mode > CLOCK_LOCKDOWN) return 0;
+    clockMode = mode;
+    applyClockValue(clockMode);
+    return 1;
+}
+
+// Cycle mode in gameplay order: 600 (Anchor+Purge) -> 500 (Pure Blink) -> 601 (Lockdown) -> 600.
+function cycleClockMode() {
+    if (clockMode == CLOCK_ANCHOR_PURGE) {
+        return setClockMode(CLOCK_PURE_BLINK);
+    }
+    if (clockMode == CLOCK_PURE_BLINK) {
+        return setClockMode(CLOCK_LOCKDOWN);
+    }
+    return setClockMode(CLOCK_ANCHOR_PURGE);
+}
+
+// Clamp ElapsedTime every frame so the 16-frame engine clock tick never drifts past 600.
+function tickClockGate() {
+    if (installed == 0) return;
+    const cur = dwread(ELAPSED_TIME);
+    if (clockMode == CLOCK_ANCHOR_PURGE) {
+        if (cur != 600) dwwrite(ELAPSED_TIME, 600);
+    } else if (clockMode == CLOCK_PURE_BLINK) {
+        if (cur >= 590 || cur < 450) dwwrite(ELAPSED_TIME, 500);
+    } else {
+        if (cur < 601) dwwrite(ELAPSED_TIME, 601);
+    }
+}
+
+// Install all 6 coupled addresses atomically at map start.
+function installPylonWarpBlink() {
+    if (installed == 1) return 1;
+
+    reqWordAddr = findPlaceCopReqWord();
+    if (reqWordAddr == 0) return 0;
+
+    // Backup original values for clean inspection or restore
+    origBtnCnt    = dwread(S_BUTTON_ZEALOT + 0);
+    origBtnPtr    = dwread(S_BUTTON_ZEALOT + 4);
+    origBtnPad    = dwread(S_BUTTON_ZEALOT + 8);
+    origBuildDim  = dwread(UNITS_BUILD_DIM + UID_ZEALOT * 4);
+    origUnitFlags = dwread(UNITS_FLAGS     + UID_ZEALOT * 4);
+    origFlagElev  = bread(UNITS_ELEVATION  + UID_FLAG);
+
+    // A) Rebuild Zealot's 5 vanilla buttons + append 6th Warp-Blink button at pos=7
+    writeButtonEntry(BTN_BUF + 0,   1, 0x00E4, FN_REQ_ALWAYS, FN_ACT_MOVE,     0, 0, 0x0298, 0);
+    writeButtonEntry(BTN_BUF + 20,  2, 0x00E5, FN_REQ_ALWAYS, FN_ACT_STOP,     0, 0, 0x0299, 0);
+    writeButtonEntry(BTN_BUF + 40,  3, 0x00E6, FN_REQ_ATTACK, FN_ACT_ATTACK,   0, 0, 0x029A, 0);
+    writeButtonEntry(BTN_BUF + 60,  4, 0x00FE, FN_REQ_ALWAYS, FN_ACT_PATROL,   0, 0, 0x029B, 0);
+    writeButtonEntry(BTN_BUF + 80,  5, 0x00FF, FN_REQ_ALWAYS, FN_ACT_HOLD,     0, 0, 0x029C, 0);
+    writeButtonEntry(BTN_BUF + 100, 7, UID_PYLON, FN_REQ_SINGLE, FN_ACT_PLACECOP, 0, 0, 0x02AE, 0);
+    dwwrite(S_BUTTON_ZEALOT + 0, 6);
+    dwwrite(S_BUTTON_ZEALOT + 4, BTN_BUF);
+    dwwrite(S_BUTTON_ZEALOT + 8, 0xFFFF);
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+
+    // B) Allow Zealot (65) in Order 0x9B (PlaceCOP) OrderReq bytecode
+    wwrite(reqWordAddr, UID_ZEALOT);
+
+    // C) Set Zealot placement footprint to exact 1x1 tile (32x32)
+    dwwrite(UNITS_BUILD_DIM + UID_ZEALOT * 4, DIM_1X1_TILE);
+
+    // D) Require friendly Pylon PSI field for placement ghost (non-building Zealot never unpowers)
+    dwwrite(UNITS_FLAGS + UID_ZEALOT * 4, origUnitFlags | FLAG_REQ_PSI);
+
+    // E) Set clock gate to exact 600s overlap boundary (Warp-Blink + Anchor Flag + Order 154)
+    clockMode = CLOCK_ANCHOR_PURGE;
+    dwwrite(ELAPSED_TIME, 600);
+
+    // F) Raise Flag elevation to 12 so newly dropped Flags clear ground-collision bit 0
+    bwrite(UNITS_ELEVATION + UID_FLAG, ELEV_NONCOLLIDE);
+
+    installed = 1;
+    return 1;
+}
+
+// Order 155 / Order 153이 빈 명령 카드(0xE4)로 비운 질럿 명령 카드를 복구한다.
+function restoreBlinkCard(u) {
+    if (installed == 0 || u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (wread(u + 0x94) == 0xE4) {
+        wwrite(u + 0x94, UID_ZEALOT);
+        SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+        return 1;
+    }
+    return 0;
+}
+
+// Verify all 6 coupled addresses remain intact (returns 1 if healthy, 0 otherwise).
+function isChainIntact() {
+    if (installed == 0 || reqWordAddr == 0) return 0;
+    if (dwread(S_BUTTON_ZEALOT + 0) != 6) return 0;
+    if (dwread(S_BUTTON_ZEALOT + 4) != BTN_BUF) return 0;
+    if (wread(reqWordAddr) != UID_ZEALOT) return 0;
+    if (dwread(UNITS_BUILD_DIM + UID_ZEALOT * 4) != DIM_1X1_TILE) return 0;
+    if ((dwread(UNITS_FLAGS + UID_ZEALOT * 4) & FLAG_REQ_PSI) == 0) return 0;
+    if (bread(UNITS_ELEVATION + UID_FLAG) != ELEV_NONCOLLIDE) return 0;
+    return 1;
+}

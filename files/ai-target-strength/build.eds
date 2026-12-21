@@ -1,0 +1,8 @@
+[main]
+input: ai-target-strength-base.scx
+output: ai-target-strength.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

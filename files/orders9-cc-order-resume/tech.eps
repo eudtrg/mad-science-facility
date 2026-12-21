@@ -1,0 +1,145 @@
+// orders9-cc-order-resume:
+// Layer 1: orders.dat[9] 화이트리스트(25종)로 3종 CC 진입 시 orderTargetUnit(+0x5C) 보존.
+// Layer 2: 활성 유닛 순회(0-배열)로 CC 중인 유닛의 이동형 state 1과 주문 state 2 소프트락을 현장 교정.
+// 금지 칸(CUnit+0x74, +0x134, CSprite+0xD/+0xE) 미접근.
+
+const ORDERS_KEEP_TARGET = 0x6651C0; // orders.dat[9] (1B, RW): CC 진입 시 +0x5C 유지 여부
+const ORDERS_TECH_USED   = 0x664E00; // orders.dat[14] (1B): 오더가 소비하는 기술 ID (44=없음)
+const TECH_ENERGY_COST   = 0x656380; // techdata.dat[3] (2B): 기술 소비 마나
+const FIRST_ACTIVE_UNIT  = 0x628430; // 활성 CUnit 연결 리스트 헤드 (+0x04 next)
+const MAX_ENERGY_CLAMP   = 64000;    // 250 * 256 (16비트 오버플로 상한)
+
+const WL_COUNT = 25;
+// 안전 화이트리스트 25종 (전투/추격 6 + 캐리어/리버/수송/실드 9 + 유닛 타깃 주문 10)
+// 원격 채굴·감염 악용 오더 27(InfestMine1), 81(HarvestGas), 85(Harvest1)는 의도적으로 제외.
+const WL_ORDERS = [
+    10, 11, 21, 49, 100, 177,
+    53, 56, 57, 59, 61, 62, 66, 92, 94,
+    113, 115, 120, 121, 135, 143, 180, 182, 184, 185,
+];
+const _origOrders9 = EUDArray(WL_COUNT);
+var _saved = 0;
+
+// 원본 orders.dat[9] 25종 백업 (최초 1회)
+function saveOrders9Originals() {
+    if (_saved != 0) return;
+    for (var i = 0; i < WL_COUNT; i++) {
+        const ord = WL_ORDERS[i];
+        _origOrders9[i] = bread(ORDERS_KEEP_TARGET + ord);
+    }
+    _saved = 1;
+}
+
+// Layer 1: 안전 화이트리스트 25종 활성화 및 악용 위험 오더 3종(27/81/85) 명시적 차단
+function enableOrders9Whitelist() {
+    saveOrders9Originals();
+    for (var i = 0; i < WL_COUNT; i++) {
+        const ord = WL_ORDERS[i];
+        bwrite(ORDERS_KEEP_TARGET + ord, 1);
+    }
+    bwrite(ORDERS_KEEP_TARGET + 27, 0);
+    bwrite(ORDERS_KEEP_TARGET + 81, 0);
+    bwrite(ORDERS_KEEP_TARGET + 85, 0);
+}
+
+// 원본 orders.dat[9] 25종 복원
+function restoreOrders9Whitelist() {
+    if (_saved == 0) return;
+    for (var i = 0; i < WL_COUNT; i++) {
+        const ord = WL_ORDERS[i];
+        bwrite(ORDERS_KEEP_TARGET + ord, _origOrders9[i]);
+    }
+}
+
+// 고스트 계열 5종 판별 (주문 선딜 중 CC 피격 시 +0x4F|=2 안전 탈출 대상)
+function isGhostUnit(uid) {
+    if (uid == 1 || uid == 16 || uid == 99 || uid == 100 || uid == 104) return 1;
+    return 0;
+}
+
+// CastSpell 선딜(state 2) 복구 대상 주문 오더 판별 (orders.dat[14] 동적 조회)
+function isSpellCastOrder(ord, techId) {
+    if (techId >= 44) return 0;
+    if (ord < 113) return 0;
+    if (ord == 125 || ord == 126 || ord == 127 || ord == 128 || ord == 129) return 0;
+    if (ord == 132 || ord == 139 || ord == 176 || ord == 183) return 0;
+    return 1;
+}
+
+// 단일 유닛 CC 현장 가드: 반환값 0=미조치, 1=이동/순찰 리셋, 2=채굴/감염 방어, 3=주문 환급+리셋, 4=고스트 안전 탈출
+function guardCCUnit(u) {
+    if (u == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 0 || dwread(u + 0x0C) == 0) return 0;
+
+    // 3종 CC(락다운 +0x117, 스테이시스 +0x119, 마엘스트롬 +0x124) 중 하나라도 활성일 때만 개입
+    if (bread(u + 0x117) == 0 && bread(u + 0x119) == 0 && bread(u + 0x124) == 0) return 0;
+
+    const st = bread(u + 0x4E);
+
+    // 1) 이동형·순찰 state == 1 리셋 -> CC 해제 즉시 재길찾기 (+0x74 미접근, +0x84 >= 1 사용)
+    if (st == 1) {
+        if (ord == 6 || ord == 14 || ord == 51 || ord == 30 || ord == 66) {
+            bwrite(u + 0x4E, 0);
+            return 1;
+        }
+        if (ord == 152 && bread(u + 0x84) < 8) {
+            bwrite(u + 0x4E, 0);
+            return 1;
+        }
+    }
+
+    // 2) 원격 채굴·감염 악용 오더(27/81/85) 방어: 위험 state 초기화
+    if ((ord == 27 && st == 1) || (ord == 81 && st == 3) || (ord == 85 && (st == 1 || st == 3))) {
+        bwrite(u + 0x4E, 0);
+        return 2;
+    }
+
+    // 3) 주문 시전 선딜(state == 2, orderSignal bit1 == 0) 소프트락 교정
+    if (st == 2 && (bread(u + 0x4F) & 2) == 0) {
+        const techId = bread(ORDERS_TECH_USED + ord);
+        if (isSpellCastOrder(ord, techId) != 0) {
+            const uid = wread(u + 0x64);
+            if (isGhostUnit(uid) != 0) {
+                // 고스트 계열: orderSignal bit1 세트 -> 해제 시 안전 종료
+                bwrite(u + 0x4F, bread(u + 0x4F) | 2);
+                return 4;
+            }
+            // 비고스트 시전자: 소비 마나 1회 환급(상한 클램프) + state 0 리셋
+            const cost = wread(TECH_ENERGY_COST + techId * 2) * 256;
+            var newE = wread(u + 0xA2) + cost;
+            if (newE > MAX_ENERGY_CLAMP) newE = MAX_ENERGY_CLAMP;
+            wwrite(u + 0xA2, newE);
+            bwrite(u + 0x4E, 0);
+            return 3;
+        }
+    }
+
+    return 0;
+}
+
+// Layer 2: 활성 유닛 리스트 전체 0-배열 순회 가드 (매 프레임 호출)
+function guardActiveCCUnits() {
+    var u = dwread(FIRST_ACTIVE_UNIT);
+    var step = 0;
+    var fixed = 0;
+    while (u != 0 && step < 1700) {
+        const res = guardCCUnit(u);
+        if (res != 0) fixed += 1;
+        u = dwread(u + 0x04);
+        step += 1;
+    }
+    return fixed;
+}
+
+// 화이트리스트 25종 활성화 및 27/81/85 차단 상태 점검
+function checkWhitelistState() {
+    if (bread(ORDERS_KEEP_TARGET + 27) != 0) return 0;
+    if (bread(ORDERS_KEEP_TARGET + 81) != 0) return 0;
+    if (bread(ORDERS_KEEP_TARGET + 85) != 0) return 0;
+    for (var i = 0; i < WL_COUNT; i++) {
+        const ord = WL_ORDERS[i];
+        if (bread(ORDERS_KEEP_TARGET + ord) == 0) return 0;
+    }
+    return 1;
+}

@@ -1,0 +1,328 @@
+// chk-unix-phantom-shield-10000-hide-hp-text: 3-act stage, English HUD, [J]/[K]/[L], P8 telemetry
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_TARGET = $L("Location 2");
+const LOC_CAM = $L("Location 3");
+const LOC_ANY = $L("Anywhere");
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const UID_MARINE = 0;
+const UID_SCV = 7;
+const UID_FIREBAT = 32;
+const UID_ZERGLING = 37;
+const UID_REVEALER = 101;
+
+const MARINE_MAX_HP = 40;
+const FIREBAT_MAX_HP = 50;
+
+const ACT1_LEN = 160;
+const ACT2_LEN = 160;
+const ACT2_SPAWN_TICK = 30;
+const ACT2_HEAL_TICK = 60;
+const ACT2_STOP_HP = 10;
+
+const _keyPrev = EUDArray(4);
+const hud = StringBuffer(1024);
+
+var tick = 0;
+var act = 1;
+var actTick = 0;
+
+var contractFlag = 0;
+var curMarShieldDat = 0;
+var curMarHasShieldDat = 0;
+var curFbShieldDat = 0;
+const PHANTOM_SHIELD_RAW = 2560000;
+var maxShieldAbsorbed = 0;
+
+// Act 1 tracking: Left vanilla Firebat (50/50 visible) vs Right phantom-shield Marine (text hidden)
+var fb1 = 0;
+var mar1 = 0;
+var act1FbHp = 0;
+var act1MarHp = 0;
+var act1MarShield = 0;
+var act1Done = 0;
+
+// Act 2 tracking: P3 Zergling bites phantom-shield Marine 40 -> 30 -> 20 -> 10 HP (Green -> Yellow -> Red)
+var mar2 = 0;
+var zerg2 = 0;
+var act2AttackerSpawned = 0;
+var act2AttackerRemoved = 0;
+var act2MarAlive = 0;
+var act2MarHp = 0;
+var act2MarMinHp = 40;
+var act2MarDmgTaken = 0;
+var act2MarShield = 0;
+var act2ColorBand = 3;
+var act2ReachedYellow = 0;
+var act2ReachedRed = 0;
+var act2Done = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setupVision() {
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 864, 960);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 1184, 960);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P3, 864, 960);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P3, 1184, 960);
+}
+
+function setAlliances(p3Hostile) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    if (p3Hostile != 0) SetAllianceStatus(P3, Enemy);
+    else                SetAllianceStatus(P3, Ally);
+
+    setcurpl(P3);
+    if (p3Hostile != 0) {
+        SetAllianceStatus(P1, Enemy);
+        SetAllianceStatus(P2, Enemy);
+    } else {
+        SetAllianceStatus(P1, Ally);
+        SetAllianceStatus(P2, Ally);
+    }
+    setcurpl(cp);
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_FIREBAT, P1);
+    RemoveUnit(UID_ZERGLING, P3);
+    RemoveUnit(UID_SCV, P3);
+}
+
+function observeShieldBypass(u) {
+    const rawSh = T.readUnitShieldRaw(u);
+    if (rawSh < PHANTOM_SHIELD_RAW) {
+        const diff = PHANTOM_SHIELD_RAW - rawSh;
+        if (diff > maxShieldAbsorbed) {
+            maxShieldAbsorbed = diff;
+        }
+    }
+}
+
+function enterAct1() {
+    clearStageUnits();
+    setAlliances(0);
+    act = 1;
+    actTick = 0;
+    act1FbHp = 0;
+    act1MarHp = 0;
+    act1MarShield = 0;
+
+    // Left P1 Firebat at screen (192, 160): vanilla 50 HP, normal wireframe text "50/50"
+    fb1 = spawnPtr(LOC_SPAWN, UID_FIREBAT, P1, 896, 928);
+    // Right P1 Marine at screen (448, 160): 40 HP, phantom shield=10000 hides wireframe text
+    mar1 = spawnPtr(LOC_SPAWN, UID_MARINE, P1, 1152, 928);
+
+    act1FbHp = T.readUnitHp(fb1);
+    act1MarHp = T.readUnitHp(mar1);
+    act1MarShield = T.readUnitShield(mar1);
+    observeShieldBypass(mar1);
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function enterAct2() {
+    clearStageUnits();
+    setAlliances(1);
+    act = 2;
+    actTick = 0;
+    zerg2 = 0;
+    act2AttackerSpawned = 0;
+    act2AttackerRemoved = 0;
+    act2MarMinHp = MARINE_MAX_HP;
+    act2MarDmgTaken = 0;
+    act2MarShield = 0;
+    act2ColorBand = T.BAND_GREEN;
+    act2ReachedYellow = 0;
+    act2ReachedRed = 0;
+
+    // Right P1 Marine at screen (448, 160): stays selected while taking 5-dmg hits
+    mar2 = spawnPtr(LOC_SPAWN, UID_MARINE, P1, 1152, 928);
+    act2MarAlive = T.isUnitAlive(mar2);
+    act2MarHp = T.readUnitHp(mar2);
+    observeShieldBypass(mar2);
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function enterAct3() {
+    clearStageUnits();
+    setAlliances(1);
+    act = 3;
+    actTick = 0;
+
+    // Sandbox: Left Firebat (screen 192, 160), Right Marine (screen 448, 160), P3 SCV below (screen 320, 336)
+    spawnPtr(LOC_SPAWN, UID_FIREBAT, P1, 896, 928);
+    spawnPtr(LOC_SPAWN, UID_MARINE, P1, 1152, 928);
+    spawnPtr(LOC_SPAWN, UID_SCV, P3, 1024, 1104);
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function initStage(contractOk) {
+    contractFlag = contractOk;
+    setupVision();
+    enterAct1();
+}
+
+function nextTick() {
+    tick += 1;
+    actTick += 1;
+}
+
+function updateAct1() {
+    act1FbHp = T.readUnitHp(fb1);
+    act1MarHp = T.readUnitHp(mar1);
+    act1MarShield = T.readUnitShield(mar1);
+    observeShieldBypass(mar1);
+
+    if (actTick >= ACT1_LEN) {
+        act1Done = 1;
+    }
+}
+
+function updateAct2() {
+    if (actTick == ACT2_SPAWN_TICK && act2AttackerSpawned == 0) {
+        zerg2 = spawnPtr(LOC_SPAWN, UID_ZERGLING, P3, 1072, 928);
+        boxLoc(LOC_TARGET, 1152, 928, 32);
+        Order(UID_ZERGLING, P3, LOC_SPAWN, Attack, LOC_TARGET);
+        act2AttackerSpawned = 1;
+    }
+
+    if (actTick == ACT2_HEAL_TICK && act2AttackerRemoved == 0) {
+        ModifyUnitHitPoints(All, UID_ZERGLING, P3, LOC_ANY, 100);
+    }
+
+    act2MarAlive = T.isUnitAlive(mar2);
+    act2MarHp = T.readUnitHp(mar2);
+    act2MarShield = T.readUnitShield(mar2);
+    observeShieldBypass(mar2);
+
+    if (act2MarAlive != 0 && act2MarHp < act2MarMinHp) {
+        act2MarMinHp = act2MarHp;
+    }
+    act2MarDmgTaken = T.readUnitHpDamage(mar2, MARINE_MAX_HP);
+    act2ColorBand = T.calcWireframeColorBand(act2MarHp, MARINE_MAX_HP);
+    if (act2ColorBand == T.BAND_YELLOW) {
+        act2ReachedYellow = 1;
+    }
+    if (act2ColorBand == T.BAND_RED) {
+        act2ReachedRed = 1;
+    }
+
+    if (act2AttackerSpawned != 0 && act2AttackerRemoved == 0 && act2MarHp <= ACT2_STOP_HP) {
+        RemoveUnit(UID_ZERGLING, P3);
+        act2AttackerRemoved = 1;
+    }
+
+    if (actTick >= ACT2_LEN) {
+        if (act2AttackerRemoved == 0) {
+            RemoveUnit(UID_ZERGLING, P3);
+            act2AttackerRemoved = 1;
+        }
+        act2Done = 1;
+    }
+}
+
+function updateStage(contractOk, marShieldDat, marHasShieldDat, fbShieldDat) {
+    contractFlag = contractOk;
+    curMarShieldDat = marShieldDat;
+    curMarHasShieldDat = marHasShieldDat;
+    curFbShieldDat = fbShieldDat;
+
+    if (keyPressed(0, KEY_J) != 0) {
+        enterAct1();
+        return;
+    }
+    if (keyPressed(1, KEY_K) != 0) {
+        enterAct2();
+        return;
+    }
+    if (keyPressed(2, KEY_L) != 0) {
+        enterAct3();
+        return;
+    }
+
+    if (act == 1) {
+        updateAct1();
+    } else if (act == 2) {
+        updateAct2();
+    }
+}
+
+function drawHud() {
+    SetDeaths(P8, SetTo, tick, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, contractFlag, 202);
+    SetDeaths(P8, SetTo, curMarShieldDat, 203);
+    SetDeaths(P8, SetTo, curMarHasShieldDat, 204);
+    SetDeaths(P8, SetTo, act1FbHp, 205);
+    SetDeaths(P8, SetTo, act1MarHp, 206);
+    SetDeaths(P8, SetTo, act2MarMinHp, 207);
+    SetDeaths(P8, SetTo, act2MarDmgTaken, 208);
+    SetDeaths(P8, SetTo, act2ReachedYellow, 209);
+    SetDeaths(P8, SetTo, act2ReachedRed, 210);
+    SetDeaths(P8, SetTo, maxShieldAbsorbed, 211);
+    SetDeaths(P8, SetTo, act1Done, 212);
+    SetDeaths(P8, SetTo, act2Done, 213);
+    SetDeaths(P8, SetTo, act2MarAlive, 214);
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printfAt(8, "\x03[ACT 1/3] UNIx Phantom Shield: Marine Shield={} (Flag={}) vs Firebat={}", curMarShieldDat, curMarHasShieldDat, curFbShieldDat);
+        hud.printfAt(9, "\x04Left Firebat: {} HP (Text ON)   Right Marine: {} HP (Text HIDDEN)", act1FbHp, act1MarHp);
+        hud.printAt(10, "\x07[J] Text Contrast   [K] Damage Color   [L] Sandbox");
+    } else if (act == 2) {
+        hud.printAt(8, "\x03[ACT 2/3] Normal Damage & Wireframe Color (0 Shield Absorbed)");
+        hud.printfAt(9, "\x04Marine HP: {}/40   Color Band: {}/3 (3=G 2=Y 1=R)   Absorbed: {}", act2MarHp, act2ColorBand, maxShieldAbsorbed);
+        hud.printAt(10, "\x07[J] Text Contrast   [K] Damage Color   [L] Sandbox");
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Sandbox: Left Firebat (50/50) vs Right Marine (Text HIDDEN)");
+        hud.printAt(9, "\x04Select Firebat or Marine to compare wireframe; P3 SCV stands below");
+        hud.printAt(10, "\x07[J] Text Contrast   [K] Damage Color   [L] Sandbox");
+    }
+    setcurpl(cp);
+}

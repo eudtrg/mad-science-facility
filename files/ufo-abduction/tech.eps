@@ -1,0 +1,240 @@
+// ufo-abduction: 특수 오버레이 좌표(.los) 보유 공중 전투기의 Order 97 납치 비행과 격추 생환
+// 호출 순서:
+//   1) 초기화 1회:  enableAbductCarrier(carrierUid) + guardAbductOverlay(victimUid) (+ 선택 suppressWorkerFlee())
+//   2) 납치 발동:   isInAbductRange(carrier, vic) 확인 후 triggerAbduction(carrier, vic, retX, retY)
+//   3) 매 프레임:   납치 성립 확인(isCarryingVictim) 후 guardAbduction(carrier, vic) 호출
+//                    - 반환 2: 피납치자 선 사망으로 비상 정리 완료 (크래시 차단)
+//                    - 반환 4: 지상 생환 완료 -> 비파워업 유닛은 releaseRescuedUnit(vic, ORD_PLAYER_GUARD)로 정상 오더 복귀
+//   4) 종료/복구:   restoreAbductCarrier / restoreAbductOverlay / restoreWorkerFlee로 전역 DAT 원복
+const UNITS_ADV_FLAGS     = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+const UNITS_SPACE_PROV    = 0x660988; // units.dat[48] 수송 공간 (1B x 228, 수송선 차단 읽기 전용)
+const IMAGES_FULL_ISCRIPT = 0x66D4D8; // images.dat[3] 전체 iscript 허용 플래그 (1B x 999)
+const ORDERS_FLEEABLE     = 0x664C80; // orders.dat[11] 피격 자동 도주 허용 플래그 (1B x 189)
+
+const UNIT_POWERUP_SWAP   = 219;      // 카이다린 크리스탈 (파워업 비트 0x800 보유, 같은 틱 임시 전환용)
+const ORD_PLAYER_GUARD    = 3;        // 일반 대기/경계 오더
+const ORD_FLAG_DROP       = 17;       // 깃발(215) 제자리 투하 시 엔진이 부여하는 오더
+const ORD_NOTHING         = 23;       // 납치 숨김 중 엔진이 부여하는 오더
+const ORD_POWERUP_IDLE    = 97;       // 파워업 픽업 및 숨김 해제 오더
+const ORD_HOLD_POSITION   = 107;      // 위치 사수 오더
+const ABDUCT_RANGE_PX     = 22;       // 엔진 탐색 반경(24px) 안쪽 안전 판정 마진
+
+// --- 0) 생존 및 화이트리스트 안전성 가드 ---
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 원판 특수 오버레이(.los != 0) 보유 비일꾼 안전 운반자 15종 화이트리스트
+// 공중 9종: 레이스(8,21), 사이언스 베슬(9,22), 배틀크루저(12,27,28,29,102)
+// 지상 6종: 골리앗(3,17), 시즈탱크 탱크모드(5,23), 시즈탱크 시즈모드(25,30)
+function isSafeAbductCarrierUid(uid) {
+    if (uid == 8 || uid == 9 || uid == 12) return 1;
+    if (uid == 21 || uid == 22 || uid == 27 || uid == 28 || uid == 29 || uid == 102) return 1;
+    if (uid == 3 || uid == 5 || uid == 17 || uid == 23 || uid == 25 || uid == 30) return 1;
+    return 0;
+}
+
+// Order 97 픽업 시 엔진이 운반자 등에 부착하는 오버레이 이미지 번호 계산
+function getAbductOverlayImg(uid) {
+    if (uid == 128) return 958;
+    if (uid == 129) return 959;
+    return uid + 177;
+}
+
+// 피납치 대상 안전성 검사
+// 차단: 공용체 사망 크래시 유발(고스트류 1/16/99/100/104, 사일로 108, 해처리류 131..133, 나이더스 134, 파일런 156),
+//       건물(0x1)/공중(0x4)/일꾼(0x8)/보조유닛(0x10)/자원(0x2000), 수송선(space>0), 버로우(CUnit+0xDC & 0x10),
+//       운반 오버레이 Death 슬롯 미선언 4종(에그 36, 저글링 37, 히드라 38, 헌터 킬러 53)
+function isSafeAbductVictim(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (uid == 1 || uid == 16 || uid == 99 || uid == 100 || uid == 104) return 0;
+    if (uid == 108 || uid == 131 || uid == 132 || uid == 133 || uid == 134 || uid == 156) return 0;
+    if (uid == 36 || uid == 37 || uid == 38 || uid == 53) return 0;
+    if ((dwread(UNITS_ADV_FLAGS + uid * 4) & 0x201D) != 0) return 0;
+    if (bread(UNITS_SPACE_PROV + uid) != 0) return 0;
+    if ((dwread(u + 0xDC) & 0x10) != 0) return 0;
+    return 1;
+}
+
+// --- 1) 전역 DAT 설정 및 원본 백업/복구 ---
+// 화이트리스트 운반자 종류에 일꾼 비트(0x8) 부여 후 원본 4B 반환 (비허용 종류는 0 반환)
+// 전역 영향: 전 플레이어 동종 유닛에 피격 도주 및 일꾼 AI 판정 적용
+function enableAbductCarrier(uid) {
+    if (isSafeAbductCarrierUid(uid) == 0) return 0;
+    const addr = UNITS_ADV_FLAGS + uid * 4;
+    const orig = dwread(addr);
+    dwwrite(addr, orig | 0x8);
+    return orig;
+}
+
+// units.dat[22] 원본 플래그 복구
+function restoreAbductCarrier(uid, origFlags) {
+    if (uid >= 228) return;
+    dwwrite(UNITS_ADV_FLAGS + uid * 4, origFlags);
+}
+
+// 피납치 대상의 운반 오버레이 이미지에 전체 iscript 플래그를 0으로 꺼 이동/공격 시 미선언 애니 차단
+// 반환값: 원본 images.dat[3] 1바이트 (복구용)
+function guardAbductOverlay(victimUid) {
+    if (victimUid >= 228) return 0;
+    const img = getAbductOverlayImg(victimUid);
+    const addr = IMAGES_FULL_ISCRIPT + img;
+    const orig = bread(addr);
+    bwrite(addr, 0);
+    return orig;
+}
+
+// images.dat[3] 원본 플래그 복구
+function restoreAbductOverlay(victimUid, origFull) {
+    if (victimUid >= 228) return;
+    const img = getAbductOverlayImg(victimUid);
+    bwrite(IMAGES_FULL_ISCRIPT + img, origFull);
+}
+
+// 선택: 대기 상태(Order 2/3) 피격 시 일꾼 자동 도주 억제, 원본 2바이트를 패킹해 반환
+// 전역 영향: 전 플레이어 모든 유닛(SCV, 드론, 프로브 포함)의 대기 상태 피격 도주 억제
+function suppressWorkerFlee() {
+    const orig2 = bread(ORDERS_FLEEABLE + 2);
+    const orig3 = bread(ORDERS_FLEEABLE + 3);
+    bwrite(ORDERS_FLEEABLE + 2, 0);
+    bwrite(ORDERS_FLEEABLE + 3, 0);
+    return orig2 | (orig3 << 8);
+}
+
+// orders.dat[11] Order 2/3 원본 복구
+function restoreWorkerFlee(origPacked) {
+    bwrite(ORDERS_FLEEABLE + 2, origPacked & 0xFF);
+    bwrite(ORDERS_FLEEABLE + 3, (origPacked >> 8) & 0xFF);
+}
+
+// --- 2) 같은 틱 종류 전환 기반 복귀 좌표 기록 및 운반 상태 조회 ---
+// 피납치자 CUnit+0xD0에 착지 불가 지형 격추 시 사용할 복귀 좌표 기록 (성공 1, 실패 0)
+function setAbductReturnPos(vic, retX, retY) {
+    if (isSafeAbductVictim(vic) == 0) return 0;
+    const orig = wread(vic + 0x64);
+    const isPwr = dwread(UNITS_ADV_FLAGS + orig * 4) & 0x800;
+    if (isPwr == 0) wwrite(vic + 0x64, UNIT_POWERUP_SWAP);
+    dwwrite(vic + 0xD0, (retX & 0xFFFF) | ((retY & 0xFFFF) << 16));
+    if (isPwr == 0) wwrite(vic + 0x64, orig);
+    return 1;
+}
+
+// 피납치자 CUnit+0xD4에서 현재 운반 중인 운반자 포인터 조회
+function readAbductCarrier(vic) {
+    if (isUnitAlive(vic) == 0) return 0;
+    const orig = wread(vic + 0x64);
+    if (orig >= 228) return 0;
+    const isPwr = dwread(UNITS_ADV_FLAGS + orig * 4) & 0x800;
+    if (isPwr == 0) wwrite(vic + 0x64, UNIT_POWERUP_SWAP);
+    const carrier = dwread(vic + 0xD4);
+    if (isPwr == 0) wwrite(vic + 0x64, orig);
+    return carrier;
+}
+
+// 운반자 CUnit+0xC0에서 현재 들고 있는 피납치자 포인터 조회 (일꾼 비트 활성 운반자 전용)
+function getCarriedVictim(carrier) {
+    if (isUnitAlive(carrier) == 0) return 0;
+    const uid = wread(carrier + 0x64);
+    if (uid >= 228) return 0;
+    if ((dwread(UNITS_ADV_FLAGS + uid * 4) & 0x8) == 0) return 0;
+    return dwread(carrier + 0xC0);
+}
+
+// 두 유닛이 납치 판정 사각 반경 이내인지 확인
+function isInAbductRange(carrier, vic) {
+    if (isUnitAlive(carrier) == 0 || isUnitAlive(vic) == 0) return 0;
+    const cx = wread(carrier + 0x28);
+    const cy = wread(carrier + 0x2A);
+    const vx = wread(vic + 0x28);
+    const vy = wread(vic + 0x2A);
+    if (cx + ABDUCT_RANGE_PX < vx || cx > vx + ABDUCT_RANGE_PX) return 0;
+    if (cy + ABDUCT_RANGE_PX < vy || cy > vy + ABDUCT_RANGE_PX) return 0;
+    return 1;
+}
+
+// --- 3) 납치 발동 및 매 프레임 안전 가드 ---
+// 운반자가 피납치자 22px 이내일 때 복귀 좌표 설정 후 Order 97 즉시 주입 (성공 1, 실패 0)
+function triggerAbduction(carrier, vic, retX, retY) {
+    if (isUnitAlive(carrier) == 0 || isSafeAbductVictim(vic) == 0) return 0;
+    const cuid = wread(carrier + 0x64);
+    if (isSafeAbductCarrierUid(cuid) == 0) return 0;
+    if ((dwread(UNITS_ADV_FLAGS + cuid * 4) & 0x8) == 0) return 0;
+    if (dwread(carrier + 0xC0) != 0) return 0;
+    if (isInAbductRange(carrier, vic) == 0) return 0;
+
+    if (setAbductReturnPos(vic, retX, retY) == 0) return 0;
+    bwrite(vic + 0x4E, 0);
+    bwrite(vic + 0x85, 0);
+    bwrite(vic + 0x4D, ORD_POWERUP_IDLE);
+    return 1;
+}
+
+// 운반자가 해당 피납치자를 실제로 납치해 운반 중인지 확인
+function isCarryingVictim(carrier, vic) {
+    if (vic == 0) return 0;
+    if (getCarriedVictim(carrier) == vic) return 1;
+    return 0;
+}
+
+// 비상 정리 가드: 납치 도중 피납치자가 먼저 사망하거나 제거될 때 운반자 댕글링 포인터 및 운반 플래그 소거
+// CUnit+0xE0 쓰기 시 CUnit+0xE4 시야 마스크가 함께 0으로 덮이는 특성을 감안해 +0xE4를 백업 후 즉시 복원
+function abortAbduction(carrier) {
+    if (carrier == 0 || dwread(carrier + 0x0C) == 0) return;
+    const uid = wread(carrier + 0x64);
+    const vis = dwread(carrier + 0xE4);
+    dwwrite(carrier + 0xE0, 0);
+    dwwrite(carrier + 0xE4, vis);
+    if (uid < 228 && (dwread(UNITS_ADV_FLAGS + uid * 4) & 0x8) != 0) {
+        dwwrite(carrier + 0xC0, 0);
+    }
+}
+
+// 납치 성립 이후 매 프레임 감시 가드
+// 반환: 1=납치 비행 유지, 2=피납치자 선 사망으로 비상 정리 완료,
+//       3=운반자 격추/제거 후 생환 숨김 해제 진행 중, 4=지상 생환 완료, 0=종료/무관
+function guardAbduction(carrier, vic) {
+    if (vic == 0) return 0;
+    const held = getCarriedVictim(carrier);
+    if (held == vic) {
+        if (isUnitAlive(vic) == 0) {
+            abortAbduction(carrier);
+            return 2;
+        }
+        // 숨김 상태에서는 감소하지 않고, 지상 복귀 직후 감소해 숨김 해제 완료와 즉시 재납치 방지를 겸함
+        bwrite(vic + 0x85, 8);
+        return 1;
+    }
+    if (isUnitAlive(vic) == 0) return 0;
+    const ord = bread(vic + 0x4D);
+    if ((ord == ORD_POWERUP_IDLE || ord == ORD_FLAG_DROP) && readAbductCarrier(vic) == 0) {
+        const qt = bread(vic + 0x85);
+        if (qt == 0) {
+            // 오더 전환 직후 타이머가 0으로 초기화되므로 8로 재장전해 숨김 해제와 가시 목록 복귀 대기
+            bwrite(vic + 0x85, 8);
+            return 3;
+        }
+        if (qt == 8) return 3;
+        return 4;
+    }
+    return 0;
+}
+
+// 지상 생환 완료(guardAbduction == 4)된 비파워업 유닛을 정상 오더(예: ORD_PLAYER_GUARD, ORD_HOLD_POSITION)로 복귀
+function releaseRescuedUnit(vic, nextOrder) {
+    if (isUnitAlive(vic) == 0) return 0;
+    const vx = wread(vic + 0x28);
+    const vy = wread(vic + 0x2A);
+    wwrite(vic + 0x58, vx);
+    wwrite(vic + 0x5A, vy);
+    bwrite(vic + 0x4E, 0);
+    bwrite(vic + 0x85, 0);
+    bwrite(vic + 0x4D, nextOrder);
+    return 1;
+}

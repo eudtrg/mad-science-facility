@@ -1,0 +1,309 @@
+// chain-glaive: 3막 시연 무대, 단발 사격 제어, HUD, P8 관측, 내부 표적 소실 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT      = 0x628438;
+const UNITS_GND_WEAP = 0x6636B8;
+const UNITS_AIR_WEAP = 0x6616E0;
+const UNITS_ARMOR    = 0x65FEC8;
+
+const WEP_MUTALISK   = 48;
+const WEP_KUKULZA    = 49;
+
+const bio    = EUDArray(3);
+const immune = EUDArray(3);
+const topU   = EUDArray(3);
+const botU   = EUDArray(3);
+
+var t             = 0;
+var s1Shooter     = 0;
+var s1Fired       = 0;
+var s2Shooter     = 0;
+var s2Fired       = 0;
+var topShooter    = 0;
+var botShooter    = 0;
+var topFired      = 0;
+var botFired      = 0;
+var s1Done        = 0;
+var s2KillDone    = 0;
+var s2BroodDone   = 0;
+var s3TopDone     = 0;
+var s3BotDone     = 0;
+var stressTarget0 = 0;
+var stressDone    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) != u) return u;
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, uid, P1, $L("Location 1"), owner);
+    return u;
+}
+
+function fireSingleShot(shooter, target) {
+    if (shooter == 0 || target == 0) return;
+    dwwrite(shooter + 0x5C, target);
+    bwrite(shooter + 0x4E, 0);
+    bwrite(shooter + 0x55, 0);
+    bwrite(shooter + 0x56, 0);
+    bwrite(shooter + 0x85, 0);
+    bwrite(shooter + 0x4D, 10);
+}
+
+function lockAfterFirstVolley(shooter, firedFlag) {
+    if (shooter == 0) return firedFlag;
+    if (firedFlag == 0) {
+        if (bread(shooter + 0x55) > 0 || bread(shooter + 0x56) > 0) {
+            bwrite(shooter + 0x55, 240);
+            bwrite(shooter + 0x56, 240);
+            bwrite(shooter + 0x4E, 0);
+            bwrite(shooter + 0x4D, 107);
+            return 1;
+        }
+    } else {
+        bwrite(shooter + 0x55, 240);
+        bwrite(shooter + 0x56, 240);
+    }
+    return firedFlag;
+}
+
+function countLockedBio() {
+    var cnt = 0;
+    for (var i = 0; i < 3; i++) {
+        if (bio[i] != 0 && bread(bio[i] + 0x4D) != 0 && bread(bio[i] + 0x117) > 0) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function countSlainImmune() {
+    var slain = 0;
+    for (var i = 0; i < 3; i++) {
+        if (immune[i] == 0 || bread(immune[i] + 0x4D) == 0 || dwread(immune[i] + 0x08) == 0) {
+            slain += 1;
+        }
+    }
+    return slain;
+}
+
+function countBroodlings() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == 40 && bread(u + 0x4D) != 0 && dwread(u + 0x08) > 0) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function readHpInt(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function countAliveTop() {
+    var alive = 0;
+    for (var i = 0; i < 3; i++) {
+        if (topU[i] != 0 && bread(topU[i] + 0x4D) != 0 && dwread(topU[i] + 0x08) > 0) {
+            alive += 1;
+        }
+    }
+    return alive;
+}
+
+function countAliveBot() {
+    var alive = 0;
+    for (var i = 0; i < 3; i++) {
+        if (botU[i] != 0 && bread(botU[i] + 0x4D) != 0 && dwread(botU[i] + 0x08) > 0) {
+            alive += 1;
+        }
+    }
+    return alive;
+}
+
+function initStage() {
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 표적 반격 비활성화(히드라, 시즈 탱크, 아콘, 리버) 및 3막 시즈 탱크 방어력 0 설정
+    bwrite(UNITS_GND_WEAP + 38, 130);
+    bwrite(UNITS_AIR_WEAP + 38, 130);
+    bwrite(UNITS_GND_WEAP + 5,  130);
+    bwrite(UNITS_GND_WEAP + 6,  130);
+    bwrite(UNITS_GND_WEAP + 68, 130);
+    bwrite(UNITS_AIR_WEAP + 68, 130);
+    bwrite(UNITS_GND_WEAP + 83, 130);
+    bwrite(UNITS_AIR_WEAP + 83, 130);
+    bwrite(UNITS_ARMOR + 5, 0);
+
+    boxLoc($L("Location 1"), 864, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+}
+
+function setupAct1() {
+    s1Shooter = spawnUnit(43, P1, 832, 960);
+    if (s1Shooter != 0) bwrite(s1Shooter + 0x4D, 107);
+
+    bio[0] = spawnUnit(39, P2, 1176, 960); // 선두 추월 울트라리스크 (생체)
+    bio[1] = spawnUnit(38, P2, 1144, 928); // 상단 히드라리스크 (생체)
+    bio[2] = spawnUnit(38, P2, 1144, 992); // 하단 히드라리스크 (생체)
+
+    boxLoc($L("Location 1"), 1008, 960, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function setupAct2() {
+    RemoveUnit("(men)", P1);
+    RemoveUnit("(men)", P2);
+    s2Shooter = spawnUnit(55, P1, 832, 960); // Kukulza (Mutalisk), W=49
+    if (s2Shooter != 0) bwrite(s2Shooter + 0x4D, 107);
+
+    immune[0] = spawnUnit(68, P2, 1040, 960); // Protoss Archon (브루들링 면역)
+    immune[1] = spawnUnit(83, P2, 1104, 960); // Protoss Reaver (브루들링 면역)
+    immune[2] = spawnUnit(83, P2, 1168, 960); // Protoss Reaver (64px 간격, 96px 반경 내)
+}
+
+function setupAct3() {
+    RemoveUnit("(men)", P1);
+    RemoveUnit("(men)", P2);
+
+    topShooter = spawnUnit(43, P1, 832, 880);
+    botShooter = spawnUnit(55, P1, 832, 1024);
+    if (topShooter != 0) bwrite(topShooter + 0x4D, 107);
+    if (botShooter != 0) bwrite(botShooter + 0x4D, 107);
+
+    for (var i = 0; i < 3; i++) {
+        topU[i] = spawnUnit(5, P2, 1040 + i * 56, 880);  // 상단 시즈 탱크 3대 (150 HP, 방어 0)
+        botU[i] = spawnUnit(5, P2, 1040 + i * 56, 1024); // 하단 시즈 탱크 3대 (세로 간격 144px > 96px)
+    }
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+function drawHud() {
+    if (t <= 378) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 120) {
+            var locked = countLockedBio();
+            eprintf("\x03[1/3] \x041-Shot Bio Chain Lockdown  \x07Frozen Bio: {}/3  \x03Shots: {}", locked, s1Fired);
+        } else if (t < 248) {
+            var slain = countSlainImmune();
+            var broods = countBroodlings();
+            eprintf("\x03[2/3] \x041-Shot Immune Chain Broodling (Archon + 2 Reavers)  \x07Slain: {}/3  \x03Broodlings: {}", slain, broods);
+        } else {
+            var topAlive = countAliveTop();
+            var botAlive = countAliveBot();
+            eprintf("\x03[3/3] \x041-Shot 150 Dmg  \x03Top Normal: {}/3 Alive  \x04|  \x07Bot Full Bounce: {}/3 Alive", topAlive, botAlive);
+        }
+        setcurpl(cp);
+    }
+}
+
+function tickStress() {
+    // 공개 시연(376프레임) 종료 뒤 스트레스 검증: 바운스 비행 도중 표적 전멸 시 탄 안전 소멸
+    if (t == 384) {
+        stressTarget0 = spawnUnit(5, P2, 1040, 1024);
+        spawnUnit(5, P2, 1096, 1024);
+        spawnUnit(5, P2, 1152, 1024);
+        bwrite(botShooter + 0x55, 0);
+        bwrite(botShooter + 0x56, 0);
+        fireSingleShot(botShooter, stressTarget0);
+    }
+    if (t == 392) {
+        KillUnit("(men)", P2);
+    }
+    if (t == 424 && stressDone == 0) {
+        if (dwread(botShooter + 0x08) > 0) {
+            stressDone = 1;
+            SetDeaths(P8, SetTo, 1, 205);
+        }
+    }
+}
+
+function updateStage() {
+    // [1/3] 돌진 후 평타 1발 -> 생체 3기 전원 3연쇄 락다운 빙결 (t=1..120)
+    if (t == 4) {
+        boxLoc($L("Location 1"), 1160, 960, 96);
+        boxLoc($L("Location 2"), 848, 960, 24);
+        Order("(men)", P2, $L("Location 1"), Move, $L("Location 2"));
+    }
+    if (t == 26) {
+        fireSingleShot(s1Shooter, bio[0]);
+    }
+    if (t > 26 && t < 120) {
+        s1Fired = lockAfterFirstVolley(s1Shooter, s1Fired);
+        if (s1Done == 0 && countLockedBio() == 3) {
+            s1Done = 1;
+            SetDeaths(P8, SetTo, 1, 200);
+        }
+    }
+
+    // [2/3] 브루들링 면역 표적(아콘 1 + 리버 2)에 평타 1발 -> 3연쇄 즉사 및 6기 부화 (t=120..248)
+    if (t >= 121 && t <= 140) {
+        for (var i = 0; i < 3; i++) {
+            if (immune[i] != 0 && bread(immune[i] + 0x4D) != 0 && dwread(immune[i] + 0x08) > 0) {
+                bwrite(immune[i] + 0x4D, 3);
+            }
+        }
+    }
+    if (t == 138) {
+        fireSingleShot(s2Shooter, immune[0]);
+    }
+    if (t > 138 && t < 248) {
+        s2Fired = lockAfterFirstVolley(s2Shooter, s2Fired);
+        if (s2KillDone == 0 && countSlainImmune() == 3) {
+            s2KillDone = 1;
+            SetDeaths(P8, SetTo, 1, 201);
+        }
+        if (s2BroodDone == 0 && countBroodlings() >= 6) {
+            s2BroodDone = 1;
+            SetDeaths(P8, SetTo, 1, 202);
+        }
+    }
+
+    // [3/3] 150 공격력 동시 1발 비교: 상단 일반(2/3 생존) vs 하단 무감쇠(0/3 전멸) (t=248..378)
+    if (t >= 249 && t <= 378) {
+        for (var i = 0; i < 3; i++) {
+            if (topU[i] != 0 && bread(topU[i] + 0x4D) != 0 && dwread(topU[i] + 0x08) > 0) bwrite(topU[i] + 0x4D, 3);
+            if (botU[i] != 0 && bread(botU[i] + 0x4D) != 0 && dwread(botU[i] + 0x08) > 0) bwrite(botU[i] + 0x4D, 3);
+        }
+    }
+    if (t == 266) {
+        fireSingleShot(topShooter, topU[0]);
+        fireSingleShot(botShooter, botU[0]);
+    }
+    if (t > 266 && t <= 378) {
+        topFired = lockAfterFirstVolley(topShooter, topFired);
+        botFired = lockAfterFirstVolley(botShooter, botFired);
+        if (s3TopDone == 0 && topFired == 1 && countAliveTop() == 2
+            && readHpInt(topU[0]) == 0 && readHpInt(topU[1]) == 100
+            && readHpInt(topU[2]) > 120 && readHpInt(topU[2]) < 140) {
+            s3TopDone = 1;
+            SetDeaths(P8, SetTo, 1, 203);
+        }
+        if (s3BotDone == 0 && botFired == 1 && countAliveBot() == 0) {
+            s3BotDone = 1;
+            SetDeaths(P8, SetTo, 1, 204);
+        }
+    }
+
+    drawHud();
+    tickStress();
+}

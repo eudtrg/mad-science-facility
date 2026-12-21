@@ -1,0 +1,8 @@
+[main]
+input: text-buffer-inplace-fade-typing-base.scx
+output: text-buffer-inplace-fade-typing.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

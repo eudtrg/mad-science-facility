@@ -1,0 +1,203 @@
+// 보스 기함 편대 AI 핵심 기법:
+// - CUnit+0x34 최저 속도 기함 선정 + 고속 호위병 128px 보폭 테더 (Order 158)
+// - Order 159 디텍터 자동 호위 (units.dat[12]=159, units.dat[21]=3)
+// - units.dat[21] bit 0 (0x660178) 1바이트 웨이브 봉인·즉시 해금
+
+const AISCRIPT_PTR     = 0x68C104;
+const PLAYER_TYPE_BASE = 0x57EEE8; // + 36 * player (1 = Computer)
+const ELAPSED_SEC      = 0x58D6F8; // >= 10초부터 AI 웨이브 차출기 개방
+const UNITS_AI_TYPE    = 0x660178; // units.dat[21] (bit 0 = 웨이브 게이트, bit 1 = 비가드)
+const UNITS_COMP_IDLE  = 0x662EA0; // units.dat[12] (159 = 디텍터 자동 호위 오더)
+
+const OP_START_TOWN     = 0x03;
+const OP_ATTACK_CLEAR   = 0x0B;
+const OP_ATTACK_ADD     = 0x0C;
+const OP_ATTACK_PREPARE = 0x0D;
+const OP_STOP           = 0x24;
+const OP_START_CAMPAIGN = 0x38;
+
+var aiBase    = 0;
+var pb3fEntry = 0;
+var pb3fOrig0 = 0;
+var pb3fOrig1 = 0;
+var pb3fOrig2 = 0;
+var pb3fOrig3 = 0;
+var tailBase  = 0;
+var pc        = 0;
+var ready     = 0;
+
+function isAliveUnit(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+function readU32Unaligned(addr) {
+    return wread(addr) + wread(addr + 2) * 65536;
+}
+
+function emitB(v) {
+    bwrite(aiBase + pc, v & 0xFF);
+    pc += 1;
+}
+
+function emitW(v) {
+    bwrite(aiBase + pc, v & 0xFF);
+    bwrite(aiBase + pc + 1, (v / 256) & 0xFF);
+    pc += 2;
+}
+
+function emitAttackAdd(cnt, uid) {
+    emitB(OP_ATTACK_ADD);
+    emitB(cnt);
+    emitW(uid);
+}
+
+// *0x68C104 비정렬 헤더에서 "PB3F" 항목과 끝 센티널을 찾아 꼬리 버퍼 시작 오프셋을 확보한다.
+function initAiTailRuntime() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    const hdrOff = readU32Unaligned(aiBase);
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var foundEnd  = 0;
+    for (var i = 0; i < 512; i++) {
+        const lo = wread(aiBase + off);
+        const hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            foundEnd = off;
+            break;
+        }
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (foundPb3f == 0 || foundEnd == 0) return 0;
+
+    const base = (foundEnd + 24) & 0xFFFFFFFC;
+    if (base >= 0xFF00) return 0;
+
+    pb3fEntry = foundPb3f;
+    pb3fOrig0 = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1 = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2 = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3 = bread(aiBase + pb3fEntry + 7);
+    tailBase  = base;
+    ready     = 1;
+    return 1;
+}
+
+// P1~P8(player < 8) 가드 후 "PB3F" 오프셋을 0프레임 브래킷 치환해 실행하고 즉시 원복한다.
+function runTailScriptAt(player, slotOff, x, y) {
+    if (ready == 0 && initAiTailRuntime() == 0) return 0;
+    if (player >= 8) return 0;
+    const codeOff = tailBase + slotOff;
+    if (codeOff >= 0xFFF0) return 0;
+
+    const x1 = (x > 96) ? (x - 96) : 0;
+    const y1 = (y > 96) ? (y - 96) : 0;
+    setloc($L("Location 1"), x1, y1, x + 96, y + 96);
+
+    const patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, codeOff & 0xFF);
+    bwrite(patchAddr + 1, (codeOff / 256) & 0xFF);
+    bwrite(patchAddr + 2, 0);
+    bwrite(patchAddr + 3, 0);
+
+    const prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", $L("Location 1"));
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+// 대상 슬롯(P1~P8)을 컴퓨터로 전환하고 10초 문턱을 열어 AI 편대 엔진을 준비한다.
+function setupAiFormation(player, minElapsedSec) {
+    if (player >= 8) return 0;
+    bwrite(PLAYER_TYPE_BASE + player * 36, 1);
+    if (dwread(ELAPSED_SEC) < minElapsedSec) {
+        dwwrite(ELAPSED_SEC, minElapsedSec);
+    }
+    return initAiTailRuntime();
+}
+
+// 디텍터(예: 사이언스 베슬 9)를 옵저버·오버로드와 동일한 Order 159 자동 호위 규격으로 설정한다.
+function enableAutoEscortDetector(uid) {
+    if (uid >= 228) return 0;
+    bwrite(UNITS_COMP_IDLE + uid, 159);
+    bwrite(UNITS_AI_TYPE + uid, 3);
+    return 1;
+}
+
+// units.dat[21] bit 0(0x01)만 토글해 웨이브 출격 게이트를 봉인·해금한다.
+// 건물·일꾼 크래시를 막기 위해 bit 1(0x02, 비가드 플래그)은 절대 건드리지 않는다.
+function setWaveGate(uid, sealed) {
+    if (uid >= 228) return 0;
+    const cur = bread(UNITS_AI_TYPE + uid);
+    if (sealed != 0) bwrite(UNITS_AI_TYPE + uid, cur | 0x01);
+    else bwrite(UNITS_AI_TYPE + uid, cur & 0xFE);
+    return 1;
+}
+
+// 보스 기함의 CUnit+0x34(flingyTopSpeed)를 실시간 변경한다.
+function setFlagshipSpeed(u, speed) {
+    if (isAliveUnit(u) == 0) return 0;
+    dwwrite(u + 0x34, speed);
+    return 1;
+}
+
+// 1파 출격 준비: start_town + start_campaign + attack_clear + 기함 1 + 호위병 N + attack_prepare + stop.
+function launchFormationWave1(player, bossUid, escortUid, escortCnt, x, y) {
+    if (ready == 0 && initAiTailRuntime() == 0) return 0;
+    if (player >= 8 || bossUid >= 228 || escortUid >= 228) return 0;
+    pc = tailBase + 0x00;
+    emitB(OP_START_TOWN);
+    emitB(OP_START_CAMPAIGN);
+    emitB(OP_ATTACK_CLEAR);
+    emitAttackAdd(1, bossUid);
+    emitAttackAdd(escortCnt, escortUid);
+    emitB(OP_ATTACK_PREPARE);
+    emitB(OP_STOP);
+    return runTailScriptAt(player, 0x00, x, y);
+}
+
+// 후속 정예 웨이브 집결 등록: 봉인된 병과(units.dat[21] bit 0 = 1)는 state 8에 대기한다.
+function armReinforceWave(player, unitUid, unitCnt, x, y) {
+    if (ready == 0 && initAiTailRuntime() == 0) return 0;
+    if (player >= 8 || unitUid >= 228) return 0;
+    pc = tailBase + 0x40;
+    emitB(OP_ATTACK_CLEAR);
+    emitAttackAdd(unitCnt, unitUid);
+    emitB(OP_ATTACK_PREPARE);
+    emitB(OP_STOP);
+    return runTailScriptAt(player, 0x40, x, y);
+}
+
+// 현재 공격 집결 목록과 state 8 구역을 안전하게 비운다.
+function clearAttackForce(player, x, y) {
+    if (ready == 0 && initAiTailRuntime() == 0) return 0;
+    if (player >= 8) return 0;
+    pc = tailBase + 0x80;
+    emitB(OP_ATTACK_CLEAR);
+    emitB(OP_STOP);
+    return runTailScriptAt(player, 0x80, x, y);
+}
+
+function isPb3fRestored() {
+    if (ready == 0) return 0;
+    const p = aiBase + pb3fEntry + 4;
+    if (bread(p + 0) != pb3fOrig0) return 0;
+    if (bread(p + 1) != pb3fOrig1) return 0;
+    if (bread(p + 2) != pb3fOrig2) return 0;
+    if (bread(p + 3) != pb3fOrig3) return 0;
+    return 1;
+}

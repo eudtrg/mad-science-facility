@@ -1,0 +1,148 @@
+// order106-dynamic-1144-sfx-synthesizer: Order 106(아콘 합체 완료) 완료 분기를 1틱 주입해 준비소리 칸 units.dat[29]에 넣은 SFX(1..1143)를 재생하는 라이브러리
+// 생성, HUD, 입력, 검증은 다루지 않는다. 바꾼 칸은 다음 프레임 시작에 finishBracketIfIdle로 원본을 되돌린다.
+
+// 유닛 표
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x59CCA8 + 1700 * 336;
+const CUNIT_STRIDE = 336;
+
+// 데이터 표와 전역 칸
+const READY_SOUND_TABLE = 0x661FC0;   // units.dat[29] 준비소리 (2B x 106, uid 0..105)
+const SUBUNIT1_TABLE = 0x6607C0;      // units.dat[1] 서브유닛 번호 (2B x 228, 228 = 없음)
+const SPEECH_MUTE_FLAG = 0x64086C;    // MuteUnitSpeech가 켜는 유닛 대사 음소거 플래그
+const LOCAL_PLAYER_ID = 0x512684;     // 로컬 플레이어 번호 (0..7, 창마다 다름)
+
+// 경계 상수
+const ORDER_COMPLETE_ARCHON = 106;
+const MAX_READY_UID = 105;
+const UID_INTERCEPTOR = 73;
+const UID_SCARAB = 85;
+const SUBUNIT_NONE = 228;
+const MIN_SFX_ID = 1;
+const MAX_SFX_ID = 1143;              // SFX 표는 0..1143 1144개, 1144 이상은 표 밖 읽기로 튕긴다
+const FLAG_INVINCIBLE = 0x04000000;
+
+// 유효한 생존 CUnit 포인터인지 검사한다.
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 준비소리 칸이 있고(0..105) 엔진이 건너뛰지 않으며(73, 85 제외) 포탑이 없는 종류인지 검사한다.
+function isValidEmitterUid(uid) {
+    if (uid > MAX_READY_UID) return 0;
+    if (uid == UID_INTERCEPTOR || uid == UID_SCARAB) return 0;
+    if (wread(SUBUNIT1_TABLE + uid * 2) != SUBUNIT_NONE) return 0;
+    return 1;
+}
+
+// 살아 있고 종류가 맞으며 포탑 개체(CUnit+0x70 != 0)가 아닌 발음 더미인지 검사한다.
+function isValidEmitter(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (isValidEmitterUid(wread(u + 0x64)) == 0) return 0;
+    if (dwread(u + 0x70) != 0) return 0;
+    return 1;
+}
+
+function isValidSfxId(sfxId) {
+    if (sfxId < MIN_SFX_ID || sfxId > MAX_SFX_ID) return 0;
+    return 1;
+}
+
+// units.dat[29][uid] 현재 값을 읽는다 (범위 밖이면 0xFFFF).
+function readReadySound(uid) {
+    if (uid > MAX_READY_UID) return 0xFFFF;
+    return wread(READY_SOUND_TABLE + uid * 2);
+}
+
+// units.dat[29][uid]를 백업해 둔 원본 번호로 되돌린다.
+function restoreReadySound(uid, origSfxId) {
+    if (uid > MAX_READY_UID) return 0;
+    if (origSfxId > MAX_SFX_ID) return 0;
+    wwrite(READY_SOUND_TABLE + uid * 2, origSfxId);
+    return 1;
+}
+
+// 발음 더미를 검사하고 무적을 건다. 반환값은 uid (실패 시 0xFFFF).
+function prepareEmitter(u) {
+    if (isValidEmitter(u) == 0) return 0xFFFF;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_INVINCIBLE);
+    return wread(u + 0x64);
+}
+
+// 다음 엔진 틱에 Order 106 완료 분기로 직행하도록 단계 1과 신호 비트 2를 세운다. 호출 전 isValidEmitter 확인 필수.
+function armOrder106(u) {
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x4D, ORDER_COMPLETE_ARCHON);
+}
+
+// 1인용: 준비소리 칸에 sfxId를 쓰고 Order 106을 1틱 무장한다.
+function triggerSfx(u, sfxId) {
+    if (isValidEmitter(u) == 0) return 0;
+    if (isValidSfxId(sfxId) == 0) return 0;
+    if (bread(u + 0x4D) == ORDER_COMPLETE_ARCHON) return 0;
+    wwrite(READY_SOUND_TABLE + wread(u + 0x64) * 2, sfxId);
+    armOrder106(u);
+    return 1;
+}
+
+// 창별 분기: P1 창은 sfxP1, 그 밖의 창은 sfxP2를 준비소리 칸에 쓰고, 두 발음 더미(같은 종류)에 동기 Order 106을 무장한다.
+// 반환값은 모든 창에서 같고(1=무장, 0=가드 거부), 로컬 값으로는 준비소리 칸 2바이트만 다르게 쓴다.
+function triggerLocalSfx(uP1, uP2, sfxP1, sfxP2) {
+    if (isValidEmitter(uP1) == 0) return 0;
+    if (isValidSfxId(sfxP1) == 0) return 0;
+    if (isValidSfxId(sfxP2) == 0) return 0;
+    if (bread(uP1 + 0x4D) == ORDER_COMPLETE_ARCHON) return 0;
+    const uid = wread(uP1 + 0x64);
+    var hasP2 = 0;
+    if (uP2 != 0) {
+        if (isValidEmitter(uP2) == 0) return 0;
+        if (wread(uP2 + 0x64) != uid) return 0;
+        if (bread(uP2 + 0x4D) == ORDER_COMPLETE_ARCHON) return 0;
+        hasP2 = 1;
+    }
+    const me = dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == 0) {
+        wwrite(READY_SOUND_TABLE + uid * 2, sfxP1);
+    } else {
+        wwrite(READY_SOUND_TABLE + uid * 2, sfxP2);
+    }
+    armOrder106(uP1);
+    if (hasP2 == 1) armOrder106(uP2);
+    return 1;
+}
+
+// 무장 다음 프레임: Order 106이 끝나 대기 오더로 돌아왔거나 더미가 사라졌으면 원본을 되돌리고 1을 반환한다.
+function finishBracketIfIdle(u, uid, origSfxId) {
+    if (isAliveUnit(u) == 1) {
+        if (bread(u + 0x4D) == ORDER_COMPLETE_ARCHON) return 0;
+    }
+    return restoreReadySound(uid, origSfxId);
+}
+
+// 로컬 화면에 대화 초상화(16 = 사라 케리건)를 2000ms 띄워 미니맵 핑과 스페이스바 위치 갱신을 막는다. 유지하려면 2000ms 안에 다시 부른다.
+function holdAlertSuppress() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(16, 2000);
+    setcurpl(cp);
+}
+
+// 대화 초상화 타이머를 1ms로 덮어 다음 프레임에 핑 억제를 푼다.
+function clearAlertSuppress() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    TalkingPortrait(16, 1);
+    setcurpl(cp);
+}
+
+// MuteUnitSpeech가 켜져 있으면 준비소리 자체가 나지 않는다.
+function isSpeechMuted() {
+    if (dwread(SPEECH_MUTE_FLAG) != 0) return 1;
+    return 0;
+}

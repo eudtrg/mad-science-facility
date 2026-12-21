@@ -1,0 +1,137 @@
+// nonselect-floor-decal: 높이 0 조각 유닛 + 0x10 비트 클릭/충돌 무간섭 바닥 그림 배치 및 Order 155 회수.
+// - initDecalCarrier / initDecalBox: 조각용 유닛의 공중 무적 특성, 1x1 크기, 3x3 배치 상자 초기화
+// - beginDecalLook / endDecalLook: 생성 순간만 스프라이트 이미지·높이 0·iscript·방향을 바꿔 각인하고 원복
+// - setSubunitFlag / placeDecalMove: 0x10 비트를 켠 0틱 브래킷으로 위치 색인 미등록 배치
+// - recallDecalHome / finishDecalRecall: 0x10 해제 상태에서 Order 155 회수 후 다음 프레임 Order 23 복귀
+
+const UID_MAKE           = 196;        // 프로토스 신호소: 만들고 지우는 조각 기본 유닛
+const UID_POOL           = 195;        // 테란 신호소: 구석 풀에서 옮겨 쓰는 조각 기본 유닛
+const UID_SCOURGE        = 47;         // 스커지: 시작 방향으로 프레임을 고르는 조각 기본 유닛
+const SPR_MAKE           = 285;
+const SPR_POOL           = 284;
+const SPR_SCOURGE        = 130;
+
+const TRAIT              = 0x664080;   // units.dat[22] 특성 플래그 (4B x 228)
+const SIZE               = 0x6617C8;   // units.dat[38] 충돌 크기 상자 (8B x 228)
+const PLACE              = 0x662860;   // units.dat[36] 배치 크기 상자 (4B x 228)
+const ELEVATION          = 0x663150;   // units.dat[9] 그리기 높이 (1B x 228)
+const START_DIR          = 0x6605F0;   // units.dat[5] 시작 방향 (1B x 228)
+const SPRITE_IMAGE       = 0x666160;   // sprites.dat[0] 주 이미지 번호 (2B x 517)
+const IMG_SCRIPT         = 0x66EC48;   // images.dat[7] iscript 번호 (4B x 999)
+const IMG_TURNS          = 0x66E860;   // images.dat[1] 방향 회전 여부 (1B x 999)
+const IMG_CLICK          = 0x66C150;   // images.dat[2] 이미지 클릭 판정 (1B x 999)
+const IMG_FULL           = 0x66D4D8;   // images.dat[3] 전체 iscript 허용 (1B x 999)
+const IMG_DRAW           = 0x669E28;   // images.dat[5] 그리기 방식 (1B x 999)
+
+const FLAG_AIR_INVINC    = 0x20000004; // 비건물 + 공중 + 무적
+const FLAG_IS_SUBUNIT    = 0x00000010; // 위치 검색 목록 등록 건너뛰기 비트
+const MASK_CLEAR_SUBUNIT = 0xFFFFFFEF; // ~0x10
+
+const ORD_NOTHING        = 23;         // 회수 다음 프레임 대기 복귀 오더
+const ORD_RECALL_HOME    = 155;        // 지정 좌표 이동 + 위치 색인 재편입 오더
+
+var oldImage     = 0;
+var oldDir       = 0;
+var oldElevation = 0;
+var oldScript    = 0;
+var oldTurns     = 0;
+var oldClick     = 0;
+var oldFull      = 0;
+var oldDraw      = 0;
+
+// 조각 유닛의 충돌 크기를 1x1(units.dat[38]), 배치 상자를 3x3(units.dat[36])으로 축소한다.
+function initDecalBox(uid) {
+    if (uid >= 228) return 0;
+    dwwrite(SIZE + uid * 8, 0x00010001);
+    dwwrite(SIZE + uid * 8 + 4, 0x00010001);
+    dwwrite(PLACE + uid * 4, 0x00030003);
+    return 1;
+}
+
+// 신호소 계열 조각 유닛을 비건물·공중·무적(0x20000004)으로 전환하고 크기/배치 상자를 축소한다.
+function initDecalCarrier(uid) {
+    if (uid >= 228) return 0;
+    dwwrite(TRAIT + uid * 4, FLAG_AIR_INVINC);
+    initDecalBox(uid);
+    return 1;
+}
+
+// 생성 브래킷 시작: 원본 스프라이트/유닛/이미지 DAT를 백업하고 바닥 그림 외형(높이 0, 클릭 0)으로 교체한다.
+function beginDecalLook(uid, sprite, image, script, turns, dir) {
+    if (uid >= 228 || sprite >= 517 || image >= 999) return 0;
+    oldImage = wread(SPRITE_IMAGE + sprite * 2);
+    oldDir = bread(START_DIR + uid);
+    oldElevation = bread(ELEVATION + uid);
+    oldScript = dwread(IMG_SCRIPT + image * 4);
+    oldTurns = bread(IMG_TURNS + image);
+    oldClick = bread(IMG_CLICK + image);
+    oldFull = bread(IMG_FULL + image);
+    oldDraw = bread(IMG_DRAW + image);
+
+    wwrite(SPRITE_IMAGE + sprite * 2, image);
+    bwrite(START_DIR + uid, dir);
+    bwrite(ELEVATION + uid, 0);
+    dwwrite(IMG_SCRIPT + image * 4, script);
+    bwrite(IMG_TURNS + image, turns);
+    bwrite(IMG_CLICK + image, 0);
+    bwrite(IMG_FULL + image, 0);
+    bwrite(IMG_DRAW + image, 0);
+    return 1;
+}
+
+// 생성 브래킷 종료: beginDecalLook에서 백업한 원본 DAT 값을 즉시 복원한다.
+function endDecalLook(uid, sprite, image) {
+    if (uid >= 228 || sprite >= 517 || image >= 999) return 0;
+    wwrite(SPRITE_IMAGE + sprite * 2, oldImage);
+    bwrite(START_DIR + uid, oldDir);
+    bwrite(ELEVATION + uid, oldElevation);
+    dwwrite(IMG_SCRIPT + image * 4, oldScript);
+    bwrite(IMG_TURNS + image, oldTurns);
+    bwrite(IMG_CLICK + image, oldClick);
+    bwrite(IMG_FULL + image, oldFull);
+    bwrite(IMG_DRAW + image, oldDraw);
+    return 1;
+}
+
+// units.dat[22] 보조유닛 비트(0x10)를 켜거나 끈다.
+function setSubunitFlag(uid, enabled) {
+    if (uid >= 228) return 0;
+    var addr = TRAIT + uid * 4;
+    var cur = dwread(addr);
+    if (enabled != 0) dwwrite(addr, cur | FLAG_IS_SUBUNIT);
+    else              dwwrite(addr, cur & MASK_CLEAR_SUBUNIT);
+    return 1;
+}
+
+// 0틱 MoveUnit 배치 브래킷: 0x10 비트를 켠 상태로 MoveUnit해 위치 색인 등록을 건너뛰고 즉시 0x10을 복원한다.
+function placeDecalMove(uid, owner, locFrom, locTo) {
+    if (uid >= 228) return 0;
+    var addr = TRAIT + uid * 4;
+    var prev = dwread(addr);
+    dwwrite(addr, prev | FLAG_IS_SUBUNIT);
+    MoveUnit(1, uid, owner, locFrom, locTo);
+    dwwrite(addr, prev);
+    return 1;
+}
+
+// CUnit+0x4D(orderId), +0x4E(0), +0x4F bit 0(1)을 1회 마스크 쓰기로 기록한다.
+function setDecalOrder(u, orderId) {
+    if (u == 0) return 0;
+    maskwrite_epd(EPD(u) + 19, orderId * 0x100 + 0x1000000, 0x1FFFF00);
+    return 1;
+}
+
+// 0x10 해제 상태에서 구석 목표 좌표(+0x58/+0x5A)와 Order 155를 기록해 회수 및 위치 색인 재등록을 수행한다.
+function recallDecalHome(u, hx, hy) {
+    if (u == 0) return 0;
+    dwwrite_epd(EPD(u) + 22, hx + hy * 65536);
+    setDecalOrder(u, ORD_RECALL_HOME);
+    return 1;
+}
+
+// 회수 다음 프레임에 Order 23(Nothing)으로 되돌려 풀 조각을 대기 상태로 복원한다.
+function finishDecalRecall(u) {
+    if (u == 0) return 0;
+    setDecalOrder(u, ORD_NOTHING);
+    return 1;
+}

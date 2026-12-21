@@ -1,0 +1,8 @@
+[main]
+input: chk-mtxm-bit15-invisible-permanent-creep-base.scx
+output: chk-mtxm-bit15-invisible-permanent-creep.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

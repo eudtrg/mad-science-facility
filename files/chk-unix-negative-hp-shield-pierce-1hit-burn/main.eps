@@ -1,0 +1,26 @@
+// chk-unix-negative-hp-shield-pierce-1hit-burn: 0-EUD CHK UNIx negative maxHP demo
+// Stage choreography, English HUD, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+const EXP_ARCHON_MAX_HP = 0xFFFF9C00; // -100 * 256 = -25600 fixed
+const EXP_DEPOT_MAX_HP = 0xFFFFFFFF;  // -1 fixed
+
+function onPluginStart() {
+    const contractOk = T.verifyUnixNegHpContract(EXP_ARCHON_MAX_HP, EXP_DEPOT_MAX_HP);
+    S.initStage(contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const contractOk = T.verifyUnixNegHpContract(EXP_ARCHON_MAX_HP, EXP_DEPOT_MAX_HP);
+    const archonNeg = T.isNegativeFixed(T.readUnitMaxHpRaw(T.UID_ARCHON));
+    const depotNeg = T.isNegativeFixed(T.readUnitMaxHpRaw(T.UID_DEPOT));
+    S.updateStage(contractOk, archonNeg, depotNeg);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

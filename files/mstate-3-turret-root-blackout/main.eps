@@ -1,0 +1,52 @@
+// mstate-3-turret-root-blackout: 단일 바이트 이동 상태 3/4/6 0타일 암전 포탑 속박 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 전선 마린 2기와 시즈 탱크에 이동 상태 3 + 동기 안개 플러시 주입
+    if (S.wantsAct1Blackout() == 1) {
+        T.applyTurretBlackout(S.a1Marine0());
+        T.applyTurretBlackout(S.a1Marine1());
+        T.applyTurretBlackout(S.a1Tank());
+        T.flushFogNow();
+        S.onAct1BlackoutDone();
+    }
+
+    // 막 2: 좌측 베슬(이동 상태 3 실명) vs 우측 베슬(옵티컬 플레어 대조) 동시 배치 및 안개 플러시
+    if (S.wantsAct2Apply() == 1) {
+        T.applyTurretBlackout(S.a2VesselBlind());
+        T.applyTurretBlackout(S.a2ProbeBlind());
+        T.applyTurretBlackout(S.a2ProbeOpt());
+        T.flushFogNow();
+        S.onAct2Applied();
+    }
+
+    // 막 3A: 마린과 시즈 탱크(본체+포탑)에 이동 상태 6 회전 완전 동결 적용
+    if (S.wantsAct3Freeze() == 1) {
+        T.applyFullFreezeBlackout(S.a3Marine());
+        T.applyFullFreezeBlackout(S.a3Tank());
+        T.flushFogNow();
+        S.onAct3Frozen();
+    }
+
+    // 막 3B 및 샌드박스 토글: 이동 상태 0 + 동기 안개 플러시로 1프레임 즉시 시야, 이동, 회전 복원
+    if (S.wantsAct3Restore() == 1) {
+        T.restoreMovementAndVision(S.a3Marine());
+        T.restoreMovementAndVision(S.a3Tank());
+        S.onAct3Restored();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

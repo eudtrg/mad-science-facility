@@ -1,0 +1,49 @@
+// 플레이어별 경기 결과 칸 직접 쓰기 라이브러리 (표준 Victory, Defeat, Draw 액션 없이 사용)
+// 표준 액션의 후처리(남은 플레이어 강제 패배, 전원 승리 무승부 변환, 패배자 유닛 정리, 트리거 해제)를 거치지 않는다.
+// 결과 칸은 모든 플레이어가 함께 읽는 전역 칸이라 모든 플레이어가 같은 값을 거치는 동기 분기에서만 부른다.
+
+const OUTCOME_TABLE = 0x58D700;   // Game+0xE610 (1B x 8, 플레이어 번호 순)
+const OUTCOME_MAX_PLAYER = 8;     // 바로 뒤 Game+0xE618은 리더보드 컴퓨터 포함 칸
+
+const OUTCOME_RUNNING = 0;
+const OUTCOME_DEFEAT = 2;         // 그 플레이어 트리거 실행 정지, 46프레임 확인 때 남아 있으면 패배 창
+const OUTCOME_VICTORY = 3;        // 46프레임 확인 때 그 플레이어 화면에만 승리 창
+
+// 부호 없는 비교라 음수 번호도 거부한다.
+function isValidOutcomePlayer(player) {
+    if (player < OUTCOME_MAX_PLAYER) return 1;
+    return 0;
+}
+
+// 1과 4는 엔진 내부 상태값, 5는 무승부라 받지 않는다.
+function isSafeOutcomeValue(val) {
+    if (val == OUTCOME_RUNNING || val == OUTCOME_DEFEAT || val == OUTCOME_VICTORY) return 1;
+    return 0;
+}
+
+function setPlayerOutcome(player, val) {
+    if (isValidOutcomePlayer(player) == 0) return 0;
+    if (isSafeOutcomeValue(val) == 0) return 0;
+    bwrite(OUTCOME_TABLE + player, val);
+    return 1;
+}
+
+// 다른 플레이어는 진행 중으로 남는다.
+function setSoloVictory(player) {
+    return setPlayerOutcome(player, OUTCOME_VICTORY);
+}
+
+// 유닛과 슬롯은 그대로 두고 트리거 실행만 멈춘다. 다음 46프레임 확인 전에 되돌려야 패배 창이 뜨지 않는다.
+function setSoftDefeat(player) {
+    return setPlayerOutcome(player, OUTCOME_DEFEAT);
+}
+
+// 트리거가 도는 다른 플레이어 쪽에서 불러야 한다.
+function revivePlayerOutcome(player) {
+    return setPlayerOutcome(player, OUTCOME_RUNNING);
+}
+
+function getPlayerOutcome(player) {
+    if (isValidOutcomePlayer(player) == 0) return 0;
+    return bread(OUTCOME_TABLE + player);
+}

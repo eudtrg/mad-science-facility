@@ -1,0 +1,57 @@
+// weapons3-splash-targetflags-asymmetry:
+// weapons.dat[3](2B)만으로 평타 표적 판정과 스플래시 폭발 판정의 비대칭을 열어
+// 1막 고도 반전 대공포·하부 융단폭격, 2막 기계 선별 포격·중성자 핵,
+// 3막 SCV 단독 핀셋 스톰·아콘 면역 스톰을 순차 시연하는 3막 구성
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOriginals();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 각 막과 단계가 요청한 weapons.dat[3] 2바이트 프리셋 적용 또는 원본 복원
+    var cmd = S.pendingPresetCmd();
+    if (cmd == 1) {
+        // 1막: 시즈 대공포(0x0001) + 발키리 하부 융단폭격(0x0002)
+        T.restoreOriginals();
+        T.applyAirSiege();
+        T.applyGroundValkyrie(0);
+        S.onPresetApplied();
+    } else if (cmd == 2) {
+        // 2막: 시즈 기계 선별(0x0006) + 중성자 핵(W31=0x0013)
+        T.restoreOriginals();
+        T.applyMechSiege();
+        T.applyNeutronNuke();
+        S.onPresetApplied();
+    } else if (cmd == 3) {
+        // 3막 좌: SCV 단독 핀셋 스톰(W84=0x000E)
+        T.restoreOriginals();
+        T.applyScvOnlyStorm();
+        S.onPresetApplied();
+    } else if (cmd == 4) {
+        // 3막 우: 아콘·다크아콘 면역 스톰(W84=0x0082)
+        T.applyNoArchonStorm();
+        S.onPresetApplied();
+    } else if (cmd == 5) {
+        // 샌드박스: 시즈 대공포 + 발키리 하부 융단폭격 + SCV 핀셋 스톰
+        T.restoreOriginals();
+        T.applyAirSiege();
+        T.applyGroundValkyrie(0);
+        T.applyScvOnlyStorm();
+        S.onPresetApplied();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

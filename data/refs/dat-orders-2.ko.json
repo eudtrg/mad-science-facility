@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-2","table":"orders","index":2,"name":"Guard (Normal)","does":"오더 타이머(CUnit+0x54)를 0~15 사이 난수로 두고 플레이어에 맞는 경계 오더로 바꿈","ends":"첫 실행에서 넘어감. 사람 유닛은 Guard (Player)(3), 컴퓨터 유닛은 Script (Computer)(156)이나 Guard (Computer)(160)","runs":"9프레임마다"}

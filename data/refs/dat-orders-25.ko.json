@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-25","table":"orders","index":25,"name":"Drone Start Mutate","does":"건물 지을 자리(대상 좌표 CUnit+0x58)로 가는 Land (Drone)(70)을 걸고 Drone Mutate(26)을 예약함","ends":"바로 Land (Drone)(70)으로 바뀌고 Drone Mutate(26)이 예약됨","runs":"9프레임마다"}

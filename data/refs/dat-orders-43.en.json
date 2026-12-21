@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-43","table":"orders","index":43,"name":"Building Morph","does":"A Zerg building pays the cost and starts morphing into another building","ends":"Goes on to Zerg Build Self(45) right away once the cost is paid. If it cannot pay, only queues the units.dat Idle Order and remains in this order","runs":"every 9 frames"}

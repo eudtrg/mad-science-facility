@@ -1,0 +1,39 @@
+// air-bit10-prespool-launch-airbrake:
+// 공중 유닛 CUnit+0x20(movementFlags) 1바이트 조작으로 제자리 속도 예열,
+// 0초 로켓 발진과 왕복 연속 사출, 비행 중 에어브레이크, 재무장을 수행한다.
+// 3막 연출, 샌드박스([J]/[K]/[L]), HUD, 관측은 stage.eps에 분리되어 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    while (S.hasTechReq() != 0) {
+        var req = S.takeTechReq();
+        var target = S.reqTarget();
+        if (req == 1) {
+            T.armAirPrespool(target);
+        } else if (req == 2) {
+            T.setAirbrake(target);
+        } else if (req == 3) {
+            T.toggleAirbrake(target);
+        } else if (req == 4) {
+            T.rearmAirPrespool(target);
+        } else if (req == 5) {
+            T.restoreAirFlags(target);
+        } else if (req == 6) {
+            T.restoreAllAirFlags(0);
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

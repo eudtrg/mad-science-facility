@@ -1,0 +1,381 @@
+// creep-paint-erase 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const P1_SUP_AVAIL = 0x5821D4; // P1 테란 보급 제공량 (4B, 반보급 단위)
+const P1_SUP_USED  = 0x582204; // P1 테란 보급 사용량 (4B, 반보급 단위)
+
+const STAGE_TX = 4;    // 화면 밖 단일 경유 타일 X (매 호출 즉시 비워져 무한 재사용)
+const STAGE_TY = 4;    // 화면 밖 단일 경유 타일 Y
+const STAGE_PX = 144;  // (STAGE_TX << 5) + 16
+const STAGE_PY = 144;  // (STAGE_TY << 5) + 16
+
+const LEFT_X  = 24;    // 좌측 5x5 대조 구역 시작 타일 X (24..28)
+const RIGHT_X = 35;    // 우측 5x5 실험 구역 시작 타일 X (35..39)
+const BASE_Y  = 27;    // 좌우 5x5 구역 시작 타일 Y (27..31)
+
+// 5x5 중공 고리 도형 12칸 (시계 방향 순차 소거 순서)
+const ringDx   = [1, 2, 3, 4, 4, 4, 3, 2, 1, 0, 0, 0];
+const ringDy   = [0, 0, 0, 1, 2, 3, 4, 4, 4, 3, 2, 1];
+// 5x5 십자 재도포 도형 9칸 (소거한 고리 4칸 재사용 포함)
+const plusDx   = [2, 2, 0, 1, 2, 3, 4, 2, 2];
+const plusDy   = [0, 1, 2, 2, 2, 2, 2, 3, 4];
+// 십자와 겹치지 않는 기존 우측 고리 8칸 인덱스
+const cleanIdx = [0, 2, 3, 5, 6, 8, 9, 11];
+
+var t = 0;
+
+// 원본 DAT 3종 스냅샷 (0틱 복원 무결성 대조용)
+var origPaintFlag = 0;
+var origPaintBox  = 0;
+var origPaintGrp  = 0;
+var origEraseFlag = 0;
+var origEraseBox  = 0;
+var origEraseGrp  = 0;
+
+// 공개 시연 관측 상태
+var s1RawPainted = 0;
+var s1Dat0Tick   = 0;
+var s1Painted    = 0;
+var s2Erased     = 0;
+var rightLeft    = 12;
+var s2ProbeOk    = 0;
+var s3Painted    = 0;
+var s3RepaintOk  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 기본 시연 이후 진입)
+var stressCtrl       = 0;
+var stressTick       = 0;
+var stressCycleCnt   = 0;
+var stressCycleOk    = 0;
+var stressCancelPrep = 0;
+var stressCancelFire = 0;
+var stressCancelOk   = 0;
+var stressGuardOk    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(tech.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(tech.NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function countDummyAlive() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (bread(u + 0x4D) != 0) {
+            const uid = wread(u + 0x64);
+            if (uid == tech.PAINT_KAKARU || uid == tech.ERASE_ACADEMY) {
+                cnt += 1;
+            }
+        }
+    }
+    return cnt;
+}
+
+function isDatIntact() {
+    if (dwread(tech.UNITS_ADV_FLAGS + tech.PAINT_KAKARU * 4) != origPaintFlag) return 0;
+    if (dwread(tech.UNITS_PLACE_BOX + tech.PAINT_KAKARU * 4) != origPaintBox) return 0;
+    if (bread(tech.UNITS_GROUP_FLG + tech.PAINT_KAKARU) != origPaintGrp) return 0;
+    if (dwread(tech.UNITS_ADV_FLAGS + tech.ERASE_ACADEMY * 4) != origEraseFlag) return 0;
+    if (dwread(tech.UNITS_PLACE_BOX + tech.ERASE_ACADEMY * 4) != origEraseBox) return 0;
+    if (bread(tech.UNITS_GROUP_FLG + tech.ERASE_ACADEMY) != origEraseGrp) return 0;
+    return 1;
+}
+
+function isSupplyZero() {
+    if (dwread(P1_SUP_AVAIL) != 0) return 0;
+    if (dwread(P1_SUP_USED) != 0) return 0;
+    return 1;
+}
+
+// 무음 1x1 점막 실측 프로브: 비저그 1x1 건물을 빈 경유 타일에서 (tx, ty)로 MoveUnit 시도 후 0틱 제거
+// 반환: 1=점막 존재(비저그 이동 거절), 0=원 지형 복구(비저그 이동 허용), 2=생성 실패
+function probeHasCreep(tx, ty) {
+    const u = dwread(tech.NEXT_UNIT);
+    if (u == 0) return 2;
+
+    const boxAddr = tech.UNITS_PLACE_BOX + tech.ERASE_ACADEMY * 4;
+    const origBox = dwread(boxAddr);
+
+    setloc($L("Location 2"), STAGE_PX - 4, STAGE_PY - 4, STAGE_PX + 4, STAGE_PY + 4);
+    dwwrite(boxAddr, tech.BOX_1X1);
+    CreateUnit(1, tech.ERASE_ACADEMY, $L("Location 2"), P1);
+    if (dwread(tech.NEXT_UNIT) == u) {
+        dwwrite(boxAddr, origBox);
+        return 2;
+    }
+
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    const cx = (tx << 5) + 16;
+    const cy = (ty << 5) + 16;
+    setloc($L("Location 2"), ux - 2, uy - 2, ux + 2, uy + 2);
+    setloc($L("Location 1"), cx - 4, cy - 4, cx + 4, cy + 4);
+    MoveUnit(1, tech.ERASE_ACADEMY, P1, $L("Location 2"), $L("Location 1"));
+
+    var hasCreep = 1;
+    if (bread(u + 0x4D) != 0 && dwread(u + 0x0C) != 0) {
+        const fx = wread(u + 0x28);
+        const fy = wread(u + 0x2A);
+        if (fx != ux || fy != uy) {
+            hasCreep = 0;
+        }
+        setloc($L("Location 1"), fx - 2, fy - 2, fx + 2, fy + 2);
+        RemoveUnitAt(1, tech.ERASE_ACADEMY, $L("Location 1"), P1);
+    }
+
+    dwwrite(boxAddr, origBox);
+    return hasCreep;
+}
+
+function hasMinimapMoveOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function onPluginStart() {
+    origPaintFlag = dwread(tech.UNITS_ADV_FLAGS + tech.PAINT_KAKARU * 4);
+    origPaintBox  = dwread(tech.UNITS_PLACE_BOX + tech.PAINT_KAKARU * 4);
+    origPaintGrp  = bread(tech.UNITS_GROUP_FLG + tech.PAINT_KAKARU);
+    origEraseFlag = dwread(tech.UNITS_ADV_FLAGS + tech.ERASE_ACADEMY * 4);
+    origEraseBox  = dwread(tech.UNITS_PLACE_BOX + tech.ERASE_ACADEMY * 4);
+    origEraseGrp  = bread(tech.UNITS_GROUP_FLG + tech.ERASE_ACADEMY);
+
+    // 좌우 시연 구역 전체 시야 확보 (보급 0, 미노출, 시연 타일 ty=27..31 바깥 배치)
+    boxLoc($L("Location 1"), 848, 800, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 800, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1200, 800, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 848, 1088, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1200, 1088, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 카메라 중앙 고정
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 시연 종료(t >= 334) 이후 테스트 화면 선택 + 미니맵 좌상단 우클릭으로만 진입
+function tickStress() {
+    if (t == 330 && Deaths(P8, Exactly, 0, 219)) {
+        stressCtrl = spawnPtr(0, P1, 1024, 880);
+    }
+    if (t >= 334 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(stressCtrl) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        // 제어 유닛 즉시 제거해 스트레스 구역을 완전히 비움
+        RemoveUnit("Terran Marine", P1);
+        stressCtrl = 0;
+
+        // 3) 잘못된 인자 가드 차단 확인 및 DAT 무손상 대조
+        const g1 = tech.paintCreepTile($L("Location 1"), 8, tech.PAINT_KAKARU, 32, 29);
+        const g2 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), 8, tech.ERASE_ACADEMY, 32, 29, STAGE_TX, STAGE_TY);
+        const g3 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, tech.ERASE_ACADEMY, STAGE_TX, STAGE_TY, STAGE_TX, STAGE_TY);
+        const g4 = tech.paintCreepTile($L("Location 1"), P1, 109, 32, 29);
+        const g5 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, 131, 32, 29, STAGE_TX, STAGE_TY);
+        const g6 = tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, 64, 29);
+        const g7 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, tech.ERASE_ACADEMY, 0, 0, STAGE_TX, STAGE_TY);
+        const g8 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, 194, 32, 29, STAGE_TX, STAGE_TY);
+        if (g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 && g6 == 0 && g7 == 0 && g8 == 0) {
+            if (isDatIntact() == 1 && countDummyAlive() == 0) {
+                stressGuardOk = 1;
+            }
+        }
+    }
+
+    // 1) 동일 타일 + 단일 경유 타일(4, 4) 30회 연속 칠하기/지우기 왕복
+    if (stressTick >= 5 && stressTick < 35) {
+        const p = tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, 37, 29);
+        const e = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, tech.ERASE_ACADEMY, 37, 29, STAGE_TX, STAGE_TY);
+        if (p == 1 && e == 1 && isDatIntact() == 1) {
+            stressCycleCnt += 1;
+        }
+    }
+
+    if (stressTick == 38) {
+        if (stressCycleCnt == 30 && countDummyAlive() == 0 && isDatIntact() == 1 && dwread(tech.NEXT_UNIT) != 0) {
+            if (Command(P1, Exactly, 0, tech.PAINT_KAKARU) && Command(P1, Exactly, 0, tech.ERASE_ACADEMY)) {
+                stressCycleOk = 1;
+            }
+        }
+    }
+
+    // 2) 소멸 대기 중(1프레임 뒤) 즉시 재도포로 소멸 취소 및 점막 유지 확인
+    if (stressTick == 40) {
+        const c1 = tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, 32, 28);
+        const c2 = tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, 32, 29);
+        const c3 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, tech.ERASE_ACADEMY, 32, 28, STAGE_TX, STAGE_TY);
+        const c4 = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, tech.ERASE_ACADEMY, 32, 29, STAGE_TX, STAGE_TY);
+        if (c1 == 1 && c2 == 1 && c3 == 1 && c4 == 1 && isDatIntact() == 1) {
+            stressCancelPrep = 1;
+        }
+    }
+
+    if (stressTick == 41) {
+        const r1 = tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, 32, 28);
+        const r2 = tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, 32, 29);
+        if (r1 == 1 && r2 == 1 && isDatIntact() == 1) {
+            stressCancelFire = 1;
+        }
+    }
+
+    if (stressTick == 62) {
+        if (stressCancelPrep == 1 && stressCancelFire == 1 && isDatIntact() == 1 && countDummyAlive() == 0) {
+            if (Command(P1, Exactly, 0, tech.PAINT_KAKARU) && Command(P1, Exactly, 0, tech.ERASE_ACADEMY)) {
+                if (probeHasCreep(32, 28) == 1 && probeHasCreep(32, 29) == 1) {
+                    if (isDatIntact() == 1 && countDummyAlive() == 0) {
+                        stressCancelOk = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 맵은 날것 관측 수치만 P8 200..209에 기록하고 합격 판정(expect)은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1Painted, 200);
+    SetDeaths(P8, SetTo, s2Erased, 201);
+    SetDeaths(P8, SetTo, s2ProbeOk, 202);
+    SetDeaths(P8, SetTo, s3RepaintOk, 203);
+    SetDeaths(P8, SetTo, stressCycleOk, 204);
+    SetDeaths(P8, SetTo, stressCancelOk, 205);
+    SetDeaths(P8, SetTo, stressGuardOk, 206);
+    SetDeaths(P8, SetTo, t, 207);
+    SetDeaths(P8, SetTo, countDummyAlive(), 208);
+    SetDeaths(P8, SetTo, isDatIntact(), 209);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        // [1/3] t=20: 좌우 5x5 중공 고리(각 12칸) 1프레임 일괄 1x1 도포
+        if (t == 20) {
+            for (var i = 0; i < 12; i++) {
+                s1RawPainted += tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, LEFT_X + ringDx[i], BASE_Y + ringDy[i]);
+                s1RawPainted += tech.paintCreepTile($L("Location 1"), P1, tech.PAINT_KAKARU, RIGHT_X + ringDx[i], BASE_Y + ringDy[i]);
+            }
+            if (isDatIntact() == 1 && isSupplyZero() == 1) {
+                s1Dat0Tick = 1;
+            }
+        }
+
+        if (t == 22) {
+            if (s1RawPainted == 24 && s1Dat0Tick == 1 && countDummyAlive() == 0 && isDatIntact() == 1 && isSupplyZero() == 1) {
+                if (Command(P1, Exactly, 0, tech.PAINT_KAKARU) && Command(P1, Exactly, 0, tech.ERASE_ACADEMY)) {
+                    s1Painted = s1RawPainted;
+                }
+            }
+        }
+
+        // [2/3] t=76..186: 좌측 유지 대조 vs 우측 12칸 10프레임 간격 1x1 순차 소거
+        if (t >= 76 && t <= 186 && (t - 76) % 10 == 0) {
+            const k = (t - 76) / 10;
+            if (k < 12) {
+                const ok = tech.eraseCreepTile($L("Location 1"), $L("Location 2"), P1, tech.ERASE_ACADEMY, RIGHT_X + ringDx[k], BASE_Y + ringDy[k], STAGE_TX, STAGE_TY);
+                if (ok == 1 && isDatIntact() == 1) {
+                    s2Erased += 1;
+                    rightLeft = 12 - s2Erased;
+                }
+            }
+        }
+
+        // 마지막 소거 후 충분한 소멸 틱 대기 뒤 좌측 잔존 + 우측 원 지형 복구 실측 확인
+        if (t == 220) {
+            if (countDummyAlive() == 0 && isDatIntact() == 1 && isSupplyZero() == 1) {
+                if (Command(P1, Exactly, 0, tech.PAINT_KAKARU) && Command(P1, Exactly, 0, tech.ERASE_ACADEMY)) {
+                    var leftHit = 0;
+                    var rightClear = 0;
+                    for (var i = 0; i < 12; i++) {
+                        if (probeHasCreep(LEFT_X + ringDx[i], BASE_Y + ringDy[i]) == 1) leftHit += 1;
+                        if (probeHasCreep(RIGHT_X + ringDx[i], BASE_Y + ringDy[i]) == 0) rightClear += 1;
+                    }
+                    if (leftHit == 12 && rightClear == 12 && countDummyAlive() == 0 && isDatIntact() == 1 && isSupplyZero() == 1) {
+                        s2ProbeOk = 1;
+                    }
+                }
+            }
+        }
+
+        // [3/3] t=245: 깨끗해진 우측 자리에 새 1x1 십자(+) 도형 직사각형 일괄 재도포
+        if (t == 245) {
+            const r1 = tech.paintCreepRect($L("Location 1"), P1, tech.PAINT_KAKARU, RIGHT_X, BASE_Y + 2, 5, 1);
+            const r2 = tech.paintCreepRect($L("Location 1"), P1, tech.PAINT_KAKARU, RIGHT_X + 2, BASE_Y, 1, 2);
+            const r3 = tech.paintCreepRect($L("Location 1"), P1, tech.PAINT_KAKARU, RIGHT_X + 2, BASE_Y + 3, 1, 2);
+            if (r1 == 1 && r2 == 1 && r3 == 1 && isDatIntact() == 1) {
+                s3Painted = 9;
+            }
+        }
+
+        if (t == 250) {
+            if (s3Painted == 9 && countDummyAlive() == 0 && isDatIntact() == 1 && isSupplyZero() == 1) {
+                if (Command(P1, Exactly, 0, tech.PAINT_KAKARU) && Command(P1, Exactly, 0, tech.ERASE_ACADEMY)) {
+                    var plusHit = 0;
+                    var nonOverlapClear = 0;
+                    var leftStill = 0;
+                    for (var i = 0; i < 9; i++) {
+                        if (probeHasCreep(RIGHT_X + plusDx[i], BASE_Y + plusDy[i]) == 1) plusHit += 1;
+                    }
+                    for (var j = 0; j < 8; j++) {
+                        const idx = cleanIdx[j];
+                        if (probeHasCreep(RIGHT_X + ringDx[idx], BASE_Y + ringDy[idx]) == 0) nonOverlapClear += 1;
+                    }
+                    for (var m = 0; m < 12; m++) {
+                        if (probeHasCreep(LEFT_X + ringDx[m], BASE_Y + ringDy[m]) == 1) leftStill += 1;
+                    }
+                    if (plusHit == 9 && nonOverlapClear == 8 && leftStill == 12 && countDummyAlive() == 0 && isDatIntact() == 1 && isSupplyZero() == 1) {
+                        s3RepaintOk = 1;
+                    }
+                }
+            }
+        }
+
+        // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+        if (t <= 328) {
+            const dummies = countDummyAlive();
+            const cp = getcurpl();
+            setcurpl(getuserplayerid());
+            if (t < 20) {
+                eprintf("\x03[1/3] \x04Clean Desert (Seed Creep: 0  Units: {})  \x07Ready to Paint", dummies);
+            } else if (t <= 72) {
+                eprintf("\x03[1/3] \x041x1 Creep Paint (Units: {})  \x07Left: 12  Right: 12", dummies);
+            } else if (t <= 244) {
+                if (s2ProbeOk == 1) {
+                    eprintf("\x03[2/3] \x04Left: Hold 12  |  Right: Restored  \x070 left  Units: {}", dummies);
+                } else {
+                    eprintf("\x03[2/3] \x04Left: Hold 12  |  Right: 1x1 Erase -> \x07{} left", rightLeft);
+                }
+            } else {
+                eprintf("\x03[3/3] \x04Right: Re-Paint New Shape (+)  \x07Dummy Units: {}", dummies);
+            }
+            setcurpl(cp);
+        }
+    }
+
+    tickStress();
+    observe();
+}

@@ -1,0 +1,8 @@
+[main]
+input: channeling-buff-gauge-base.scx
+output: channeling-buff-gauge.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

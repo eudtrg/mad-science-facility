@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-171","table":"orders","index":171,"name":"Attack (Trap)","does":"The trap plays the attack-ready animation","ends":"Goes on to the next order when the animation ends","runs":"every 9 frames"}

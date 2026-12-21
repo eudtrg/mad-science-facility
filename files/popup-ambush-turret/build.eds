@@ -1,0 +1,8 @@
+[main]
+input: popup-ambush-turret-base.scx
+output: popup-ambush-turret.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,10 @@
+[main]
+input: terrain-video-base.scx
+output: terrain-video.scx
+
+[pack_terrain_video.py]
+
+[main.eps]
+
+[freeze]
+freeze : 0

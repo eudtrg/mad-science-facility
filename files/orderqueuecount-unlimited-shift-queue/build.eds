@@ -1,0 +1,8 @@
+[main]
+input: orderqueuecount-unlimited-shift-queue-base.scx
+output: orderqueuecount-unlimited-shift-queue.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

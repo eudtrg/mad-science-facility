@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-628434","name":"firstRevealer","ko":"첫 시야 확보 유닛 포인터 firstRevealer","address":"0x628434","size":4,"count":1,"perm":"RW*","writeNote":"유효 CUnit 포인터 또는 0만 반영 (무효값 무시)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

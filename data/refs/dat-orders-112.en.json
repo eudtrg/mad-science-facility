@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-112","table":"orders","index":112,"name":"Move&Unload Unit (Transport)","does":"The transport moves to the target position (CUnit+0x58) (the target unit's position if there is one). AI transports unload before arriving when the conditions are met","ends":"Goes on to Unload Unit (Transport)(111) on getting within 16","runs":"every 9 frames"}

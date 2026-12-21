@@ -1,0 +1,67 @@
+// 원판 테란 애드온의 점멸 iscript를 생성 1기 동안만 다른 이미지에 빌려 준다.
+// 그 유닛은 트리거 쓰기와 난수 없이 스스로 깜빡이고, 숨은 틱에도 클릭과 드래그 박스로 선택된다.
+// 이미지는 생성될 때 images.dat[7](iscript 번호)과 images.dat[3](전체 스크립트 사용)을 한 번만 읽으므로,
+// CreateUnit 직전에 두 칸을 바꾸고 직후 같은 트리거에서 되돌리면 그 1기에만 적용된다.
+// 두 칸은 모든 플레이어가 공유하는 전역 표이므로 모든 플레이어 트리거에서 똑같이 실행한다.
+
+const IMAGES_ISCRIPT = 0x66EC48;       // images.dat[7] iscript 번호 (4B x 999, 411 미만만 기록된다)
+const IMAGES_FULL_ISCRIPT = 0x66D4D8;  // images.dat[3] 전체 스크립트 사용 (1B x 999)
+const IMAGES_TURNS = 0x66E860;         // images.dat[1] 회전 그래픽 (1B x 999)
+const IMAGE_COUNT = 999;
+const ISCRIPT_LIMIT = 411;
+
+// 원판 점멸 스크립트 (모두 waitrand 없는 고정 wait 루프)
+const SCRIPT_GLITCH_43T = 103;   // 43틱 주기 불규칙 글리치: 31틱 보임, 1틱 숨김 12번
+const SCRIPT_BEACON_10T = 109;   // 10틱 주기 경보등: 5틱 보임, 5틱 숨김
+const SCRIPT_BEACON_115 = 115;   // 10틱 주기 5틱 보임, 5틱 숨김
+const SCRIPT_BEACON_127 = 127;   // 10틱 주기 5틱 보임, 5틱 숨김
+const SCRIPT_BEACON_130 = 130;   // 10틱 주기 5틱 보임, 5틱 숨김
+
+// images.dat[7]을 4바이트 칸 배열로 본다 (EUDArray는 EPD 값을 받는다)
+const datIscript = EUDArray.cast(EPD(IMAGES_ISCRIPT));
+
+// 브래킷 중인 이미지 번호와 원래 두 값 (0xFFFF면 브래킷 밖)
+var savedImg = 0xFFFF;
+var savedIscript = 0;
+var savedFull = 0;
+
+// 이미지 번호와 iscript 번호가 두 표 범위 안이면 1
+function isValidBlinkTarget(imgId, scriptId) {
+    if (imgId < IMAGE_COUNT && scriptId < ISCRIPT_LIMIT) return 1;
+    return 0;
+}
+
+// 방향마다 프레임이 바뀌는 회전 그래픽이면 1. 이런 이미지는 GRP가 17프레임 이상이어야 한다.
+function isRotatingImage(imgId) {
+    if (imgId < IMAGE_COUNT && bread(IMAGES_TURNS + imgId) != 0) return 1;
+    return 0;
+}
+
+// imgId의 iscript 번호를 scriptId로, 전체 스크립트 사용을 0으로 바꾼다.
+// 전체 스크립트 사용 0은 Init과 Death 외 애니메이션을 막아 이동, 착지, 비활성 중 크래시와 고인돌을 없앤다.
+// 1을 돌려받은 같은 트리거에서 CreateUnit 1기를 부르고 바로 endBlinkBracket()을 부른다.
+function beginBlinkBracket(imgId, scriptId) {
+    if (isValidBlinkTarget(imgId, scriptId) == 0) return 0;
+    if (savedImg != 0xFFFF) return 0;
+    savedImg = imgId;
+    savedIscript = datIscript[imgId];
+    savedFull = bread(IMAGES_FULL_ISCRIPT + imgId);
+    datIscript[imgId] = scriptId;
+    bwrite(IMAGES_FULL_ISCRIPT + imgId, 0);
+    return 1;
+}
+
+// 브래킷 중인 두 칸을 원래 값으로 되돌린다. 되돌렸으면 1, 브래킷 밖이면 0.
+function endBlinkBracket() {
+    if (savedImg >= IMAGE_COUNT) return 0;
+    datIscript[savedImg] = savedIscript;
+    bwrite(IMAGES_FULL_ISCRIPT + savedImg, savedFull);
+    savedImg = 0xFFFF;
+    return 1;
+}
+
+// Script 109를 만든 프레임부터 elapsedTicks가 지났을 때 숨김 틱이면 1 (0..4 보임, 5..9 숨김)
+function isAlarmOffPhase(elapsedTicks) {
+    if (elapsedTicks % 10 >= 5) return 1;
+    return 0;
+}

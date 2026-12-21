@@ -1,0 +1,39 @@
+// carrier-halt-range-leash-overdrive:
+// 캐리어 CUnit+0x20 bit 1, +0x48=1, +0x3C=1024, +0x97=6 조합으로
+// 75타일 원격 발진 및 리쉬 확장, 1비트 긴급 회수, 순항 기동 모드를 제어한다.
+// 3막 연출, 샌드박스([J]/[K]/[L]), HUD, 관측은 stage.eps에 분리되어 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    while (S.hasTechReq() != 0) {
+        var req = S.takeTechReq();
+        var u   = S.reqTarget();
+        if (req == 1) {
+            T.armCarrierFortress(u, S.reqAccel(), S.reqSpeed(), S.reqDir());
+        } else if (req == 2) {
+            T.cutLeashRecall(u);
+        } else if (req == 3) {
+            T.setCarrierCruise(u, S.reqAccel());
+        } else if (req == 4) {
+            T.restoreCarrierVanilla(u);
+        } else if (req == 5) {
+            T.restoreAllCarriers(0);
+        } else if (req == 6) {
+            S.runGuardAudit();
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

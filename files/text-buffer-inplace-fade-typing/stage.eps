@@ -1,0 +1,408 @@
+// text-buffer-inplace-fade-typing: 무대 배치, 대조군 출력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18; // 테스트 press F12 스트레스 점화 전용
+const KEY_STRESS = 0x7B;
+
+const TEXT_BUF   = 0x640B60;
+const TEXT_CUR   = 0x640B58;
+const LINE_SIZE  = 218;
+const BASE3      = 0x640B60 + 3 * 218;
+const BASE4      = 0x640B60 + 4 * 218;
+const BASE7      = 0x640B60 + 7 * 218;
+const BASE8      = 0x640B60 + 8 * 218;
+const BASE9      = 0x640B60 + 9 * 218;
+const BASE10     = 0x640B60 + 10 * 218;
+
+const RAINBOW    = [0x1F, 0x0F, 0x07, 0x03, 0x11, 0x08, 0x10, 0x1C];
+const COOL_FADE  = [0x0E, 0x1C, 0x1E, 0x02, 0x04, 0x02, 0x1E, 0x1C];
+
+// 150~160바이트 폭 0 꼬리 패딩(\x02): DisplayText 수명 max(50*len, 4000)ms를 ~10초로 늘린다.
+var t = 0;
+
+// main.eps에서 참조하는 타이핑 상태
+var posCenter     = 0;
+var posRight      = 0;
+var vanillaStep   = 0;
+
+// 내부 추적 및 관측 수치 (P8 200..211)
+var prevPosCenter = 0;
+var prevPosRight  = 0;
+var utf8Jumps     = 0;
+
+var obsLine3Align     = 0;
+var obsTypingMono     = 0;
+var obsTypingDoneMask = 0;
+var obsLine4AlignOk   = 1;
+var obsRainbowMask    = 0;
+var obsCoolMask       = 0;
+var obsWaveViolations = 0;
+var obsCursorStable   = 0;
+
+// 스트레스 검증 상태 (F12 -> Deaths P8 219 == 1 전용)
+var stressTick  = 0;
+var st1Mask     = 0;
+var st2Mask     = 0;
+var st3Mask     = 0;
+var st4Mask     = 0;
+var st4Round    = 0;
+var st4OkSteps  = 0;
+var st4OkEnd    = 0;
+var st4OkNul    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function rainbowColor(idx) {
+    return RAINBOW[idx & 7];
+}
+
+function coolFadeColor(idx) {
+    return COOL_FADE[idx & 7];
+}
+
+// --- 출력 헬퍼 (DisplayText는 로컬 플레이어와 일치할 때만 실행되므로 cp를 감싼다) ---
+
+function printHeaderTyping() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x13\x03=== Center & Right Align Typing: Vanilla vs 0x14 ===\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printCenterTyping() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x13\x07\x14| In-Place : center typing 0px fix |\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printRightTyping() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x12\x1F\x14| 한글 UTF-8 Right-Align 0x14 Lock |\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printHeaderFade() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x13\x03=== In-Place Color Wave & Fade (0 Re-Prints) ===\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printRainbowLine() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x13\x04I\x04N\x04-\x04P\x04L\x04A\x04C\x04E\x04 \x04L\x04I\x04V\x04E\x04 \x04C\x04O\x04L\x04O\x04R\x04 \x04W\x04A\x04V\x04E\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printCoolFadeLine() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x13\x04C\x04O\x04O\x04L\x04 \x04B\x04L\x04U\x04E\x04 \x04T\x04O\x04 \x04W\x04H\x04I\x04T\x04E\x04 \x04L\x04I\x04V\x04E\x04 \x04F\x04A\x04D\x04E\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printNextVanilla() {
+    vanillaStep += 1;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if      (vanillaStep == 1)  DisplayText("\x13\x08|");
+    else if (vanillaStep == 2)  DisplayText("\x13\x08| ");
+    else if (vanillaStep == 3)  DisplayText("\x13\x08| V");
+    else if (vanillaStep == 4)  DisplayText("\x13\x08| Va");
+    else if (vanillaStep == 5)  DisplayText("\x13\x08| Van");
+    else if (vanillaStep == 6)  DisplayText("\x13\x08| Vani");
+    else if (vanillaStep == 7)  DisplayText("\x13\x08| Vanil");
+    else if (vanillaStep == 8)  DisplayText("\x13\x08| Vanill");
+    else if (vanillaStep == 9)  DisplayText("\x13\x08| Vanilla");
+    else if (vanillaStep == 10) DisplayText("\x13\x08| Vanilla ");
+    else if (vanillaStep == 11) DisplayText("\x13\x08| Vanilla  ");
+    else if (vanillaStep == 12) DisplayText("\x13\x08| Vanilla  :");
+    else if (vanillaStep == 13) DisplayText("\x13\x08| Vanilla  : ");
+    else if (vanillaStep == 14) DisplayText("\x13\x08| Vanilla  : c");
+    else if (vanillaStep == 15) DisplayText("\x13\x08| Vanilla  : ce");
+    else if (vanillaStep == 16) DisplayText("\x13\x08| Vanilla  : cen");
+    else if (vanillaStep == 17) DisplayText("\x13\x08| Vanilla  : cent");
+    else if (vanillaStep == 18) DisplayText("\x13\x08| Vanilla  : cente");
+    else if (vanillaStep == 19) DisplayText("\x13\x08| Vanilla  : center");
+    else if (vanillaStep == 20) DisplayText("\x13\x08| Vanilla  : center ");
+    else if (vanillaStep == 21) DisplayText("\x13\x08| Vanilla  : center t");
+    else if (vanillaStep == 22) DisplayText("\x13\x08| Vanilla  : center ty");
+    else if (vanillaStep == 23) DisplayText("\x13\x08| Vanilla  : center typ");
+    else if (vanillaStep == 24) DisplayText("\x13\x08| Vanilla  : center typi");
+    else if (vanillaStep == 25) DisplayText("\x13\x08| Vanilla  : center typin");
+    else if (vanillaStep == 26) DisplayText("\x13\x08| Vanilla  : center typing");
+    else if (vanillaStep == 27) DisplayText("\x13\x08| Vanilla  : center typing ");
+    else if (vanillaStep == 28) DisplayText("\x13\x08| Vanilla  : center typing j");
+    else if (vanillaStep == 29) DisplayText("\x13\x08| Vanilla  : center typing ji");
+    else if (vanillaStep == 30) DisplayText("\x13\x08| Vanilla  : center typing jit");
+    else if (vanillaStep == 31) DisplayText("\x13\x08| Vanilla  : center typing jitt");
+    else if (vanillaStep == 32) DisplayText("\x13\x08| Vanilla  : center typing jitte");
+    else if (vanillaStep == 33) DisplayText("\x13\x08| Vanilla  : center typing jitter");
+    else if (vanillaStep == 34) DisplayText("\x13\x08| Vanilla  : center typing jitters");
+    else if (vanillaStep == 35) DisplayText("\x13\x08| Vanilla  : center typing jitters ");
+    else                        DisplayText("\x13\x08| Vanilla  : center typing jitters |\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02");
+    setcurpl(cp);
+}
+
+function printStressTarget() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x04StressTarget");
+    setcurpl(cp);
+}
+
+function printStressUtf8() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    DisplayText("\x13\x04\x14한글\x07AB\x1F테스트\x11Z");
+    setcurpl(cp);
+}
+
+// --- main.eps에서 호출하는 무대 제어 API ---
+
+function initStage() {
+    boxLoc($L("Location 1"), 740, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 960, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1180, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 텍스트 가독성을 해치지 않도록 하단 여백에 조작 가능한 마린 2기만 배치한다.
+    spawnPtr(0, P1, 780, 1080);
+    spawnPtr(0, P1, 1140, 1080);
+
+    boxLoc($L("Location 1"), 960, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function nextTick() {
+    if (t >= 362) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function cycleTick() {
+    return ((t - 1) % 180) + 1;
+}
+
+function resetCursors() {
+    posCenter     = 2;
+    posRight      = 2;
+    prevPosCenter = 2;
+    prevPosRight  = 2;
+    vanillaStep   = 0;
+}
+
+function trackNormalCycle() {
+    if (t > 175) return;
+
+    obsLine3Align = bread(BASE3);
+    if (bread(BASE4) != 0x12) obsLine4AlignOk = 0;
+    if (obsLine4AlignOk == 1) obsTypingDoneMask |= 2;
+
+    if (posCenter > prevPosCenter && bread(BASE3 + posCenter) == 0x14) {
+        obsTypingMono += 1;
+    } else if (prevPosCenter == 38 && posCenter == 0
+        && bread(BASE3 + 38) != 0x14 && bread(BASE3 + 198) == 0) {
+        obsTypingDoneMask |= 1;
+    }
+    prevPosCenter = posCenter;
+
+    if (prevPosRight == 4 && posRight == 7 && bread(BASE4 + 7) == 0x14) {
+        utf8Jumps |= 1;
+    } else if (prevPosRight == 7 && posRight == 10 && bread(BASE4 + 10) == 0x14) {
+        utf8Jumps |= 2;
+    }
+    if (utf8Jumps == 3) obsTypingDoneMask |= 4;
+    if (prevPosRight == 40 && posRight == 0
+        && bread(BASE4 + 40) != 0x14 && bread(BASE4 + 198) == 0) {
+        obsTypingDoneMask |= 8;
+    }
+    prevPosRight = posRight;
+
+    const c7 = bread(BASE7 + 1);
+    for (var i = 0; i < 8; i++) {
+        if (c7 == RAINBOW[i]) obsRainbowMask |= (1 << i);
+    }
+    const c8 = bread(BASE8 + 1);
+    if (c8 == 0x0E) obsCoolMask |= 1;
+    else if (c8 == 0x1C) obsCoolMask |= 2;
+    else if (c8 == 0x1E) obsCoolMask |= 4;
+    else if (c8 == 0x02) obsCoolMask |= 8;
+    else if (c8 == 0x04) obsCoolMask |= 16;
+
+    if (c7 == 0x05 || c8 == 0x05 || bread(TEXT_CUR) != 0) {
+        obsWaveViolations += 1;
+    } else if (t >= 2) {
+        obsCursorStable += 1;
+    }
+}
+
+function tickStress() {
+    t += 1;
+    stressTick += 1;
+
+    // 스트레스 1: setTextCursor 범위 외(11, 12, 255) 차단 및 유효 슬롯 복원 확인
+    if (stressTick == 1) {
+        T.setTextCursor(0);
+        const r11  = T.setTextCursor(11);
+        const cur1 = bread(TEXT_CUR);
+        const r255 = T.setTextCursor(255);
+        const cur2 = bread(TEXT_CUR);
+        if (r11 == 0 && cur1 < 11)  st1Mask |= 1;
+        if (r255 == 0 && cur2 < 11) st1Mask |= 2;
+
+        const r10  = T.setTextCursor(10);
+        const cur3 = bread(TEXT_CUR);
+        const r0   = T.setTextCursor(0);
+        const cur4 = bread(TEXT_CUR);
+        if (r10 == 1 && cur3 == 10 && r0 == 1 && cur4 == 0) st1Mask |= 4;
+
+        const r12  = T.setTextCursor(12);
+        if (r12 == 0 && bread(TEXT_CUR) == 0) st1Mask |= 8;
+    }
+
+    // 스트레스 2: setLineColorByte 0x05/0x00/offset=217/line=13/비색 제어 코드 차단 + 정상 쓰기
+    if (stressTick == 3) {
+        T.setTextCursor(9);
+        printStressTarget();
+        T.setTextCursor(0);
+
+        if (T.setLineColorByte(9, 0, 0x05) == 0 && bread(BASE9) == 0x04) st2Mask |= 1;
+        if (T.setLineColorByte(9, 0, 0x00) == 0 && bread(BASE9) == 0x04) st2Mask |= 2;
+        if (T.setLineColorByte(9, 217, 0x04) == 0 && bread(BASE9 + 217) == 0) st2Mask |= 4;
+        if (T.setLineColorByte(13, 0, 0x04) == 0) st2Mask |= 8;
+
+        var badCtrl = 0;
+        badCtrl += T.setLineColorByte(9, 0, 0x01);
+        badCtrl += T.setLineColorByte(9, 0, 0x0A);
+        badCtrl += T.setLineColorByte(9, 0, 0x0C);
+        badCtrl += T.setLineColorByte(9, 0, 0x12);
+        badCtrl += T.setLineColorByte(9, 0, 0x13);
+        badCtrl += T.setLineColorByte(9, 0, 0x14);
+        badCtrl += T.setLineColorByte(9, 0, 0x1A);
+        if (badCtrl == 0 && bread(BASE9) == 0x04) st2Mask |= 16;
+
+        if (T.setLineColorByte(9, 0, 0x1F) == 1 && bread(BASE9) == 0x1F) st2Mask |= 32;
+    }
+
+    // 스트레스 3: 만료/빈 줄(bread(base)==0) 쓰기 및 좀비 부활 차단
+    if (stressTick == 5) {
+        if (bread(BASE10) == 0 && T.setLineColorByte(10, 0, 0x04) == 0 && bread(BASE10) == 0) st3Mask |= 1;
+        if (bread(BASE10) == 0 && T.advanceRevealCursor(10, 0) == 0 && bread(BASE10) == 0) st3Mask |= 2;
+
+        // 만료 처리와 동일하게 첫 바이트만 0으로 비우고 잔여 0x14가 남은 상태를 검증
+        bwrite(BASE9 + 2, 0x14);
+        bwrite(BASE9, 0);
+        if (T.setLineColorByte(9, 0, 0x07) == 0 && T.setLineColorByte(9, 2, 0x07) == 0
+            && bread(BASE9) == 0 && bread(BASE9 + 2) == 0x14) {
+            st3Mask |= 4;
+        }
+        if (T.advanceRevealCursor(9, 2) == 0 && bread(BASE9) == 0 && bread(BASE9 + 2) == 0x14) {
+            st3Mask |= 8;
+        }
+    }
+
+    // 스트레스 4: 한글 3B + 영문 1B + 색코드 혼합 advanceRevealCursor 10회 연속 반복 및 [217]==0 보호
+    if (stressTick >= 7 && st4Round < 10 && (stressTick & 1) == 1) {
+        T.setTextCursor(9);
+        printStressUtf8();
+        T.setTextCursor(0);
+
+        const p1 = T.advanceRevealCursor(9, 2);   // 한 -> 5
+        const p2 = T.advanceRevealCursor(9, p1);  // 글 -> 8
+        const p3 = T.advanceRevealCursor(9, p2);  // \x07 + A -> 10
+        const p4 = T.advanceRevealCursor(9, p3);  // B -> 11
+        const p5 = T.advanceRevealCursor(9, p4);  // \x1F + 테 -> 15
+        const p6 = T.advanceRevealCursor(9, p5);  // 스 -> 18
+        const p7 = T.advanceRevealCursor(9, p6);  // 트 -> 21
+        const p8 = T.advanceRevealCursor(9, p7);  // \x11 + Z -> 23
+        const p9 = T.advanceRevealCursor(9, p8);  // 끝 -> 0
+
+        if (p1 == 5 && p2 == 8 && p3 == 10 && p4 == 11 && p5 == 15 && p6 == 18 && p7 == 21 && p8 == 23) {
+            st4OkSteps += 1;
+        }
+        if (p9 == 0 && bread(BASE9 + 23) == 0) st4OkEnd += 1;
+        if (bread(BASE9 + 217) == 0) st4OkNul += 1;
+        st4Round += 1;
+    }
+
+    if (st4Round == 10 && (st4Mask & 8) == 0) {
+        if (st4OkSteps == 10) st4Mask |= 1;
+        if (st4OkEnd == 10)   st4Mask |= 2;
+        if (st4OkNul == 10)   st4Mask |= 4;
+
+        // 217 NUL 경계: 214번에 0x14, 215번에 3B UTF-8 선행 바이트(0xED)를 두어 침범 차단 확인
+        T.setTextCursor(9);
+        printStressTarget();
+        T.setTextCursor(0);
+        bwrite(BASE9 + 214, 0x14);
+        bwrite(BASE9 + 215, 0xED);
+        bwrite(BASE9 + 216, 0x95);
+        const rEdge = T.advanceRevealCursor(9, 214);
+        if (rEdge == 0 && bread(BASE9 + 214) == 0 && bread(BASE9 + 217) == 0) {
+            st4Mask |= 8;
+        }
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    trackNormalCycle();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, obsLine3Align,     200);
+    SetDeaths(P8, SetTo, obsTypingMono,     201);
+    SetDeaths(P8, SetTo, obsTypingDoneMask, 202);
+    SetDeaths(P8, SetTo, obsRainbowMask,    203);
+    SetDeaths(P8, SetTo, obsCoolMask,       204);
+    SetDeaths(P8, SetTo, obsWaveViolations, 205);
+    SetDeaths(P8, SetTo, obsCursorStable,   206);
+    SetDeaths(P8, SetTo, st1Mask,           207);
+    SetDeaths(P8, SetTo, st2Mask,           208);
+    SetDeaths(P8, SetTo, t,                 209);
+    SetDeaths(P8, SetTo, st3Mask,           210);
+    SetDeaths(P8, SetTo, st4Mask,           211);
+}
+
+function drawHud() {
+    if (t >= 1 && Deaths(P8, Exactly, 0, 219)) {
+        const cycleNum = (((t - 1) / 180) & 1) + 1;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (posCenter >= 2) {
+            const revealed = posCenter - 2;
+            eprintf("\x03[Cycle {}/2] \x04In-Place Buffer  \x07Typing: {}/36  \x03Color Wave: Live", cycleNum, revealed);
+        } else {
+            eprintf("\x03[Cycle {}/2] \x07Typing Complete (36/36, 0px Lock)  \x04Color Wave: \x070 Re-Prints", cycleNum);
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-167","table":"orders","index":167,"name":"Idle (Trap)","does":"함정이 충돌 없이 은폐한 채 숨어 기다림. 행동 불가가 아니면 오더 타이머(CUnit+0x54)가 0이 될 때마다 표적을 찾음","ends":"표적을 찾으면 숨기를 풀고 Attack (Trap)(171)로 넘어감. 그 뒤에 units.dat 대상 공격 명령과 Stop (Trap)(170)이 예약됨","runs":"9프레임마다"}

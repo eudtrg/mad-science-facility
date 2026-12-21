@@ -1,0 +1,101 @@
+// 오더 15 일시 감염 경로를 이용한 임의 유닛 다중 오버레이 중첩.
+// 1틱 동안만 커맨드 센터(106) 감염 경로를 경유해 바닐라 이미지를 주 이미지 위에 부착하고,
+// 다음 프레임 시작에 전역 DAT 3칸과 유닛의 체력, 환영 플래그, 보조 타이머를 즉시 원복한다.
+
+var pendingUnit = 0;
+var savedUid = 0;
+var savedImgId = 0;
+var savedHp = 0;
+var savedHallucBit = 0;
+var savedAc = 0;
+var savedInfest = 0;
+var savedConstr = 0;
+var savedFullIscript = 0;
+
+// 오더 15를 안전하게 통과하고 공용 포인터·보조유닛·착지 건물 함정을 피하는 유닛만 통과시킨다.
+function canAttachOverlay(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 76) return 0;                 // 죽는 중, 업그레이드 중
+    if ((dwread(u + 0xDC) & 0x463) != 0x001) return 0;       // 완성된 비착지·비탑승·활성 유닛만 허용
+    if (bread(u + 0x117) != 0) return 0;                     // 락다운
+    if (bread(u + 0x119) != 0) return 0;                     // 스테이시스
+    if (bread(u + 0x124) != 0) return 0;                     // 마엘스트롬
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if ((dwread(0x664080 + uid * 4) & 0x10) != 0) return 0;  // 포탑 보조유닛 제외
+    if (dwread(u + 0xC0) != 0) return 0;                     // 마인·격납고·운반체 등 공용 포인터 보호
+    if (wread(u + 0x98) != 228) return 0;                    // 생산·변태 큐 진행 중 제외
+    return 1;
+}
+
+// 대상 유닛 u 위에 imgId(0..998) 오버레이 1겹 부착을 예약한다. 성공 시 1, 대기 중이거나 불가면 0.
+// 반드시 다음 프레임 beforeTriggerExec 첫머리에서 finishAttachOverlay()를 호출해야 한다.
+function attachOverlay(u, imgId) {
+    if (pendingUnit != 0 || imgId >= 999) return 0;
+    if (canAttachOverlay(u) == 0) return 0;
+    const ccMaxHp = dwread(0x662350 + 106 * 4);
+    if (ccMaxHp < 768) return 0;
+
+    const uid = wread(u + 0x64);
+    const hp = dwread(u + 0x08);
+    const dc = dwread(u + 0xDC);
+
+    pendingUnit = u;
+    savedUid = uid;
+    savedImgId = imgId;
+    savedHp = hp;
+    savedHallucBit = dc & 0x40000000;
+    savedAc = wread(u + 0xAC);
+    savedInfest = wread(0x664980);
+    savedConstr = dwread(0x6610B0 + uid * 4);
+    savedFullIscript = bread(0x66D4D8 + imgId);
+
+    wwrite(0x664980, uid);                  // units.dat[3][0]: 감염 완료 시 원래 종류로 복귀
+    dwwrite(0x6610B0 + uid * 4, imgId);     // units.dat[4][uid]: 부착할 바닐라 오버레이 이미지
+    bwrite(0x66D4D8 + imgId, 0);            // images.dat[3][imgId]: 전체 스크립트 비활성 각인
+
+    wwrite(u + 0x64, 106);                  // 1틱 커맨드 센터 위장
+    if (hp + 512 >= ccMaxHp / 2) {
+        var tempHp = ccMaxHp / 4;
+        if (tempHp < 256) tempHp = 256;
+        dwwrite(u + 0x08, tempHp);          // 체력 50% 미만 조건 통과용 임시 감산
+    }
+    dwwrite(u + 0xDC, dc | 0x40000000);     // 환영 비트 방패: 보급·점수·유닛수 집계 5경로 차단
+    dwwrite(u + 0x5C, u);                   // 자기 자신 표적: 소유권·색상 변경 경로 즉시 반환
+    wwrite(u + 0xAC, 0);                    // 감염 카운트다운 0: 같은 프레임 즉시 완료
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x85, 0);                    // 9프레임 주기 대기 생략
+    bwrite(u + 0x4D, 15);
+    return 1;
+}
+
+// 다음 프레임 원복 대기 중인 유닛이 있으면 1, 없으면 0을 반환한다.
+function isPending() {
+    if (pendingUnit != 0) return 1;
+    return 0;
+}
+
+// attachOverlay() 다음 프레임에 전역 DAT 3칸과 유닛 상태를 원복한다. 복원 수행 시 1, 대기 없으면 0.
+function finishAttachOverlay() {
+    if (pendingUnit == 0) return 0;
+    var u = pendingUnit;
+    pendingUnit = 0;
+
+    wwrite(0x664980, savedInfest);
+    dwwrite(0x6610B0 + savedUid * 4, savedConstr);
+    bwrite(0x66D4D8 + savedImgId, savedFullIscript);
+
+    if (dwread(u + 0x0C) != 0 && bread(u + 0x4D) != 0) {
+        wwrite(u + 0x64, savedUid);
+        dwwrite(u + 0x08, savedHp);
+        dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xBFFFFFFF) | savedHallucBit);
+        wwrite(u + 0xAC, savedAc);
+        if (bread(u + 0x4D) == 15) {
+            dwwrite(u + 0x5C, 0);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, bread(0x664898 + savedUid));
+        }
+    }
+    return 1;
+}

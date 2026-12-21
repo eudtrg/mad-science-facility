@@ -1,0 +1,8 @@
+[main]
+input: airborne-command-bastion-morph-tree-base.scx
+output: airborne-command-bastion-morph-tree.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

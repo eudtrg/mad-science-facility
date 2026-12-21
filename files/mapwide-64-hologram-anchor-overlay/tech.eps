@@ -1,0 +1,380 @@
+// Mapwide 64-slot hologram anchor overlay engine library.
+//
+// Projects up to 64 semi-transparent blueprint holograms with neon green frames
+// onto P12 Neutral anchor units when Land placement mode opens via 0x00423C30.
+// Local UI writes (s_button rows, 0x68C14C) run only inside getuserplayerid() == playerId.
+// Synced DAT, requirement table, Order 71 guard, and anchor lifecycle calls run for all players.
+
+// CUnit table bounds
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+
+// Command card tables (local UI)
+const S_BUTTON = 0x5187E8;          // s_button[250], 12 bytes per row
+const CUR_SET = 0x68C14C;           // low 16 bits: current displayed card ID
+const CARD_PLACE = 0xE6;            // card 230: placement Cancel card
+const S_BUTTON_PLACE = S_BUTTON + CARD_PLACE * 12;   // 0x5192B0
+
+// Existing 20-byte button array slots reused as 1-button trampolines
+const ARR_LAND_BC = 0x517AB8;       // Land placement trampoline for Battlecruiser (12)
+const ARR_LAND_BNK = 0x516D08;      // Land placement trampoline for Bunker (125)
+const ARR_CNL = 0x517998;           // 0-ESC placement force-cancel trampoline
+
+// Logical button function pointers
+const TRAMP_LAND = 0x00423C30;      // Land placement (Order 71, zero resource cost)
+const TRAMP_CNL = 0x00429780;       // CancelPlacement (clears all 64 overlay slots)
+const TRAMP_ICON = 236;
+const TRAMP_STR = 665;
+
+// units.dat columns and unit requirement table
+const UNIT_TRAITS = 0x664080;       // units.dat[22]: u32 flags (bit 1 = Addon)
+const PLACE_SIZE = 0x662860;        // units.dat[36]: u16 w + u16 h * 65536
+const ADDON_POS = 0x6626E0;         // units.dat[37]: i16 offX + i16 offY * 65536 (uid 106..201)
+const UNIT_REQ_OFF = 0x660A70;      // units.dat[43]: u16 word offset into unit_req_table
+const GROUP_FLAGS = 0x6637A0;       // units.dat[44]: u8 flags (bit 1 = Terran)
+const UNIT_REQ_DAT = 0x514178;      // unit_req_table: 545 words (indices 0..544)
+
+// Safe in-bounds tail entries in unit_req_table (keeps every 0xFFFF terminator intact)
+const REQ_SLOT_1 = 535;             // 0x5145A6 = 0xFF02, 0x5145A8 = B1
+const REQ_SLOT_2 = 540;             // 0x5145B0 = 0xFF02, 0x5145B2 = B2
+
+// Default demo blueprint and anchor IDs
+const HERO_UID = 0;                 // Terran Marine
+const B1_BC = 12;                   // Terran Battlecruiser (31x31 unconditional hologram)
+const B2_BUNKER = 125;              // Terran Bunker (96x64 occupancy-reactive hologram)
+const U1_MOJO = 80;                 // Protoss Mojo (flying anchor, aliases units.dat[36][202])
+const U2_COMSAT = 107;              // Terran Comsat Station (grounded addon anchor)
+
+// Orders
+const ORD_GUARD = 3;
+const ORD_MOVE = 6;
+const ORD_LAND = 71;
+
+// Events returned by pollTrampoline
+const EVT_NONE = 0;
+const EVT_OPENED = 1;
+const EVT_CLOSED = 2;
+
+// Saved vanilla buttonset rows
+var bkHero0 = 0;
+var bkHero4 = 0;
+var bkHero8 = 0;
+var savedHeroUid = 0;
+var bkCnl0 = 0;
+var bkCnl4 = 0;
+var bkCnl8 = 0;
+var trampInited = 0;
+
+// Delayed requirement init gate (Frame >= 2)
+var reqGateOpen = 0;
+
+// Local trampoline state (local player only)
+var pendOpen = 0;
+var pendOpenHero = 0;
+var pendOpenTicks = 0;
+var pendCancel = 0;
+var pendCancelTicks = 0;
+var placingFlag = 0;
+
+// Queued open behind an active cancel (clean blueprint refresh or switch)
+var qOpenPlayer = 0;
+var qOpenHero = 0;
+var qOpenArr = 0;
+
+// ---------------------------------------------------------------- validation helpers
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Strict anchor whitelist: 80..105 (excluding 92) alias unused units.dat[36][202..227],
+// and 106..201 use the real units.dat[37] table. 0..79 and 202..227 are forbidden.
+function isSafeAnchorUid(u) {
+    if (u >= 80 && u <= 105 && u != 92) return 1;
+    if (u >= 106 && u <= 201) return 1;
+    return 0;
+}
+
+function isGasBuilding(b) {
+    if (b == 110 || b == 149 || b == 157) return 1;
+    return 0;
+}
+
+// Signed 8-bit range check [-128, +127] in unsigned 32-bit two's complement
+function isI8Range(v) {
+    if (v <= 127) return 1;
+    if (v >= 0xFFFFFF80) return 1;
+    return 0;
+}
+
+function addonOffsetAddr(u) {
+    if (u >= 80 && u <= 105 && u != 92) {
+        return PLACE_SIZE + (u + 122) * 4;
+    }
+    if (u >= 106 && u <= 201) {
+        return ADDON_POS + (u - 106) * 4;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- synced DAT & req configuration
+
+function unlockDelayedReqs(frame) {
+    if (frame >= 2) {
+        reqGateOpen = 1;
+    }
+    return reqGateOpen;
+}
+
+function isReqGateOpen() {
+    return reqGateOpen;
+}
+
+function setBlueprintPlaceSize(b, wPx, hPx) {
+    if (b >= 228 || wPx == 0 || hPx == 0) return 0;
+    if (wPx > 255 || hPx > 255) return 0;
+    dwwrite(PLACE_SIZE + b * 4, (wPx & 0xFFFF) + ((hPx & 0xFFFF) * 65536));
+    return 1;
+}
+
+function configureAnchor(anchorUid, blueprintUid, reqSlot, offX, offY) {
+    if (reqGateOpen == 0) return 0;
+    if (isSafeAnchorUid(anchorUid) == 0) return 0;
+    if (blueprintUid >= 228 || anchorUid == blueprintUid) return 0;
+    if (isGasBuilding(blueprintUid) == 1) return 0;
+    if ((dwread(UNIT_TRAITS + blueprintUid * 4) & 2) != 0) return 0;
+    if ((bread(GROUP_FLAGS + blueprintUid) & 2) == 0) return 0;
+    if (reqSlot == 0 || reqSlot >= 543) return 0;
+    if (isI8Range(offX) == 0 || isI8Range(offY) == 0) return 0;
+
+    // Verify computed overlay image pixel offset stays inside signed 8-bit [-128, +127].
+    const pB = dwread(PLACE_SIZE + blueprintUid * 4);
+    const wB = pB & 0xFFFF;
+    const hB = (pB >> 16) & 0xFFFF;
+    const pU = dwread(PLACE_SIZE + anchorUid * 4);
+    const wU = pU & 0xFFFF;
+    const hU = (pU >> 16) & 0xFFFF;
+    const dxImg = ((wB / 2) - offX) - (wU / 2);
+    const dyImg = ((hB / 2) - offY) - (hU / 2);
+    if (isI8Range(dxImg) == 0 || isI8Range(dyImg) == 0) return 0;
+
+    const posAddr = addonOffsetAddr(anchorUid);
+    if (posAddr == 0) return 0;
+
+    // Mark anchor with Addon bit 1 so the neutral scan visits it.
+    const tr = dwread(UNIT_TRAITS + anchorUid * 4);
+    if ((tr & 2) == 0) {
+        dwwrite(UNIT_TRAITS + anchorUid * 4, tr | 2);
+    }
+
+    // Write signed 16-bit offset pair (negative offX projects right, positive projects left).
+    dwwrite(posAddr, (offX & 0xFFFF) + ((offY & 0xFFFF) * 65536));
+
+    // Bind anchor's requirement entry [0xFF02, blueprintUid] without moving any 0xFFFF terminator.
+    wwrite(UNIT_REQ_DAT + reqSlot * 2, 0xFF02);
+    wwrite(UNIT_REQ_DAT + (reqSlot + 1) * 2, blueprintUid);
+    wwrite(UNIT_REQ_OFF + anchorUid * 2, reqSlot);
+    return 1;
+}
+
+function keepAnchorReq(anchorUid, reqSlot) {
+    if (reqGateOpen == 0) return 0;
+    if (isSafeAnchorUid(anchorUid) == 0) return 0;
+    if (reqSlot == 0 || reqSlot >= 543) return 0;
+    if (wread(UNIT_REQ_OFF + anchorUid * 2) != reqSlot) {
+        wwrite(UNIT_REQ_OFF + anchorUid * 2, reqSlot);
+    }
+    return 1;
+}
+
+// ---------------------------------------------------------------- synced guards & lifecycle
+
+// Intercept Order 71 (BuildingLand) on tick 1 before landing or walking begins.
+function interceptLandOrder(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) != ORD_LAND) return 0;
+    bwrite(u + 0x4D, ORD_GUARD);
+    bwrite(u + 0x4E, 0);
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    wwrite(u + 0x10, ux);
+    wwrite(u + 0x12, uy);
+    wwrite(u + 0x58, ux);
+    wwrite(u + 0x5A, uy);
+    return 1;
+}
+
+function issueMoveOrder(u, tx, ty) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x4D, ORD_MOVE);
+    bwrite(u + 0x4E, 0);
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+// ---------------------------------------------------------------- local 1-button trampoline
+
+function refreshCommandCard() {
+    SetMemoryX(CUR_SET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+function writeCardRow(row, d0, d4, d8) {
+    dwwrite(row, d0);
+    dwwrite(row + 4, d4);
+    dwwrite(row + 8, d8);
+}
+
+function prepareTrampolineSlot(arrAddr, condFn, reqVar) {
+    if (arrAddr == 0 || reqVar >= 228) return 0;
+    dwwrite(arrAddr, 1 + TRAMP_ICON * 65536);
+    dwwrite(arrAddr + 4, condFn);
+    dwwrite(arrAddr + 8, TRAMP_CNL);
+    dwwrite(arrAddr + 12, reqVar);
+    dwwrite(arrAddr + 16, TRAMP_STR);
+    return 1;
+}
+
+function initTrampoline(heroUid) {
+    if (heroUid >= 228) return 0;
+    const row = S_BUTTON + heroUid * 12;
+    bkHero0 = dwread(row);
+    bkHero4 = dwread(row + 4);
+    bkHero8 = dwread(row + 8);
+    savedHeroUid = heroUid;
+    bkCnl0 = dwread(S_BUTTON_PLACE);
+    bkCnl4 = dwread(S_BUTTON_PLACE + 4);
+    bkCnl8 = dwread(S_BUTTON_PLACE + 8);
+
+    prepareTrampolineSlot(ARR_LAND_BC, TRAMP_LAND, B1_BC);
+    prepareTrampolineSlot(ARR_LAND_BNK, TRAMP_LAND, B2_BUNKER);
+    prepareTrampolineSlot(ARR_CNL, TRAMP_CNL, 0);
+
+    trampInited = 1;
+    pendOpen = 0;
+    pendOpenTicks = 0;
+    pendCancel = 0;
+    pendCancelTicks = 0;
+    placingFlag = 0;
+    qOpenArr = 0;
+    return 1;
+}
+
+function armLandPlacement(playerId, heroUid, arrAddr) {
+    if (playerId >= 12 || heroUid >= 228 || arrAddr == 0 || trampInited == 0) return 0;
+    if (heroUid != savedHeroUid) return 0;
+    if (getuserplayerid() == playerId) {
+        writeCardRow(S_BUTTON + heroUid * 12, 1, arrAddr, 0xFFFF);
+        refreshCommandCard();
+        pendOpen = 1;
+        pendOpenHero = heroUid;
+        pendOpenTicks = 0;
+    }
+    return 1;
+}
+
+function armForceCancel(playerId) {
+    if (playerId >= 12 || trampInited == 0) return 0;
+    if (getuserplayerid() == playerId) {
+        writeCardRow(S_BUTTON_PLACE, 1, ARR_CNL, 0xFFFF);
+        refreshCommandCard();
+        pendCancel = 1;
+        pendCancelTicks = 0;
+    }
+    return 1;
+}
+
+function requestLandPlacement(playerId, heroUid, arrAddr) {
+    if (playerId >= 12 || heroUid >= 228 || arrAddr == 0 || trampInited == 0) return 0;
+    if (heroUid != savedHeroUid) return 0;
+    if (getuserplayerid() == playerId) {
+        const cur = dwread(CUR_SET) & 0xFFFF;
+        if (placingFlag == 1 || cur == CARD_PLACE || pendCancel == 1) {
+            qOpenPlayer = playerId;
+            qOpenHero = heroUid;
+            qOpenArr = arrAddr;
+            if (pendCancel == 0) armForceCancel(playerId);
+        } else {
+            qOpenArr = 0;
+            armLandPlacement(playerId, heroUid, arrAddr);
+        }
+    }
+    return 1;
+}
+
+function pollTrampoline(playerId) {
+    if (playerId >= 12 || trampInited == 0) return EVT_NONE;
+    if (getuserplayerid() != playerId) return EVT_NONE;
+
+    const cur = dwread(CUR_SET) & 0xFFFF;
+    var cardBack = 0;
+    if (cur != 0xFFFF && cur != CARD_PLACE) cardBack = 1;
+
+    var ev = EVT_NONE;
+    if (cur == CARD_PLACE) {
+        if (placingFlag == 0) {
+            placingFlag = 1;
+            ev = EVT_OPENED;
+        }
+    } else if (cardBack == 1) {
+        if (placingFlag == 1) {
+            placingFlag = 0;
+            ev = EVT_CLOSED;
+        }
+    }
+
+    if (pendOpen == 1) {
+        pendOpenTicks += 1;
+        if (cur != 0xFFFF || pendOpenTicks >= 6) {
+            writeCardRow(S_BUTTON + pendOpenHero * 12, bkHero0, bkHero4, bkHero8);
+            refreshCommandCard();
+            pendOpen = 0;
+            pendOpenTicks = 0;
+        }
+    }
+
+    var cancelJustEnded = 0;
+    if (pendCancel == 1) {
+        pendCancelTicks += 1;
+        if (cardBack == 1 || pendCancelTicks >= 6) {
+            writeCardRow(S_BUTTON_PLACE, bkCnl0, bkCnl4, bkCnl8);
+            refreshCommandCard();
+            pendCancel = 0;
+            pendCancelTicks = 0;
+            cancelJustEnded = 1;
+        }
+    }
+
+    if (qOpenArr != 0 && pendOpen == 0 && pendCancel == 0 && cancelJustEnded == 0 && cardBack == 1) {
+        var a = qOpenArr;
+        var h = qOpenHero;
+        var p = qOpenPlayer;
+        qOpenArr = 0;
+        armLandPlacement(p, h, a);
+    }
+    return ev;
+}
+
+function isPlacementActiveLocal(playerId) {
+    if (getuserplayerid() != playerId) return 0;
+    return placingFlag;
+}
+
+function isTrampolineBusy(playerId) {
+    if (getuserplayerid() != playerId) return 0;
+    if (pendOpen == 1 || pendCancel == 1 || qOpenArr != 0) return 1;
+    return 0;
+}
+
+function isCardSettled(playerId) {
+    if (getuserplayerid() != playerId) return 1;
+    if ((dwread(CUR_SET) & 0xFFFF) == 0xFFFF) return 0;
+    return 1;
+}

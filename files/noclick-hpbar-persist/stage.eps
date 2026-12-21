@@ -1,0 +1,662 @@
+// 시연 무대: 아군 무클릭 상시 체력바, 적 개체별 선택원 각인, HUD, P8 관측, F12 자가 시험
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const SYNC_SEL_P1 = 0x6284E8;
+const VK_ARRAY = 0x596A18;
+
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const UID_SCV = 7;
+const UID_VESSEL = 9;
+const UID_DROPSHIP = 11;
+const UID_MEDIC = 34;
+const UID_TEMPLAR = 67;
+
+const PL1 = 0;
+const PL2 = 1;
+const PL12 = 11;
+
+// 키 입력 상태
+const prevKey = EUDArray(4);
+var flashKey = 0;
+var keyFlashTimer = 0;
+
+// 바닐라 값 백업
+const bkFlags = EUDArray(4);
+var bkP2Ally = 0;
+var bkP12Ally = 0;
+
+// 무대 및 유닛 상태
+var templar = 0;
+var sceneId = 0;
+var sceneTick = 0;
+var phase = 0;
+
+var scv = 0;
+var dropship = 0;
+var vessel = 0;
+var eLeft = 0;
+var eMid = 0;
+var eRight = 0;
+
+var jobActive = 0;
+var jobIdx = 0;
+var jobStep = 0;
+var enemyStampPending = 0;
+var enemyUnitsStamped = 0;
+
+// 누적 관측 값 (P8 deaths)
+var t = 0;
+var friendlyStampedCount = 0;
+var friendlyLiveTrackDone = 0;
+var friendlyPersistOnSelect = 0;
+var enemyStampedCount = 0;
+var enemyPersistOnSelect = 0;
+var p12StrayCount = 0;
+var datBitLeakCount = 0;
+var allianceLeakCount = 0;
+var resetCount = 0;
+
+// 자가 시험 상태
+var stressTick = 0;
+var stressMask = 0;
+var stressCycles = 0;
+var stressDone = 0;
+var stU1 = 0;
+var stU2 = 0;
+var stE1 = 0;
+var stE2 = 0;
+var stEnemyOk = 0;
+
+// ---------------------------------------------------------------
+// 보조 함수
+// ---------------------------------------------------------------
+
+function setLocBox(loc, x, y, half) {
+    setloc(loc, x - half, y - half, x + half, y + half);
+}
+
+function spawnUnitAt(uid, player, x, y) {
+    setLocBox($L("D"), x, y, 8);
+    const p = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("D"), player);
+    return p;
+}
+
+function ownerIs(u, pl) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4C) == pl) return 1;
+    return 0;
+}
+
+function invBitClear(uid) {
+    if ((dwread(T.DAT_SPECIAL_FLAGS + uid * 4) & T.FLAG_INVINCIBLE) == 0) return 1;
+    return 0;
+}
+
+function clearInvBit(uid) {
+    SetMemoryXEPD(EPD(T.DAT_SPECIAL_FLAGS) + uid, SetTo, 0, T.FLAG_INVINCIBLE);
+}
+
+function friendlyAllOwned() {
+    if (ownerIs(scv, PL1) == 1 && ownerIs(dropship, PL1) == 1 && ownerIs(vessel, PL1) == 1) return 1;
+    return 0;
+}
+
+function enemyAllOwned() {
+    if (ownerIs(eLeft, PL2) == 1 && ownerIs(eMid, PL2) == 1 && ownerIs(eRight, PL2) == 1) return 1;
+    return 0;
+}
+
+function keyPressed(slot, vk) {
+    const now = bread(VK_ARRAY + vk);
+    var ret = 0;
+    if (now != 0 && prevKey[slot] == 0) ret = 1;
+    prevKey[slot] = now;
+    return ret;
+}
+
+// ---------------------------------------------------------------
+// 정리 및 장면 전환
+// ---------------------------------------------------------------
+
+function removeFriendly(u, uid) {
+    if (T.isAliveUnit(u) == 0) return;
+    const owner = bread(u + 0x4C);
+    if (owner == PL1) {
+        T.setLocAroundUnit($L("D"), u, 32);
+        RemoveUnitAt(1, uid, $L("D"), P1);
+    } else if (owner == PL12) {
+        T.safeRemoveStampedUnit(PL1, u, uid, PL12, $L("D"));
+    }
+}
+
+function removeEnemy(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    if (enemyUnitsStamped == 1) {
+        T.safeRemoveStampedUnit(PL1, u, UID_MEDIC, PL2, $L("D"));
+    } else {
+        T.setLocAroundUnit($L("D"), u, 32);
+        RemoveUnitAt(1, UID_MEDIC, $L("D"), P2);
+    }
+}
+
+function cleanupScene() {
+    // 선택 배열을 바꾸기 전에 클릭된 제어 유닛의 선택 상태를 먼저 안전하게 푼다
+    if (T.isAliveUnit(templar) == 1) {
+        T.deselectOwnUnitSafe(templar, UID_TEMPLAR, PL1, $L("D"));
+    }
+
+    clearInvBit(UID_SCV);
+    clearInvBit(UID_VESSEL);
+    clearInvBit(UID_DROPSHIP);
+    clearInvBit(UID_MEDIC);
+
+    removeFriendly(scv, UID_SCV);
+    removeFriendly(dropship, UID_DROPSHIP);
+    removeFriendly(vessel, UID_VESSEL);
+
+    if (T.isAliveUnit(eRight) == 1) {
+        T.setLocAroundUnit($L("D"), eRight, 32);
+        RemoveUnitAt(1, UID_MEDIC, $L("D"), P2);
+    }
+    removeEnemy(eLeft);
+    removeEnemy(eMid);
+
+    scv = 0;
+    dropship = 0;
+    vessel = 0;
+    eLeft = 0;
+    eMid = 0;
+    eRight = 0;
+    enemyUnitsStamped = 0;
+    enemyStampPending = 0;
+    jobActive = 0;
+    jobIdx = 0;
+    jobStep = 0;
+
+    if (T.isAliveUnit(templar) == 1) {
+        setLocBox($L("D"), 1088, 1140, 16);
+        MoveUnit(1, "Protoss High Templar", P1, $L("Anywhere"), $L("D"));
+    }
+
+    T.setAllianceStatusFor(PL1, PL2, T.ALLY_ENEMY);
+}
+
+function startScene(sc) {
+    cleanupScene();
+    sceneId = sc;
+    sceneTick = 0;
+    phase = 0;
+
+    if (sc == 1) {
+        scv = spawnUnitAt(UID_SCV, PL1, 960, 1060);
+        dropship = spawnUnitAt(UID_DROPSHIP, PL1, 1088, 1060);
+        vessel = spawnUnitAt(UID_VESSEL, PL1, 1216, 1060);
+        ModifyUnitEnergy(All, "Terran Science Vessel", P1, $L("Anywhere"), 90);
+    } else {
+        eLeft = spawnUnitAt(UID_MEDIC, PL2, 960, 1040);
+        eMid = spawnUnitAt(UID_MEDIC, PL2, 1088, 1040);
+        eRight = spawnUnitAt(UID_MEDIC, PL2, 1216, 1040);
+        T.setAllianceStatusFor(PL1, PL2, T.ALLY_ENEMY);
+    }
+}
+
+function resetStage() {
+    resetCount += 1;
+    startScene(1);
+}
+
+function initStage() {
+    bkFlags[0] = dwread(T.DAT_SPECIAL_FLAGS + UID_SCV * 4);
+    bkFlags[1] = dwread(T.DAT_SPECIAL_FLAGS + UID_VESSEL * 4);
+    bkFlags[2] = dwread(T.DAT_SPECIAL_FLAGS + UID_DROPSHIP * 4);
+    bkFlags[3] = dwread(T.DAT_SPECIAL_FLAGS + UID_MEDIC * 4);
+
+    T.setAllianceStatusFor(PL1, PL2, T.ALLY_ENEMY);
+    bkP2Ally = bread(T.ALLIANCE_TBL + 1);
+    bkP12Ally = bread(T.ALLIANCE_TBL + 11);
+
+    // 시야 확보
+    setLocBox($L("D"), 960, 1024, 8);
+    CreateUnit(1, "Map Revealer", $L("D"), P1);
+    setLocBox($L("D"), 1088, 1024, 8);
+    CreateUnit(1, "Map Revealer", $L("D"), P1);
+    setLocBox($L("D"), 1216, 1024, 8);
+    CreateUnit(1, "Map Revealer", $L("D"), P1);
+
+    // 무기 없는 클릭 확인용 유닛 (1088, 1140 -> 화면 320, 304)
+    templar = spawnUnitAt(UID_TEMPLAR, PL1, 1088, 1140);
+
+    const curpl = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Camera"));
+    setcurpl(curpl);
+
+    startScene(1);
+}
+
+// ---------------------------------------------------------------
+// 키 입력
+// ---------------------------------------------------------------
+
+function pressedFriendlyScene() {
+    const hit = keyPressed(0, VK_J);
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (hit == 1) {
+        flashKey = 1;
+        keyFlashTimer = 24;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedEnemyScene() {
+    const hit = keyPressed(1, VK_K);
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (hit == 1) {
+        flashKey = 2;
+        keyFlashTimer = 24;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedReset() {
+    const hit = keyPressed(2, VK_L);
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (hit == 1) {
+        flashKey = 3;
+        keyFlashTimer = 24;
+        return 1;
+    }
+    return 0;
+}
+
+function pollStressKey() {
+    const hit = keyPressed(3, VK_F12);
+    if (hit == 1 && Deaths(P8, Exactly, 0, 219)) {
+        cleanupScene();
+        stressTick = 0;
+        stressMask = 0;
+        stressCycles = 0;
+        stressDone = 0;
+        stU1 = 0;
+        stU2 = 0;
+        stE1 = 0;
+        stE2 = 0;
+        stEnemyOk = 0;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---------------------------------------------------------------
+// 아군 4프레임 부착 작업 연동
+// ---------------------------------------------------------------
+
+function hasFriendlyJob() {
+    if (Deaths(P8, Exactly, 0, 219) && jobActive == 1) return 1;
+    return 0;
+}
+
+function getJobStep() {
+    return jobStep;
+}
+
+function getJobUnit() {
+    if (jobIdx == 0) return scv;
+    if (jobIdx == 1) return dropship;
+    return vessel;
+}
+
+function getJobUnitType() {
+    if (jobIdx == 0) return UID_SCV;
+    if (jobIdx == 1) return UID_DROPSHIP;
+    return UID_VESSEL;
+}
+
+function getWorkLoc() {
+    return $L("D");
+}
+
+function advanceFriendlyJob() {
+    jobStep += 1;
+    if (jobStep >= 4) {
+        jobStep = 0;
+        jobIdx += 1;
+    }
+    if (jobIdx >= 3) {
+        jobActive = 0;
+        phase = 2;
+        if (friendlyAllOwned() == 1
+            && invBitClear(UID_SCV) == 1
+            && invBitClear(UID_DROPSHIP) == 1
+            && invBitClear(UID_VESSEL) == 1) {
+            friendlyStampedCount = 3;
+        }
+    }
+}
+
+// ---------------------------------------------------------------
+// 적 1프레임 각인 연동
+// ---------------------------------------------------------------
+
+function shouldStampEnemies() {
+    if (Deaths(P8, Exactly, 0, 219) && enemyStampPending == 1) return 1;
+    return 0;
+}
+
+function getEnemyLeft() {
+    return eLeft;
+}
+
+function getEnemyMid() {
+    return eMid;
+}
+
+function completeEnemyStamp() {
+    enemyStampPending = 0;
+    enemyUnitsStamped = 1;
+    phase = 2;
+    if (enemyAllOwned() == 1 && bread(T.ALLIANCE_TBL + 1) == 0) {
+        enemyStampedCount = 2;
+    }
+}
+
+// ---------------------------------------------------------------
+// 불변 조건 확인
+// ---------------------------------------------------------------
+
+function checkStray(u) {
+    if (T.isAliveUnit(u) == 1) {
+        if (bread(u + 0x4C) != PL1) p12StrayCount += 1;
+    }
+}
+
+function checkInvariants() {
+    if (jobActive == 0) {
+        if (sceneId == 1) {
+            checkStray(scv);
+            checkStray(dropship);
+            checkStray(vessel);
+        }
+        if (invBitClear(UID_SCV) == 0) datBitLeakCount += 1;
+        if (invBitClear(UID_VESSEL) == 0) datBitLeakCount += 1;
+        if (invBitClear(UID_DROPSHIP) == 0) datBitLeakCount += 1;
+        if (invBitClear(UID_MEDIC) == 0) datBitLeakCount += 1;
+    }
+    if (bread(T.ALLIANCE_TBL + 1) != bkP2Ally) {
+        allianceLeakCount += 1;
+    } else if (bread(T.ALLIANCE_TBL + 11) != bkP12Ally) {
+        allianceLeakCount += 1;
+    }
+}
+
+// ---------------------------------------------------------------
+// [F12] 자가 시험
+// ---------------------------------------------------------------
+
+function tickStress() {
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        var g = 0;
+        if (T.isAliveUnit(0) == 0) g += 1;
+        if (T.isAliveUnit(0x500000) == 0) g += 1;
+        if (T.setLocalSelectionSingle(8, templar) == 0) g += 1;
+        if (T.clearLocalSelection(8) == 0) g += 1;
+        if (T.setAllianceStatusFor(8, PL2, 0) == 0) g += 1;
+        if (T.setAllianceStatusFor(PL1, 12, 0) == 0) g += 1;
+        if (T.setAllianceStatusFor(PL1, PL2, 3) == 0) g += 1;
+        if (T.stepFriendlyRinglessHpBar(4, PL1, templar, UID_TEMPLAR, PL1, $L("D")) == 0) g += 1;
+        if (T.stepFriendlyRinglessHpBar(0, PL1, 0, UID_TEMPLAR, PL1, $L("D")) == 0) g += 1;
+        if (T.stampEnemyUnitRing(PL1, templar, PL1, 0) == 0) g += 1;
+        if (g == 10) stressMask = stressMask | 1;
+
+        stU1 = spawnUnitAt(UID_SCV, PL1, 960, 1020);
+        stU2 = spawnUnitAt(UID_SCV, PL1, 1216, 1020);
+    }
+
+    if (stressTick >= 2 && stressTick <= 5) {
+        T.stepFriendlyRinglessHpBar(stressTick - 2, PL1, stU1, UID_SCV, PL1, $L("D"));
+    }
+
+    if (stressTick >= 6 && stressTick <= 9) {
+        T.stepFriendlyRinglessHpBar(stressTick - 6, PL1, stU2, UID_SCV, PL1, $L("D"));
+    }
+
+    if (stressTick == 10) {
+        var ok = 0;
+        if (ownerIs(stU1, PL1) == 1 && ownerIs(stU2, PL1) == 1 && invBitClear(UID_SCV) == 1) {
+            ok = 1;
+        }
+        // 선택원 없는 상시 체력바 유닛은 선택 배열 조작 없이 일반 제거가 안전하다
+        if (T.isAliveUnit(stU1) == 1) {
+            T.setLocAroundUnit($L("D"), stU1, 24);
+            RemoveUnitAt(1, UID_SCV, $L("D"), P1);
+        }
+        if (T.isAliveUnit(stU2) == 1) {
+            T.setLocAroundUnit($L("D"), stU2, 24);
+            RemoveUnitAt(1, UID_SCV, $L("D"), P1);
+        }
+        if (ok == 1) {
+            stressCycles += 2;
+            stressMask = stressMask | 2;
+        }
+        stE1 = spawnUnitAt(UID_MEDIC, PL2, 960, 1020);
+        stE2 = spawnUnitAt(UID_MEDIC, PL2, 1216, 1020);
+    }
+
+    if (stressTick == 12) {
+        T.stampEnemyUnitRing(PL1, stE1, PL2, T.ALLY_ENEMY);
+        T.stampEnemyUnitRing(PL1, stE2, PL2, T.ALLY_ALLY);
+        T.finishEnemyRingBatch(PL1, PL2, T.ALLY_ENEMY);
+        if (bread(T.ALLIANCE_TBL + 1) == 0 && ownerIs(stE1, PL2) == 1 && ownerIs(stE2, PL2) == 1) {
+            stEnemyOk = 1;
+        }
+    }
+
+    if (stressTick == 14) {
+        // 1프레임 각인 해제 후 선택 배열 조작 없이 일반 처치 안전성 확인
+        T.unstampEnemyUnit(PL1, stE1, UID_MEDIC, PL2, $L("D"));
+        if (ownerIs(stE1, PL2) == 0) stEnemyOk = 0;
+        if (T.isAliveUnit(stE1) == 1) {
+            T.setLocAroundUnit($L("D"), stE1, 24);
+            KillUnitAt(1, "Terran Medic", $L("D"), P2);
+        }
+    }
+
+    if (stressTick == 16) {
+        T.stampEnemyUnitRing(PL1, stE2, PL2, T.ALLY_ENEMY);
+        T.finishEnemyRingBatch(PL1, PL2, T.ALLY_ENEMY);
+        T.safeRemoveStampedUnit(PL1, stE2, UID_MEDIC, PL2, $L("D"));
+    }
+
+    if (stressTick == 18) {
+        if (stEnemyOk == 1 && Command(P2, Exactly, 0, "Terran Medic") && bread(T.ALLIANCE_TBL + 1) == 0) {
+            stressCycles += 2;
+            stressMask = stressMask | 4;
+        }
+        if (dwread(T.DAT_SPECIAL_FLAGS + UID_SCV * 4) == bkFlags[0]
+            && dwread(T.DAT_SPECIAL_FLAGS + UID_VESSEL * 4) == bkFlags[1]
+            && dwread(T.DAT_SPECIAL_FLAGS + UID_DROPSHIP * 4) == bkFlags[2]
+            && dwread(T.DAT_SPECIAL_FLAGS + UID_MEDIC * 4) == bkFlags[3]
+            && bread(T.ALLIANCE_TBL + 1) == bkP2Ally
+            && bread(T.ALLIANCE_TBL + 11) == bkP12Ally
+            && Command(P12, Exactly, 0, "Any unit")) {
+            stressMask = stressMask | 8;
+        }
+        if (stressMask == 15) stressDone = 1;
+    }
+}
+
+// ---------------------------------------------------------------
+// 장면 진행
+// ---------------------------------------------------------------
+
+function updateFriendlyScene() {
+    if (sceneTick == 26) {
+        jobActive = 1;
+        jobIdx = 0;
+        jobStep = 0;
+        phase = 1;
+    }
+    if (sceneTick == 44) {
+        ModifyUnitHitPoints(All, "Terran SCV", P1, $L("Anywhere"), 65);
+        ModifyUnitHitPoints(All, "Terran Dropship", P1, $L("Anywhere"), 70);
+        ModifyUnitHitPoints(All, "Terran Science Vessel", P1, $L("Anywhere"), 80);
+        ModifyUnitEnergy(All, "Terran Science Vessel", P1, $L("Anywhere"), 60);
+    }
+    if (sceneTick == 50) {
+        setLocBox($L("D"), 1024, 996, 8);
+        Order("Terran SCV", P1, $L("Anywhere"), Move, $L("D"));
+        setLocBox($L("D"), 1152, 996, 8);
+        Order("Terran Dropship", P1, $L("Anywhere"), Move, $L("D"));
+        setLocBox($L("D"), 1280, 996, 8);
+        Order("Terran Science Vessel", P1, $L("Anywhere"), Move, $L("D"));
+    }
+    if (sceneTick == 80) {
+        ModifyUnitHitPoints(All, "Terran SCV", P1, $L("Anywhere"), 30);
+        ModifyUnitHitPoints(All, "Terran Dropship", P1, $L("Anywhere"), 40);
+        ModifyUnitHitPoints(All, "Terran Science Vessel", P1, $L("Anywhere"), 45);
+        ModifyUnitEnergy(All, "Terran Science Vessel", P1, $L("Anywhere"), 25);
+    }
+    if (sceneTick == 88) {
+        setLocBox($L("D"), 960, 1060, 8);
+        Order("Terran SCV", P1, $L("Anywhere"), Move, $L("D"));
+        setLocBox($L("D"), 1088, 1060, 8);
+        Order("Terran Dropship", P1, $L("Anywhere"), Move, $L("D"));
+        setLocBox($L("D"), 1216, 1060, 8);
+        Order("Terran Science Vessel", P1, $L("Anywhere"), Move, $L("D"));
+    }
+    if (sceneTick == 118) {
+        ModifyUnitHitPoints(All, "Terran SCV", P1, $L("Anywhere"), 15);
+        ModifyUnitHitPoints(All, "Terran Dropship", P1, $L("Anywhere"), 20);
+        ModifyUnitHitPoints(All, "Terran Science Vessel", P1, $L("Anywhere"), 25);
+        ModifyUnitEnergy(All, "Terran Science Vessel", P1, $L("Anywhere"), 85);
+    }
+    if (sceneTick == 124) {
+        if (friendlyAllOwned() == 1) {
+            friendlyLiveTrackDone = 1;
+            phase = 3;
+        }
+    }
+    if (phase >= 2 && dwread(SYNC_SEL_P1) == templar) {
+        if (friendlyAllOwned() == 1) friendlyPersistOnSelect = 1;
+    }
+}
+
+function updateEnemyScene() {
+    if (sceneTick == 24) {
+        enemyStampPending = 1;
+        phase = 1;
+    }
+    if (sceneTick == 42) {
+        // 메딕이 서로 치료하러 이동하지 않도록 에너지를 0으로 맞춘다
+        ModifyUnitEnergy(All, "Terran Medic", P2, $L("Anywhere"), 0);
+        if (T.isAliveUnit(eLeft) == 1) {
+            T.setLocAroundUnit($L("D"), eLeft, 24);
+            ModifyUnitHitPoints(1, "Terran Medic", P2, $L("D"), 55);
+        }
+        if (T.isAliveUnit(eMid) == 1) {
+            T.setLocAroundUnit($L("D"), eMid, 24);
+            ModifyUnitHitPoints(1, "Terran Medic", P2, $L("D"), 70);
+        }
+    }
+    if (sceneTick > 42 && (sceneTick & 7) == 0) {
+        ModifyUnitEnergy(All, "Terran Medic", P2, $L("Anywhere"), 0);
+    }
+    if (phase >= 2 && dwread(SYNC_SEL_P1) == templar) {
+        if (enemyAllOwned() == 1 && bread(T.ALLIANCE_TBL + 1) == 0) {
+            enemyPersistOnSelect = 1;
+        }
+    }
+    if (phase == 2 && sceneTick >= 70 && enemyPersistOnSelect == 1) {
+        phase = 3;
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    sceneTick += 1;
+    if (sceneId == 1) {
+        updateFriendlyScene();
+    } else {
+        updateEnemyScene();
+    }
+
+    checkInvariants();
+}
+
+// ---------------------------------------------------------------
+// 관측과 화면
+// ---------------------------------------------------------------
+
+function observe() {
+    t += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, friendlyStampedCount, 201);
+    SetDeaths(P8, SetTo, friendlyLiveTrackDone, 202);
+    SetDeaths(P8, SetTo, friendlyPersistOnSelect, 203);
+    SetDeaths(P8, SetTo, enemyStampedCount, 204);
+    SetDeaths(P8, SetTo, enemyPersistOnSelect, 205);
+    SetDeaths(P8, SetTo, sceneId * 10 + phase, 206);
+    SetDeaths(P8, SetTo, p12StrayCount, 207);
+    SetDeaths(P8, SetTo, datBitLeakCount, 208);
+    SetDeaths(P8, SetTo, allianceLeakCount, 209);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressCycles, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+function drawHud() {
+    observe();
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const curpl = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (sceneId == 1 && phase == 0) {
+            eprintf("\x03[0-Click HP Bar]   \x04Status:\x07 Before Stamp (0 Clicks)   \x04Units:\x07 3 Terran");
+        } else if (sceneId == 1 && phase == 1) {
+            eprintf("\x03[0-Click HP Bar]   \x07Stamping Ringless Bars...\x04 ({}/3)", jobIdx + 1);
+        } else if (sceneId == 1) {
+            var scvHp = 0;
+            var vesEn = 0;
+            if (T.isAliveUnit(scv) == 1) scvHp = dwread(scv + 0x08) / 256;
+            if (T.isAliveUnit(vessel) == 1) vesEn = wread(vessel + 0xA2) / 256;
+            eprintf("\x03[0-Click HP Bar]   \x07Ringless Bars:\x04 {}/3   \x04SCV HP:\x07 {}   \x04Vessel EN:\x07 {}", friendlyStampedCount, scvHp, vesEn);
+        } else if (phase == 0) {
+            eprintf("\x03[Per-Unit Ring Stamp]   \x04Status:\x07 Before Stamp (3 P2 Medics)");
+        } else {
+            eprintf("\x03[Per-Unit Ring Stamp]   \x06Left: Red   \x07Mid: Yellow   \x04Right: None   \x03(All P2 Enemy)");
+        }
+
+        var hl = sceneId;
+        if (keyFlashTimer > 0) hl = flashKey;
+
+        if (hl == 1) {
+            printAt(10, "\x07[J] Ringless HP Bar   \x04[K] Enemy Ring Stamp   \x04[L] Reset");
+        } else if (hl == 2) {
+            printAt(10, "\x04[J] Ringless HP Bar   \x07[K] Enemy Ring Stamp   \x04[L] Reset");
+        } else if (hl == 3) {
+            printAt(10, "\x04[J] Ringless HP Bar   \x04[K] Enemy Ring Stamp   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Ringless HP Bar   \x04[K] Enemy Ring Stamp   \x04[L] Reset");
+        }
+
+        setcurpl(curpl);
+    }
+}

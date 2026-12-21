@@ -1,0 +1,38 @@
+// order33-coop-multibuilder-swarm: 오더 33 상태 7/4(일꾼 용접)와 상태 1(비일꾼 원격) 협동 건설 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 양 플레이어 동맹, 자원 지급, 시야 확보 후 1막을 시작한다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 등록된 협동 건설자 슬롯을 순회하며 투입과 조기 해제를 수행한다
+    for (var i = 0; i < 24; i++) {
+        const u = S.builderUnit(i);
+        const b = S.builderTarget(i);
+        if (u == 0 || b == 0) continue;
+
+        // 1) 미완성 건물이 열리면 1회만 오더 대상, 오더 상태(7 또는 1), 오더 33을 써 넣는다
+        if (S.waitingAssign(i)) {
+            if (T.assignCoopBuilder(u, b, S.builderMode(i)) == 1) S.onAssigned(i);
+            continue;
+        }
+
+        // 2) 테란 애드온, 프로토스 워프, 저그 변태는 남은 시간이 (보조 인원 + 1) 이하일 때 조기 해제
+        if (S.isAssigned(i)) {
+            if (T.releaseBeforeFinish(u, b, S.groupSizeOf(i)) == 1) S.onReleased(i);
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);  // 매 프레임 트리거 실행
+}

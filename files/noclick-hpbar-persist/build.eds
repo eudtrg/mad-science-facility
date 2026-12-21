@@ -1,0 +1,8 @@
+[main]
+input: noclick-hpbar-persist-base.scx
+output: noclick-hpbar-persist.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

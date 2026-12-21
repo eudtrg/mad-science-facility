@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-29","table":"orders","index":29,"name":"Infest (Queen)","does":"Queen이 대상 Command Center 속으로 들어가 숨고 대상에 Building Is Being Infested(15)를 줌. 60번 돈 뒤 근처 빈자리로 나옴","ends":"다시 나오면 다음 오더로 넘어감. 대상이 조건에 안 맞으면 바로 그렇게 끝남","runs":"9프레임마다"}

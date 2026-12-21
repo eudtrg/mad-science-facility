@@ -1,0 +1,513 @@
+// shield-gate-overkill 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT      = 0x628438;
+const WEP_MAX_RANGE  = 0x657470;
+const WEP_DMG_TYPE   = 0x657258;
+const WEP_DAMAGE     = 0x656EB0;
+const WEP_BONUS      = 0x657678;
+const WEP_COOLDOWN   = 0x656FB8;
+const UNITS_MAX_HP   = 0x662350;
+const UNITS_GND_WEAP = 0x6636B8;
+const GUARD_OOB_ADDR = 0x515BE8; // 피해 배율표(0x515B88..0x515BE7) 직후 인접 슬롯 경계 확인용
+
+const WEP_MARINE = 0;
+const WEP_SIEGE  = 27;
+const WEP_DUKE   = 28;
+
+const UID_MARINE = 0;
+const UID_DUKE   = 25;
+const UID_SIEGE  = 30;
+const UID_PROBE  = 64;
+const UID_ZEALOT = 65;
+
+var t = 0;
+
+// 시연 유닛 포인터
+var tankL = 0;
+var tankR = 0;
+var mL = 0;
+var mR = 0;
+var zL = 0;
+var zR = 0;
+
+// 공개 구간 관측값 (P8 200..204, 208, 210)
+var s1LeftDead = 0;
+var s1RightHits = 0;
+var s1RightHpLost = 0;
+var s1PrevHpR = 0;
+var s1PrevShR = 0;
+
+var s2LeftHpLost = 0;
+var s2LeftShHits = 0;
+var s2LeftStopped = 0;
+var s2PrevHpL = 0;
+var s2PrevShL = 0;
+var s2RightMaxHit = 0;
+var s2RightHpHits = 0;
+var s2RightDead = 0;
+var s2PrevHpR = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stressCtrl = 0;
+var stressTick = 0;
+var stPhase = 0;
+var stPhaseTick = 0;
+var stTank = 0;
+var stZ = 0;
+var stZ2 = 0;
+var stPrevHp = 0;
+var stHalfHpLoss = 0;
+var stGuardOk = 0;
+var stRestoredValuesOk = 0;
+var stRestoredKillOk = 0;
+var stKillDoneTick = 0;
+var stRestoreOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getTurret(tank) {
+    if (isAlive(tank) == 0) return 0;
+    const sub = dwread(tank + 0x70);
+    if (isAlive(sub) == 0) return 0;
+    return sub;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function hasMinimapMove(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 512 && wread(u + 0x5A) < 512) return 1;
+    return 0;
+}
+
+function clearCombatUnits() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_DUKE, P1);
+    RemoveUnit(UID_SIEGE, P1);
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_ZEALOT, P2);
+    tankL = 0;
+    tankR = 0;
+    mL = 0;
+    mR = 0;
+    zL = 0;
+    zR = 0;
+}
+
+function spawnScene1() {
+    clearCombatUnits();
+    // 좌측 대조군(W28 진동형 원판 DF 유지)과 우측 실드 게이트(W27 폭발형 DF=0) 동시 대조
+    wwrite(WEP_DAMAGE + WEP_DUKE * 2, 500);
+    wwrite(WEP_BONUS + WEP_DUKE * 2, 0);
+    bwrite(WEP_DMG_TYPE + WEP_DUKE, tech.DT_CONCUSSIVE);
+    dwwrite(WEP_MAX_RANGE + WEP_DUKE * 4, 224);
+
+    wwrite(WEP_DAMAGE + WEP_SIEGE * 2, 500);
+    wwrite(WEP_BONUS + WEP_SIEGE * 2, 0);
+    dwwrite(WEP_MAX_RANGE + WEP_SIEGE * 4, 224);
+
+    dwwrite(UNITS_MAX_HP + UID_ZEALOT * 4, 100 * 256);
+    tech.enableShieldGate(tech.DT_EXPLOSIVE, tech.SZ_SMALL);
+
+    // 좌우 320px 간격 배치: 스플래시(40px) 및 교차 사거리(224px) 완전 격리
+    tankL = spawnPtr(UID_DUKE, P1, 800, 880);
+    zL = spawnPtr(UID_ZEALOT, P2, 800, 1024);
+    tech.setUnitShield(zL, 0);
+    holdUnit(zL);
+
+    tankR = spawnPtr(UID_SIEGE, P1, 1120, 880);
+    zR = spawnPtr(UID_ZEALOT, P2, 1120, 1024);
+    tech.setUnitShield(zR, 256);
+    holdUnit(zR);
+
+    s1PrevHpR = dwread(zR + 0x08);
+    s1PrevShR = 256;
+}
+
+function spawnScene2() {
+    clearCombatUnits();
+    tech.restoreDamageFactor(tech.DT_EXPLOSIVE, tech.SZ_SMALL);
+    tech.enableHpAmplifier(tech.DT_NORMAL, tech.SZ_SMALL, 5120, 10);
+
+    wwrite(WEP_DAMAGE + WEP_MARINE * 2, 10);
+    wwrite(WEP_BONUS + WEP_MARINE * 2, 0);
+    bwrite(WEP_COOLDOWN + WEP_MARINE, 10);
+    dwwrite(UNITS_MAX_HP + UID_ZEALOT * 4, 400 * 256);
+
+    // 좌측: 실드 60 보유 질럿(실드만 -10, HP 400 무피해) / 우측: 0실드 질럿(-180/발, 3발 처치)
+    mL = spawnPtr(UID_MARINE, P1, 800, 904);
+    zL = spawnPtr(UID_ZEALOT, P2, 800, 1000);
+    holdUnit(zL);
+    s2PrevHpL = dwread(zL + 0x08);
+    s2PrevShL = dwread(zL + 0x60);
+
+    mR = spawnPtr(UID_MARINE, P1, 1120, 904);
+    zR = spawnPtr(UID_ZEALOT, P2, 1120, 1000);
+    tech.setUnitShield(zR, 0);
+    holdUnit(zR);
+    s2PrevHpR = dwread(zR + 0x08);
+}
+
+function onPluginStart() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 시연 전용: P2 질럿 무기를 해제해 반격 및 이탈 방지
+    bwrite(UNITS_GND_WEAP + UID_ZEALOT, 130);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 800, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 960, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1120, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnScene1();
+    lookAt($L("Location 1"), 960, 960);
+}
+
+// 스트레스 검증: 시연 종료(t >= 372) 후 테스트 입력으로만 진입 (기본 시연 땐 미실행)
+function tickStress() {
+    if (t == 372 && Deaths(P8, Exactly, 0, 219)) {
+        clearCombatUnits();
+        stressCtrl = spawnPtr(UID_PROBE, P1, 960, 960);
+        holdUnit(stressCtrl);
+    }
+    if (t >= 374 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMove(stressCtrl) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 1) DF=0 + 0실드 질럿에 500 포격 1발 명중 시 정확히 128(0.5 HP) 감소 확인
+    if (stressTick == 1) {
+        clearCombatUnits();
+        stressCtrl = 0;
+        dwwrite(UNITS_MAX_HP + UID_ZEALOT * 4, 100 * 256);
+        wwrite(WEP_DAMAGE + WEP_SIEGE * 2, 500);
+        wwrite(WEP_BONUS + WEP_SIEGE * 2, 0);
+        dwwrite(WEP_MAX_RANGE + WEP_SIEGE * 4, 224);
+
+        tech.restoreAllDamageFactors();
+        tech.enableShieldGate(tech.DT_EXPLOSIVE, tech.SZ_SMALL);
+        tech.enableHpAmplifier(tech.DT_NORMAL, tech.SZ_SMALL, 5120, 10);
+
+        stTank = spawnPtr(UID_SIEGE, P1, 960, 880);
+        stZ = spawnPtr(UID_ZEALOT, P2, 960, 1024);
+        tech.setUnitShield(stZ, 0);
+        holdUnit(stZ);
+        stPrevHp = dwread(stZ + 0x08);
+        stPhase = 1;
+        stPhaseTick = 0;
+    }
+
+    if (stPhase == 1) {
+        stPhaseTick += 1;
+        if (stPhaseTick == 55 || stPhaseTick == 56) {
+            const stSub = getTurret(stTank);
+            if (stSub != 0) bwrite(stSub + 0x54, 0);
+        }
+        if (isAlive(stZ) == 1) {
+            tech.setUnitShield(stZ, 0);
+            if (bread(stZ + 0x4D) != 107) holdUnit(stZ);
+            const curHp = dwread(stZ + 0x08);
+            if (curHp < stPrevHp) {
+                stHalfHpLoss = stPrevHp - curHp;
+                stPrevHp = curHp;
+                const stSub2 = getTurret(stTank);
+                if (stSub2 != 0) bwrite(stSub2 + 0x55, 240);
+                stPhase = 2;
+                stPhaseTick = 0;
+            }
+        } else {
+            stHalfHpLoss = 25600;
+            stPhase = 2;
+            stPhaseTick = 0;
+        }
+    } else if (stPhase == 2) {
+        // 2) 경계, 오버플로, 비프로토스 가드 단위 검증 및 인접 슬롯 무손상 확인
+        stPhaseTick += 1;
+        if (stPhaseTick == 1) {
+            const guardBefore = dwread(GUARD_OOB_ADDR);
+            const r1 = tech.setDamageFactor(1, 4, 0);
+            const r2 = tech.setDamageFactor(4, 4, 0);
+            const r3 = tech.setDamageFactor(5, 1, 0);
+            const r4 = tech.enableHpAmplifier(tech.DT_NORMAL, tech.SZ_SMALL, 5120, 2000);
+            const r5 = tech.setDamageFactor(tech.DT_EXPLOSIVE, tech.SZ_SMALL, 70000);
+            const r6 = tech.canUseShieldGate(stTank);
+            const r7 = tech.setUnitShield(stTank, 256);
+            const guardAfter = dwread(GUARD_OOB_ADDR);
+            if (
+                r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0 && r5 == 0 &&
+                r6 == 0 && r7 == 0 &&
+                guardBefore == guardAfter &&
+                tech.getDamageFactor(tech.DT_EXPLOSIVE, tech.SZ_SMALL) == 0
+            ) {
+                stGuardOk = 1;
+            }
+            stPhase = 3;
+            stPhaseTick = 0;
+        }
+    } else if (stPhase == 3) {
+        // 3) restoreAllDamageFactors() 원복 확인 + 원복 후 1실드 질럿 1발 즉사 및 KillUnit 정리 무크래시
+        stPhaseTick += 1;
+        if (stPhaseTick == 1) {
+            tech.restoreAllDamageFactors();
+            const dfExp = tech.getDamageFactor(tech.DT_EXPLOSIVE, tech.SZ_SMALL);
+            const dfNorm = tech.getDamageFactor(tech.DT_NORMAL, tech.SZ_SMALL);
+            if (dfExp == 128 && dfNorm == 256) {
+                stRestoredValuesOk = 1;
+            }
+            KillUnit(UID_ZEALOT, P2);
+        }
+        if (stPhaseTick == 2) {
+            stZ2 = spawnPtr(UID_ZEALOT, P2, 960, 1024);
+            tech.setUnitShield(stZ2, 256);
+            holdUnit(stZ2);
+            const stSub3 = getTurret(stTank);
+            if (stSub3 != 0) {
+                bwrite(stSub3 + 0x55, 0);
+                bwrite(stSub3 + 0x54, 0);
+            }
+        }
+        if (stPhaseTick == 3) {
+            const stSub4 = getTurret(stTank);
+            if (stSub4 != 0 && bread(stSub4 + 0x4D) == 4) {
+                bwrite(stSub4 + 0x54, 0);
+            }
+        }
+        if (stPhaseTick >= 3 && stRestoredKillOk == 0) {
+            if (isAlive(stZ2) == 1) {
+                if (dwread(stZ2 + 0x60) > 256) tech.setUnitShield(stZ2, 256);
+                if (bread(stZ2 + 0x4D) != 107) holdUnit(stZ2);
+            } else {
+                stRestoredKillOk = 1;
+                stKillDoneTick = stPhaseTick;
+                KillUnit(UID_SIEGE, P1);
+            }
+        }
+        if (stRestoredKillOk == 1 && stPhaseTick >= stKillDoneTick + 12) {
+            if (stRestoredValuesOk == 1 && isAlive(stTank) == 0) {
+                stRestoreOk = 1;
+            }
+            stPhase = 4;
+        }
+    }
+}
+
+// 맵은 날것 관측값만 P8 200..210에 기록하고, 합격 판정(expect)은 내부 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1LeftDead, 200);
+    SetDeaths(P8, SetTo, s1RightHits, 201);
+    SetDeaths(P8, SetTo, s1RightHpLost, 202);
+    SetDeaths(P8, SetTo, s2LeftHpLost, 203);
+    SetDeaths(P8, SetTo, s2RightMaxHit, 204);
+    SetDeaths(P8, SetTo, stHalfHpLoss, 205);
+    SetDeaths(P8, SetTo, stGuardOk, 206);
+    SetDeaths(P8, SetTo, stRestoreOk, 207);
+    SetDeaths(P8, SetTo, s2RightHpHits, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, s2LeftShHits, 210);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // [1/2] 실드 게이트 좌우 동시 대조 (t = 1..244)
+    if (t >= 1 && t <= 244) {
+        if (t == 55 || t == 56) {
+            const subL0 = getTurret(tankL);
+            const subR0 = getTurret(tankR);
+            if (subL0 != 0) bwrite(subL0 + 0x54, 0);
+            if (subR0 != 0) bwrite(subR0 + 0x54, 0);
+        }
+
+        // 좌측 대조군: 0실드 유지, W28 500 포격 1발 직격 시 즉사 확인
+        if (isAlive(zL) == 1) {
+            tech.setUnitShield(zL, 0);
+            if (bread(zL + 0x4D) != 107) holdUnit(zL);
+        } else if (s1LeftDead == 0) {
+            s1LeftDead = 1;
+        }
+        if (s1LeftDead == 1) {
+            const subL1 = getTurret(tankL);
+            if (subL1 != 0) bwrite(subL1 + 0x55, 240);
+        }
+
+        // 우측 실드 게이트: 1실드 상한 캡, 75f 쿨다운 중 37f 자연 재생으로 3연발 모두 HP 손실 0.0
+        if (isAlive(zR) == 1) {
+            if (bread(zR + 0x4D) != 107) holdUnit(zR);
+            const hpR = dwread(zR + 0x08);
+            var shR = dwread(zR + 0x60);
+            if (shR + 128 < s1PrevShR) {
+                s1RightHits += 1;
+            }
+            if (hpR < s1PrevHpR) {
+                s1RightHpLost += (s1PrevHpR - hpR);
+            }
+            if (shR > 256) {
+                tech.setUnitShield(zR, 256);
+                shR = 256;
+            }
+            s1PrevHpR = hpR;
+            s1PrevShR = shR;
+        } else {
+            s1RightHpLost = 25600;
+        }
+    }
+
+    // [2/2] 맨몸 20배 증폭 좌우 동시 대조 (t = 245..368)
+    if (t == 245) {
+        spawnScene2();
+    }
+    if (t == 246) {
+        attackTarget(mL, zL);
+        attackTarget(mR, zR);
+    }
+    if (t == 247) {
+        if (s2LeftStopped == 0 && isAlive(mL) == 1 && bread(mL + 0x4D) != 10) {
+            attackTarget(mL, zL);
+        }
+        if (s2RightDead == 0 && isAlive(mR) == 1 && bread(mR + 0x4D) != 10) {
+            attackTarget(mR, zR);
+        }
+    }
+    if (t >= 246 && t <= 368) {
+        // 좌측 실드 보유 표적: 실드만 -10씩 차감, HP 400 무피해
+        if (isAlive(zL) == 1) {
+            if (bread(zL + 0x4D) != 107) holdUnit(zL);
+            const hpL2 = dwread(zL + 0x08);
+            const shL2 = dwread(zL + 0x60);
+            if (hpL2 < s2PrevHpL) {
+                s2LeftHpLost += (s2PrevHpL - hpL2);
+            }
+            if (shL2 + 1280 < s2PrevShL) {
+                s2LeftShHits += 1;
+            }
+            s2PrevHpL = hpL2;
+            s2PrevShL = shL2;
+            if (s2LeftStopped == 0 && (s2LeftShHits >= 5 || shL2 < 15 * 256)) {
+                s2LeftStopped = 1;
+                if (isAlive(mL) == 1) {
+                    bwrite(mL + 0x55, 240);
+                    holdUnit(mL);
+                }
+            }
+            if (s2LeftStopped == 1 && isAlive(mL) == 1) {
+                bwrite(mL + 0x55, 240);
+            }
+        } else {
+            s2LeftHpLost = 102400;
+        }
+
+        // 우측 0실드 맨몸 표적: 매 발 -180 HP, 3발째 처치
+        if (isAlive(zR) == 1) {
+            if (bread(zR + 0x4D) != 107) holdUnit(zR);
+            const hpR2 = dwread(zR + 0x08);
+            if (hpR2 < s2PrevHpR) {
+                const diffHp = (s2PrevHpR - hpR2) / 256;
+                if (diffHp > s2RightMaxHit) s2RightMaxHit = diffHp;
+                s2RightHpHits += 1;
+                s2PrevHpR = hpR2;
+            }
+        } else {
+            if (s2RightDead == 0) {
+                s2RightDead = 1;
+                s2RightHpHits += 1;
+                if (isAlive(mR) == 1) {
+                    bwrite(mR + 0x55, 240);
+                    holdUnit(mR);
+                }
+            }
+            if (isAlive(mR) == 1) {
+                bwrite(mR + 0x55, 240);
+            }
+        }
+    }
+
+    // 실시간 고대비 3색 HUD (공개 시연 구간 t <= 368)
+    if (t <= 368) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t <= 244) {
+            var hpR1Disp = 0;
+            if (isAlive(zR) == 1) hpR1Disp = dwread(zR + 0x08) / 256;
+            if (s1LeftDead == 0) {
+                var hpL1Disp = 0;
+                if (isAlive(zL) == 1) hpL1Disp = dwread(zL + 0x08) / 256;
+                eprintf("\x03[1/2] \x04Shield Gate (500 Dmg)  Left(0-Shd): HP {}  |  \x07Right(1-Shd): {} Hits, HP {}/100", hpL1Disp, s1RightHits, hpR1Disp);
+            } else {
+                eprintf("\x03[1/2] \x04Shield Gate (500 Dmg)  Left(0-Shd): Dead  |  \x07Right(1-Shd): {} Hits, HP {}/100", s1RightHits, hpR1Disp);
+            }
+        } else {
+            var hpL2Disp = 0;
+            var shL2Disp = 0;
+            if (isAlive(zL) == 1) {
+                hpL2Disp = dwread(zL + 0x08) / 256;
+                shL2Disp = dwread(zL + 0x60) / 256;
+            }
+            if (s2RightDead == 0) {
+                var hpR2Disp = 0;
+                if (isAlive(zR) == 1) hpR2Disp = dwread(zR + 0x08) / 256;
+                eprintf("\x03[2/2] \x0420x Bare-HP Amp  Left(Shd {}): HP {}  |  \x07Right(0-Shd): HP {} (-180/Hit)", shL2Disp, hpL2Disp, hpR2Disp);
+            } else {
+                eprintf("\x03[2/2] \x0420x Bare-HP Amp  Left(Shd {}): HP {}  |  \x07Right(0-Shd): -180/Hit -> Dead", shL2Disp, hpL2Disp);
+            }
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

@@ -1,0 +1,432 @@
+// charon-sprol505-projectile-fx-split: arena spawn, combat targets, keys, English HUD, telemetry, F12 stress
+import tech as T;
+
+const NEXT_UNIT        = 0x628438; // Next CUnit slot allocated by CreateUnit
+const UNITS_MAX_HP     = 0x662350; // units.dat[8] Max Hit Points (u32, x256)
+const UNITS_ADV_FLAGS  = 0x664080; // units.dat[22] Advanced Flags (u32)
+const SPRITES_IMAGE_ID = 0x666160; // sprites.dat[0] Image ID (u16)
+const BW_UPG_LEVELS    = 0x58F32C; // BW Upgrades Researched[p][15] (+8 = Charon 54)
+
+const VK_ARRAY         = 0x596A18; // Local virtual key state array (1P interactive stage only)
+const KEY_J            = 0x4A;     // [J] Swap P1 and P2 Charon states
+const KEY_K            = 0x4B;     // [K] Mode B: air W10 mid-flight striped trail
+const KEY_L            = 0x4C;     // [L] Return to Mode A and heal targets
+const KEY_STRESS       = 0x7B;     // [F12] Internal stress gate (Deaths P8 219 = 1)
+
+const UID_ALAN         = 17;
+const UID_TURRET       = 18;
+const UID_ULTRA        = 39;
+const UID_OVERLORD     = 42;
+
+const CAM_X            = 1024;
+const CAM_Y            = 988;
+const LEFT_X           = 880;
+const RIGHT_X          = 1168;
+const SHOOTER_Y        = 1040;
+const GND_TGT_Y        = 900;
+const AIR_TGT_Y        = 845;
+
+const TARGET_HP_256    = 50000 * 256;
+const HEAL_FLOOR_256   = 10000 * 256;
+
+const _keyPrev         = EUDArray(8);
+var keyFlashSlot       = -1;
+var keyFlashTick       = 0;
+
+var t                  = 0;
+var airMode            = 0;
+var stripePlayer       = 1;
+
+var alanL              = 0;
+var alanR              = 0;
+var gndL               = 0;
+var gndR               = 0;
+var airL               = 0;
+var airR               = 0;
+
+var prevHpGndL         = TARGET_HP_256;
+var prevHpGndR         = TARGET_HP_256;
+var prevHpAirL         = TARGET_HP_256;
+var prevHpAirR         = TARGET_HP_256;
+
+var dmgGndL256         = 0;
+var dmgGndR256         = 0;
+var dmgAirL256         = 0;
+var dmgAirR256         = 0;
+
+// Internal stress test state (Deaths P8 219 == 1 only)
+var stPhase            = 0;
+var stWait             = 0;
+var guardRejects       = 0;
+var stDone             = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function freezeUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 23);
+}
+
+function holdAlan(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 107);
+    const sub = dwread(u + 0x70);
+    if (isAlive(sub) == 1) {
+        dwwrite(sub + 0x5C, 0);
+        bwrite(sub + 0x54, 0);
+        bwrite(sub + 0x85, 0);
+    }
+}
+
+function spawnAlan(owner, x, y) {
+    var u = spawnPtr(UID_ALAN, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == UID_TURRET) u = dwread(u + 0x70);
+    if (u != 0) {
+        bwrite(u + 0x21, 0);
+        bwrite(u + 0x23, 0);
+        const sub = dwread(u + 0x70);
+        if (sub != 0) {
+            bwrite(sub + 0x21, 0);
+            bwrite(sub + 0x23, 0);
+        }
+        holdAlan(u);
+    }
+    return u;
+}
+
+function spawnTarget(uid, x, y) {
+    const u = spawnPtr(uid, P3, x, y);
+    if (u != 0) {
+        dwwrite(u + 0x08, TARGET_HP_256);
+        freezeUnit(u);
+    }
+    return u;
+}
+
+function clearArenaUnits() {
+    RemoveUnit(UID_ALAN,     P1);
+    RemoveUnit(UID_ALAN,     P2);
+    RemoveUnit(UID_ULTRA,    P3);
+    RemoveUnit(UID_OVERLORD, P3);
+    alanL = 0; alanR = 0;
+    gndL  = 0; gndR  = 0;
+    airL  = 0; airR  = 0;
+}
+
+function setupAlliances() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+}
+
+// --- Stage API invoked by main.eps ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    setupAlliances();
+
+    // Durable 50000 HP targets for continuous visual comparison
+    dwwrite(UNITS_MAX_HP + UID_ULTRA    * 4, TARGET_HP_256);
+    dwwrite(UNITS_MAX_HP + UID_OVERLORD * 4, TARGET_HP_256);
+
+    // Full arena vision for P1 and P2
+    boxLoc($L("Location 1"), 832,     CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024,    CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216,    CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), LEFT_X,  940,   16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), RIGHT_X, 940,   16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // Mode A initial setup: Left P1 (Charon=0) vs Right P2 (Charon=1) firing identical W9
+    gndL  = spawnTarget(UID_ULTRA, LEFT_X,  GND_TGT_Y);
+    gndR  = spawnTarget(UID_ULTRA, RIGHT_X, GND_TGT_Y);
+    prevHpGndL = TARGET_HP_256;
+    prevHpGndR = TARGET_HP_256;
+
+    alanL = spawnAlan(P1, LEFT_X,  SHOOTER_Y);
+    alanR = spawnAlan(P2, RIGHT_X, SHOOTER_Y);
+
+    airMode      = 0;
+    stripePlayer = 1;
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function isAirMode() {
+    return airMode;
+}
+
+function activeStripePlayer() {
+    return stripePlayer;
+}
+
+function pressedSwap() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(0, KEY_J) == 1) {
+        if (airMode == 1) {
+            stripePlayer = (stripePlayer == 1) ? 0 : 1;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+function pressedAirMode() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedGroundMode() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function enterAirMode() {
+    airMode      = 1;
+    stripePlayer = 1;
+
+    RemoveUnit(UID_ULTRA,    P3);
+    RemoveUnit(UID_OVERLORD, P3);
+    gndL = 0; gndR = 0;
+
+    airL = spawnTarget(UID_OVERLORD, LEFT_X,  AIR_TGT_Y);
+    airR = spawnTarget(UID_OVERLORD, RIGHT_X, AIR_TGT_Y);
+    prevHpAirL = TARGET_HP_256;
+    prevHpAirR = TARGET_HP_256;
+
+    holdAlan(alanL);
+    holdAlan(alanR);
+}
+
+function enterGroundMode() {
+    airMode      = 0;
+    stripePlayer = 1;
+
+    RemoveUnit(UID_OVERLORD, P3);
+    airL = 0; airR = 0;
+
+    if (isAlive(gndL) == 0) {
+        gndL = spawnTarget(UID_ULTRA, LEFT_X, GND_TGT_Y);
+    } else {
+        dwwrite(gndL + 0x08, TARGET_HP_256);
+        freezeUnit(gndL);
+    }
+    if (isAlive(gndR) == 0) {
+        gndR = spawnTarget(UID_ULTRA, RIGHT_X, GND_TGT_Y);
+    } else {
+        dwwrite(gndR + 0x08, TARGET_HP_256);
+        freezeUnit(gndR);
+    }
+    prevHpGndL = TARGET_HP_256;
+    prevHpGndR = TARGET_HP_256;
+
+    holdAlan(alanL);
+    holdAlan(alanR);
+}
+
+function trackTargetDamage() {
+    if (isAlive(gndL) == 1) {
+        if (bread(gndL + 0x4D) != 23) freezeUnit(gndL);
+        const hp = dwread(gndL + 0x08);
+        if (hp < prevHpGndL) dmgGndL256 += (prevHpGndL - hp);
+        prevHpGndL = hp;
+        if (hp < HEAL_FLOOR_256) {
+            dwwrite(gndL + 0x08, TARGET_HP_256);
+            prevHpGndL = TARGET_HP_256;
+        }
+    }
+    if (isAlive(gndR) == 1) {
+        if (bread(gndR + 0x4D) != 23) freezeUnit(gndR);
+        const hp = dwread(gndR + 0x08);
+        if (hp < prevHpGndR) dmgGndR256 += (prevHpGndR - hp);
+        prevHpGndR = hp;
+        if (hp < HEAL_FLOOR_256) {
+            dwwrite(gndR + 0x08, TARGET_HP_256);
+            prevHpGndR = TARGET_HP_256;
+        }
+    }
+    if (isAlive(airL) == 1) {
+        if (bread(airL + 0x4D) != 23) freezeUnit(airL);
+        const hp = dwread(airL + 0x08);
+        if (hp < prevHpAirL) dmgAirL256 += (prevHpAirL - hp);
+        prevHpAirL = hp;
+        if (hp < HEAL_FLOOR_256) {
+            dwwrite(airL + 0x08, TARGET_HP_256);
+            prevHpAirL = TARGET_HP_256;
+        }
+    }
+    if (isAlive(airR) == 1) {
+        if (bread(airR + 0x4D) != 23) freezeUnit(airR);
+        const hp = dwread(airR + 0x08);
+        if (hp < prevHpAirR) dmgAirR256 += (prevHpAirR - hp);
+        prevHpAirR = hp;
+        if (hp < HEAL_FLOOR_256) {
+            dwwrite(airR + 0x08, TARGET_HP_256);
+            prevHpAirR = TARGET_HP_256;
+        }
+    }
+}
+
+// Internal stress sequence (Deaths P8 219 == 1 only)
+function tickStress() {
+    // Phase 0: unsafe image guard validation + invalid player guard + arena reset
+    if (stPhase == 0) {
+        const cur365 = wread(SPRITES_IMAGE_ID + 365 * 2);
+        const cur505 = wread(SPRITES_IMAGE_ID + 505 * 2);
+
+        if (T.setCharonFx(391, 516) == 0 && wread(SPRITES_IMAGE_ID + 505 * 2) == cur505) guardRejects += 1;
+        if (T.setCharonFx(391, 529) == 0 && wread(SPRITES_IMAGE_ID + 505 * 2) == cur505) guardRejects += 1;
+        if (T.setCharonFx(999, 318) == 0 && wread(SPRITES_IMAGE_ID + 365 * 2) == cur365) guardRejects += 1;
+        if (T.setCharonFx(391, 0)   == 0 && wread(SPRITES_IMAGE_ID + 505 * 2) == cur505) guardRejects += 1;
+        if (T.setCharonLevel(12, 1) == 0) guardRejects += 1;
+
+        clearArenaUnits();
+        stPhase = 1;
+        stWait  = 0;
+        return;
+    }
+
+    // Phase 1: 30f rapid Charon toggle under heavy ground+air fire + mid-flight caster kill
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait == 2) {
+            T.setCharonFx(391, 556); // EMP 7f dual overlay burst (light CThingy footprint)
+            // Left lane: 2x P1 Alan vs P3 Ultralisk (heavy W9); Right lane: 2x P2 Alan vs P3 Overlord (heavy W10)
+            spawnTarget(UID_ULTRA,    LEFT_X,  910);
+            spawnTarget(UID_OVERLORD, RIGHT_X, 860);
+            spawnAlan(P1, LEFT_X - 24,  SHOOTER_Y);
+            spawnAlan(P1, LEFT_X + 24,  SHOOTER_Y);
+            spawnAlan(P2, RIGHT_X - 24, SHOOTER_Y);
+            spawnAlan(P2, RIGHT_X + 24, SHOOTER_Y);
+        } else if (stWait >= 3 && stWait <= 34) {
+            T.toggleCharon(0);
+            if ((stWait & 1) == 0) T.toggleCharon(1);
+        } else if (stWait == 35) {
+            // Kill all casters while ground and air bullets are mid-flight (null-safe source clear)
+            KillUnit(UID_ALAN, P1);
+            KillUnit(UID_ALAN, P2);
+        } else if (stWait >= 36 && stWait <= 58) {
+            T.toggleCharon(0);
+            T.toggleCharon(1);
+        } else if (stWait == 60) {
+            RemoveUnit(UID_ULTRA,    P3);
+            RemoveUnit(UID_OVERLORD, P3);
+            T.setCharonFx(391, 318);
+            stDone  = 1;
+            stPhase = 2;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    trackTargetDamage();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                                              200);
+    SetDeaths(P8, SetTo, bread(BW_UPG_LEVELS + 0 * 15 + 8),              201);
+    SetDeaths(P8, SetTo, bread(BW_UPG_LEVELS + 1 * 15 + 8),              202);
+    SetDeaths(P8, SetTo, wread(SPRITES_IMAGE_ID + 505 * 2),              203);
+    SetDeaths(P8, SetTo, dwread(UNITS_ADV_FLAGS + UID_ALAN * 4) & 0x40,  204);
+    SetDeaths(P8, SetTo, dmgGndL256 >> 8,                                205);
+    SetDeaths(P8, SetTo, dmgGndR256 >> 8,                                206);
+    SetDeaths(P8, SetTo, dmgAirR256 >> 8,                                207);
+    SetDeaths(P8, SetTo, guardRejects,                                   208);
+    SetDeaths(P8, SetTo, dmgAirL256 >> 8,                                209);
+    SetDeaths(P8, SetTo, stDone,                                         215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (airMode == 0) {
+            if (T.getCharonLevel(0) == 0) {
+                eprintf("\x03[Ground Impact Split]  \x04Left P1: \x03Recall Vortex   \x04Right P2: \x07Nuke Blast");
+            } else {
+                eprintf("\x03[Ground Impact Split]  \x04Left P1: \x07Nuke Blast   \x04Right P2: \x03Recall Vortex");
+            }
+        } else {
+            if (stripePlayer == 1) {
+                eprintf("\x03[Air Striped Trail]  \x04Left P1: \x03Vanilla Smoke   \x04Right P2: \x07Plasma / Smoke");
+            } else {
+                eprintf("\x03[Air Striped Trail]  \x04Left P1: \x07Plasma / Smoke   \x04Right P2: \x03Vanilla Smoke");
+            }
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Swap Lanes\x04   [K] Air Striped Trail   [L] Ground Impact");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Swap Lanes   \x07[K] Air Striped Trail\x04   [L] Ground Impact");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Swap Lanes   [K] Air Striped Trail   \x07[L] Ground Impact");
+        else                        printAt(10, "\x04[J] Swap Lanes   [K] Air Striped Trail   [L] Ground Impact");
+        setcurpl(cp);
+    }
+    observe();
+}

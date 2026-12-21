@@ -1,0 +1,8 @@
+[main]
+input: braking-chaff-homing-decoy-base.scx
+output: braking-chaff-homing-decoy.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: order78-mobile-brood-mother-base.scx
+output: order78-mobile-brood-mother.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

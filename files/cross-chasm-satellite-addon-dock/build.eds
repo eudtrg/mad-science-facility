@@ -1,0 +1,8 @@
+[main]
+input: cross-chasm-satellite-addon-dock-base.scx
+output: cross-chasm-satellite-addon-dock.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

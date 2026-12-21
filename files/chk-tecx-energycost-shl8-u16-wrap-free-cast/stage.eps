@@ -1,0 +1,338 @@
+// chk-tecx-energycost-shl8-u16-wrap-free-cast: 3-act stage, English HUD, [J]/[K]/[L], P8 telemetry
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM = $L("Location 3");
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const UID_BC = 12;
+const UID_SIEGE_TANK_S = 30;
+const UID_OVERLORD = 42;
+const UID_HT = 67;
+const UID_REVEALER = 101;
+const UID_PYLON = 156;
+
+const ORD_YAMATO = 113;
+const ORD_PSI_STORM = 142;
+
+const TANK_MAX_HP = 150;
+const PYL_MAX_HP = 300;
+const PYL_MAX_SHIELD = 300;
+const ACT1_LEN = 225;
+const ACT2_LEN = 245;
+
+const _keyPrev = EUDArray(4);
+const hud = StringBuffer(1024);
+var tick = 0;
+var act = 1;
+var actTick = 0;
+var contractFlag = 0;
+var curStormRaw = 0;
+var curStormEff = 0;
+var curYamatoRaw = 0;
+var curYamatoEff = 0;
+
+// Act 1 tracking: 0-mana High Templar casting 3 storms (UI Energy: 256 -> real cost 0)
+var ht1 = 0;
+var ovl1 = 0;
+var ovl2 = 0;
+var ovl3 = 0;
+var prevHtOrder = 0;
+var act1CurEnergy = 0;
+var act1MaxEnergy = 0;
+var act1Underflow = 0;
+var act1StormOrders = 0;
+var act1TargetsHit = 0;
+var act1TotalDmg = 0;
+var act1Done = 0;
+
+// Act 2 tracking: 50-mana Battlecruiser firing 2 Yamato shots (UI Energy: 281 -> real cost 25)
+var bc2 = 0;
+var pyl1 = 0;
+var pyl2 = 0;
+var prevBcOrder = 0;
+var prevBcEnergy = 0;
+var act2CurEnergy = 0;
+var act2YamatoOrders = 0;
+var act2ManaDrops = 0;
+var act2LastDrop = 0;
+var act2Pyl1Dmg = 0;
+var act2Pyl2Dmg = 0;
+var act2Done = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setupVision() {
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 864, 960);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 1184, 960);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P3, 864, 960);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P3, 1184, 960);
+}
+
+function setAlliances(p3Hostile) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    if (p3Hostile != 0) SetAllianceStatus(P3, Enemy);
+    else                SetAllianceStatus(P3, Ally);
+
+    setcurpl(P3);
+    if (p3Hostile != 0) {
+        SetAllianceStatus(P1, Enemy);
+        SetAllianceStatus(P2, Enemy);
+    } else {
+        SetAllianceStatus(P1, Ally);
+        SetAllianceStatus(P2, Ally);
+    }
+    setcurpl(cp);
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_HT, P1);
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_SIEGE_TANK_S, P12);
+    RemoveUnit(UID_OVERLORD, P3);
+    RemoveUnit(UID_PYLON, P3);
+}
+
+function spawnNeutralTarget(loc, uid, x, y) {
+    const u = spawnPtr(loc, uid, P3, x, y);
+    if (u == 0) return 0;
+    GiveUnits(1, uid, P3, loc, P12);
+    return u;
+}
+
+function enterAct1() {
+    clearStageUnits();
+    setAlliances(0);
+    act = 1;
+    actTick = 0;
+    prevHtOrder = 0;
+    act1CurEnergy = 0;
+    act1MaxEnergy = 0;
+    act1Underflow = 0;
+    act1StormOrders = 0;
+    act1TargetsHit = 0;
+    act1TotalDmg = 0;
+
+    // P1 High Templar at screen (192, 184) with exact 0 energy
+    ht1 = spawnPtr(LOC_SPAWN, UID_HT, P1, 896, 952);
+    ModifyUnitEnergy(1, UID_HT, P1, LOC_SPAWN, 0);
+
+    // 3 P12 Neutral Siege Mode Tanks (spawned via P3 -> GiveUnits P12; immobile, non-retaliating)
+    ovl1 = spawnNeutralTarget(LOC_SPAWN, UID_SIEGE_TANK_S, 1088, 864);
+    ovl2 = spawnNeutralTarget(LOC_SPAWN, UID_SIEGE_TANK_S, 1144, 952);
+    ovl3 = spawnNeutralTarget(LOC_SPAWN, UID_SIEGE_TANK_S, 1088, 1040);
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function enterAct2() {
+    clearStageUnits();
+    setAlliances(1);
+    act = 2;
+    actTick = 0;
+    prevBcOrder = 0;
+    act2YamatoOrders = 0;
+    act2ManaDrops = 0;
+    act2LastDrop = 0;
+    act2Pyl1Dmg = 0;
+    act2Pyl2Dmg = 0;
+
+    // P1 Battlecruiser at screen (144, 192) with 25% = 50 energy
+    bc2 = spawnPtr(LOC_SPAWN, UID_BC, P1, 848, 960);
+    ModifyUnitEnergy(1, UID_BC, P1, LOC_SPAWN, 25);
+    act2CurEnergy = T.readUnitEnergy(bc2);
+    prevBcEnergy = act2CurEnergy;
+
+    // 2 P3 Pylons at tile-aligned screen (480, 128) and (480, 256):
+    // Edge-to-edge ~283 px (>256 seek range, <320 Yamato range -> zero auto-aggro, instant cast)
+    pyl1 = spawnPtr(LOC_SPAWN, UID_PYLON, P3, 1184, 896);
+    pyl2 = spawnPtr(LOC_SPAWN, UID_PYLON, P3, 1184, 1024);
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function enterAct3() {
+    clearStageUnits();
+    setAlliances(1);
+    act = 3;
+    actTick = 0;
+
+    // Sandbox: 0-mana High Templar + 50-mana Battlecruiser on left
+    spawnPtr(LOC_SPAWN, UID_HT, P1, 912, 904);
+    ModifyUnitEnergy(1, UID_HT, P1, LOC_SPAWN, 0);
+    spawnPtr(LOC_SPAWN, UID_BC, P1, 848, 1024);
+    ModifyUnitEnergy(1, UID_BC, P1, LOC_SPAWN, 25);
+
+    // Sandbox P3 targets on right (outside BC seek range, inside both spell ranges)
+    spawnPtr(LOC_SPAWN, UID_OVERLORD, P3, 1168, 864);
+    spawnPtr(LOC_SPAWN, UID_OVERLORD, P3, 1168, 936);
+    spawnPtr(LOC_SPAWN, UID_PYLON, P3, 1184, 1024);
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function initStage(contractOk) {
+    contractFlag = contractOk;
+    setupVision();
+    enterAct1();
+}
+
+function nextTick() {
+    tick += 1;
+    actTick += 1;
+}
+
+function updateAct1() {
+    const ord = T.readUnitOrder(ht1);
+    if (ord == ORD_PSI_STORM && prevHtOrder != ORD_PSI_STORM) {
+        act1StormOrders += 1;
+    }
+    prevHtOrder = ord;
+
+    act1CurEnergy = T.readUnitEnergy(ht1);
+    if (act1CurEnergy > act1MaxEnergy) {
+        act1MaxEnergy = act1CurEnergy;
+    }
+    if (T.isEnergyUnderflow(ht1, 20) != 0) {
+        act1Underflow = 1;
+    }
+
+    const d1 = T.readUnitHpDamage(ovl1, TANK_MAX_HP);
+    const d2 = T.readUnitHpDamage(ovl2, TANK_MAX_HP);
+    const d3 = T.readUnitHpDamage(ovl3, TANK_MAX_HP);
+    act1TotalDmg = d1 + d2 + d3;
+
+    var hits = 0;
+    if (d1 >= 20) hits += 1;
+    if (d2 >= 20) hits += 1;
+    if (d3 >= 20) hits += 1;
+    act1TargetsHit = hits;
+
+    if (actTick >= ACT1_LEN) {
+        act1Done = 1;
+    }
+}
+
+function updateAct2() {
+    const ord = T.readUnitOrder(bc2);
+    if (ord == ORD_YAMATO && prevBcOrder != ORD_YAMATO) {
+        act2YamatoOrders += 1;
+    }
+    prevBcOrder = ord;
+
+    act2CurEnergy = T.readUnitEnergy(bc2);
+    if (prevBcEnergy >= act2CurEnergy + 20) {
+        act2LastDrop = prevBcEnergy - act2CurEnergy;
+        act2ManaDrops += 1;
+    }
+    prevBcEnergy = act2CurEnergy;
+
+    act2Pyl1Dmg = T.readUnitTotalDamage(pyl1, PYL_MAX_HP, PYL_MAX_SHIELD);
+    act2Pyl2Dmg = T.readUnitTotalDamage(pyl2, PYL_MAX_HP, PYL_MAX_SHIELD);
+
+    if (actTick >= ACT2_LEN) {
+        act2Done = 1;
+    }
+}
+
+function updateStage(contractOk, stormRaw, stormEff, yamatoRaw, yamatoEff) {
+    contractFlag = contractOk;
+    curStormRaw = stormRaw;
+    curStormEff = stormEff;
+    curYamatoRaw = yamatoRaw;
+    curYamatoEff = yamatoEff;
+
+    if (keyPressed(0, KEY_J) != 0) {
+        enterAct1();
+        return;
+    }
+    if (keyPressed(1, KEY_K) != 0) {
+        enterAct2();
+        return;
+    }
+    if (keyPressed(2, KEY_L) != 0) {
+        enterAct3();
+        return;
+    }
+
+    if (act == 1) {
+        updateAct1();
+    } else if (act == 2) {
+        updateAct2();
+    }
+}
+
+function drawHud() {
+    SetDeaths(P8, SetTo, tick, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1TargetsHit, 202);
+    SetDeaths(P8, SetTo, act1TotalDmg, 203);
+    SetDeaths(P8, SetTo, act1MaxEnergy, 204);
+    SetDeaths(P8, SetTo, act1Underflow, 205);
+    SetDeaths(P8, SetTo, act1StormOrders, 206);
+    SetDeaths(P8, SetTo, act2YamatoOrders, 207);
+    SetDeaths(P8, SetTo, act2ManaDrops, 208);
+    SetDeaths(P8, SetTo, act2LastDrop, 209);
+    SetDeaths(P8, SetTo, contractFlag, 210);
+    SetDeaths(P8, SetTo, act1Done, 211);
+    SetDeaths(P8, SetTo, act2Done, 212);
+    SetDeaths(P8, SetTo, act2Pyl1Dmg, 213);
+    SetDeaths(P8, SetTo, act2Pyl2Dmg, 214);
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printfAt(0, "\x03[ACT 1/3] TECx Energy Wrap: Psi Storm (UI {} -> Cost {})", curStormRaw, curStormEff);
+        hud.printfAt(1, "\x04HT Energy: {}   Storms: {}   Targets Hit: {}/3", act1CurEnergy, act1StormOrders, act1TargetsHit);
+        hud.printAt(2, "\x07[J] Storm 256->0   [K] Yamato 281->25   [L] Sandbox");
+    } else if (act == 2) {
+        hud.printfAt(0, "\x03[ACT 2/3] TECx Energy Wrap: Yamato Gun (UI {} -> Cost {})", curYamatoRaw, curYamatoEff);
+        hud.printfAt(1, "\x04BC Energy: {}   Shots: {}/2   Last Cost: {}", act2CurEnergy, act2ManaDrops, act2LastDrop);
+        hud.printAt(2, "\x07[J] Storm 256->0   [K] Yamato 281->25   [L] Sandbox");
+    } else {
+        hud.printAt(0, "\x03[ACT 3/3] Sandbox: 0-Mana Storm & 25-Mana Yamato");
+        hud.printAt(1, "\x04Select HT (T: UI 256, Cost 0) or BC (Y: UI 281, Cost 25)");
+        hud.printAt(2, "\x07[J] Storm 256->0   [K] Yamato 281->25   [L] Sandbox");
+    }
+    setcurpl(cp);
+}

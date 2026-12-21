@@ -1,0 +1,275 @@
+// GiveUnits 1패스 AI 역할 반전(TownAI <-> GuardAI) 핵심 라이브러리
+// units.dat[21] bit 0x02 토글로 기동 메카닉의 BuildingAI 편입(전 맵 추격 수리)과
+// 컴퓨터 일꾼의 GuardAI 편입(비채굴·초소 귀환·자동 재훈련)을 양방향으로 수행한다.
+
+const AISCRIPT_PTR = 0x68C104;       // aiscript.bin RW 버퍼 베이스 포인터
+const PLAYER_INFO_TYPE = 0x57EEE8;   // Player+0x8 슬롯 종류 (stride 36, 1=Computer, 2=Human)
+const UNIT_AI_FLAGS = 0x660178;      // units.dat[21] AI 내부 플래그 (u8 x 228, bit 0x02 라우터)
+const UNIT_SA_FLAGS = 0x664080;      // units.dat[22] 특수 능력 플래그 (u32 x 228)
+
+const UID_SCV = 7;
+const UID_BC = 12;
+const UID_CC = 106;
+
+const BIT_TOWN_AI = 0x02;
+const BIT_BUILDING = 0x01;
+const BIT_WORKER = 0x08;
+const MASK_CLEAR_TOWN_AI = 0xFD;
+const MASK_CLEAR_WORKER = 0xFFFFFFF7;
+const MASK_CLEAR_MOVING = 0xFFFDFFFF;
+const FLAG_HALLUCINATION = 0x40000000;
+
+const OP_START_TOWN = 0x03;
+const OP_STOP = 0x24;
+
+var vmReady = 0;
+var aiBase = 0;
+var pb3fEntry = 0;
+var pb3fOrig0 = 0;
+var pb3fOrig1 = 0;
+var pb3fOrig2 = 0;
+var pb3fOrig3 = 0;
+var cleanTownOff = 0;
+
+var retrainMasked = 0;
+var retrainSavedSa = 0;
+var retrainUnit = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isComputerPlayer(pl) {
+    if (pl >= 8) return 0;
+    if (bread(PLAYER_INFO_TYPE + pl * 36) == 1) return 1;
+    return 0;
+}
+
+function isHumanPlayer(pl) {
+    if (pl >= 8) return 0;
+    if (bread(PLAYER_INFO_TYPE + pl * 36) == 2) return 1;
+    return 0;
+}
+
+function setUnitBox(loc, u, r) {
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    setloc(loc, ux - r, uy - r, ux + r, uy + r);
+}
+
+// *0x68C104 꼬리 버퍼에 2바이트(start_town + stop)를 준비하고 PB3F 원본 오프셋을 보존한다.
+function initRoleInversion() {
+    if (vmReady != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    const hdrOff = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var sentinelOff = 0;
+    for (var i = 0; i < 512; i++) {
+        const lo = wread(aiBase + off);
+        const hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            sentinelOff = off;
+            break;
+        }
+        // "PB3F" = 0x50 0x42 0x33 0x46
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (sentinelOff == 0) return 0;
+
+    if (foundPb3f == 0) {
+        pb3fEntry = sentinelOff;
+        bwrite(aiBase + pb3fEntry + 0, 0x50);
+        bwrite(aiBase + pb3fEntry + 1, 0x42);
+        bwrite(aiBase + pb3fEntry + 2, 0x33);
+        bwrite(aiBase + pb3fEntry + 3, 0x46);
+        for (var k = 0; k < 4; k++) {
+            bwrite(aiBase + sentinelOff + 16 + k, 0);
+        }
+        cleanTownOff = (sentinelOff + 36) & 0xFFFFFFFC;
+    } else {
+        pb3fEntry = foundPb3f;
+        cleanTownOff = (sentinelOff + 24) & 0xFFFFFFFC;
+    }
+    if (cleanTownOff >= 0xFF00) return 0;
+
+    pb3fOrig0 = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1 = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2 = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3 = bread(aiBase + pb3fEntry + 7);
+
+    bwrite(aiBase + cleanTownOff + 0, OP_START_TOWN);
+    bwrite(aiBase + cleanTownOff + 1, OP_STOP);
+    vmReady = 1;
+    return 1;
+}
+
+// 불필요한 자동 일꾼 생산 없이 컴퓨터 슬롯에 깨끗한 AiTown을 개방하고 PB3F 항목을 즉시 원복한다.
+function startCleanTown(targetPl, loc, x, y) {
+    if (vmReady == 0 || isComputerPlayer(targetPl) == 0) return 0;
+    const entry = aiBase + pb3fEntry + 4;
+    bwrite(entry + 0, cleanTownOff & 0xFF);
+    bwrite(entry + 1, (cleanTownOff / 256) & 0xFF);
+    bwrite(entry + 2, (cleanTownOff / 65536) & 0xFF);
+    bwrite(entry + 3, 0);
+
+    setloc(loc, x - 128, y - 128, x + 128, y + 128);
+    const cp = getcurpl();
+    setcurpl(targetPl);
+    RunAIScriptAt("PB3F", loc);
+    setcurpl(cp);
+
+    bwrite(entry + 0, pb3fOrig0);
+    bwrite(entry + 1, pb3fOrig1);
+    bwrite(entry + 2, pb3fOrig2);
+    bwrite(entry + 3, pb3fOrig3);
+    return 1;
+}
+
+// 정방향 반전: Human 기증자의 비일꾼 유닛을 1패스 GiveUnits로 컴퓨터 마을 BuildingAI 목록에 편입한다.
+function attachAsTownBuilding(u, uid, donorPl, targetPl, loc) {
+    if (isAliveUnit(u) == 0 || uid >= 228) return 0;
+    if (isHumanPlayer(donorPl) == 0 || isComputerPlayer(targetPl) == 0) return 0;
+    if (bread(u + 0x4C) != donorPl || wread(u + 0x64) != uid) return 0;
+
+    const origAi = bread(UNIT_AI_FLAGS + uid);
+    const origSa = dwread(UNIT_SA_FLAGS + uid * 4);
+    if ((origSa & BIT_WORKER) != 0) return 0;
+
+    setUnitBox(loc, u, 16);
+    bwrite(UNIT_AI_FLAGS + uid, origAi | BIT_TOWN_AI);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa | BIT_BUILDING);
+    GiveUnits(1, uid, donorPl, loc, targetPl);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa);
+    bwrite(UNIT_AI_FLAGS + uid, origAi);
+
+    if (bread(u + 0x4C) == targetPl) return 1;
+    return 0;
+}
+
+// 비행 중 AI 수리 중단(IsMoving 0x20000)을 막고, 1기 수리 잠금(CUnit+0x80)을 풀어 전원 추격 수리를 연다.
+function keepAirRepairable(u, maxHpFixed) {
+    if (isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_CLEAR_MOVING);
+    if (dwread(u + 0x08) < maxHpFixed) {
+        dwwrite(u + 0x80, 0);
+    }
+}
+
+// UM_MoveAir(상태 7)로 공중 이동을 직접 구동해 IsMoving(0x20000) 비트 설정 없이 목표 좌표로 비행시킨다.
+function flyAirDirect(u, dx, dy, speed) {
+    if (isAliveUnit(u) == 0) return;
+    if (speed > 0) dwwrite(u + 0x34, speed);
+    wwrite(u + 0x10, dx);
+    wwrite(u + 0x12, dy);
+    wwrite(u + 0x18, dx);
+    wwrite(u + 0x1A, dy);
+    wwrite(u + 0x1C, dx);
+    wwrite(u + 0x1E, dy);
+    bwrite(u + 0x97, 7);
+}
+
+// BuildingAI로 편입된 기동 유닛 제거 시 Building 비트(0x01)를 임시 켜서 AiTown 목록에서 안전 언링크한다.
+function removeTownBuildingUnit(u, uid, ownerPl, loc) {
+    if (isAliveUnit(u) == 0 || uid >= 228) return 0;
+    if (bread(u + 0x4C) != ownerPl || wread(u + 0x64) != uid) return 0;
+
+    const origSa = dwread(UNIT_SA_FLAGS + uid * 4);
+    setUnitBox(loc, u, 16);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa | BIT_BUILDING);
+    RemoveUnitAt(1, uid, loc, ownerPl);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa);
+    return 1;
+}
+
+// 역방향 반전: Human 기증자의 비건물 일꾼을 1패스 GiveUnits로 GuardAI에 편입한다(건물 유닛 부착 금지).
+function attachAsGuardUnit(u, uid, donorPl, targetPl, loc) {
+    if (isAliveUnit(u) == 0 || uid >= 228) return 0;
+    if (isHumanPlayer(donorPl) == 0 || isComputerPlayer(targetPl) == 0) return 0;
+    if (bread(u + 0x4C) != donorPl || wread(u + 0x64) != uid) return 0;
+
+    const origSa = dwread(UNIT_SA_FLAGS + uid * 4);
+    if ((origSa & BIT_BUILDING) != 0) return 0;
+
+    const origAi = bread(UNIT_AI_FLAGS + uid);
+    setUnitBox(loc, u, 12);
+    bwrite(UNIT_AI_FLAGS + uid, origAi & MASK_CLEAR_TOWN_AI);
+    GiveUnits(1, uid, donorPl, loc, targetPl);
+    bwrite(UNIT_AI_FLAGS + uid, origAi);
+
+    if (bread(u + 0x4C) == targetPl) return 1;
+    return 0;
+}
+
+// GuardAI 일꾼 처치 시 Worker 비트(0x08)를 임시 꺼서 마을 해제 오역참조를 막고 GuardAI 사망만 기록한다.
+function killGuardWorkerUnit(u, uid, ownerPl, loc) {
+    if (isAliveUnit(u) == 0 || uid >= 228) return 0;
+    if (bread(u + 0x4C) != ownerPl || wread(u + 0x64) != uid) return 0;
+
+    const origSa = dwread(UNIT_SA_FLAGS + uid * 4);
+    setUnitBox(loc, u, 12);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa & MASK_CLEAR_WORKER);
+    KillUnitAt(1, uid, loc, ownerPl);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa);
+    return 1;
+}
+
+// GuardAI 일꾼 제거 시 Worker 비트(0x08)를 임시 꺼서 안전하게 제거한다.
+function removeGuardWorkerUnit(u, uid, ownerPl, loc) {
+    if (isAliveUnit(u) == 0 || uid >= 228) return 0;
+    if (bread(u + 0x4C) != ownerPl || wread(u + 0x64) != uid) return 0;
+
+    const origSa = dwread(UNIT_SA_FLAGS + uid * 4);
+    setUnitBox(loc, u, 12);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa & MASK_CLEAR_WORKER);
+    RemoveUnitAt(1, uid, loc, ownerPl);
+    dwwrite(UNIT_SA_FLAGS + uid * 4, origSa);
+    return 1;
+}
+
+// 생산 건물이 대체 일꾼을 훈련 완료하는 순간 Worker 비트를 꺼서 새 일꾼을 죽은 GuardAI 슬롯에 결합한다.
+// 반환값: 1=훈련 시작 감지, 2=훈련 완료 및 원복, 0=변화 없음
+function syncRetrainGuardBind(ccUnit, uid) {
+    if (isAliveUnit(ccUnit) == 0 || uid >= 228) return 0;
+    const curTrain = dwread(ccUnit + 0xEC);
+    if (curTrain != 0 && retrainMasked == 0) {
+        retrainUnit = curTrain;
+        retrainSavedSa = dwread(UNIT_SA_FLAGS + uid * 4);
+        dwwrite(UNIT_SA_FLAGS + uid * 4, retrainSavedSa & MASK_CLEAR_WORKER);
+        retrainMasked = 1;
+        return 1;
+    } else if (curTrain == 0 && retrainMasked == 1) {
+        dwwrite(UNIT_SA_FLAGS + uid * 4, retrainSavedSa);
+        retrainMasked = 0;
+        return 2;
+    }
+    return 0;
+}
+
+function getRetrainUnit() {
+    return retrainUnit;
+}
+
+function restoreRetrainMask(uid) {
+    if (retrainMasked != 0 && uid < 228) {
+        dwwrite(UNIT_SA_FLAGS + uid * 4, retrainSavedSa);
+    }
+    retrainMasked = 0;
+    retrainUnit = 0;
+}
+
+// 살아 있는 GuardAI 유닛에 환영 비트(bit 30)를 켜 다음 AI 주기에서 재훈련 요청 없이 안전 언링크하게 한다.
+function markHallucinationUnlink(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_HALLUCINATION);
+    return 1;
+}

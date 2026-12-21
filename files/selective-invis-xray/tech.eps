@@ -1,0 +1,101 @@
+// selective-invis-xray: 보조유닛 포인터(CUnit+0x70)로 플레이어별 스프라이트 가시 마스크(CSprite+0x0C)를 덮어쓴다.
+// 생성 순서가 핵심이다:
+//   1) setDummySightZero(dummyUid)로 더미 시야를 0타일로 맞춘 뒤 선두 센티넬과 더미 유닛 생성
+//   2) enableDummySubunitMode(dummyUid)로 0x10 보조유닛 비트와 1x1 타일 샘플링 활성화 + freezeDummy(d)
+//   3) 대상 유닛 h를 더미보다 나중에 생성해 활성 목록상 h가 앞, d가 뒤(꼬리)에 놓이게 배치
+//   4) 매 프레임 keepDummyFrozen(d)과 linkVisibilityTarget(d, h, dummyUid) 유지 (사망 가드 필수)
+
+const FIRST_ACTIVE      = 0x628430;   // 활성 CUnit 연결 리스트 헤드 (+0x04 next)
+const UNIT_BOX          = 0x662860;   // units.dat[36] placement_size (4B)
+const UNIT_SIGHT        = 0x663238;   // units.dat[24] sight_range (1B, 12 이상 -> 시야 0타일)
+const UNIT_FLAGS        = 0x664080;   // units.dat[22] special_flags (4B, 0x10 = 보조유닛)
+
+const DEFAULT_DUMMY_UID = 94;         // Kakaru (공중 중립 크리터)
+const ORD_NOTHING       = 23;         // Nothing 오더 (배회 차단)
+const MSTATE_FROZEN     = 6;          // 이동 처리 건너뛰기
+const FLAG_SUBUNIT      = 0x10;       // units.dat[22] 보조유닛 비트
+const STATUS_INVINCIBLE = 0x04000000; // CUnit+0xDC 무적 비트
+const SIGHT_ZERO_VAL    = 12;         // 시야 투사 건너뛰기 하한값
+const BOX_1X1_TILE      = 0x00010001; // 1x1 타일 가시 마스크 샘플링
+
+// 더미 생성 전 호출: units.dat[24]를 12로 맞춰 더미 자체의 안개 시야 누출을 차단
+function setDummySightZero(dummyUid) {
+    if (dummyUid >= 228) return 0;
+    bwrite(UNIT_SIGHT + dummyUid, SIGHT_ZERO_VAL);
+    return 1;
+}
+
+// 더미 생성 직후 호출: 보조유닛 비트(0x10)와 1x1 타일 샘플링 크기 활성화
+function enableDummySubunitMode(dummyUid) {
+    if (dummyUid >= 228) return 0;
+    dwwrite(UNIT_FLAGS + dummyUid * 4, dwread(UNIT_FLAGS + dummyUid * 4) | FLAG_SUBUNIT);
+    dwwrite(UNIT_BOX + dummyUid * 4, BOX_1X1_TILE);
+    return 1;
+}
+
+// 더미 또는 선두 센티넬의 배회를 차단하고 무적 상태로 고정
+function freezeDummy(u) {
+    if (u == 0) return 0;
+    bwrite(u + 0x4D, ORD_NOTHING);
+    bwrite(u + 0x97, MSTATE_FROZEN);
+    dwwrite(u + 0x34, 0);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINCIBLE);
+    return 1;
+}
+
+// 매 프레임 호출: 오더가 풀렸을 때 즉시 정지 상태 복구
+function keepDummyFrozen(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        freezeDummy(u);
+        return 1;
+    }
+    return 0;
+}
+
+// 대상 유닛 생존 및 스프라이트 유효성 가드
+function isTargetAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 사망·종류 가드 통과 시 d+0x70에 target 연결, 불통과 시 즉시 0으로 해제 (1=연결, 0=해제)
+function linkVisibilityTarget(dummy, target, dummyUid) {
+    if (dummy == 0) return 0;
+    if (wread(dummy + 0x64) == dummyUid && isTargetAlive(target) == 1) {
+        dwwrite(dummy + 0x70, target);
+        return 1;
+    }
+    dwwrite(dummy + 0x70, 0);
+    return 0;
+}
+
+// 더미 연결 즉시 해제 (다음 프레임 원래 시야 상태 복구)
+function unlinkVisibilityTarget(dummy) {
+    if (dummy == 0) return 0;
+    dwwrite(dummy + 0x70, 0);
+    return 1;
+}
+
+// 활성 유닛 리스트에서 target이 dummy보다 앞쪽에 있는지 검증 (뒤쪽 더미가 최종 덮어쓰기)
+function isTargetBeforeDummy(target, dummy) {
+    if (target == 0 || dummy == 0 || target == dummy) return 0;
+    var u = dwread(FIRST_ACTIVE);
+    var idx = 0;
+    var foundT = 0;
+    var foundD = 0;
+    var idxT = 0;
+    var idxD = 0;
+    while (u != 0 && idx < 1700) {
+        if (u == target) { idxT = idx; foundT = 1; }
+        if (u == dummy) { idxD = idx; foundD = 1; }
+        if (foundT == 1 && foundD == 1) break;
+        u = dwread(u + 0x04);
+        idx += 1;
+    }
+    if (foundT == 1 && foundD == 1 && idxT < idxD) return 1;
+    return 0;
+}

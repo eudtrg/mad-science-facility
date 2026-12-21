@@ -1,0 +1,758 @@
+// order106-dynamic-1144-sfx-synthesizer 무대 스폰, 2창 동기 입력 중계, 프리셋과 패닝, 콜드 로드 재발사, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const RNG_SEED = 0x51CA14;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+const PLAYER_TYPE_P1 = 0x57EEE8;      // 플레이어 정보 36B 간격, 종류 2 = 사람
+const EVENT_X = 0x57FD34;             // 스페이스바 마지막 이벤트 X (Game+0xC44, 로컬 UI 칸, 관측 표식만 쓴다)
+const EVENT_Y = 0x57FD38;             // 스페이스바 마지막 이벤트 Y (Game+0xC48, 로컬 UI 칸, 관측 표식만 쓴다)
+const EVENT_SENTINEL = 0x7777;        // 64x64 맵 좌표(0..2048)로는 나올 수 없는 관측 표식
+const EVENT_COORD_MAX = 2048;         // 64x64 맵 픽셀 한계
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const PKT_RELAY = Db(b"\x13\x00\x11\x09\x01\x00\x00\x14\x00\x00\x00\x00\x00\x00\xE4\x00\x00\x13\x01\x11");
+
+const UID_EMITTER = 60;               // 커세어 (uid <= 105, 포탑 없음, 공중 유닛)
+const VANILLA_READY_SFX = 1041;       // 원판 units.dat[29][60] (Protoss Corsair Ready)
+const DROPSHIP = 11;
+const REVEALER = 101;
+const SUPPLY_DEPOT = 109;
+const BEACON = 196;
+
+const ORDER_NOTHING = 23;
+const INVINCIBLE = 0x04000000;
+
+// 640x480 기준 카메라 중앙 (1184, 944): 패드 3개가 화면 왼쪽, 가운데, 오른쪽에 온다.
+const CAM_X = 1184;
+const CAM_Y = 944;
+const PAD_Y = 928;
+const FAR_X = 1920;
+const FAR_Y = 1920;
+const SPOT_X = [1024, 1184, 1344];
+
+// 프리셋 8종: P1 목록과 P2 목록은 모든 번호에서 서로 다르다.
+const PRESET_COUNT = 8;
+const PRESET_P1 = [179, 134, 462, 666, 388, 882, 7, 176];
+const PRESET_P2 = [666, 882, 1143, 179, 7, 176, 462, 1];
+const BIT8 = [1, 2, 4, 8, 16, 32, 64, 128];
+const PRESET_NO_PREWARM = 6;          // #7 Misc 대형 폭발음은 기본 적재 소리라 재발사를 생략한다
+const PREWARM_DELAY = 4;              // 4프레임(약 168ms) 뒤 재발사: 콜드 로드 80ms 드롭 회피
+const HOLD_REFRESH = 6;
+
+// F12 스트레스: 105발, 처음 10발은 3프레임 간격, 이후 2프레임 간격 (P1, P2 번호는 매 발 서로 다름)
+const STRESS_FIRES = 105;
+const STRESS_SLOW_FIRES = 10;
+const STRESS_LIST_LEN = 12;
+const STRESS_P1 = [1, 1143, 179, 134, 462, 666, 388, 882, 7, 176, 1143, 1];
+const STRESS_P2 = [1143, 1, 666, 882, 1143, 179, 7, 176, 462, 1, 388, 134];
+
+// HUD 문자열
+const LBL_179 = Db(b"#179 Yamato Gun (Terran Weapon)\x00");
+const LBL_134 = Db(b"#134 Nuclear Alert (Terran Advisor)\x00");
+const LBL_462 = Db(b"#462 Kerrigan Voice (Hero)\x00");
+const LBL_666 = Db(b"#666 Zealot Ready (Protoss)\x00");
+const LBL_388 = Db(b"#388 Scanner Sweep (Terran Spell)\x00");
+const LBL_882 = Db(b"#882 Ultralisk Roar (Zerg)\x00");
+const LBL_7 = Db(b"#7 Large Explosion (Misc)\x00");
+const LBL_176 = Db(b"#176 Battlecruiser Ready (Terran)\x00");
+const LBL_1143 = Db(b"#1143 Artanis Voice (Hero, Last ID)\x00");
+const LBL_1 = Db(b"#1 Drone Error (Zerg, First ID)\x00");
+const LBL_OTHER = Db(b"Custom SFX\x00");
+const LBL_LEFT = Db(b"LEFT\x00");
+const LBL_CENTER = Db(b"CENTER\x00");
+const LBL_RIGHT = Db(b"RIGHT\x00");
+const LBL_GUARD_OFF = Db(b"\x03OFF\x00");
+const LBL_GUARD_ON = Db(b"\x07ON (Talking)\x00");
+
+// 2창 동기 입력 중계용 화면 밖 드랍십 (P1, P2 각 1기)
+const sigUnit = EUDArray(2);
+const sigLastX = EUDArray(2);
+const sigLastY = EUDArray(2);
+const keyPrev = EUDArray(4);
+
+// 동기 무대 상태
+var t = 0;
+var initDone = 0;
+var isWin2 = 0;
+var eP1 = 0;
+var eP2 = 0;
+var origReady = 0;
+var presetIdx = 0;
+var panSpot = 1;
+var nextSpot = 0;
+var pingSuppress = 0;
+var holdReq = 0;
+var clearReq = 0;
+var holdTimer = 0;
+var warmMask = 0;
+var retriggerTimer = 0;
+var retriggerIdx = 0;
+var fireReq = 0;
+var reqSfxP1 = 0;
+var reqSfxP2 = 0;
+var curSfxP1 = 0;
+var curSfxP2 = 0;
+var bracketOpen = 0;
+var totalFires = 0;
+var totalRestores = 0;
+var playClicks = 0;
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+
+// 로컬 관측과 HUD 전용 상태 (동기 분기 금지)
+var locSigSeq = 0;
+var locFlashSlot = 255;
+var locFlashTick = 0;
+var locLastSfx = 0;
+var locSfxMask = 0;
+var locPreEventX = 0;
+var locPreEventY = 0;
+var locCheckPending = 0;
+var locCheckMode = 0;
+var locEventDeltaOff = 0;
+var locEventDeltaOn = 0;
+
+// 스트레스 상태 (F12 전용)
+var stressMode = 0;
+var stressPhase = 0;
+var stressSub = 0;
+var stressStall = 0;
+var stressGuardMask = 0;
+var stressIssued = 0;
+var stressFireCount = 0;
+var stressAwait = 0;
+var stressWait = 0;
+var stressFireMark = 0;
+var stressDone = 0;
+var farScreenOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    const before = dwread(NEXT_UNIT);
+    boxLoc($L("Location 1"), x, y, 8);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (T.isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function setInvincible(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function moveEmitterTo(u, owner, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 8);
+    boxLoc($L("Location 2"), x, y, 8);
+    MoveUnit(1, UID_EMITTER, owner, $L("Location 1"), $L("Location 2"));
+}
+
+// 1인은 패드 바로 위, 2창은 P1 더미를 위쪽, P2 더미를 아래쪽에 나란히 둔다.
+function placeEmittersAt(x, baseY) {
+    if (isWin2 == 1) {
+        moveEmitterTo(eP1, P1, x, baseY - 16);
+        moveEmitterTo(eP2, P2, x, baseY + 48);
+    } else {
+        moveEmitterTo(eP1, P1, x, baseY);
+    }
+}
+
+function latchSyncRng() {
+    const seed = dwread(RNG_SEED);
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed / 65536) & 0xFFFF;
+}
+
+function initStage() {
+    if (bread(PLAYER_TYPE_P1 + 36) == 2) isWin2 = 1;
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp);
+
+    // 승패 방지용 화면 밖 무적 보급고
+    setInvincible(spawnPtr(SUPPLY_DEPOT, P1, 176, 160));
+    if (isWin2 == 1) setInvincible(spawnPtr(SUPPLY_DEPOT, P2, 272, 160));
+
+    // 양 창 무대 전체 시야
+    spawnPtr(REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(REVEALER, P2, CAM_X, CAM_Y);
+    spawnPtr(REVEALER, P1, SPOT_X[0], CAM_Y);
+    spawnPtr(REVEALER, P1, SPOT_X[2], CAM_Y);
+
+    // 왼쪽, 가운데, 오른쪽 바닥 비콘 패드
+    for (var i = 0; i < 3; i++) {
+        setInvincible(spawnPtr(BEACON, P1, SPOT_X[i], PAD_Y));
+    }
+
+    // 2창 동기 입력 중계용 화면 밖 드랍십
+    sigUnit[0] = spawnPtr(DROPSHIP, P1, 96, 64);
+    sigUnit[1] = spawnPtr(DROPSHIP, P2, 160, 64);
+    for (var s = 0; s < 2; s++) {
+        const su = sigUnit[s];
+        if (su != 0) {
+            setInvincible(su);
+            bwrite(su + 0x4D, ORDER_NOTHING);
+            bwrite(su + 0x4E, 0);
+            sigLastX[s] = wread(su + 0x58);
+            sigLastY[s] = wread(su + 0x5A);
+        }
+    }
+
+    // 발음 더미 커세어: 가운데 패드 위 (2창이면 P2 소유 1기 추가)
+    if (isWin2 == 1) {
+        eP1 = spawnPtr(UID_EMITTER, P1, SPOT_X[1], PAD_Y - 16);
+        eP2 = spawnPtr(UID_EMITTER, P2, SPOT_X[1], PAD_Y + 48);
+        T.prepareEmitter(eP2);
+    } else {
+        eP1 = spawnPtr(UID_EMITTER, P1, SPOT_X[1], PAD_Y);
+    }
+    T.prepareEmitter(eP1);
+    origReady = T.readReadySound(UID_EMITTER);
+
+    lookAt(CAM_X, CAM_Y);
+    latchSyncRng();
+    initDone = 1;
+}
+
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    const prev = keyPrev[slot];
+    keyPrev[slot] = cur;
+    if (cur >= 1 && prev == 0) {
+        if (slot <= 2) {
+            locFlashSlot = slot;
+            locFlashTick = 20;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+function relaySyncCode(code) {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+    if (me >= 2) return;
+    const su = sigUnit[me];
+    if (T.isAliveUnit(su) == 0) return;
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 22) return;
+    const tag = (((su - T.CUNIT_BASE) / T.CUNIT_STRIDE + 1) + bread(su + 0xA5) * 2048) & 0xFFFF;
+    locSigSeq = (locSigSeq % 12) + 1;
+    wwrite(PKT_RELAY + 5, tag);
+    wwrite(PKT_RELAY + 8, 256 + code * 32);
+    wwrite(PKT_RELAY + 10, 96 + locSigSeq * 24);
+    QueueGameCommand(PKT_RELAY, 20);
+}
+
+function pollLocalKeys() {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == 0 && stressMode == 0) {
+        if (keyPressed(3, VK_F12) == 1) {
+            relaySyncCode(4);
+            return;
+        }
+    }
+    if (stressMode == 0 && t >= 4) {
+        if (keyPressed(0, VK_J) == 1) relaySyncCode(1);
+        if (keyPressed(1, VK_K) == 1) relaySyncCode(2);
+        if (keyPressed(2, VK_L) == 1) relaySyncCode(3);
+    }
+}
+
+function consumeSyncCommand() {
+    for (var i = 0; i < 2; i++) {
+        const su = sigUnit[i];
+        if (T.isAliveUnit(su) == 1) {
+            const sx = wread(su + 0x58);
+            const sy = wread(su + 0x5A);
+            if (sx != sigLastX[i] || sy != sigLastY[i]) {
+                if (sx >= 288 && sx <= 416 && sy >= 120) {
+                    sigLastX[i] = sx;
+                    sigLastY[i] = sy;
+                    bwrite(su + 0x4D, ORDER_NOTHING);
+                    bwrite(su + 0x4E, 0);
+                    return (sx - 256) / 32;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+function queueFire(sfxP1, sfxP2) {
+    fireReq = 1;
+    reqSfxP1 = sfxP1;
+    reqSfxP2 = sfxP2;
+}
+
+// [J] 프리셋 순환
+function cyclePreset() {
+    presetIdx = (presetIdx + 1) % PRESET_COUNT;
+}
+
+// [K] 다음 패드(왼쪽 -> 가운데 -> 오른쪽)로 더미를 옮기고 현재 프리셋을 쏜다. 처음 쓰는 프리셋은 4프레임 뒤 한 번 더 쏜다.
+function playAndPan() {
+    panSpot = nextSpot;
+    nextSpot = (nextSpot + 1) % 3;
+    placeEmittersAt(SPOT_X[panSpot], PAD_Y);
+    playClicks += 1;
+    queueFire(PRESET_P1[presetIdx], PRESET_P2[presetIdx]);
+    retriggerTimer = 0;
+    if ((warmMask & BIT8[presetIdx]) == 0) {
+        if (presetIdx == PRESET_NO_PREWARM) {
+            warmMask |= BIT8[presetIdx];
+        } else {
+            retriggerIdx = presetIdx;
+            retriggerTimer = PREWARM_DELAY;
+        }
+    }
+}
+
+// [L] 핑 억제 토글
+function toggleSuppress() {
+    if (pingSuppress == 0) {
+        pingSuppress = 1;
+        holdReq = 1;
+        holdTimer = 0;
+    } else {
+        pingSuppress = 0;
+        clearReq = 1;
+    }
+}
+
+function tickRetrigger() {
+    if (retriggerTimer > 0) {
+        retriggerTimer -= 1;
+        if (retriggerTimer == 0) {
+            queueFire(PRESET_P1[retriggerIdx], PRESET_P2[retriggerIdx]);
+            warmMask |= BIT8[retriggerIdx];
+        }
+    }
+}
+
+function tickHoldRefresh() {
+    if (pingSuppress == 1) {
+        holdTimer += 1;
+        if (holdTimer >= HOLD_REFRESH) {
+            holdTimer = 0;
+            holdReq = 1;
+        }
+    }
+}
+
+// 로컬 관측 전용: 발사 직전에 심은 표식이 스페이스바 이벤트 좌표 X, Y에서 어떻게 됐는지 센다 (동기 흐름에 쓰지 않는다).
+// 핑 억제 OFF는 두 칸 모두 맵 안 좌표로 덮였을 때만 210을 올리고, 핑 억제 ON은 한 칸이라도 덮이면 누출로 보고 211을 올린다.
+// 표식이 그대로 남았으면 직전 좌표로 되돌려 스페이스바가 마지막 실제 이벤트로 이동하게 둔다.
+function checkLocalEvent() {
+    if (locCheckPending == 1 && bracketOpen == 0) {
+        const curX = dwread(EVENT_X);
+        const curY = dwread(EVENT_Y);
+        if (locCheckMode == 0) {
+            if (curX != EVENT_SENTINEL && curY != EVENT_SENTINEL && curX <= EVENT_COORD_MAX && curY <= EVENT_COORD_MAX) {
+                locEventDeltaOff += 1;
+            } else {
+                dwwrite(EVENT_X, locPreEventX);
+                dwwrite(EVENT_Y, locPreEventY);
+            }
+        } else {
+            if (curX != EVENT_SENTINEL || curY != EVENT_SENTINEL) {
+                locEventDeltaOn += 1;
+            } else {
+                dwwrite(EVENT_X, locPreEventX);
+                dwwrite(EVENT_Y, locPreEventY);
+            }
+        }
+        locCheckPending = 0;
+    }
+}
+
+function enterStressMode() {
+    if (stressMode != 0) return;
+    stressMode = 1;
+    SetDeaths(P8, SetTo, 1, 219);
+    fireReq = 0;
+    retriggerTimer = 0;
+    pingSuppress = 1;
+    holdReq = 1;
+    holdTimer = 0;
+    stressPhase = 1;
+    stressSub = 0;
+    stressStall = 0;
+    stressGuardMask = 0;
+    stressIssued = 0;
+    stressFireCount = 0;
+    stressAwait = 0;
+    stressWait = 0;
+    stressDone = 0;
+    farScreenOk = 0;
+}
+
+// 가드 4종: 빈 포인터, SFX 범위, 종류, 거부 호출 뒤 원본 유지
+function runStressGuards() {
+    var mask = 0;
+    var g = 1;
+    if (T.isAliveUnit(0) != 0) g = 0;
+    if (T.isAliveUnit(T.CUNIT_BASE + 1) != 0) g = 0;
+    if (T.isValidEmitter(0) != 0) g = 0;
+    if (T.triggerSfx(0, 179) != 0) g = 0;
+    if (g == 1) mask |= 1;
+
+    g = 1;
+    if (T.isValidSfxId(0) != 0) g = 0;
+    if (T.isValidSfxId(1144) != 0) g = 0;
+    if (T.isValidSfxId(65535) != 0) g = 0;
+    if (T.triggerSfx(eP1, 0) != 0) g = 0;
+    if (T.triggerSfx(eP1, 1144) != 0) g = 0;
+    if (T.isValidSfxId(1) != 1) g = 0;
+    if (T.isValidSfxId(1143) != 1) g = 0;
+    if (g == 1) mask |= 2;
+
+    // 106 이상, 인터셉터 73, 스캐럽 85, 포탑 보유 종류(시즈 탱크 5, 골리앗 3) 거부, 커세어 60 허용
+    g = 1;
+    if (T.isValidEmitterUid(106) != 0) g = 0;
+    if (T.isValidEmitterUid(73) != 0) g = 0;
+    if (T.isValidEmitterUid(85) != 0) g = 0;
+    if (T.isValidEmitterUid(5) != 0) g = 0;
+    if (T.isValidEmitterUid(3) != 0) g = 0;
+    if (T.isValidEmitterUid(60) != 1) g = 0;
+    if (g == 1) mask |= 4;
+
+    g = 1;
+    if (origReady != VANILLA_READY_SFX) g = 0;
+    if (T.readReadySound(UID_EMITTER) != origReady) g = 0;
+    if (T.restoreReadySound(UID_EMITTER, origReady) != 1) g = 0;
+    if (T.readReadySound(UID_EMITTER) != origReady) g = 0;
+    if (g == 1) mask |= 8;
+
+    stressGuardMask = mask;
+}
+
+function isEmitterIdleOk(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) == T.ORDER_COMPLETE_ARCHON) return 0;
+    if (bread(u + 0x84) != 0) return 0;
+    return 1;
+}
+
+function isLastFireClean() {
+    if (totalFires != stressFireMark + 1) return 0;
+    if (isEmitterIdleOk(eP1) == 0) return 0;
+    if (isWin2 == 1 && isEmitterIdleOk(eP2) == 0) return 0;
+    if (T.readReadySound(UID_EMITTER) != origReady) return 0;
+    return 1;
+}
+
+function tickStress() {
+    if (stressPhase == 1) {
+        if (stressSub == 0) {
+            if (bracketOpen == 1) return;
+            runStressGuards();
+            // 카메라에서 두 화면 이상 떨어진 구석으로 더미를 옮긴다.
+            placeEmittersAt(FAR_X, FAR_Y - 32);
+            stressSub = 1;
+        } else if (stressSub == 1) {
+            stressFireMark = totalFires;
+            queueFire(179, 666);
+            stressSub = 2;
+            stressStall = 0;
+        } else if (stressSub == 2) {
+            if (bracketOpen == 0) {
+                if (isLastFireClean() == 1 && T.isSpeechMuted() == 0) {
+                    farScreenOk = 1;
+                    stressGuardMask |= 16;
+                }
+                panSpot = 1;
+                placeEmittersAt(SPOT_X[1], PAD_Y);
+                stressPhase = 2;
+                stressWait = 3;
+                stressAwait = 0;
+                stressStall = 0;
+            } else {
+                stressStall += 1;
+                if (stressStall > 30) stressPhase = 3;
+            }
+        }
+    } else if (stressPhase == 2) {
+        if (stressAwait == 1) {
+            if (bracketOpen == 0) {
+                if (isLastFireClean() == 1) stressFireCount += 1;
+                stressAwait = 0;
+                stressStall = 0;
+            } else {
+                stressStall += 1;
+                if (stressStall > 30) {
+                    stressPhase = 3;
+                    stressSub = 0;
+                }
+                return;
+            }
+        }
+        if (stressIssued < STRESS_FIRES) {
+            if (stressWait > 0) stressWait -= 1;
+            if (stressWait == 0) {
+                const k = stressIssued % STRESS_LIST_LEN;
+                stressFireMark = totalFires;
+                queueFire(STRESS_P1[k], STRESS_P2[k]);
+                stressIssued += 1;
+                stressAwait = 1;
+                if (stressIssued < STRESS_SLOW_FIRES) stressWait = 3;
+                else stressWait = 2;
+            }
+        } else {
+            stressPhase = 3;
+            stressSub = 0;
+        }
+    } else if (stressPhase == 3) {
+        stressSub += 1;
+        if (stressSub >= 4 && bracketOpen == 0) {
+            latchSyncRng();
+            var ok = 1;
+            if (stressGuardMask != 31) ok = 0;
+            if (stressFireCount != STRESS_FIRES) ok = 0;
+            if (farScreenOk != 1) ok = 0;
+            if (totalFires != totalRestores) ok = 0;
+            if (T.readReadySound(UID_EMITTER) != VANILLA_READY_SFX) ok = 0;
+            if (isEmitterIdleOk(eP1) == 0) ok = 0;
+            if (isWin2 == 1 && isEmitterIdleOk(eP2) == 0) ok = 0;
+            if (ok == 1) stressDone = 1;
+            stressPhase = 4;
+        }
+    }
+}
+
+function stepFrame() {
+    t += 1;
+    checkLocalEvent();
+    tickRetrigger();
+    pollLocalKeys();
+    const cmd = consumeSyncCommand();
+    if (cmd == 1) {
+        if (stressMode == 0) cyclePreset();
+    } else if (cmd == 2) {
+        if (stressMode == 0) playAndPan();
+    } else if (cmd == 3) {
+        if (stressMode == 0) toggleSuppress();
+    } else if (cmd == 4) {
+        enterStressMode();
+    }
+    tickHoldRefresh();
+    if (stressMode == 1) tickStress();
+}
+
+function getEmitterP1() {
+    return eP1;
+}
+
+// 1인 맵에서는 0 (triggerLocalSfx가 P2 더미를 건너뛴다)
+function getEmitterP2() {
+    return eP2;
+}
+
+function savedReadySound() {
+    return origReady;
+}
+
+function isBracketOpen() {
+    return bracketOpen;
+}
+
+function needHoldSuppress() {
+    if (holdReq == 0) return 0;
+    holdReq = 0;
+    return 1;
+}
+
+function needClearSuppress() {
+    if (clearReq == 0) return 0;
+    clearReq = 0;
+    return 1;
+}
+
+function popFireRequest() {
+    if (initDone == 0 || fireReq == 0) return 0;
+    fireReq = 0;
+    curSfxP1 = reqSfxP1;
+    curSfxP2 = reqSfxP2;
+    return 1;
+}
+
+function fireSfxP1() {
+    return curSfxP1;
+}
+
+function fireSfxP2() {
+    return curSfxP2;
+}
+
+function sfxBit(id) {
+    if (id == 179) return 1;
+    if (id == 134) return 2;
+    if (id == 462) return 4;
+    if (id == 666) return 8;
+    if (id == 388) return 16;
+    if (id == 882) return 32;
+    if (id == 7) return 64;
+    if (id == 176) return 128;
+    if (id == 1143) return 256;
+    if (id == 1) return 512;
+    return 1024;
+}
+
+function sfxLabel(id) {
+    if (id == 179) return LBL_179;
+    if (id == 134) return LBL_134;
+    if (id == 462) return LBL_462;
+    if (id == 666) return LBL_666;
+    if (id == 388) return LBL_388;
+    if (id == 882) return LBL_882;
+    if (id == 7) return LBL_7;
+    if (id == 176) return LBL_176;
+    if (id == 1143) return LBL_1143;
+    if (id == 1) return LBL_1;
+    return LBL_OTHER;
+}
+
+function onFired() {
+    bracketOpen = 1;
+    totalFires += 1;
+    // 로컬 관측 전용: 이 창이 실제로 준비소리 칸에 쓴 SFX 번호
+    const w = T.readReadySound(UID_EMITTER);
+    locLastSfx = w;
+    locSfxMask |= sfxBit(w);
+    if (stressMode == 0) {
+        // 로컬 관측 전용: 이벤트 좌표 두 칸을 백업하고 표식을 심어 다음 프레임에 덮였는지 확인한다.
+        locPreEventX = dwread(EVENT_X);
+        locPreEventY = dwread(EVENT_Y);
+        dwwrite(EVENT_X, EVENT_SENTINEL);
+        dwwrite(EVENT_Y, EVENT_SENTINEL);
+        locCheckPending = 1;
+        locCheckMode = pingSuppress;
+    }
+}
+
+function onBracketClosed() {
+    bracketOpen = 0;
+    totalRestores += 1;
+}
+
+function computeReady() {
+    if (initDone == 0) return 0;
+    if (T.isValidEmitter(eP1) == 0) return 0;
+    if (isWin2 == 1 && T.isValidEmitter(eP2) == 0) return 0;
+    if (origReady != VANILLA_READY_SFX) return 0;
+    if (bracketOpen == 0 && T.readReadySound(UID_EMITTER) != origReady) return 0;
+    return 1;
+}
+
+function readOrder(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function readQueueCount(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    return bread(u + 0x84);
+}
+
+function computeSyncHash() {
+    var h = 7;
+    if (T.isAliveUnit(eP1) == 1) {
+        h = (h * 31 + wread(eP1 + 0x28) + wread(eP1 + 0x2A) + bread(eP1 + 0x4D)) & 0xFFFF;
+    }
+    if (T.isAliveUnit(eP2) == 1) {
+        h = (h * 31 + wread(eP2 + 0x28) + wread(eP2 + 0x2A) + bread(eP2 + 0x4D)) & 0xFFFF;
+    }
+    h = (h * 31 + totalFires + totalRestores * 3 + presetIdx * 7 + panSpot * 11 + pingSuppress * 13 + warmMask) & 0xFFFF;
+    if (h == 0) h = 1;
+    return h;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, computeReady(), 201);
+    SetDeaths(P8, SetTo, presetIdx, 202);
+    SetDeaths(P8, SetTo, T.readReadySound(UID_EMITTER), 203);
+    SetDeaths(P8, SetTo, readOrder(eP1), 204);
+    SetDeaths(P8, SetTo, panSpot, 205);
+    SetDeaths(P8, SetTo, pingSuppress, 206);
+    SetDeaths(P8, SetTo, totalFires, 207);
+    SetDeaths(P8, SetTo, totalRestores, 208);
+    SetDeaths(P8, SetTo, locLastSfx, 209);
+    SetDeaths(P8, SetTo, locEventDeltaOff, 210);
+    SetDeaths(P8, SetTo, locEventDeltaOn, 211);
+    SetDeaths(P8, SetTo, readQueueCount(eP1), 212);
+    SetDeaths(P8, SetTo, stressGuardMask, 213);
+    SetDeaths(P8, SetTo, stressFireCount, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, farScreenOk, 216);
+    SetDeaths(P8, SetTo, syncRngLo16, 217);
+    SetDeaths(P8, SetTo, syncRngHi16, 218);
+    SetDeaths(P8, SetTo, stressMode, 219);
+    SetDeaths(P8, SetTo, locSfxMask, 220);
+    SetDeaths(P8, SetTo, computeSyncHash(), 221);
+    SetDeaths(P8, SetTo, T.isSpeechMuted(), 222);
+}
+
+function drawHud() {
+    if (locFlashTick > 0) {
+        locFlashTick -= 1;
+        if (locFlashTick == 0) locFlashSlot = 255;
+    }
+
+    if (stressMode == 0) {
+        const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+        var mySfx = PRESET_P1[presetIdx];
+        if (me != 0) mySfx = PRESET_P2[presetIdx];
+        var panLbl = LBL_CENTER;
+        if (panSpot == 0) panLbl = LBL_LEFT;
+        else if (panSpot == 2) panLbl = LBL_RIGHT;
+        var guardLbl = LBL_GUARD_OFF;
+        if (pingSuppress == 1) guardLbl = LBL_GUARD_ON;
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (isWin2 == 0) {
+            eprintf("\x03[1143 SFX Synth] \x04SFX: \x07{}  \x04Pan: \x07{}  \x04Ping Guard: {}", ptr2s(sfxLabel(mySfx)), ptr2s(panLbl), ptr2s(guardLbl));
+        } else if (me == 0) {
+            eprintf("\x03[P1 Audio] \x04SFX: \x07{}  \x04Pan: \x07{}  \x04Ping Guard: {}", ptr2s(sfxLabel(mySfx)), ptr2s(panLbl), ptr2s(guardLbl));
+        } else {
+            eprintf("\x03[P2 Audio] \x04SFX: \x07{}  \x04Pan: \x07{}  \x04Ping Guard: {}", ptr2s(sfxLabel(mySfx)), ptr2s(panLbl), ptr2s(guardLbl));
+        }
+
+        if (locFlashSlot == 0) {
+            printAt(10, "\x07[J] Next SFX   \x04[K] Play & Pan (L/C/R)   [L] Ping Guard OFF/ON");
+        } else if (locFlashSlot == 1) {
+            printAt(10, "\x04[J] Next SFX   \x07[K] Play & Pan (L/C/R)   \x04[L] Ping Guard OFF/ON");
+        } else if (locFlashSlot == 2) {
+            printAt(10, "\x04[J] Next SFX   [K] Play & Pan (L/C/R)   \x07[L] Ping Guard OFF/ON");
+        } else {
+            printAt(10, "\x04[J] Next SFX   [K] Play & Pan (L/C/R)   [L] Ping Guard OFF/ON");
+        }
+        setcurpl(cp);
+    }
+
+    observe();
+}

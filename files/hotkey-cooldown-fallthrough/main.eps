@@ -1,0 +1,39 @@
+// Entry point for the hotkey cooldown fallthrough demo
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.installFallthroughCard(T.HERO_UID, 0);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    if (S.pressedSequential() == 1) {
+        T.setCooldownMask(0, 7);
+        S.startScene(1);
+    }
+    if (S.pressedRecovery() == 1) {
+        T.setCooldownMask(0, 5);
+        S.startScene(2);
+    }
+    if (S.pressedReset() == 1) {
+        T.setCooldownMask(0, 7);
+        S.resetStage();
+    }
+
+    const hero = S.getActiveHero();
+    if (hero != 0) {
+        const slot = T.pollFallthroughCast(hero);
+        if (slot != 0) {
+            T.setSlotReady(0, slot, 0);
+            S.onSkillFired(slot);
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

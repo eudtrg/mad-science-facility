@@ -1,0 +1,331 @@
+// braking-chaff-homing-decoy: 3-act demo, [J]/[K]/[L] interactive sandbox, English HUD, P8 telemetry
+import tech as T;
+
+const NEXT_UNIT, VK_ARRAY = 0x628438, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const LOC_SRC, LOC_CAM    = $L("Location 1"), $L("Location 3");
+
+const CAM_X, CAM_Y, Y_AIR, Y_GND       = 992, 976, 868, 1004;
+const A1_TGT_X, A1_DEC_X               = 840, 1020; // +180px decoy (<= 256px safe for all 4 types)
+const A2_TGT_X, A2_DEC_X               = 800, 1120; // +320px decoy (256 < 320 <= 576 split)
+const UID_TANK, UID_BC, UID_MINE       = 5, 12, 13;
+const UID_SCOURGE, UID_INFESTED        = 47, 50;
+const UID_REAVER, UID_SCARAB           = 83, 85;
+const UID_REVEALER, UID_BEACON         = 101, 195;
+const ORD_ATTACK, ORD_REAVER, ORD_SAP  = 10, 59, 134;
+const TANK_HP_RAW, BC_HP_RAW           = 150 * 256, 500 * 256;
+
+const _keyPrev = EUDArray(4);
+const hud      = StringBuffer(1024);
+const reqKind  = EUDArray(8);
+const reqPtr   = EUDArray(8);
+const reqX     = EUDArray(8);
+const reqY     = EUDArray(8);
+const obs      = EUDArray(20); // P8 200..218 telemetry
+
+var reqHead, reqTail, curReqU, curReqX, curReqY = 0, 0, 0, 0, 0;
+var tick, act, actTick = 0, 1, 0;
+var uAir, uGnd, uMine1, uMine2, uReaver, uScg1, uScg2, uInf = 0, 0, 0, 0, 0, 0, 0, 0;
+
+// Act 1..3 telemetry trackers
+var a1ChaffLatched, a1MineMaxX, a1ScarabMaxX, a1ScourgeMaxX, a1InfestedMaxX = 0, 0, 0, 0, 0;
+var a1TargetDmg, a1ScarabSeen, a1CurScarab, a1Done = 0, 0, 0, 0;
+var a2MineMaxX, a2Mine2MaxX, a2GndDmg, a2AirDmg = 0, 0, 0, 0;
+var a2Scg1PeakX, a2BoundaryReturn, a2Done = 0, 0, 0;
+var a3RestoredOk, a3GndDmg, a3AirDmg, a3DirectHitOk = 0, 0, 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function boxLoc(loc, x, y, r) {
+    setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r);
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SRC, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function spawnDecoyBeacon(x, y) {
+    boxLoc(LOC_SRC, x, y, 24);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_BEACON, LOC_SRC, P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, UID_BEACON, P1, LOC_SRC, P12);
+    return u;
+}
+function setEnemyHostileOnly() {
+    var cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+}
+function attackTarget(atk, tgt, ord) {
+    if (T.isUnitAlive(atk) == 0 || T.isUnitAlive(tgt) == 0) return;
+    wwrite(atk + 0x58, wread(tgt + 0x28)); wwrite(atk + 0x5A, wread(tgt + 0x2A));
+    dwwrite(atk + 0x5C, tgt);
+    bwrite(atk + 0x4E, 0); bwrite(atk + 0x55, 0); bwrite(atk + 0x56, 0); bwrite(atk + 0x85, 0);
+    bwrite(atk + 0x4D, ord);
+}
+function calcHpDmg(u, maxRaw) {
+    if (T.isUnitAlive(u) == 0) return maxRaw / 256;
+    var hp = dwread(u + 0x08);
+    return (hp < maxRaw) ? ((maxRaw - hp) / 256) : 0;
+}
+function trackMaxX(u, curMax) {
+    if (T.isUnitAlive(u) == 0) return curMax;
+    var x = wread(u + 0x28);
+    return (x > curMax) ? x : curMax;
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req, u, dx, dy) {
+    if (reqTail < 8) {
+        reqKind[reqTail] = req; reqPtr[reqTail] = u; reqX[reqTail] = dx; reqY[reqTail] = dy;
+        reqTail += 1;
+    }
+}
+function clearArena() {
+    reqHead, reqTail = 0, 0;
+    RemoveUnit(UID_TANK, P1);     RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_MINE, P3);     RemoveUnit(UID_SCOURGE, P3);
+    RemoveUnit(UID_INFESTED, P3); RemoveUnit(UID_REAVER, P3);
+    RemoveUnit(UID_SCARAB, P3);
+    RemoveUnit(UID_BEACON, P12);  RemoveUnit(UID_BEACON, P1);
+    uAir, uGnd, uMine1, uMine2 = 0, 0, 0, 0;
+    uReaver, uScg1, uScg2, uInf = 0, 0, 0, 0;
+}
+function spawnTargetsAndBeacons(tgtX, decX) {
+    setEnemyHostileOnly();
+    uAir = spawnPtr(UID_TANK, P1, tgtX, Y_AIR, 4);
+    uGnd = spawnPtr(UID_TANK, P1, tgtX, Y_GND, 4);
+    spawnDecoyBeacon(decX, Y_AIR);
+    spawnDecoyBeacon(decX, Y_GND);
+    lookAt(CAM_X, CAM_Y);
+}
+
+// --- Act setups ---
+function setupAct1() {
+    clearArena();
+    act, actTick = 1, 0;
+    a1ChaffLatched, a1MineMaxX, a1ScarabMaxX, a1ScourgeMaxX, a1InfestedMaxX = 0, 0, 0, 0, 0;
+    a1TargetDmg, a1ScarabSeen, a1CurScarab, a1Done = 0, 0, 0, 0;
+    for (var i = 3; i <= 10; i++) obs[i] = 0;
+    spawnTargetsAndBeacons(A1_TGT_X, A1_DEC_X);
+}
+function setupAct2() {
+    clearArena();
+    act, actTick = 2, 0;
+    a2MineMaxX, a2Mine2MaxX, a2GndDmg, a2AirDmg = 0, 0, 0, 0;
+    a2Scg1PeakX, a2BoundaryReturn, a2Done = 0, 0, 0;
+    for (var i = 11; i <= 16; i++) obs[i] = 0;
+    spawnTargetsAndBeacons(A2_TGT_X, A2_DEC_X);
+}
+function setupAct3() {
+    clearArena();
+    act, actTick = 3, 0;
+    a3RestoredOk, a3GndDmg, a3AirDmg, a3DirectHitOk = 0, 0, 0, 0;
+    obs[17] = 0; obs[18] = 0;
+    spawnTargetsAndBeacons(A1_TGT_X, A1_DEC_X);
+}
+
+// --- Act 1: +180px Chaff ON, all 4 homing suicide types diverted with 0 damage ---
+function tickAct1() {
+    if (actTick == 2) {
+        queueTech(1, uAir, A1_DEC_X, Y_AIR);
+        queueTech(1, uGnd, A1_DEC_X, Y_GND);
+    } else if (actTick == 6) {
+        uMine1  = spawnPtr(UID_MINE,     P3, 908, 976, 4);
+        uInf    = spawnPtr(UID_INFESTED, P3, 872, 1028, 4);
+        uReaver = spawnPtr(UID_REAVER,   P3, 960, 936, 4);
+        uScg1   = spawnPtr(UID_INFESTED, P3, 912, 844, 4);
+    } else if (actTick == 7) {
+        if (T.isUnitAlive(uReaver) != 0) {
+            boxLoc(LOC_SRC, wread(uReaver + 0x28), wread(uReaver + 0x2A), 24);
+            ModifyUnitHangarCount(5, 1, "Protoss Reaver", P3, LOC_SRC);
+        }
+        attackTarget(uInf,  uGnd, ORD_SAP);
+        attackTarget(uScg1, uAir, ORD_SAP);
+    } else if (actTick == 8) {
+        attackTarget(uReaver, uGnd, ORD_REAVER);
+    }
+
+    if (actTick == 40 && T.isBrakingChaffActive(uAir) != 0 && T.isBrakingChaffActive(uGnd) != 0) {
+        a1ChaffLatched = 1;
+    }
+    if (actTick >= 8) {
+        a1MineMaxX     = trackMaxX(uMine1, a1MineMaxX);
+        a1ScourgeMaxX  = trackMaxX(uScg1,  a1ScourgeMaxX);
+        a1InfestedMaxX = trackMaxX(uInf,   a1InfestedMaxX);
+        if (T.isUnitAlive(uReaver) != 0) {
+            var sc = dwread(uReaver + 0xC4);
+            if (sc != 0) {
+                if (sc != a1CurScarab) { a1CurScarab = sc; a1ScarabSeen += 1; }
+                a1ScarabMaxX = trackMaxX(sc, a1ScarabMaxX);
+            }
+        }
+        a1TargetDmg = calcHpDmg(uGnd, TANK_HP_RAW) + calcHpDmg(uAir, TANK_HP_RAW);
+    }
+    if (actTick == 156) {
+        obs[3] = a1ChaffLatched; obs[4] = a1MineMaxX;     obs[5] = a1ScarabMaxX;
+        obs[6] = a1ScourgeMaxX;  obs[7] = a1InfestedMaxX; obs[8] = a1TargetDmg;
+        obs[9] = a1ScarabSeen;   a1Done = 1;              obs[10] = 1;
+    }
+}
+
+// --- Act 2: +320px boundary split (Mine <= 576px hijacked vs Scourge > 256px / bit 1 OFF) ---
+function tickAct2() {
+    if (actTick == 2) {
+        queueTech(2, uAir, A2_DEC_X, Y_AIR);
+        queueTech(2, uGnd, A2_DEC_X, Y_GND);
+    } else if (actTick == 6) {
+        uMine1 = spawnPtr(UID_MINE,     P3, 868, 976, 4);
+        uScg1  = spawnPtr(UID_INFESTED, P3, 872, 844, 4);
+    } else if (actTick == 8) {
+        attackTarget(uScg1, uAir, ORD_SAP);
+    } else if (actTick == 86) {
+        // Phase 2B: retire Act 2A Infested and clear bit 1 (Braking bit 2 only) at +320px
+        if (T.isUnitAlive(uScg1) != 0) {
+            boxLoc(LOC_SRC, wread(uScg1 + 0x28), wread(uScg1 + 0x2A), 32);
+            RemoveUnitAt(1, UID_INFESTED, LOC_SRC, P3);
+            uScg1 = 0;
+        }
+        queueTech(3, uAir, 0, 0);
+        queueTech(3, uGnd, 0, 0);
+    } else if (actTick == 88) {
+        uMine2 = spawnPtr(UID_MINE,     P3, 868, 976, 4);
+        uScg2  = spawnPtr(UID_INFESTED, P3, 888, 844, 4);
+    } else if (actTick == 90) {
+        attackTarget(uScg2, uAir, ORD_SAP);
+    }
+
+    if (actTick >= 8) {
+        a2MineMaxX  = trackMaxX(uMine1, a2MineMaxX);
+        a2Mine2MaxX = trackMaxX(uMine2, a2Mine2MaxX);
+        if (actTick >= 14 && actTick <= 85) {
+            if (T.isUnitAlive(uScg1) != 0) {
+                var s1x = wread(uScg1 + 0x28);
+                var s1mx = wread(uScg1 + 0x10);
+                if (s1x > a2Scg1PeakX) a2Scg1PeakX = s1x;
+                if (absDiff(s1mx, A2_TGT_X) <= 32) a2BoundaryReturn = 1;
+                if (a2Scg1PeakX >= A2_TGT_X + 240 && s1x + 20 <= a2Scg1PeakX) a2BoundaryReturn = 1;
+            } else if (calcHpDmg(uAir, TANK_HP_RAW) > 0) {
+                a2BoundaryReturn = 1;
+            }
+        }
+        a2GndDmg = calcHpDmg(uGnd, TANK_HP_RAW);
+        a2AirDmg = calcHpDmg(uAir, TANK_HP_RAW);
+    }
+    if (actTick == 210) {
+        obs[11] = a2MineMaxX; obs[12] = a2GndDmg; obs[13] = a2BoundaryReturn;
+        obs[14] = a2Mine2MaxX; obs[15] = a2AirDmg; a2Done = 1; obs[16] = 1;
+    }
+}
+
+// --- Act 3: disableBrakingChaff clean release -> direct hit contrast + sandbox ---
+function tickAct3() {
+    if (actTick == 2) {
+        queueTech(1, uAir, A1_DEC_X, Y_AIR);
+        queueTech(1, uGnd, A1_DEC_X, Y_GND);
+    } else if (actTick == 6) {
+        queueTech(4, uAir, 0, 0);
+        queueTech(4, uGnd, 0, 0);
+    } else if (actTick == 10) {
+        var airClean = (T.isUnitAlive(uAir) != 0 && (bread(uAir + 0x20) & 0x06) == 0 && bread(uAir + 0x97) != 6) ? 1 : 0;
+        var gndClean = (T.isUnitAlive(uGnd) != 0 && (bread(uGnd + 0x20) & 0x06) == 0 && bread(uGnd + 0x97) != 6) ? 1 : 0;
+        if (airClean != 0 && gndClean != 0) { a3RestoredOk = 1; obs[17] = 1; }
+    } else if (actTick == 12) {
+        uMine1 = spawnPtr(UID_MINE,     P3, 908, 976, 4);
+        uInf   = spawnPtr(UID_INFESTED, P3, 872, 1028, 4);
+        uScg1  = spawnPtr(UID_INFESTED, P3, 912, 844, 4);
+        uScg2  = spawnPtr(UID_INFESTED, P3, 936, 856, 4);
+    } else if (actTick == 14) {
+        attackTarget(uInf,  uGnd, ORD_SAP);
+        attackTarget(uScg1, uAir, ORD_SAP);
+        attackTarget(uScg2, uAir, ORD_SAP);
+    }
+    if (actTick >= 15) {
+        a3GndDmg = calcHpDmg(uGnd, TANK_HP_RAW);
+        a3AirDmg = calcHpDmg(uAir, TANK_HP_RAW);
+        if (a3GndDmg >= 120 && a3AirDmg >= 100) { a3DirectHitOk = 1; obs[18] = 1; }
+    }
+}
+
+// --- Public main.eps hooks ---
+function initStage(guardOk) {
+    RemoveUnit("(any unit)", AllPlayers);
+    obs[2] = guardOk;
+    setEnemyHostileOnly();
+    // External vision required while targets park in mstate 6 (own sight becomes 0 tiles)
+    spawnPtr(UID_REVEALER, P1, 864, 920, 8);  spawnPtr(UID_REVEALER, P1, 1120, 920, 8);
+    spawnPtr(UID_REVEALER, P3, 864, 920, 8);  spawnPtr(UID_REVEALER, P3, 1120, 920, 8);
+    lookAt(CAM_X, CAM_Y);
+}
+function nextTick() {
+    tick += 1; actTick += 1;
+}
+function pollKeys() {
+    if (keyPressed(0, KEY_J) != 0) { setupAct1(); queueTech(5, 0, 0, 0); return; }
+    if (keyPressed(1, KEY_K) != 0) { setupAct2(); queueTech(5, 0, 0, 0); return; }
+    if (keyPressed(2, KEY_L) != 0) { setupAct3(); queueTech(5, 0, 0, 0); }
+}
+function updateStage() {
+    if (act == 1) tickAct1(); else if (act == 2) tickAct2(); else tickAct3();
+}
+function hasTechReq() { return (reqHead < reqTail) ? 1 : 0; }
+function takeTechReq() {
+    var r = reqKind[reqHead];
+    curReqU = reqPtr[reqHead]; curReqX = reqX[reqHead]; curReqY = reqY[reqHead];
+    reqHead += 1;
+    if (reqHead >= reqTail) { reqHead = 0; reqTail = 0; }
+    return r;
+}
+function reqTarget() { return curReqU; }
+function reqDecoyX() { return curReqX; }
+function reqDecoyY() { return curReqY; }
+
+function drawHud() {
+    obs[0] = tick; obs[1] = act;
+    SetDeaths(P8, SetTo, obs[0],  200); SetDeaths(P8, SetTo, obs[1],  201);
+    SetDeaths(P8, SetTo, obs[2],  202); SetDeaths(P8, SetTo, obs[3],  203);
+    SetDeaths(P8, SetTo, obs[4],  204); SetDeaths(P8, SetTo, obs[5],  205);
+    SetDeaths(P8, SetTo, obs[6],  206); SetDeaths(P8, SetTo, obs[7],  207);
+    SetDeaths(P8, SetTo, obs[8],  208); SetDeaths(P8, SetTo, obs[9],  209);
+    SetDeaths(P8, SetTo, obs[10], 210); SetDeaths(P8, SetTo, obs[11], 211);
+    SetDeaths(P8, SetTo, obs[12], 212); SetDeaths(P8, SetTo, obs[13], 213);
+    SetDeaths(P8, SetTo, obs[14], 214); SetDeaths(P8, SetTo, obs[15], 215);
+    SetDeaths(P8, SetTo, obs[16], 216); SetDeaths(P8, SetTo, obs[17], 217);
+    SetDeaths(P8, SetTo, obs[18], 218);
+
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    var curGndHp = (T.isUnitAlive(uGnd) != 0) ? (dwread(uGnd + 0x08) / 256) : 0;
+    var curAirHp = (T.isUnitAlive(uAir) != 0) ? (dwread(uAir + 0x08) / 256) : 0;
+
+    if (act == 1) {
+        hud.printAt(8, "\x03[ACT 1/3] Braking Chaff ON (180 px Decoy) - Mine, Scarab and Infested Diverted");
+        hud.printfAt(9, "\x04South Tank HP: {}/150   North Tank HP: {}/150   \x07Scarabs: {}   Damage: {}", curGndHp, curAirHp, a1ScarabSeen, a1TargetDmg);
+        hud.printAt(10, "\x07[J] 180px Chaff Decoy   \x04[K] 320px Range Split   \x04[L] Chaff OFF Direct Hit");
+    } else if (act == 2 && actTick < 86) {
+        hud.printAt(8, "\x03[ACT 2/3] 320 px Range Split - Mine Hijacked vs Infested 256 px Return");
+        hud.printfAt(9, "\x04South Tank HP: {}/150   North Tank HP: {}/150   \x07Infested Return: {}", curGndHp, curAirHp, a2BoundaryReturn);
+        hud.printAt(10, "\x04[J] 180px Chaff Decoy   \x07[K] 320px Range Split   \x04[L] Chaff OFF Direct Hit");
+    } else if (act == 2) {
+        hud.printAt(8, "\x03[ACT 2/3] 320 px Moving-Bit Gate - Mine Still Hijacked vs Infested Direct Hit");
+        hud.printfAt(9, "\x04South Tank HP: {}/150   North Tank HP: {}/150   \x07North Tank Damage: {} HP", curGndHp, curAirHp, a2AirDmg);
+        hud.printAt(10, "\x04[J] 180px Chaff Decoy   \x07[K] 320px Range Split   \x04[L] Chaff OFF Direct Hit");
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Chaff Disabled Contrast - Direct Hits and Sandbox Ready");
+        hud.printfAt(9, "\x04Restored: {}   South Tank Damage: {} HP   North Tank Damage: {} HP", a3RestoredOk, a3GndDmg, a3AirDmg);
+        hud.printAt(10, "\x04[J] 180px Chaff Decoy   \x04[K] 320px Range Split   \x07[L] Chaff OFF Direct Hit");
+    }
+    setcurpl(cp);
+}

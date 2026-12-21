@@ -1,0 +1,19 @@
+[main]
+input: observer-techreq-building-mindcontrol-base.scx
+output: observer-techreq-building-mindcontrol.scx
+
+[freeze]
+freeze : 0
+
+[MSQC]
+QCUnit: 58
+QCLoc: Location 1
+QCPlayer: P11
+QC_XY: 128, 128
+QCDebug: false
+NotTyping ; KeyDown(J) : 220, 1
+NotTyping ; KeyDown(K) : 221, 1
+NotTyping ; KeyDown(L) : 222, 1
+NotTyping ; KeyDown(F12) : 223, 1
+
+[main.eps]

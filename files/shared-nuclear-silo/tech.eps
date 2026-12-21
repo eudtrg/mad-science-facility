@@ -1,0 +1,117 @@
+// shared-nuclear-silo: 타 플레이어 핵 사일로를 firstPlayerUnit[12] 목록에 임시 대여·복원하는 라이브러리
+// 논리 소유자(CUnit+0x4C)는 바꾸지 않고, 대상 플레이어 불사 센티널 뒤에만 이식해 사망 언링크 크래시를 막는다.
+
+const CUNIT_BASE        = 0x59CCA8;
+const CUNIT_END         = 0x6283E8;
+const FIRST_PLAYER_UNIT = 0x6283F8; // firstPlayerUnit[0..11] (4B * 12)
+
+const UID_GHOST         = 1;        // Terran Ghost
+const UID_SILO          = 108;      // Terran Nuclear Silo
+const ORDER_NUKE_GROUND = 128;      // NukeGround (사일로 탐색 후 발사)
+
+// 살아 있는 CUnit 슬롯인지 확인
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 플레이어 p(0..11)의 연결 목록에 u가 들어 있는지 확인
+function isInPlayerList(u, player) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (player >= 12) return 0;
+    var cur = dwread(FIRST_PLAYER_UNIT + player * 4);
+    var steps = 0;
+    while (cur != 0 && steps < 1700) {
+        if (cur == u) return 1;
+        cur = dwread(cur + 0x6C);
+        steps += 1;
+    }
+    return 0;
+}
+
+// u를 현재 속한 firstPlayerUnit 이중 연결 목록에서 양방향 분리
+function unlinkPlayerUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    const prev = dwread(u + 0x68);
+    const next = dwread(u + 0x6C);
+    if (prev != 0) {
+        dwwrite(prev + 0x6C, next);
+    } else {
+        const owner = bread(u + 0x4C);
+        if (owner < 12 && dwread(FIRST_PLAYER_UNIT + owner * 4) == u) {
+            dwwrite(FIRST_PLAYER_UNIT + owner * 4, next);
+        }
+    }
+    if (next != 0) {
+        dwwrite(next + 0x68, prev);
+    }
+    dwwrite(u + 0x68, 0);
+    dwwrite(u + 0x6C, 0);
+    return 1;
+}
+
+// 타 플레이어 핵 사일로(silo)를 대상 플레이어의 불사 센티널(sentinel) 바로 뒤에 이식
+// silo+0x68 == sentinel != 0을 유지해 사일로가 파괴돼도 사망 언링크가 안전하게 정리된다.
+function linkSiloAfterSentinel(silo, sentinel) {
+    if (isAliveUnit(silo) == 0 || isAliveUnit(sentinel) == 0) return 0;
+    if (silo == sentinel) return 0;
+    if (wread(silo + 0x64) != UID_SILO) return 0;
+    const siloOwner = bread(silo + 0x4C);
+    const targetPlayer = bread(sentinel + 0x4C);
+    if (siloOwner >= 12 || targetPlayer >= 12) return 0;
+    if (siloOwner == targetPlayer) return 0;
+    if (isInPlayerList(sentinel, targetPlayer) == 0) return 0;
+
+    unlinkPlayerUnit(silo);
+    const oldNext = dwread(sentinel + 0x6C);
+    dwwrite(silo + 0x68, sentinel);
+    dwwrite(silo + 0x6C, oldNext);
+    if (oldNext != 0) {
+        dwwrite(oldNext + 0x68, silo);
+    }
+    dwwrite(sentinel + 0x6C, silo);
+    return 1;
+}
+
+// 대여한 사일로(또는 유닛)를 논리 소유자(CUnit+0x4C)의 원래 firstPlayerUnit 목록으로 복원
+function restoreOriginalList(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const owner = bread(u + 0x4C);
+    if (owner >= 12) return 0;
+
+    unlinkPlayerUnit(u);
+    const head = dwread(FIRST_PLAYER_UNIT + owner * 4);
+    dwwrite(u + 0x68, 0);
+    dwwrite(u + 0x6C, head);
+    if (head != 0) {
+        dwwrite(head + 0x68, u);
+    }
+    dwwrite(FIRST_PLAYER_UNIT + owner * 4, u);
+    return 1;
+}
+
+// 사일로에 핵탄두가 장전되어 있는지 확인
+function isSiloArmed(silo) {
+    if (isAliveUnit(silo) == 0) return 0;
+    if (wread(silo + 0x64) != UID_SILO) return 0;
+    if (dwread(silo + 0xD4) == 0) return 0;
+    if (dwread(silo + 0xD0) == 0) return 0;
+    return 1;
+}
+
+// 고스트에게 지정 좌표(x, y) 핵 조준(Order 128) 지시
+function orderNukeStrike(ghost, x, y) {
+    if (isAliveUnit(ghost) == 0) return 0;
+    if (wread(ghost + 0x64) != UID_GHOST) return 0;
+    wwrite(ghost + 0x58, x);
+    wwrite(ghost + 0x5A, y);
+    dwwrite(ghost + 0x5C, 0);
+    bwrite(ghost + 0x4E, 0);
+    bwrite(ghost + 0x85, 0);
+    bwrite(ghost + 0x4D, ORDER_NUKE_GROUND);
+    return 1;
+}

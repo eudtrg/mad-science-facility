@@ -1,0 +1,29 @@
+// 경기 결과 칸 직접 쓰기 시연 (무대, 패드 감지, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 동기 프레임 진행: 패드 밟기 감지, 1막 안전 구간 맞추기
+    S.stepFrame();
+
+    // 이번 프레임에 쓸 결과 하나와 대상 플레이어 (모든 플레이어가 같은 값)
+    var act = S.pollActionRequest();
+    var target = S.getActionTarget();
+    if (act == S.ACT_SOFT_DEFEAT) {
+        T.setSoftDefeat(target);
+    } else if (act == S.ACT_REVIVE) {
+        T.revivePlayerOutcome(target);
+    } else if (act == S.ACT_VICTORY) {
+        T.setSoloVictory(target);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

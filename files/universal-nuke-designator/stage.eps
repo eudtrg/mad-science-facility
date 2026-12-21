@@ -1,0 +1,827 @@
+// universal-nuke-designator: 무대 배치, 사일로 원판 무장, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀, 그리드 단축키 및 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnTankBody(uid, owner, x, y) {
+    var u = spawnPtr(uid, owner, x, y);
+    if (u == 0) return 0;
+    const curUid = wread(u + 0x64);
+    if (uid == 5 && curUid == 6)   u = dwread(u + 0x70);
+    if (uid == 30 && curUid == 31) u = dwread(u + 0x70);
+    if (uid == 3 && curUid == 4)   u = dwread(u + 0x70);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function pauseWeapons(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x55, 30);
+    bwrite(u + 0x56, 30);
+    const sub = dwread(u + 0x70);
+    if (sub != 0 && isAlive(sub) == 1) {
+        bwrite(sub + 0x55, 30);
+        bwrite(sub + 0x56, 30);
+    }
+}
+
+// CreateUnit이 차단하는 비에디터 유닛(스캐너 스윕 33, 핵 미사일 14)을 전역 DAT 수정 없이 1틱 Order 42 상태 2로 생성한다.
+function morphToUid(u, targetUid) {
+    if (isAlive(u) == 0) return 0;
+    wwrite(u + 0x98, targetUid);
+    bwrite(u + 0xA4, 0);
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x4D, 42);
+    return 1;
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 좌상단: P1 커맨드센터(800, 880) + 부착 핵 사일로(896, 896)
+// 좌측 조준조(고스트 0기): 은폐 옵저버(924, 956), 배틀크루저(840, 992), 아콘(932, 1024), 시즈모드 탱크(852, 1056)
+//   -> 전 유닛 머리 위 124px 고인돌 검수 구역이 화면 안에 완전히 노출되고, 하단 HUD(screen_y 290+)와 여백 확보
+// 우측 적 기지(P2 파랑): 마당 중앙(1184, 992) 주위로 배럭(1216, 912), 벙커(1104, 992), 서플라이(1264, 992), 탱크 2, 골리앗 2, 마린 4
+const CAM_X    = 1024;
+const CAM_Y    = 992;
+const CC_X     = 800;
+const CC_Y     = 880;
+const SILO_X   = 896;
+const SILO_Y   = 896;
+const OBS_X    = 924;
+const OBS_Y    = 956;
+const BC_X     = 840;
+const BC_Y     = 992;
+const ARCH_X   = 932;
+const ARCH_Y   = 1024;
+const SIEGE_X  = 852;
+const SIEGE_Y  = 1056;
+const TARGET_X = 1184;
+const TARGET_Y = 992;
+
+// 시연 템포 보조: 핵이 궤도 은닉(orderState 4)에서 48프레임(2.0초) 체공한 뒤 원판 sigorder 2로 낙하 개시
+const ORBIT_HOLD_FRAMES = 48;
+
+var t = 0;
+
+// main.eps에서 직접 참조하는 핵심 포인터
+var activeUnit = 0;
+var dotAnchor  = 0;
+
+// 아군 무대 유닛 포인터 (고스트 없음)
+var cmdCenter  = 0;
+var silo1      = 0;
+var obsUnit    = 0;
+var bcUnit     = 0;
+var archUnit   = 0;
+var siegeUnit  = 0;
+
+// 우측 적 표적군 (11기: 배럭 1 + 벙커 1 + 서플라이 1 + 시즈탱크 2 + 골리앗 2 + 마린 4)
+const enemies  = EUDArray(11);
+
+// 체험 순환 및 관측 상태
+var siloIdx           = 0;
+var directIdx         = 0;
+var lastModeDirect    = 0;
+var activeNuke        = 0;
+var orbitTick         = 0;
+var siloRearmDelay    = 0;
+var pendingRespawn    = 0;
+var dotAnchorInv      = 0;
+var directPending     = 0;
+var directPendingUnit = 0;
+var directPendingNuke = 0;
+
+var prevActOrder    = 0;
+var prevDotReady    = 0;
+var launchCount     = 0;
+var dotSpawnCount   = 0;
+var cancelCount     = 0;
+var lastTrackedU    = 0;
+var lastTrackedNuke = 0;
+var cancelWatchNuke = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick        = 0;
+var stPhase       = 0;
+var stSub         = 0;
+var stWait        = 0;
+var stGuardMask   = 0;
+var stKillReclaim = 0;
+var stStunMask    = 0;
+var stDone        = 0;
+
+var stAnchor      = 0;
+var stCaster      = 0;
+var stNuke        = 0;
+var stGuardTank   = 0;
+var stGuardNuke   = 0;
+var stGuardDead   = 0;
+var stKillRound   = 0;
+var stKillUid     = 0;
+var stStunStep    = 0;
+var stStunUid     = 0;
+
+// 원판 Order 38(Train) + Order 124(NukeWait)로 사일로를 3틱 만에 안전 무장한다 (+0xD0/+0xD4 직접 쓰기 금지).
+function tickSiloArm(silo) {
+    if (isAlive(silo) == 0 || wread(silo + 0x64) != 108) return 0;
+    if (dwread(silo + 0xD4) != 0) return 1;
+    if (siloRearmDelay > 0) {
+        siloRearmDelay -= 1;
+        return 0;
+    }
+    const bNuke = dwread(silo + 0xEC);
+    if (bNuke != 0 && dwread(bNuke + 0x0C) != 0 && wread(bNuke + 0x64) == 14) {
+        // Order 124가 state 0->1로 bNuke를 +0xD0에 접수한 직후 남은 생산 시간을 1틱으로 단축
+        if (bread(silo + 0x4E) == 1 && wread(bNuke + 0xAC) > 1) {
+            wwrite(bNuke + 0xAC, 1);
+        }
+        return 0;
+    }
+    if (bread(silo + 0x4E) == 0 && bread(silo + 0xA6) != 38) {
+        const slot = bread(silo + 0xA4);
+        wwrite(silo + 0x98 + slot * 2, 14);
+        bwrite(silo + 0xA6, 38);
+    }
+    return 0;
+}
+
+function isSiloArmed() {
+    if (isAlive(silo1) == 0 || wread(silo1 + 0x64) != 108) return 0;
+    if (dwread(silo1 + 0xD4) != 0) return 1;
+    return 0;
+}
+
+function isDotBusy() {
+    if (isAlive(dotAnchor) == 0) return 0;
+    if (bread(dotAnchor + 0x4D) == 129) return 1;
+    return 0;
+}
+
+function isAiming() {
+    if (isAlive(activeUnit) == 0) return 0;
+    const ord = bread(activeUnit + 0x4D);
+    if (ord == 127 || ord == 128 || ord == 129) return 1;
+    return 0;
+}
+
+function spawnEnemyBase() {
+    // 타일 정렬 건물 3동: 마당 중앙(1184, 992)을 에워싸 붉은 핵 조준점이 시인성 있게 노출되도록 배치
+    enemies[0]  = spawnPtr(111, P2, 1216, 912);          // Barracks (1000 HP -> 핵 66% 피해로 불타는 잔해 확인)
+    enemies[1]  = spawnPtr(125, P2, 1104, 992);          // Bunker (350 HP)
+    enemies[2]  = spawnPtr(109, P2, 1264, 992);          // Supply Depot (500 HP)
+    enemies[3]  = spawnTankBody(5, P2, 1144, 1044);      // Siege Tank 1 (150 HP)
+    enemies[4]  = spawnTankBody(5, P2, 1224, 1044);      // Siege Tank 2 (150 HP)
+    enemies[5]  = spawnTankBody(3, P2, 1116, 928);       // Goliath 1 (125 HP)
+    enemies[6]  = spawnTankBody(3, P2, 1184, 1048);      // Goliath 2 (125 HP)
+    enemies[7]  = spawnPtr(0,   P2, 1160, 976);          // Marine 1 (40 HP)
+    enemies[8]  = spawnPtr(0,   P2, 1208, 976);          // Marine 2 (40 HP)
+    enemies[9]  = spawnPtr(0,   P2, 1160, 1008);         // Marine 3 (40 HP)
+    enemies[10] = spawnPtr(0,   P2, 1208, 1008);         // Marine 4 (40 HP)
+
+    for (var i = 3; i < 11; i++) {
+        holdUnit(enemies[i]);
+        pauseWeapons(enemies[i]);
+    }
+}
+
+function countEnemiesAlive() {
+    var cnt = 0;
+    for (var i = 0; i < 11; i++) {
+        if (isAlive(enemies[i]) == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function sumEnemiesHp() {
+    var total = 0;
+    for (var i = 0; i < 11; i++) {
+        if (isAlive(enemies[i]) == 1) {
+            total += dwread(enemies[i] + 0x08) / 256;
+        }
+    }
+    return total;
+}
+
+function clearStageCombatForStress() {
+    RemoveUnit(0,   P1);
+    RemoveUnit(12,  P1);
+    RemoveUnit(14,  P1);
+    RemoveUnit(30,  P1);
+    RemoveUnit(68,  P1);
+    RemoveUnit(84,  P1);
+    RemoveUnit(106, P1);
+    RemoveUnit(108, P1);
+    RemoveUnit("(any unit)", P2);
+    activeUnit        = 0;
+    activeNuke        = 0;
+    cmdCenter         = 0;
+    silo1             = 0;
+    obsUnit           = 0;
+    bcUnit            = 0;
+    archUnit          = 0;
+    siegeUnit         = 0;
+    directPending     = 0;
+    directPendingUnit = 0;
+    directPendingNuke = 0;
+    lastTrackedU      = 0;
+    lastTrackedNuke   = 0;
+    cancelWatchNuke   = 0;
+    for (var i = 0; i < 11; i++) enemies[i] = 0;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 화면 밖 서플라이 디폿 8동 (테란 보급 74 확보 -> 사일로 원판 핵 생산 및 스트레스 반복 시 보급 부족 차단)
+    spawnPtr(109, P1, 112, 96);
+    spawnPtr(109, P1, 240, 96);
+    spawnPtr(109, P1, 368, 96);
+    spawnPtr(109, P1, 496, 96);
+    spawnPtr(109, P1, 112, 192);
+    spawnPtr(109, P1, 240, 192);
+    spawnPtr(109, P1, 368, 192);
+    spawnPtr(109, P1, 496, 192);
+    setloc($L("Location 1"), 32, 32, 576, 256);
+    SetInvincibility(Enable, 109, P1, $L("Location 1"));
+
+    // 화면 밖 고인돌 안전 도트 앵커: 마린(0)을 1틱 Order 42 상태 2로 스캐너 스윕(33, elev 18)으로 생성
+    // 다음 틱 tickDesignator가 Order 140 -> 23으로 안전 전환하며 붉은 핵 도트를 elev 19에 표시한다.
+    dotAnchor = spawnPtr(0, P1, 256, 320);
+    if (isAlive(dotAnchor) == 1) {
+        morphToUid(dotAnchor, 33);
+    }
+
+    // 자원 확보 (플레이어가 직접 사일로를 클릭·확인해도 자연스럽게 동작)
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    // 좌상단 아군 기지: 애드온(사일로 108)을 먼저 스폰(중립 P12 대기)한 뒤 커맨드센터(106)를 스폰하면
+    // 엔진이 (CC 좌상단 +128, +32) 정확 좌표에서 사일로를 자동 부착하고 소유권을 P1으로 이관한다.
+    silo1     = spawnPtr(108, P1, SILO_X, SILO_Y);
+    cmdCenter = spawnPtr(106, P1, CC_X, CC_Y);
+
+    // 좌측 비고스트 핵 조준조 (고스트 uid 1은 맵 전체 0기)
+    obsUnit   = spawnPtr(84, P1, OBS_X,  OBS_Y);
+    bcUnit    = spawnPtr(12, P1, BC_X,   BC_Y);
+    archUnit  = spawnPtr(68, P1, ARCH_X, ARCH_Y);
+    siegeUnit = spawnTankBody(30, P1, SIEGE_X, SIEGE_Y);
+
+    holdUnit(obsUnit);
+    holdUnit(bcUnit);
+    holdUnit(archUnit);
+    pauseWeapons(bcUnit);
+    pauseWeapons(archUnit);
+    pauseWeapons(siegeUnit);
+
+    // 좌측 기지·조준조 무적 설정 (핵 외곽 256px 스플래시 및 적 사격으로부터 시연 유닛 보전)
+    setloc($L("Location 1"), 704, 800, 992, 1120);
+    SetInvincibility(Enable, "(any unit)", P1, $L("Location 1"));
+
+    // 우측 P2 적 표적 기지 스폰
+    spawnEnemyBase();
+
+    // 초기 사일로 자동 무장 시작
+    tickSiloArm(silo1);
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedSiloNuke() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const hit = keyPressed(0, KEY_J);
+    if (hit == 0) return 0;
+    if (isAiming() == 1 || isDotBusy() == 1 || isSiloArmed() == 0) return 0;
+    return 1;
+}
+
+function pressedDirectNuke() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const hit = keyPressed(1, KEY_K);
+    if (directPending == 1) {
+        if (isAlive(directPendingNuke) == 1 && wread(directPendingNuke + 0x64) == 14) {
+            directPending = 0;
+            return 1;
+        }
+        if (isAlive(directPendingNuke) == 0) {
+            directPending     = 0;
+            directPendingUnit = 0;
+            directPendingNuke = 0;
+        }
+        return 0;
+    }
+    if (hit == 0) return 0;
+    if (isAiming() == 1 || isDotBusy() == 1) return 0;
+    var u = siegeUnit;
+    if (directIdx == 1) u = archUnit;
+    if (isAlive(u) == 0) return 0;
+    if (directIdx == 1) directIdx = 0;
+    else                directIdx = 1;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    const m  = spawnPtr(0, P1, ux, uy - 12);
+    if (m == 0) return 0;
+    morphToUid(m, 14);
+    directPendingUnit = u;
+    directPendingNuke = m;
+    directPending     = 1;
+    return 0;
+}
+
+function pressedCancelOrReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function pickSiloDesignator() {
+    lastModeDirect = 0;
+    var u = obsUnit;
+    if (siloIdx == 1)      u = bcUnit;
+    else if (siloIdx == 2) u = archUnit;
+    if (siloIdx == 2) siloIdx = 0;
+    else              siloIdx += 1;
+    return u;
+}
+
+function pickDirectDesignator() {
+    lastModeDirect = 1;
+    var u = directPendingUnit;
+    directPendingUnit = 0;
+    return u;
+}
+
+function spawnDirectMissile(u) {
+    var n = directPendingNuke;
+    directPendingNuke = 0;
+    return n;
+}
+
+function resetTargets() {
+    if (pendingRespawn > 0) return;
+    RemoveUnit("(any unit)", P2);
+    for (var i = 0; i < 11; i++) enemies[i] = 0;
+    pendingRespawn = 2;
+}
+
+// --- 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입 ---
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스용 도트 앵커(33) 자폭 방지 상시 유지
+    if (stAnchor != 0) {
+        T.tickDesignator(stCaster, stAnchor);
+    }
+
+    // 스트레스 1: 크래시·함정 가드 4종 차단 확인
+    //   bit 1: 시즈모드 탱크(30) orderNukeStrike 차단
+    //   bit 2: 보조유닛 포탑(+0x70) launchDirectNuke 차단
+    //   bit 4: 자기참조(u==nuke) 및 핵 자체(uid 14) 차단
+    //   bit 8: NULL(0) 및 사망 유닛 호출 차단
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            clearStageCombatForStress();
+            stAnchor = dotAnchor;
+            if (isAlive(stAnchor) == 1 && bread(stAnchor + 0x4D) == 129) {
+                dwwrite(stAnchor + 0x80, 0);
+            }
+        } else if (stTick == 3) {
+            stGuardTank = spawnTankBody(30, P1, 900, 960);
+            stGuardNuke = spawnPtr(0, P1, 960, 960);
+            morphToUid(stGuardNuke, 14);
+            stGuardDead = spawnPtr(68, P1, 1020, 960);
+        } else if (stTick == 4) {
+            KillUnit(68, P1);
+        } else if (stTick == 6) {
+            if (isAlive(stGuardTank) == 1
+                && T.orderNukeStrike(stGuardTank, TARGET_X, TARGET_Y) == 0
+                && bread(stGuardTank + 0x4D) != 128) {
+                stGuardMask |= 1;
+            }
+            const tur = (isAlive(stGuardTank) == 1) ? dwread(stGuardTank + 0x70) : 0;
+            if (tur != 0 && isAlive(stGuardNuke) == 1
+                && T.launchDirectNuke(tur, stGuardNuke, stAnchor, TARGET_X, TARGET_Y) == 0) {
+                stGuardMask |= 2;
+            }
+            if (isAlive(stGuardNuke) == 1
+                && T.launchDirectNuke(stGuardNuke, stGuardNuke, stAnchor, TARGET_X, TARGET_Y) == 0
+                && T.orderNukeStrike(stGuardNuke, TARGET_X, TARGET_Y) == 0) {
+                stGuardMask |= 4;
+            }
+            if (T.orderNukeStrike(0, TARGET_X, TARGET_Y) == 0
+                && isAlive(stGuardDead) == 0
+                && T.launchDirectNuke(stGuardDead, stGuardNuke, stAnchor, TARGET_X, TARGET_Y) == 0) {
+                stGuardMask |= 8;
+            }
+        } else if (stTick == 8) {
+            RemoveUnit(30, P1);
+            RemoveUnit(14, P1);
+            stGuardTank = 0;
+            stGuardNuke = 0;
+            stGuardDead = 0;
+            stPhase     = 1;
+            stSub       = 0;
+            stWait      = 0;
+            stKillRound = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 아콘(68)·배틀크루저(12)·옵저버(84)·시즈모드 탱크(30) 조준 중 즉사(KillUnit) -> 핵·도트 자동 회수 10회 반복
+    if (stPhase == 1) {
+        if (stKillRound >= 10) {
+            stPhase    = 2;
+            stSub      = 0;
+            stWait     = 0;
+            stStunStep = 0;
+            return;
+        }
+        if (stSub == 0) {
+            const m = stKillRound % 4;
+            if (m == 0)      stKillUid = 68;
+            else if (m == 1) stKillUid = 12;
+            else if (m == 2) stKillUid = 84;
+            else             stKillUid = 30;
+            if (stKillUid == 30) stCaster = spawnTankBody(30, P1, 920, 960);
+            else                 stCaster = spawnPtr(stKillUid, P1, 920, 960);
+            stNuke = spawnPtr(0, P1, 920, 920);
+            morphToUid(stNuke, 14);
+            stSub  = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stSub == 1) {
+            if (stWait == 2) {
+                T.launchDirectNuke(stCaster, stNuke, stAnchor, TARGET_X, TARGET_Y);
+            } else if (stWait >= 5) {
+                // 도트 생성(state==6) 및 시전자 Order 129 진입 확인 후 시전자 즉사
+                if (isAlive(stAnchor) == 1 && bread(stAnchor + 0x4D) == 129 && bread(stAnchor + 0x4E) == 6
+                    && isAlive(stNuke) == 1 && bread(stNuke + 0x4D) == 125) {
+                    KillUnit(stKillUid, P1);
+                    stSub  = 2;
+                    stWait = 0;
+                } else if (stWait >= 14) {
+                    KillUnit(stKillUid, P1);
+                    RemoveUnit(14, P1);
+                    stSub  = 2;
+                    stWait = 0;
+                }
+            }
+        } else if (stSub == 2) {
+            // Order 125 main-slow 최대 9틱 내 자폭 + 도트 앵커 Order 129 자동 해제 확인
+            if (isAlive(stCaster) == 0 && isAlive(stNuke) == 0
+                && isAlive(stAnchor) == 1 && bread(stAnchor + 0x4D) != 129) {
+                stKillReclaim += 1;
+                stCaster     = 0;
+                stNuke       = 0;
+                stKillRound += 1;
+                stSub        = 0;
+                stWait       = 0;
+            } else if (stWait >= 24) {
+                RemoveUnit(14, P1);
+                stCaster     = 0;
+                stNuke       = 0;
+                stKillRound += 1;
+                stSub        = 0;
+                stWait       = 0;
+            }
+        }
+        return;
+    }
+
+    // 스트레스 3: 조준 중 락다운(+0x117) / 스테이시스(+0x119) / 마엘스트롬(+0x124) 마비 자동 취소 검증
+    if (stPhase == 2) {
+        if (stStunStep >= 3) {
+            stDone  = 1;
+            stPhase = 3;
+            return;
+        }
+        if (stSub == 0) {
+            if (stStunStep == 0)      stStunUid = 12;
+            else if (stStunStep == 1) stStunUid = 68;
+            else                      stStunUid = 30;
+            if (stStunUid == 30) stCaster = spawnTankBody(30, P1, 920, 960);
+            else                 stCaster = spawnPtr(stStunUid, P1, 920, 960);
+            stNuke = spawnPtr(0, P1, 920, 920);
+            morphToUid(stNuke, 14);
+            stSub  = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stSub == 1) {
+            // 아콘(68) 탄생 연출의 18틱 nobrkcode가 끝난 뒤(22틱) 조준·스테이시스 자동 취소를 검증한다.
+            var launchAt = 2;
+            if (stStunUid == 68) launchAt = 22;
+            if (stWait == launchAt) {
+                T.launchDirectNuke(stCaster, stNuke, stAnchor, TARGET_X, TARGET_Y);
+            } else if (stWait == launchAt + 3) {
+                if (stStunStep == 0)      bwrite(stCaster + 0x117, 40);
+                else if (stStunStep == 1) bwrite(stCaster + 0x119, 40);
+                else                      bwrite(stCaster + 0x124, 40);
+                stSub  = 2;
+                stWait = 0;
+            }
+        } else if (stSub == 2) {
+            // tickDesignator가 마비를 감지해 cancelDesignator를 자동 호출 -> 미사일 소멸, 도트 해제, 시전자 Order 129 이탈
+            if (isAlive(stNuke) == 0
+                && isAlive(stAnchor) == 1 && bread(stAnchor + 0x4D) != 129
+                && isAlive(stCaster) == 1 && bread(stCaster + 0x4D) != 129) {
+                if (stStunStep == 0)      stStunMask |= 1;
+                else if (stStunStep == 1) stStunMask |= 2;
+                else                      stStunMask |= 4;
+                RemoveUnit(stStunUid, P1);
+                stCaster    = 0;
+                stNuke      = 0;
+                stStunStep += 1;
+                stSub       = 0;
+                stWait      = 0;
+            } else if (stWait >= 24) {
+                RemoveUnit(stStunUid, P1);
+                RemoveUnit(14, P1);
+                stCaster    = 0;
+                stNuke      = 0;
+                stStunStep += 1;
+                stSub       = 0;
+                stWait      = 0;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    // 도트 앵커(스캐너 스윕 33) 변신 완료 직후 무적 설정
+    if (dotAnchorInv == 0 && isAlive(dotAnchor) == 1 && wread(dotAnchor + 0x64) == 33) {
+        boxLoc($L("Location 1"), 256, 320, 32);
+        SetInvincibility(Enable, 33, P1, $L("Location 1"));
+        dotAnchorInv = 1;
+    }
+
+    // [L] 표적 기지 지연 리스폰 (이전 건물 타일 점유 완전 해제 후 원위치 복원)
+    if (pendingRespawn > 0) {
+        pendingRespawn -= 1;
+        if (pendingRespawn == 0) {
+            spawnEnemyBase();
+        }
+    }
+
+    // 좌측 조준조 및 우측 표적군 무기 쿨타임 보정 (오직 실전 핵폭격만 표적 기지에 피해를 입히도록 유지)
+    pauseWeapons(bcUnit);
+    pauseWeapons(archUnit);
+    pauseWeapons(siegeUnit);
+    for (var i = 3; i < 11; i++) {
+        pauseWeapons(enemies[i]);
+    }
+
+    // 대기 중인 좌측 아군은 제자리 홀드 유지
+    if (isAlive(obsUnit) == 1 && obsUnit != activeUnit) {
+        const oOrd = bread(obsUnit + 0x4D);
+        if (oOrd == 2 || oOrd == 3) holdUnit(obsUnit);
+    }
+    if (isAlive(bcUnit) == 1 && bcUnit != activeUnit) {
+        const bOrd = bread(bcUnit + 0x4D);
+        if (bOrd == 2 || bOrd == 3) holdUnit(bcUnit);
+    }
+    if (isAlive(archUnit) == 1 && archUnit != activeUnit) {
+        const aOrd = bread(archUnit + 0x4D);
+        if (aOrd == 2 || aOrd == 3) holdUnit(archUnit);
+    }
+
+    // [L] 조준 중 수동 취소 감지 -> 비행 중이던 핵 소멸 + 도트 해제 확인 시 cancelCount 누적
+    if (activeUnit == 0 && lastTrackedU != 0) {
+        if (isAlive(lastTrackedNuke) == 1 && bread(lastTrackedNuke + 0x4E) < 5) {
+            cancelWatchNuke = lastTrackedNuke;
+        }
+        lastTrackedU    = 0;
+        lastTrackedNuke = 0;
+        activeNuke      = 0;
+        orbitTick       = 0;
+        prevActOrder    = 0;
+    }
+    if (cancelWatchNuke != 0) {
+        if (isAlive(cancelWatchNuke) == 0 && isDotBusy() == 0) {
+            cancelCount     += 1;
+            cancelWatchNuke  = 0;
+        }
+    }
+
+    // 활성 시전자 추적, 발사·도트 카운트 및 궤도 체공 템포 보조
+    if (activeUnit != 0) {
+        if (isAlive(activeUnit) == 0) {
+            activeUnit      = 0;
+            activeNuke      = 0;
+            orbitTick       = 0;
+            prevActOrder    = 0;
+            lastTrackedU    = 0;
+            lastTrackedNuke = 0;
+        } else {
+            const ord = bread(activeUnit + 0x4D);
+            const st  = bread(activeUnit + 0x4E);
+            if (ord == 129) {
+                if (prevActOrder != 129 && (st == 6 || st == 7)) {
+                    launchCount += 1;
+                    if (lastModeDirect == 0) siloRearmDelay = 30;
+                }
+                const nPtr = dwread(activeUnit + 0x80);
+                if (nPtr != 0 && isAlive(nPtr) == 1 && wread(nPtr + 0x64) == 14) {
+                    activeNuke      = nPtr;
+                    lastTrackedU    = activeUnit;
+                    lastTrackedNuke = nPtr;
+                }
+                prevActOrder = 129;
+            } else if (ord == 127 || ord == 128) {
+                prevActOrder = ord;
+                lastTrackedU = activeUnit;
+            } else {
+                // 낙하 진입(state 5)으로 자연 완료 -> 활성 슬롯 정리
+                activeUnit      = 0;
+                activeNuke      = 0;
+                orbitTick       = 0;
+                prevActOrder    = 0;
+                lastTrackedU    = 0;
+                lastTrackedNuke = 0;
+            }
+        }
+    }
+
+    // 궤도 은닉(orderState 4)에서 일정 시간 붉은 도트를 유지한 뒤 원판 sigorder 2로 낙하 개시
+    if (activeNuke != 0 && isAlive(activeNuke) == 1
+        && wread(activeNuke + 0x64) == 14 && bread(activeNuke + 0x4D) == 125) {
+        if (bread(activeNuke + 0x4E) == 4) {
+            orbitTick += 1;
+            if (orbitTick == ORBIT_HOLD_FRAMES) {
+                bwrite(activeNuke + 0x4F, bread(activeNuke + 0x4F) | 2);
+            }
+        } else {
+            orbitTick = 0;
+        }
+    }
+
+    // 사일로 자동 재무장 유지 (발사 직후 30틱 여유 후 원판 Order 38로 3틱 내 재장전)
+    tickSiloArm(silo1);
+}
+
+function observe() {
+    const sArmed   = isSiloArmed();
+    const actAlive = isAlive(activeUnit);
+    const actUid   = (actAlive == 1) ? wread(activeUnit + 0x64) : 0;
+    const actOrd   = (actAlive == 1) ? bread(activeUnit + 0x4D) : 0;
+    const actState = (actAlive == 1) ? bread(activeUnit + 0x4E) : 0;
+    const dotOrd   = (isAlive(dotAnchor) == 1) ? bread(dotAnchor + 0x4D) : 0;
+    const dotState = (isAlive(dotAnchor) == 1) ? bread(dotAnchor + 0x4E) : 0;
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const dotReady = (dotOrd == 129 && dotState == 6) ? 1 : 0;
+        if (dotReady == 1 && prevDotReady == 0) {
+            dotSpawnCount += 1;
+        }
+        prevDotReady = dotReady;
+    }
+    const obsCloak = (isAlive(obsUnit) == 1 && (dwread(obsUnit + 0xDC) & 0x300) != 0) ? 1 : 0;
+    const tgtAlive = countEnemiesAlive();
+    const tgtHp    = sumEnemiesHp();
+    const stunDone = stStunMask | (stDone * 8);
+
+    SetDeaths(P8, SetTo, t,             200);
+    SetDeaths(P8, SetTo, sArmed,        201);
+    SetDeaths(P8, SetTo, actUid,        202);
+    SetDeaths(P8, SetTo, actOrd,        203);
+    SetDeaths(P8, SetTo, actState,      204);
+    SetDeaths(P8, SetTo, dotOrd,        205);
+    SetDeaths(P8, SetTo, dotState,      206);
+    SetDeaths(P8, SetTo, obsCloak,      207);
+    SetDeaths(P8, SetTo, tgtAlive,      208);
+    SetDeaths(P8, SetTo, tgtHp,         209);
+    SetDeaths(P8, SetTo, launchCount,   210);
+    SetDeaths(P8, SetTo, dotSpawnCount, 211);
+    SetDeaths(P8, SetTo, cancelCount,   212);
+    SetDeaths(P8, SetTo, stGuardMask,   213);
+    SetDeaths(P8, SetTo, stKillReclaim, 214);
+    SetDeaths(P8, SetTo, stunDone,      215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const aiming   = isAiming();
+        const actUid   = (isAlive(activeUnit) == 1) ? wread(activeUnit + 0x64) : 0;
+        const tgtAlive = countEnemiesAlive();
+        const tgtHp    = sumEnemiesHp();
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (aiming == 1) {
+            if (actUid == 84) {
+                eprintf("\x04No Ghost  |  \x07Observer (Cloaked) Silo Nuke  \x04|  Red Dot Active  |  Targets: \x03{}/11", tgtAlive);
+            } else if (actUid == 12) {
+                eprintf("\x04No Ghost  |  \x07Battlecruiser Silo Nuke  \x04|  Red Dot Active  |  Targets: \x03{}/11", tgtAlive);
+            } else if (actUid == 30) {
+                eprintf("\x04No Ghost  |  \x07Siege Tank Direct Nuke  \x04|  Red Dot Active  |  Targets: \x03{}/11", tgtAlive);
+            } else if (lastModeDirect == 1) {
+                eprintf("\x04No Ghost  |  \x07Archon Direct Nuke  \x04|  Red Dot Active  |  Targets: \x03{}/11", tgtAlive);
+            } else {
+                eprintf("\x04No Ghost  |  \x07Archon Silo Nuke  \x04|  Red Dot Active  |  Targets: \x03{}/11", tgtAlive);
+            }
+        } else if (tgtAlive < 11) {
+            eprintf("\x04No Ghost  |  \x07Nuclear Impact  \x04|  Targets Left: \x03{}/11  \x04(HP {})", tgtAlive, tgtHp);
+        } else if (isSiloArmed() == 1) {
+            eprintf("\x04No Ghost  |  Silo: \x07Armed  \x04|  Targets: \x03{}/11  \x04(HP {})", tgtAlive, tgtHp);
+        } else {
+            eprintf("\x04No Ghost  |  Silo: \x03Arming  \x04|  Targets: \x03{}/11  \x04(HP {})", tgtAlive, tgtHp);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Silo Nuke (Obs/BC/Archon)\x04   [K] Direct Nuke (Siege/Archon)   [L] Cancel / Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Silo Nuke (Obs/BC/Archon)   \x07[K] Direct Nuke (Siege/Archon)\x04   [L] Cancel / Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Silo Nuke (Obs/BC/Archon)   [K] Direct Nuke (Siege/Archon)   \x07[L] Cancel / Reset");
+        else                        printAt(10, "\x04[J] Silo Nuke (Obs/BC/Archon)   [K] Direct Nuke (Siege/Archon)   [L] Cancel / Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

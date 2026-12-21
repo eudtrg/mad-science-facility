@@ -1,0 +1,33 @@
+// orders15-medic-valkyrie-4salvo-barrage:
+// 전역 DAT 2바이트(orders.dat[15][185]=161, units.dat[19][34]=무기)만으로
+// 메딕 옵티컬 플레어 시전을 0-루프 4연발 중화기 포격으로 전환하는 3막 시연
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    T.unlockOpticalFlare(P1);
+    T.unlockOpticalFlare(P2);
+    T.enableMedicBarrage(T.WEP_SHOCK_CANNON);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 막 전환 또는 샌드박스 프리셋 요청 시 안전 화이트리스트를 거쳐 1바이트 무기만 교체
+    var reqWep = S.pendingWeaponChange();
+    if (reqWep != 0) {
+        T.setMedicBarrageWeapon(reqWep);
+        S.onWeaponChanged();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

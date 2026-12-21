@@ -1,0 +1,8 @@
+[main]
+input: order74-ground-42px-levitation-base.scx
+output: order74-ground-42px-levitation.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,10 @@
+[main]
+input : ../map/base.scx
+output : ../map/built.scx
+
+[interleave_scenes.py]
+
+[main.eps]
+
+[freeze]
+freeze : 0

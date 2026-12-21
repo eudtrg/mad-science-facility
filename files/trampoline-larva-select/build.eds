@@ -1,0 +1,8 @@
+[main]
+input: trampoline-larva-select-base.scx
+output: trampoline-larva-select.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

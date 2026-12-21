@@ -1,0 +1,167 @@
+// 엔진 A* 경유점 추출 라이브러리
+// 중립(P12) 지상 도우미에 이동 오더를 반복 질의해 다음 경유점을 차례로 모은다.
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+const UID_CIVILIAN = 15;
+const ORDER_MOVE = 6;
+const ORDER_GUARD = 3;
+const FLAG_UNREACHABLE = 0x00080000;
+const FLAG_INVINCIBLE = 0x04000000;
+const MSTATE_PATH_FAIL_INIT = 0x0F;
+const MSTATE_PATH_FAIL_WAIT = 0x10;
+const MAX_WAYPOINTS = 16;
+const STEP_WAIT_FRAMES = 3;
+const STATE_IDLE = 0;
+const STATE_RUNNING = 1;
+const STATE_REACHED = 2;
+const STATE_UNREACHABLE = 3;
+const STATE_MAX_HOPS = 4;
+
+const wpX = EUDArray(MAX_WAYPOINTS);
+const wpY = EUDArray(MAX_WAYPOINTS);
+var helperU = 0;
+var parkX = 1700;
+var parkY = 1880;
+var qState = 0;
+var waitFrames = 0;
+var wpCount = 0;
+var totalDist = 0;
+var hopLimit = 16;
+var curX = 0;
+var curY = 0;
+var placedX = 0;
+var placedY = 0;
+var goalX = 0;
+var goalY = 0;
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+    return 1;
+}
+
+// 유닛 슬롯 범위와 생존 상태 확인
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 원판 팔각 근사 거리
+function bwDist(ax, ay, bx, by) {
+    var dx = 0;
+    var dy = 0;
+    if (ax >= bx) dx = ax - bx; else dx = bx - ax;
+    if (ay >= by) dy = ay - by; else dy = by - ay;
+    var big = dx;
+    var small = dy;
+    if (dy > dx) { big = dy; small = dx; }
+    if (big / 4 < small) {
+        const mid = small + small / 2;
+        return big + (mid / 4) + (mid / 128) - (big / 64) - (big / 16);
+    }
+    return big;
+}
+
+// P1 생성 후 P12 중립으로 이관하고 무적을 켠다
+function spawnHelper(loc, px, py) {
+    setLocBox(loc, px, py, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_CIVILIAN, loc, P1);
+    if (dwread(NEXT_UNIT) == u || isAliveUnit(u) == 0) return 0;
+    setLocBox(loc, wread(u + 0x28), wread(u + 0x2A), 16);
+    GiveUnits(1, UID_CIVILIAN, P1, loc, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_INVINCIBLE);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_GUARD);
+    bwrite(u + 0x85, 0);
+    helperU = u; parkX = px; parkY = py;
+    return u;
+}
+
+// 질의 종료 후 도우미를 대기 자리로 복귀시킨다
+function parkHelper(loc) {
+    if (isAliveUnit(helperU) == 0) return 0;
+    setLocBox(loc, parkX, parkY, 8);
+    MoveUnit(1, UID_CIVILIAN, P12, $L("Anywhere"), loc);
+    bwrite(helperU + 0x4E, 0);
+    bwrite(helperU + 0x4D, ORDER_GUARD);
+    bwrite(helperU + 0x85, 0);
+    return 1;
+}
+
+function finishQuery(loc, st) { qState = st; parkHelper(loc); return st; }
+
+// 현재 좌표로 도우미를 배치하고 목표 좌표로 Order 6 질의를 넣는다
+function issueStep(loc, cx, cy) {
+    setLocBox(loc, cx, cy, 4);
+    MoveUnit(1, UID_CIVILIAN, P12, $L("Anywhere"), loc);
+    placedX = wread(helperU + 0x28);
+    placedY = wread(helperU + 0x2A);
+    dwwrite(helperU + 0x58, goalX + goalY * 65536);
+    dwwrite(helperU + 0x5C, 0);
+    bwrite(helperU + 0x4F, 0);
+    bwrite(helperU + 0x4E, 0);
+    bwrite(helperU + 0x4D, ORDER_MOVE);
+    bwrite(helperU + 0x85, 0);
+    waitFrames = 0;
+}
+
+// 새 경로 질의를 시작한다 (인자 오류 시 0)
+function startQuery(loc, sx, sy, gx, gy, maxHops) {
+    if (isAliveUnit(helperU) == 0 || bread(helperU + 0x4C) != 11) return 0;
+    if (sx < 16 || sx > 2032 || sy < 16 || sy > 2032) return 0;
+    if (gx < 16 || gx > 2032 || gy < 16 || gy > 2032) return 0;
+    if (maxHops == 0 || maxHops > MAX_WAYPOINTS) return 0;
+    wpCount = 0; totalDist = 0; curX = sx; curY = sy;
+    goalX = gx; goalY = gy; hopLimit = maxHops;
+    qState = STATE_RUNNING; waitFrames = 0;
+    if (bwDist(sx, sy, gx, gy) <= 16) {
+        wpX[0] = gx; wpY[0] = gy; wpCount = 1;
+        totalDist = bwDist(sx, sy, gx, gy);
+        finishQuery(loc, STATE_REACHED);
+        return 1;
+    }
+    issueStep(loc, sx, sy);
+    return 1;
+}
+
+// 매 프레임 호출: 3패스 대기 뒤 다음 경유점을 읽고 종료 가드를 검사한다
+function stepQuery(loc) {
+    if (qState != STATE_RUNNING) return qState;
+    if (isAliveUnit(helperU) == 0) { qState = STATE_UNREACHABLE; return qState; }
+    waitFrames += 1;
+    if (waitFrames < STEP_WAIT_FRAMES) return STATE_RUNNING;
+    const mstate = bread(helperU + 0x97);
+    const flags = dwread(helperU + 0xDC);
+    const way = dwread(helperU + 0x18);
+    const wx = way & 0xFFFF;
+    const wy = way / 65536;
+    if (mstate == MSTATE_PATH_FAIL_INIT || mstate == MSTATE_PATH_FAIL_WAIT) return finishQuery(loc, STATE_UNREACHABLE);
+    if (wx == 0 && wy == 0) return finishQuery(loc, STATE_UNREACHABLE);
+    if ((flags & FLAG_UNREACHABLE) != 0 && bwDist(wx, wy, goalX, goalY) > 16) return finishQuery(loc, STATE_UNREACHABLE);
+    if (bwDist(wx, wy, curX, curY) <= 4 || bwDist(wx, wy, placedX, placedY) <= 4) {
+        if (bwDist(wx, wy, goalX, goalY) <= 16) return finishQuery(loc, STATE_REACHED);
+        return finishQuery(loc, STATE_UNREACHABLE);
+    }
+    for (var i = 0; i < wpCount; i++) {
+        if (bwDist(wx, wy, wpX[i], wpY[i]) <= 4) return finishQuery(loc, STATE_UNREACHABLE);
+    }
+    wpX[wpCount] = wx; wpY[wpCount] = wy;
+    totalDist += bwDist(curX, curY, wx, wy);
+    wpCount += 1;
+    curX = wx; curY = wy;
+    if (bwDist(wx, wy, goalX, goalY) <= 16) return finishQuery(loc, STATE_REACHED);
+    if (wpCount >= hopLimit) return finishQuery(loc, STATE_MAX_HOPS);
+    issueStep(loc, curX, curY);
+    return STATE_RUNNING;
+}
+
+function getHelper() { return helperU; }
+function getQueryState() { return qState; }
+function isQueryDone() { if (qState == STATE_IDLE || qState == STATE_RUNNING) return 0; return 1; }
+function getWaypointCount() { return wpCount; }
+function getTotalDist() { return totalDist; }
+function getWaypointX(idx) { if (idx >= wpCount) return 0; return wpX[idx]; }
+function getWaypointY(idx) { if (idx >= wpCount) return 0; return wpY[idx]; }

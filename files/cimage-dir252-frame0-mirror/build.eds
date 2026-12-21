@@ -1,0 +1,8 @@
+[main]
+input: cimage-dir252-frame0-mirror-base.scx
+output: cimage-dir252-frame0-mirror.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

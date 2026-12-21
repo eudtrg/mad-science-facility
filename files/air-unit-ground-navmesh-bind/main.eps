@@ -1,0 +1,48 @@
+// air-unit-ground-navmesh-bind:
+// 공중 유닛의 지상 내비메시 귀속(모드 A, 모드 B)과 1틱 무누수 복귀 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 모드 A(지상군 활공 통과 + 물/건물 지상 A* 우회) 또는 모드 B(실체 공중 편대) 1회 귀속
+    const bindMode = S.pendingBindMode();
+    if (bindMode != 0) {
+        const ghostPass = (bindMode == 1) ? 1 : 0;
+        const count = S.targetAirCount();
+        var boundOk = 0;
+        for (var i = 0; i < count; i++) {
+            const u = S.targetAirUnit(i);
+            if (u != 0) {
+                boundOk += T.bindAirToGroundNav(u, ghostPass);
+            }
+        }
+        S.onBindApplied(boundOk);
+    }
+
+    // bit 20 선행 해제 + Order 151로 경로 메모리와 반발 격자를 누수 없이 자유 비행 복귀
+    if (S.wantsUnbind() == 1) {
+        const count = S.targetAirCount();
+        var unboundOk = 0;
+        for (var i = 0; i < count; i++) {
+            const u = S.targetAirUnit(i);
+            if (u != 0) {
+                unboundOk += T.unbindAirFromGroundNav(u);
+            }
+        }
+        S.onUnbindApplied(unboundOk);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

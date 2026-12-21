@@ -1,0 +1,185 @@
+// vector-target-cursor: 명령 카드 조건 칸에 액션 함수를 넣어 트리거로 조준 커서 열기와 강제 취소를 수행한다.
+// - 전역 동기 준비: setTechEnergyZero(techId)
+// - 로컬 UI 트램펄린(getuserplayerid() == targetPlayer 분기 추가 확인):
+//     initCursorTrampoline(targetPlayer, unitRow, techId), tickCursorTrampoline(targetPlayer)
+// - 동기 커서 요청(전 플레이어 동일 호출):
+//     requestCursor(kind), openTechCursor(), openAttackCursor(), forceCancelCursor()
+// - 동기 클릭 결과 조회(로컬 0x68C14C 대신 CUnit 오더/목표 칸 읽기):
+//     readOrderId, readOrderTargetX, readOrderTargetY, readOrderTargetUnit
+
+const S_BUTTON           = 0x5187E8;    // s_button[250] x 12B
+const CUR_SET            = 0x68C14C;    // 현재 표시 중인 버튼셋 번호 (2B, 로컬)
+const CARD_TARGET_CANCEL = 0xE5;        // 조준 모드 취소 카드 번호 (229)
+
+// 기존 20B 버튼 배열 중 미사용 슬롯을 1버튼 트램펄린으로 재사용
+const ARR_TECH           = 0x517AB8;
+const ARR_ATK            = 0x516D08;
+const ARR_CNL            = 0x517998;
+
+const TRAMP_TECH         = 0x00423F70;  // UseTech -> 땅 클릭 Order 6(Move)
+const TRAMP_ATK          = 0x00424380;  // Attack  -> 빈 땅 Order 14 / 유닛 Order 10 자동 분기
+const TRAMP_CNL          = 0x00429770;  // CancelTargeting -> 열린 조준 강제 닫기
+
+const TECH_ENERGY        = 0x656380;    // techdata.dat[3] energy_cost (u16 x 44)
+const TECH_INFESTATION   = 12;          // 기본 땅 조준 기술 ID
+const TRAMP_ICON         = 236;
+const TRAMP_STR          = 665;
+
+const KIND_TECH          = 1;
+const KIND_ATTACK        = 2;
+const KIND_CANCEL        = 3;
+
+const ORD_MOVE           = 6;
+const ORD_ATK_UNIT_ALT   = 8;
+const ORD_ATK_UNIT       = 10;
+const ORD_ATK_MOVE       = 14;
+
+// 동기 요청 상태 (전 플레이어 동일)
+var armSeq  = 0;
+var armKind = 0;
+
+// 로컬 UI 전용 상태 (getuserplayerid() == targetPlayer 분기 안에서만 읽고 씀)
+var locInit    = 0;
+var savedRow   = 0;
+var rowUa      = 0;
+var rowUb      = 0;
+var rowUc      = 0;
+var r229a      = 0;
+var r229b      = 0;
+var r229c      = 0;
+var pendUnit   = 0;
+var pendCancel = 0;
+var lastSeq    = 0;
+
+// --- 1) 전역 동기 설정 ---
+
+// 에너지 없는 유닛에서도 UseTech 조준 커서를 열 수 있도록 기술 에너지 비용을 0으로 설정
+function setTechEnergyZero(techId) {
+    if (techId >= 44) return 0;
+    wwrite(TECH_ENERGY + techId * 2, 0);
+    return 1;
+}
+
+// --- 2) 명령 카드 저수준 도우미 ---
+
+function writeTrampolineBtn(arr, cond, act, reqVar, icon, strId) {
+    dwwrite(arr + 0, 1 + icon * 65536);
+    dwwrite(arr + 4, cond);
+    dwwrite(arr + 8, act);
+    dwwrite(arr + 12, reqVar);
+    dwwrite(arr + 16, strId);
+}
+
+function writeButtonRow(row, cnt, arr, unk) {
+    if (row >= 250) return 0;
+    dwwrite(S_BUTTON + row * 12 + 0, cnt);
+    dwwrite(S_BUTTON + row * 12 + 4, arr);
+    dwwrite(S_BUTTON + row * 12 + 8, unk);
+    return 1;
+}
+
+function refreshCommandCard() {
+    SetMemoryX(CUR_SET, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// --- 3) 로컬 UI 트램펄린 초기화 및 매 프레임 처리 ---
+
+// 대상 플레이어 클라이언트에서만 원본 s_button[unitRow]와 s_button[229]를 백업하고 트램펄린 슬롯 구성
+function initCursorTrampoline(targetPlayer, unitRow, techId) {
+    if (targetPlayer >= 8 || unitRow >= 250 || techId >= 44) return 0;
+    if (getuserplayerid() != targetPlayer) return 0;
+    if (locInit != 0) return 1;
+
+    locInit = 1;
+    savedRow = unitRow;
+    var rowAddr = S_BUTTON + unitRow * 12;
+    rowUa = dwread(rowAddr);
+    rowUb = dwread(rowAddr + 4);
+    rowUc = dwread(rowAddr + 8);
+
+    var cnlAddr = S_BUTTON + CARD_TARGET_CANCEL * 12;
+    r229a = dwread(cnlAddr);
+    r229b = dwread(cnlAddr + 4);
+    r229c = dwread(cnlAddr + 8);
+
+    writeTrampolineBtn(ARR_TECH, TRAMP_TECH, TRAMP_CNL, techId, TRAMP_ICON, TRAMP_STR);
+    writeTrampolineBtn(ARR_ATK,  TRAMP_ATK,  TRAMP_CNL, 0,      TRAMP_ICON, TRAMP_STR);
+    writeTrampolineBtn(ARR_CNL,  TRAMP_CNL,  TRAMP_CNL, 0,      TRAMP_ICON, TRAMP_STR);
+    return 1;
+}
+
+// 대상 플레이어 클라이언트에서만 직전 틱 s_button 행 복원 및 새 커서 요청 실행
+function tickCursorTrampoline(targetPlayer) {
+    if (targetPlayer >= 8 || getuserplayerid() != targetPlayer) return 0;
+    if (locInit == 0) return 0;
+
+    var cur = dwread(CUR_SET) & 0xFFFF;
+    if (pendUnit == 1 && cur != 0xFFFF) {
+        writeButtonRow(savedRow, rowUa, rowUb, rowUc);
+        refreshCommandCard();
+        pendUnit = 0;
+    }
+    if (pendCancel == 1 && cur != 0xFFFF && cur != CARD_TARGET_CANCEL) {
+        writeButtonRow(CARD_TARGET_CANCEL, r229a, r229b, r229c);
+        refreshCommandCard();
+        pendCancel = 0;
+    }
+    if (armSeq != lastSeq) {
+        lastSeq = armSeq;
+        if (armKind == KIND_TECH) {
+            writeButtonRow(savedRow, 1, ARR_TECH, 0xFFFF);
+            refreshCommandCard();
+            pendUnit = 1;
+        } else if (armKind == KIND_ATTACK) {
+            writeButtonRow(savedRow, 1, ARR_ATK, 0xFFFF);
+            refreshCommandCard();
+            pendUnit = 1;
+        } else if (armKind == KIND_CANCEL && cur == CARD_TARGET_CANCEL) {
+            writeButtonRow(CARD_TARGET_CANCEL, 1, ARR_CNL, 0xFFFF);
+            refreshCommandCard();
+            pendCancel = 1;
+        }
+    }
+    return 1;
+}
+
+// --- 4) 동기 커서 요청 API (전 플레이어 동일 호출) ---
+
+function requestCursor(kind) {
+    armKind = kind;
+    armSeq += 1;
+}
+
+function openTechCursor() {
+    requestCursor(KIND_TECH);
+}
+
+function openAttackCursor() {
+    requestCursor(KIND_ATTACK);
+}
+
+function forceCancelCursor() {
+    requestCursor(KIND_CANCEL);
+}
+
+// --- 5) 동기 클릭 결과 오더·목표 조회 ---
+
+function readOrderId(u) {
+    if (u == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function readOrderTargetX(u) {
+    if (u == 0) return 0;
+    return wread(u + 0x58);
+}
+
+function readOrderTargetY(u) {
+    if (u == 0) return 0;
+    return wread(u + 0x5A);
+}
+
+function readOrderTargetUnit(u) {
+    if (u == 0) return 0;
+    return dwread(u + 0x5C);
+}

@@ -1,0 +1,140 @@
+// targetfinder-movsx-ghost-hitbox-and-oneway-wall:
+// 1) TargetFinder 삽입기의 부호 있는 16비트(MOVSX) 읽기와 이동 시 += dx, dy 강체 갱신을 결합해
+//    육체 A와 공간 히트박스 B를 임의 벡터 (dx, dy)로 분리한다.
+// 2) Order 155 + units.dat[36]=[0,0] 1틱 브래킷 + 다음 틱 Order 2 덮어쓰기로
+//    600초 이후에도 깃발(215) 스폰 0건으로 유령 히트박스를 실시간 순간이동한다.
+// 3) 건물 CUnit+0xDC |= 0x400000(1비트)으로 아군·적군 일방통행 충돌 결계를 토글한다.
+
+const NEXT_UNIT     = 0x628438;
+const ELAPSED_TIME  = 0x58D6F8; // Game+0xE608 (초 단위, >=600이면 Order 153이 깃발 생성)
+const UNITS_FLAGS   = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+const UNITS_PLACE   = 0x662860; // units.dat[36] 건물 배치 크기 WH (4B x 228)
+const UNITS_HITBOX  = 0x6617C8; // units.dat[38] 충돌 상자 LTRB (8B x 228: L, T, R, B i16x4)
+
+const ORD_GUARD     = 2;
+const ORD_REANCHOR  = 155;
+const FLAG_BUILDING = 0x00000002;
+const FLAG_ONEWAY   = 0x00400000;
+
+// 진행 중인 1틱 Order 155 브래킷 백업
+var rePending  = 0;
+var reUnit     = 0;
+var reUid      = 0;
+var bakPlace   = 0;
+var bakL       = 0;
+var bakT       = 0;
+var bakR       = 0;
+var bakB       = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+// 부호 있는 오프셋 (dx, dy)와 반폭 (hw, hh)에서 비역전 16비트 LTRB 값을 검증한다.
+// 공식: left = hw - dx, right = dx + hw -> [x + dx - hw, x + dx + hw], (-left < right 항상 성립)
+function isValidGhostBox(dx, dy, hw, hh) {
+    if (hw == 0 || hh == 0 || hw > 1024 || hh > 1024) return 0;
+    // dx, dy는 부호 있는 32비트 정수로 전달(-16000..+16000 허용)
+    const adx = (dx >= 0x80000000) ? (0 - dx) : dx;
+    const ady = (dy >= 0x80000000) ? (0 - dy) : dy;
+    if (adx + hw >= 32000 || ady + hh >= 32000) return 0;
+    return 1;
+}
+
+// 0틱 브래킷으로 (dx, dy) 분리 유령 히트박스를 가진 비건물 유닛을 생성한다.
+function spawnGhostHitboxUnit(uid, owner, loc, dx, dy, hw, hh) {
+    if (uid >= 228 || owner >= 8) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & 1) != 0) return 0; // 비건물 전용
+    if (isValidGhostBox(dx, dy, hw, hh) == 0) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const hb = UNITS_HITBOX + uid * 8;
+    const oL = wread(hb + 0);
+    const oT = wread(hb + 2);
+    const oR = wread(hb + 4);
+    const oB = wread(hb + 6);
+
+    wwrite(hb + 0, (hw - dx) & 0xFFFF);
+    wwrite(hb + 2, (hh - dy) & 0xFFFF);
+    wwrite(hb + 4, (dx + hw) & 0xFFFF);
+    wwrite(hb + 6, (dy + hh) & 0xFFFF);
+
+    CreateUnit(1, uid, loc, owner);
+
+    wwrite(hb + 0, oL);
+    wwrite(hb + 2, oT);
+    wwrite(hb + 4, oR);
+    wwrite(hb + 6, oB);
+
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 1틱 브래킷으로 살아있는 비건물 유닛 u의 유령 히트박스를 새 벡터 (dx, dy)로 실시간 재앵커링(Order 155)한다.
+function beginReanchorOrder155(u, dx, dy, hw, hh) {
+    if (rePending != 0 || isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_BUILDING) != 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228 || (dwread(UNITS_FLAGS + uid * 4) & 1) != 0) return 0;
+    if (isValidGhostBox(dx, dy, hw, hh) == 0) return 0;
+
+    const hb = UNITS_HITBOX + uid * 8;
+    bakPlace = dwread(UNITS_PLACE + uid * 4);
+    bakL     = wread(hb + 0);
+    bakT     = wread(hb + 2);
+    bakR     = wread(hb + 4);
+    bakB     = wread(hb + 6);
+    reUnit   = u;
+    reUid    = uid;
+    rePending = 1;
+
+    // 1틱 브래킷: units.dat[36]=[0,0](지상 평지 검사 통과) + 새 MOVSX 충돌 상자
+    dwwrite(UNITS_PLACE + uid * 4, 0);
+    wwrite(hb + 0, (hw - dx) & 0xFFFF);
+    wwrite(hb + 2, (hh - dy) & 0xFFFF);
+    wwrite(hb + 4, (dx + hw) & 0xFFFF);
+    wwrite(hb + 6, (dy + hh) & 0xFFFF);
+
+    // 제자리 좌표에 Order 155 주입 (TargetFinder 제거 -> 재삽입)
+    wwrite(u + 0x58, wread(u + 0x28));
+    wwrite(u + 0x5A, wread(u + 0x2A));
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_REANCHOR);
+    return 1;
+}
+
+// Order 155 실행 다음 틱(T+1)에 즉시 호출: DAT 원복 + Order 153을 nextOrder(기본 Guard 2)로 덮어 깃발(215) 스폰을 영구 차단한다.
+function finishReanchorOrder155(nextOrder) {
+    if (rePending == 0) return 0;
+    const hb = UNITS_HITBOX + reUid * 8;
+    dwwrite(UNITS_PLACE + reUid * 4, bakPlace);
+    wwrite(hb + 0, bakL);
+    wwrite(hb + 2, bakT);
+    wwrite(hb + 4, bakR);
+    wwrite(hb + 6, bakB);
+
+    if (isAliveUnit(reUnit) == 1) {
+        bwrite(reUnit + 0x4E, 0);
+        bwrite(reUnit + 0x4D, nextOrder);
+        wwrite(reUnit + 0x94, reUid); // Order 155가 0xE4로 지운 명령 카드 복원
+    }
+    rePending = 0;
+    reUnit    = 0;
+    return 1;
+}
+
+// 건물 bldgU의 CUnit+0xDC 비트 0x400000을 토글해 아군·적군 일방통행 결계를 설정한다.
+function setOneWayBuildingBarrier(bldgU, enable) {
+    if (isAliveUnit(bldgU) == 0) return 0;
+    if ((dwread(bldgU + 0xDC) & FLAG_BUILDING) == 0) return 0;
+    const cur = dwread(bldgU + 0xDC);
+    if (enable != 0) dwwrite(bldgU + 0xDC, cur | FLAG_ONEWAY);
+    else             dwwrite(bldgU + 0xDC, cur & (0xFFFFFFFF - FLAG_ONEWAY));
+    return 1;
+}

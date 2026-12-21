@@ -1,0 +1,1034 @@
+// order33-coop-multibuilder-swarm: 무대, 막 전환, HUD, 관측, 추가 점검 격리 모듈
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM = $L("Location 2");
+const LOC_KILL = $L("Location 3");
+const NEXT_UNIT = 0x628438;         // 다음 CreateUnit이 쓸 CUnit 포인터
+const COMPLETED_CNT = 0x584DE4;     // 완공 유닛 수 표 (unitId * 12 + playerId)
+
+const U_MARINE = 0;
+const U_SCV = 7;
+const U_BC = 12;
+const U_DRONE = 41;
+const U_PROBE = 64;
+const U_REVEALER = 101;
+const U_CC = 106;
+const U_COMSAT = 107;
+const U_DEPOT = 109;
+const U_REFINERY = 110;
+const U_STARPORT = 114;
+const U_BUNKER = 125;
+const U_NEXUS = 154;
+const U_GEYSER = 188;
+
+const SLOTS = 24;
+const ST_WAIT = 1;
+const ST_ACTIVE = 2;
+const ST_RELEASED = 3;
+
+// ---- 1인 체험 키 (stage.eps 전용) ----
+const VK_ARRAY = 0x596A18;          // 로컬 가상 키 배열
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;            // F12 (1인 자동 점검 전용)
+const _keyPrev = EUDArray(8);
+
+// ---- 무대 상태 ----
+var t = 0;
+var act = 1;                        // 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+
+// ---- 협동 건설자 슬롯 (main.eps와 연결) ----
+const slotUnit = EUDArray(SLOTS);
+const slotTag = EUDArray(SLOTS);
+const slotType = EUDArray(SLOTS);
+const slotTarget = EUDArray(SLOTS);
+const slotMode = EUDArray(SLOTS);
+const slotGroupSize = EUDArray(SLOTS);
+const slotState = EUDArray(SLOTS);
+const slotRole = EUDArray(SLOTS);   // 1:Act1, 2:Act2A, 3:Act2B, 4:Act3Nex, 5:Act3Add, 6:Act3Dep, 7:StressAdd
+
+// ---- Act 1: 3종족 6기 협동 CC vs 바닐라 1기 CC ----
+var soloScv = 0;
+var coopScv = 0;
+var ccSolo = 0;
+var ccCoop = 0;
+var act1StartT = 0;
+var act1CoopTicks = 0;
+var act1SoloRem = 0;
+var act1Done = 0;
+var act1DoneT = 0;
+var act1Ok = 0;
+
+// ---- Act 2A: 2P 동맹 10기 합동 CC / Act 2B: 배틀크루저 4기 원격 스타포트 ----
+var act2Sub = 0;                    // 0: 2A, 1: 2B
+var act2SubT = 0;
+var scv2A = 0;
+var cc2A = 0;
+var cc2AStartT = 0;
+var cc2ATicks = 0;
+var act2AOk = 0;
+var act2ADoneT = 0;
+
+var scv2B = 0;
+var sp2B = 0;
+var sp2BStartT = 0;
+var sp2BTicks = 0;
+const bcUnit = EUDArray(4);
+const bcBaseX = EUDArray(4);
+const bcBaseY = EUDArray(4);
+var bcMaxMove = 0;
+var sp2BFinT = 0;
+var act2BOk = 0;
+
+// ---- Act 3: 넥서스 조기 해제 + 애드온 조기 해제 + 건설 중 파괴 회수 ----
+var nexProbe = 0;
+var nexBldg = 0;
+var nexReleased = 0;
+var nexShield = 0;
+var act3NexOk = 0;
+
+var addCC = 0;
+var addBldg = 0;
+var addComsatBase = 0;
+var addComsatDelta = 0;
+var addReleased = 0;
+var addFinT = 0;
+var act3AddOk = 0;
+
+var depScv = 0;
+var depBldg = 0;
+var depStartT = 0;
+var depKilled = 0;
+var depKillT = 0;
+const depHelper = EUDArray(5);
+var act3DepOk = 0;
+var act3DoneT = 0;
+
+// ---- 전역 DAT 무수정 감시 (16구간) ----
+const datBase = EUDArray(16);
+var datBad = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stressActs = 0;
+
+// Bit 1: 비일꾼 state 7 거부 + 비일꾼 자기 소유 가스 건물 완공 차단
+var s1Phase = 0;
+var s1ScvD = 0;
+var s1Depot = 0;
+var s1Geyser = 0;
+var s1ScvR = 0;
+var s1Ref = 0;
+var s1BC = 0;
+var s1Marine = 0;
+var s1Scv2 = 0;
+var s1Ok = 0;
+
+// Bit 2: 애드온 이중 완공 방지 (6기 가속 + 조기 해제 → 완공 수 정확히 +1)
+var s2Phase = 0;
+var s2CC = 0;
+var s2Addon = 0;
+var s2Base = 0;
+var s2FinT = 0;
+var s2Ok = 0;
+
+// Bit 3: 12기 state 7 일괄 투입 중 건설 파괴 2회 크래시 0, 전원 복귀
+var s3Phase = 0;
+var s3Round = 0;
+var s3Scv = 0;
+var s3Bldg = 0;
+var s3MarkT = 0;
+const s3Worker = EUDArray(12);
+var s3Ok = 0;
+
+// ---- 공용 유틸 ----
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function clearLocFlags(loc) {
+    wwrite(0x58DC60 + 20 * loc - 2, 0);
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function chebDist(u, x, y) {
+    const dx = T.absDiff(wread(u + 0x28), x);
+    const dy = T.absDiff(wread(u + 0x2A), y);
+    if (dx > dy) return dx;
+    return dy;
+}
+
+function comsatCountP1() {
+    return dwread(COMPLETED_CNT + 4 * (U_COMSAT * 12 + 0));
+}
+
+function killAt(u, uid, r) {
+    if (u == 0) return;
+    boxLoc(LOC_KILL, wread(u + 0x28), wread(u + 0x2A), r);
+    KillUnitAt(1, uid, LOC_KILL, P1);
+}
+
+function holdPos(u) {
+    if (u == 0) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, wread(u + 0x28));
+    wwrite(u + 0x5A, wread(u + 0x2A));
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+// 테란 SCV 정식 착공(오더 30)
+function startTerranBuild(scv, bldgUid, bx, by, targetPtr) {
+    if (scv == 0) return;
+    bwrite(scv + 0xA4, 0);
+    wwrite(scv + 0x98, bldgUid);
+    wwrite(scv + 0x58, bx);
+    wwrite(scv + 0x5A, by);
+    dwwrite(scv + 0x5C, targetPtr);
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x4D, 30);
+}
+
+// 프로토스 프로브 정식 착공(오더 31)
+function startProtossBuild(probe, bldgUid, bx, by) {
+    if (probe == 0) return;
+    bwrite(probe + 0xA4, 0);
+    wwrite(probe + 0x98, bldgUid);
+    wwrite(probe + 0x58, bx);
+    wwrite(probe + 0x5A, by);
+    dwwrite(probe + 0x5C, 0);
+    bwrite(probe + 0x4E, 0);
+    bwrite(probe + 0x4D, 31);
+}
+
+// 테란 본건물 애드온 정식 착공(오더 36)
+function startAddonBuild(cc, addonUid) {
+    if (cc == 0) return;
+    const cx = wread(cc + 0x28);
+    const cy = wread(cc + 0x2A);
+    wwrite(cc + 0xC4, addonUid);
+    wwrite(cc + 0x58, cx);
+    wwrite(cc + 0x5A, cy);
+    dwwrite(cc + 0x5C, 0);
+    bwrite(cc + 0x4E, 0);
+    bwrite(cc + 0x4D, 36);
+}
+
+// ---- 슬롯 관리 ----
+function clearSlots() {
+    for (var i = 0; i < SLOTS; i++) {
+        slotUnit[i] = 0;
+        slotTarget[i] = 0;
+        slotState[i] = 0;
+        slotRole[i] = 0;
+        slotGroupSize[i] = 0;
+    }
+}
+
+function registerBuilder(u, mode, groupSize, role) {
+    if (u == 0) return SLOTS;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] == 0) {
+            slotUnit[i] = u;
+            slotTag[i] = bread(u + 0xA5);
+            slotType[i] = wread(u + 0x64);
+            slotTarget[i] = 0;
+            slotMode[i] = mode;
+            slotGroupSize[i] = groupSize;
+            slotState[i] = ST_WAIT;
+            slotRole[i] = role;
+            return i;
+        }
+    }
+    return SLOTS;
+}
+
+function bindRoleTarget(role, bldg) {
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] != 0 && slotRole[i] == role) {
+            slotTarget[i] = bldg;
+        }
+    }
+}
+
+function slotAlive(i) {
+    if (i >= SLOTS) return 0;
+    const u = slotUnit[i];
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != slotType[i]) return 0;
+    if (bread(u + 0xA5) != slotTag[i]) return 0;
+    return 1;
+}
+
+// ---- main.eps 인터페이스 ----
+function builderUnit(i) {
+    if (slotAlive(i) == 0) return 0;
+    return slotUnit[i];
+}
+
+function builderTarget(i) {
+    if (slotAlive(i) == 0) return 0;
+    return slotTarget[i];
+}
+
+function builderMode(i) {
+    return slotMode[i];
+}
+
+function groupSizeOf(i) {
+    return slotGroupSize[i];
+}
+
+function waitingAssign(i) {
+    if (slotState[i] == ST_WAIT && slotTarget[i] != 0) return 1;
+    return 0;
+}
+
+function isAssigned(i) {
+    if (slotState[i] == ST_ACTIVE) return 1;
+    return 0;
+}
+
+function onAssigned(i) {
+    slotState[i] = ST_ACTIVE;
+}
+
+function onReleased(i) {
+    slotState[i] = ST_RELEASED;
+    if (slotRole[i] == 4) nexReleased += 1;
+    if (slotRole[i] == 5) addReleased += 1;
+}
+
+// ---- 전역 DAT 무수정 감시 (16프레임마다 한 바퀴, 첫 바퀴가 기준값) ----
+function sumRange(epd, n) {
+    var s = 0;
+    for (var k = 0; k < n; k++) {
+        s += dwread_epd(epd + k);
+    }
+    return s;
+}
+
+function datChunk(k) {
+    if (k == 0) return sumRange(EPD(0x6644F8), 57);     // units.dat 비행체 번호
+    if (k == 1) return sumRange(EPD(0x664410), 57);     // units.dat 필요 칸
+    if (k == 2) return sumRange(EPD(0x6607C0), 114);    // units.dat 보조유닛 1
+    if (k == 3) return sumRange(EPD(0x6636B8), 57);     // units.dat 지상 무기
+    if (k == 4) return sumRange(EPD(0x6616E0), 57);     // units.dat 공중 무기
+    if (k == 5) return sumRange(EPD(0x660428), 114);    // units.dat 생산 시간
+    if (k == 6) return sumRange(EPD(0x656EB0), 65);     // weapons.dat 피해량
+    if (k == 7) return sumRange(EPD(0x656FB8), 32);     // weapons.dat 재사용 대기
+    if (k == 8) return sumRange(EPD(0x657470), 130);    // weapons.dat 최대 사거리
+    if (k == 9) return sumRange(EPD(0x664B00), 47);     // orders.dat
+    if (k == 10) return sumRange(EPD(0x665880), 47);    // orders.dat
+    if (k == 11) return sumRange(EPD(0x664A40), 47);    // orders.dat
+    if (k == 12) return sumRange(EPD(0x6C9EF8), 209);   // flingy.dat 최고 속도
+    if (k == 13) return sumRange(EPD(0x6C9C78), 104);   // flingy.dat 가속도
+    if (k == 14) return sumRange(EPD(0x6C9858), 52);    // flingy.dat 이동 방식
+    return sumRange(EPD(0x660988), 57);                 // units.dat 제공 칸
+}
+
+function datTick() {
+    const k = t % 16;
+    const s = datChunk(k);
+    if (t <= 16) datBase[k] = s;
+    else if (s != datBase[k]) datBad = 1;
+}
+
+function datClean() {
+    if (t <= 32) return 0;
+    if (datBad == 1) return 0;
+    return 1;
+}
+
+// ---- 무대 정리 ----
+function clearArena() {
+    clearSlots();
+    RemoveUnit(U_SCV, P1);
+    RemoveUnit(U_PROBE, P1);
+    RemoveUnit(U_DRONE, P1);
+    RemoveUnit(U_BC, P1);
+    RemoveUnit(U_CC, P1);
+    RemoveUnit(U_COMSAT, P1);
+    RemoveUnit(U_DEPOT, P1);
+    RemoveUnit(U_STARPORT, P1);
+    RemoveUnit(U_BUNKER, P1);
+    RemoveUnit(U_NEXUS, P1);
+    RemoveUnit(U_SCV, P2);
+    RemoveUnit(U_PROBE, P2);
+    RemoveUnit(U_DRONE, P2);
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P1, SetTo, 5000, Gas);
+    SetResources(P2, SetTo, 5000, Ore);
+    SetResources(P2, SetTo, 5000, Gas);
+}
+
+// ---- Act 1: 3종족 일꾼 6기(SCV 2, 프로브 2, 드론 2) vs 바닐라 1기 대조 ----
+function setupAct1() {
+    clearArena();
+    soloScv = 0;
+    coopScv = 0;
+    ccSolo = 0;
+    ccCoop = 0;
+    act1StartT = 0;
+    act1Done = 0;
+    act1DoneT = 0;
+    act1CoopTicks = 0;
+    act1SoloRem = 0;
+    act1Ok = 0;
+
+    // 좌측 대조군: 바닐라 SCV 1기가 P1 사령부(106) 착공 (1배속)
+    soloScv = spawnPtr(LOC_SPAWN, U_SCV, P1, 800, 624);
+    startTerranBuild(soloScv, U_CC, 800, 624, 0);
+
+    // 우측 기법군: 착공 SCV 1기 + 보조 5기(SCV 1, 프로브 2, 드론 2) = 총 6기
+    coopScv = spawnPtr(LOC_SPAWN, U_SCV, P1, 1216, 624);
+    startTerranBuild(coopScv, U_CC, 1216, 624, 0);
+
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 1124, 596), 7, 5, 1);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 1124, 652), 7, 5, 1);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 1308, 596), 7, 5, 1);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P1, 1308, 652), 7, 5, 1);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P1, 1216, 700), 7, 5, 1);
+
+    lookAt(1008, 624);
+}
+
+// ---- Act 2A: P1 5기 + P2 동맹 5기 = 10기 합동 10배속 건설 ----
+function setupAct2A() {
+    clearArena();
+    act2Sub = 0;
+    act2SubT = 0;
+    scv2A = 0;
+    cc2A = 0;
+    cc2AStartT = 0;
+    act2ADoneT = 0;
+    cc2ATicks = 0;
+    act2AOk = 0;
+
+    scv2A = spawnPtr(LOC_SPAWN, U_SCV, P1, 1024, 592);
+    startTerranBuild(scv2A, U_CC, 1024, 592, 0);
+
+    // P1 보조 4기 (좌측 빨강)
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 928, 560), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 928, 608), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 928, 656), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P1, 984, 676), 7, 9, 2);
+
+    // P2 동맹 5기 (우측 파랑)
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P2, 1120, 560), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P2, 1120, 608), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P2, 1120, 656), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P2, 1064, 676), 7, 9, 2);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P2, 1024, 512), 7, 9, 2);
+
+    lookAt(1024, 608);
+}
+
+// ---- Act 2B: 528px 이격 방벽 너머 배틀크루저 4기 상태 1 원격 궤도 건설 ----
+function setupAct2B() {
+    clearArena();
+    act2Sub = 1;
+    act2SubT = 0;
+    scv2B = 0;
+    sp2B = 0;
+    sp2BStartT = 0;
+    sp2BFinT = 0;
+    sp2BTicks = 0;
+    bcMaxMove = 0;
+    act2BOk = 0;
+
+    // 중앙 수직 방벽 (무적 벙커 5채)
+    makeInvincible(spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1008, 448));
+    makeInvincible(spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1008, 512));
+    makeInvincible(spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1008, 576));
+    makeInvincible(spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1008, 640));
+    makeInvincible(spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1008, 704));
+
+    // 좌측 배틀크루저 4기 (스타포트와 528px 이격, 서로 80px 간격으로 비행 밀림 방지)
+    bcUnit[0] = spawnPtr(LOC_SPAWN, U_BC, P1, 752, 480);
+    bcUnit[1] = spawnPtr(LOC_SPAWN, U_BC, P1, 752, 560);
+    bcUnit[2] = spawnPtr(LOC_SPAWN, U_BC, P1, 752, 640);
+    bcUnit[3] = spawnPtr(LOC_SPAWN, U_BC, P1, 752, 720);
+    for (var k = 0; k < 4; k++) {
+        holdPos(bcUnit[k]);
+        registerBuilder(bcUnit[k], 1, 4, 3);
+    }
+
+    // 우측 스타포트(114) 착공 SCV (착공 직후 제거하여 배틀크루저 4기 단독 원격 건설 실증)
+    scv2B = spawnPtr(LOC_SPAWN, U_SCV, P1, 1280, 624);
+    startTerranBuild(scv2B, U_STARPORT, 1280, 624, 0);
+
+    lookAt(1032, 616);
+}
+
+// ---- Act 3: 넥서스(오더 48) + 컴샛 애드온(오더 37) 조기 해제 + 보급고 파괴 회수 ----
+function setupAct3() {
+    clearArena();
+    nexProbe = 0;
+    nexBldg = 0;
+    nexReleased = 0;
+    addCC = 0;
+    addBldg = 0;
+    addReleased = 0;
+    addFinT = 0;
+    depScv = 0;
+    depBldg = 0;
+    depStartT = 0;
+    depKilled = 0;
+    depKillT = 0;
+    act3DoneT = 0;
+    nexShield = 0;
+    addComsatDelta = 0;
+    act3NexOk = 0;
+    act3AddOk = 0;
+    act3DepOk = 0;
+
+    // 좌측: 프로토스 넥서스(154, 오더 48) + SCV 5기 가속 후 N+1 조기 해제
+    nexProbe = spawnPtr(LOC_SPAWN, U_PROBE, P1, 800, 628);
+    startProtossBuild(nexProbe, U_NEXUS, 800, 560);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 712, 528), 7, 5, 4);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 712, 576), 7, 5, 4);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 712, 624), 7, 5, 4);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 888, 528), 7, 5, 4);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 888, 576), 7, 5, 4);
+
+    // 우측: 테란 사령부(106) -> 컴샛 애드온(107, 오더 37) + 일꾼 4기 가속 후 N+1 조기 해제
+    addComsatBase = comsatCountP1();
+    addCC = spawnPtr(LOC_SPAWN, U_CC, P1, 1088, 560);
+    startAddonBuild(addCC, U_COMSAT);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 1244, 552), 7, 4, 5);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 1244, 600), 7, 4, 5);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 1184, 512), 7, 4, 5);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P1, 1184, 636), 7, 4, 5);
+
+    // 하단: 테란 보급고(109) + 5기 건설 중 강제 파괴 안전 회수
+    depScv = spawnPtr(LOC_SPAWN, U_SCV, P1, 1008, 704);
+    startTerranBuild(depScv, U_DEPOT, 1008, 704, 0);
+    depHelper[0] = depScv;
+    depHelper[1] = spawnPtr(LOC_SPAWN, U_SCV, P1, 932, 688);
+    depHelper[2] = spawnPtr(LOC_SPAWN, U_PROBE, P1, 932, 724);
+    depHelper[3] = spawnPtr(LOC_SPAWN, U_SCV, P1, 1084, 688);
+    depHelper[4] = spawnPtr(LOC_SPAWN, U_PROBE, P1, 1084, 724);
+    for (var k = 1; k < 5; k++) {
+        registerBuilder(depHelper[k], 7, 4, 6);
+    }
+
+    lookAt(1024, 616);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    if (n == 1) setupAct1();
+    else if (n == 2) setupAct2A();
+    else if (n == 3) setupAct3();
+}
+
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    clearLocFlags(LOC_SPAWN);
+    clearLocFlags(LOC_KILL);
+
+    // P1, P2 상호 동맹 고정 (싱글과 2창 동일 동작)
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(P1);
+
+    // 경기장과 추가 점검 구역 영구 시야
+    spawnPtr(LOC_SPAWN, U_REVEALER, P1, 800, 608);
+    spawnPtr(LOC_SPAWN, U_REVEALER, P1, 1216, 608);
+    spawnPtr(LOC_SPAWN, U_REVEALER, P1, 1536, 1536);
+    spawnPtr(LOC_SPAWN, U_REVEALER, P1, 1760, 1536);
+    spawnPtr(LOC_SPAWN, U_REVEALER, P2, 800, 608);
+    spawnPtr(LOC_SPAWN, U_REVEALER, P2, 1216, 608);
+
+    startAct(1);
+}
+
+// ---- 막 진행 ----
+function runAct1() {
+    if (ccSolo == 0 && soloScv != 0 && bread(soloScv + 0x4D) == 33) {
+        const b = dwread(soloScv + 0x5C);
+        if (b != 0) ccSolo = b;
+    }
+    if (ccCoop == 0 && coopScv != 0 && bread(coopScv + 0x4D) == 33) {
+        const b = dwread(coopScv + 0x5C);
+        if (b != 0) {
+            ccCoop = b;
+            act1StartT = actT;
+            bindRoleTarget(1, ccCoop);
+        }
+    }
+    if (ccCoop != 0 && act1Done == 0 && T.isCompleted(ccCoop) == 1) {
+        act1Done = 1;
+        act1DoneT = actT;
+        const ticks = actT - act1StartT;
+        var rem = 0;
+        if (ccSolo != 0) rem = wread(ccSolo + 0xAC);
+        act1CoopTicks = ticks;
+        act1SoloRem = rem;
+        if (ticks > 0 && ticks * 4 < 1800 && rem > 1000) act1Ok = 1;
+    }
+    if (isMulti != 0 && replay == 0) {
+        if ((act1Done == 1 && actT >= act1DoneT + 48) || actT > 540) startAct(2);
+    }
+}
+
+function runAct2() {
+    act2SubT += 1;
+    if (act2Sub == 0) {
+        if (cc2A == 0 && scv2A != 0 && bread(scv2A + 0x4D) == 33) {
+            const b = dwread(scv2A + 0x5C);
+            if (b != 0) {
+                cc2A = b;
+                cc2AStartT = act2SubT;
+                bindRoleTarget(2, cc2A);
+            }
+        }
+        if (cc2A != 0 && act2ADoneT == 0 && T.isCompleted(cc2A) == 1) {
+            act2ADoneT = act2SubT;
+            const ticks = act2SubT - cc2AStartT;
+            cc2ATicks = ticks;
+            if (ticks > 0 && ticks < 320) act2AOk = 1;
+        }
+        if ((act2ADoneT > 0 && act2SubT >= act2ADoneT + 36) || act2SubT > 360) setupAct2B();
+        return;
+    }
+
+    // Act 2B: 배틀크루저 4기 원격 스타포트 건설
+    if (sp2B == 0 && scv2B != 0 && bread(scv2B + 0x4D) == 33) {
+        const b = dwread(scv2B + 0x5C);
+        if (b != 0) {
+            sp2B = b;
+            sp2BStartT = act2SubT;
+            RemoveUnit(U_SCV, P1);
+            for (var k = 0; k < 4; k++) {
+                if (bcUnit[k] != 0) {
+                    bcBaseX[k] = wread(bcUnit[k] + 0x28);
+                    bcBaseY[k] = wread(bcUnit[k] + 0x2A);
+                }
+            }
+            bindRoleTarget(3, sp2B);
+        }
+    }
+    if (sp2B != 0) {
+        for (var k = 0; k < 4; k++) {
+            if (T.isAliveUnit(bcUnit[k]) == 1) {
+                const d = chebDist(bcUnit[k], bcBaseX[k], bcBaseY[k]);
+                if (d > bcMaxMove) bcMaxMove = d;
+            }
+        }
+        if (sp2BFinT == 0 && T.isCompleted(sp2B) == 1) {
+            sp2BFinT = act2SubT;
+            sp2BTicks = act2SubT - sp2BStartT;
+        }
+        if (sp2BFinT > 0 && act2SubT == sp2BFinT + 12) {
+            var allIdle = 1;
+            for (var k = 0; k < 4; k++) {
+                if (T.isAliveUnit(bcUnit[k]) == 0 || bread(bcUnit[k] + 0x4D) == 33) allIdle = 0;
+            }
+            if (bcMaxMove == 0 && allIdle == 1 && sp2BTicks > 0 && sp2BTicks < 380) {
+                act2BOk = 1;
+            }
+        }
+    }
+    if (isMulti != 0 && replay == 0) {
+        if ((sp2BFinT > 0 && act2SubT >= sp2BFinT + 42) || act2SubT > 440) startAct(3);
+    }
+}
+
+function runAct3() {
+    // 1) 넥서스(오더 48) 포인터 획득 및 완공 검증
+    if (nexBldg == 0 && nexProbe != 0) {
+        const b = dwread(nexProbe + 0x5C);
+        if (b != 0 && wread(b + 0x64) == U_NEXUS) {
+            nexBldg = b;
+            bindRoleTarget(4, nexBldg);
+        }
+    }
+    if (nexBldg != 0 && act3NexOk == 0 && T.isCompleted(nexBldg) == 1) {
+        const sh = dwread(nexBldg + 0x60) / 256;
+        nexShield = sh;
+        if (sh > 0 && nexReleased == 5) act3NexOk = 1;
+    }
+
+    // 2) 컴샛 애드온(오더 37) 포인터 획득 및 완공 수 증가량(+1) 검증
+    if (addBldg == 0 && addCC != 0) {
+        const a = dwread(addCC + 0xEC);
+        if (a != 0) {
+            addBldg = a;
+            bindRoleTarget(5, addBldg);
+        }
+    }
+    if (addBldg != 0 && addFinT == 0 && T.isCompleted(addBldg) == 1) {
+        addFinT = actT;
+    }
+    if (addFinT > 0 && actT == addFinT + 12) {
+        const delta = comsatCountP1() - addComsatBase;
+        addComsatDelta = delta;
+        if (delta == 1 && addReleased == 4) act3AddOk = 1;
+    }
+
+    // 3) 보급고 건설 중 파괴 안전 회수
+    if (depBldg == 0 && depScv != 0 && bread(depScv + 0x4D) == 33) {
+        const b = dwread(depScv + 0x5C);
+        if (b != 0) {
+            depBldg = b;
+            depStartT = actT;
+            bindRoleTarget(6, depBldg);
+        }
+    }
+    if (depBldg != 0 && depKilled == 0 && actT >= depStartT + 48) {
+        killAt(depBldg, U_DEPOT, 16);
+        depKilled = 1;
+        depKillT = actT;
+    }
+    if (depKilled == 1 && actT == depKillT + 24) {
+        var safe = 1;
+        if (T.isAliveUnit(depBldg) == 1) safe = 0;
+        for (var k = 0; k < 5; k++) {
+            if (T.isAliveUnit(depHelper[k]) == 0 || bread(depHelper[k] + 0x4D) == 33) safe = 0;
+        }
+        if (safe == 1) act3DepOk = 1;
+    }
+
+    if (isMulti != 0 && replay == 0) {
+        const allDone = (act3NexOk == 1 && act3AddOk == 1 && act3DepOk == 1) ? 1 : 0;
+        if (allDone == 1 && act3DoneT == 0) act3DoneT = actT;
+        if ((act3DoneT > 0 && actT >= act3DoneT + 36) || actT > 480) {
+            act = 4;
+            actT = 0;
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 (Deaths P8 219 == 1, 공개 재생 미실행) ----
+function actsPassed() {
+    if (act1Ok != 1 || act2AOk != 1 || act2BOk != 1) return 0;
+    if (act3NexOk != 1 || act3AddOk != 1 || act3DepOk != 1) return 0;
+    return 1;
+}
+
+function stressSetup() {
+    clearSlots();
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P1, SetTo, 5000, Gas);
+
+    // Bit 1 준비: 미완성 보급고 + 미완성 리파이너리 + 비일꾼(배틀크루저, 마린) + 일꾼
+    s1ScvD = spawnPtr(LOC_SPAWN, U_SCV, P1, 1488, 1408);
+    startTerranBuild(s1ScvD, U_DEPOT, 1488, 1408, 0);
+
+    s1Geyser = spawnPtr(LOC_SPAWN, U_GEYSER, P1, 1472, 1600);
+    if (s1Geyser != 0) {
+        const gx = wread(s1Geyser + 0x28);
+        const gy = wread(s1Geyser + 0x2A);
+        boxLoc(LOC_SPAWN, gx, gy, 16);
+        GiveUnits(1, U_GEYSER, P1, LOC_SPAWN, P12);
+        s1ScvR = spawnPtr(LOC_SPAWN, U_SCV, P1, gx, gy + 48);
+        startTerranBuild(s1ScvR, U_REFINERY, gx, gy, s1Geyser);
+        if (s1ScvR != 0) bwrite(s1ScvR + 0x4E, 1);
+    }
+    s1BC = spawnPtr(LOC_SPAWN, U_BC, P1, 1360, 1408);
+    s1Marine = spawnPtr(LOC_SPAWN, U_MARINE, P1, 1360, 1472);
+    s1Scv2 = spawnPtr(LOC_SPAWN, U_SCV, P1, 1360, 1600);
+    holdPos(s1BC);
+    holdPos(s1Marine);
+    s1Phase = 1;
+
+    // Bit 2 준비: 애드온 이중 완공 방지 (6기 가속 + 조기 해제)
+    s2Base = comsatCountP1();
+    s2CC = spawnPtr(LOC_SPAWN, U_CC, P1, 1728, 1392);
+    startAddonBuild(s2CC, U_COMSAT);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 1884, 1376), 7, 6, 7);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_SCV, P1, 1884, 1408), 7, 6, 7);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 1884, 1440), 7, 6, 7);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_PROBE, P1, 1824, 1344), 7, 6, 7);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P1, 1824, 1472), 7, 6, 7);
+    registerBuilder(spawnPtr(LOC_SPAWN, U_DRONE, P1, 1792, 1472), 7, 6, 7);
+    s2Phase = 1;
+
+    // Bit 3 준비: 12기 일괄 state 7 투입 중 건물 파괴 2회
+    s3Worker[0] = spawnPtr(LOC_SPAWN, U_SCV, P1, 1668, 1620);
+    s3Worker[1] = spawnPtr(LOC_SPAWN, U_SCV, P1, 1668, 1660);
+    s3Worker[2] = spawnPtr(LOC_SPAWN, U_SCV, P1, 1668, 1700);
+    s3Worker[3] = spawnPtr(LOC_SPAWN, U_SCV, P1, 1708, 1728);
+    s3Worker[4] = spawnPtr(LOC_SPAWN, U_PROBE, P1, 1748, 1728);
+    s3Worker[5] = spawnPtr(LOC_SPAWN, U_PROBE, P1, 1788, 1728);
+    s3Worker[6] = spawnPtr(LOC_SPAWN, U_PROBE, P1, 1820, 1700);
+    s3Worker[7] = spawnPtr(LOC_SPAWN, U_PROBE, P1, 1820, 1660);
+    s3Worker[8] = spawnPtr(LOC_SPAWN, U_DRONE, P1, 1820, 1620);
+    s3Worker[9] = spawnPtr(LOC_SPAWN, U_DRONE, P1, 1788, 1600);
+    s3Worker[10] = spawnPtr(LOC_SPAWN, U_DRONE, P1, 1748, 1600);
+    s3Worker[11] = spawnPtr(LOC_SPAWN, U_DRONE, P1, 1708, 1600);
+    s3Scv = spawnPtr(LOC_SPAWN, U_SCV, P1, 1744, 1664);
+    startTerranBuild(s3Scv, U_DEPOT, 1744, 1664, 0);
+    s3Round = 1;
+    s3Phase = 1;
+}
+
+function tickStressBit1() {
+    if (s1Phase != 1) return;
+    if (s1Depot == 0 && s1ScvD != 0 && bread(s1ScvD + 0x4D) == 33) {
+        s1Depot = dwread(s1ScvD + 0x5C);
+    }
+    if (s1Ref == 0 && s1Geyser != 0 && wread(s1Geyser + 0x64) == U_REFINERY && T.isCompleted(s1Geyser) == 0) {
+        s1Ref = s1Geyser;
+    }
+    if (s1Depot != 0 && s1Ref != 0) {
+        var ok = 1;
+        // 1) 비일꾼 state 7 거부
+        if (T.assignCoopBuilder(s1BC, s1Depot, 7) != 0 || bread(s1BC + 0x4D) == 33) ok = 0;
+        // 2) 비일꾼 state 4 거부
+        if (T.assignCoopBuilder(s1Marine, s1Depot, 4) != 0 || bread(s1Marine + 0x4D) == 33) ok = 0;
+        // 3) 비일꾼 자기 소유 가스 건물 state 1 거부
+        if (T.assignCoopBuilder(s1BC, s1Ref, 1) != 0 || bread(s1BC + 0x4D) == 33) ok = 0;
+        // 4) 정상 허용: 비일꾼 state 1 비가스 건물 + 일꾼 state 7 가스 건물
+        if (T.assignCoopBuilder(s1BC, s1Depot, 1) != 1 || bread(s1BC + 0x4D) != 33 || bread(s1BC + 0x4E) != 1) ok = 0;
+        if (T.assignCoopBuilder(s1Scv2, s1Ref, 7) != 1 || bread(s1Scv2 + 0x4D) != 33 || bread(s1Scv2 + 0x4E) != 7) ok = 0;
+        s1Ok = ok;
+        s1Phase = 2;
+    } else if (stressT > 180) {
+        s1Phase = 2;
+    }
+}
+
+function tickStressBit2() {
+    if (s2Phase == 1) {
+        if (s2Addon == 0 && s2CC != 0) {
+            const a = dwread(s2CC + 0xEC);
+            if (a != 0) {
+                s2Addon = a;
+                bindRoleTarget(7, s2Addon);
+                s2Phase = 2;
+            }
+        }
+    } else if (s2Phase == 2) {
+        if (s2Addon != 0 && T.isCompleted(s2Addon) == 1) {
+            s2FinT = stressT;
+            s2Phase = 3;
+        }
+    } else if (s2Phase == 3) {
+        if (stressT >= s2FinT + 12) {
+            if (comsatCountP1() == s2Base + 1) s2Ok = 1;
+            s2Phase = 4;
+        }
+    }
+}
+
+function tickStressBit3() {
+    if (s3Phase == 1) {
+        if (s3Bldg == 0 && s3Scv != 0 && bread(s3Scv + 0x4D) == 33) {
+            const b = dwread(s3Scv + 0x5C);
+            if (b != 0) {
+                s3Bldg = b;
+                var assigned = 0;
+                for (var k = 0; k < 12; k++) {
+                    if (T.assignCoopBuilder(s3Worker[k], s3Bldg, 7) == 1) assigned += 1;
+                }
+                if (assigned == 12) {
+                    s3MarkT = stressT;
+                    s3Phase = 2;
+                } else {
+                    s3Phase = 9;
+                }
+            }
+        }
+    } else if (s3Phase == 2) {
+        if (stressT >= s3MarkT + 20) {
+            killAt(s3Bldg, U_DEPOT, 16);
+            s3MarkT = stressT;
+            s3Phase = 3;
+        }
+    } else if (s3Phase == 3) {
+        if (stressT >= s3MarkT + 16) {
+            var ok = 1;
+            if (T.isAliveUnit(s3Bldg) == 1) ok = 0;
+            for (var k = 0; k < 12; k++) {
+                if (T.isAliveUnit(s3Worker[k]) == 0 || bread(s3Worker[k] + 0x4D) == 33) ok = 0;
+            }
+            if (ok == 0) {
+                s3Phase = 9;
+            } else if (s3Round == 1) {
+                s3Round = 2;
+                s3Bldg = 0;
+                s3Scv = spawnPtr(LOC_SPAWN, U_SCV, P1, 1744, 1824);
+                startTerranBuild(s3Scv, U_DEPOT, 1744, 1824, 0);
+                s3Phase = 1;
+            } else {
+                s3Ok = 1;
+                s3Phase = 4;
+            }
+        }
+    }
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stressActs == 1 && datClean() == 1) m = m | 1;
+    if (s1Ok == 1) m = m | 2;
+    if (s2Ok == 1) m = m | 4;
+    if (s3Ok == 1) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressPass = 1;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    if (stressT == 1) {
+        stressActs = actsPassed();
+        stressSetup();
+    }
+    tickStressBit1();
+    tickStressBit2();
+    tickStressBit3();
+    if (s1Phase >= 2 && s2Phase >= 4 && s3Phase >= 4) finalizeStress();
+    else if (stressT > 480) finalizeStress();
+}
+
+// ---- main.eps 진입점 ----
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    datTick();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1CoopTicks, 202);
+    SetDeaths(P8, SetTo, act1SoloRem, 203);
+    SetDeaths(P8, SetTo, act1Ok, 204);
+    SetDeaths(P8, SetTo, act2AOk, 205);
+    SetDeaths(P8, SetTo, act2BOk, 206);
+    SetDeaths(P8, SetTo, act3NexOk, 207);
+    SetDeaths(P8, SetTo, act3AddOk, 208);
+    SetDeaths(P8, SetTo, act3DepOk, 209);
+    SetDeaths(P8, SetTo, cc2ATicks, 210);
+    SetDeaths(P8, SetTo, sp2BTicks, 211);
+    SetDeaths(P8, SetTo, bcMaxMove, 212);
+    SetDeaths(P8, SetTo, nexShield, 213);
+    SetDeaths(P8, SetTo, addComsatDelta, 214);
+    SetDeaths(P8, SetTo, datClean(), 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    SetDeaths(P8, SetTo, dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Guard and swarm stress checks  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Verifying non-worker guard, addon single finish, 12-worker cancel");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 1) {
+        var rSolo = 0;
+        var rCoop = 0;
+        if (ccSolo != 0) rSolo = wread(ccSolo + 0xAC);
+        if (ccCoop != 0) rCoop = wread(ccCoop + 0xAC);
+        printAt(8, "\x03[Act 1/3] \x043-Race 6-Worker Coop vs Vanilla  \x07Left: {}  Right: {}", rSolo, rCoop);
+        printAt(9, "\x04Left: 1 SCV (1x)   Right: 2 SCV + 2 Probe + 2 Drone (6x speed)");
+        printAt(10, "\x07[J] 3-Race 6x   \x04[K] 2P Ally & Orbital   [L] Early Release");
+    } else if (act == 2) {
+        if (act2Sub == 0) {
+            var r2A = 0;
+            if (cc2A != 0) r2A = wread(cc2A + 0xAC);
+            printAt(8, "\x03[Act 2/3] \x04Allied 10-Worker Swarm (P1 + P2)  \x07Remain: {}", r2A);
+            printAt(9, "\x045 Red P1 workers + 5 Blue P2 allies weld one Command Center at 10x");
+        } else {
+            var r2B = 0;
+            if (sp2B != 0) r2B = wread(sp2B + 0xAC);
+            printAt(8, "\x03[Act 2/3] \x04Orbital Remote Build Across Wall  \x07Remain: {}  Move: {} px", r2B, bcMaxMove);
+            printAt(9, "\x044 Battlecruisers build a Starport 528 px away without moving");
+        }
+        printAt(10, "\x04[J] 3-Race 6x   \x07[K] 2P Ally & Orbital   \x04[L] Early Release");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Early Release & Mid-Build Cancel  \x07Nexus: {}  Addon: {}  Cancel: {}", act3NexOk, act3AddOk, act3DepOk);
+        printAt(9, "\x04Helpers detach before finish for Nexus warp and single Comsat finish");
+        printAt(10, "\x04[J] 3-Race 6x   [K] 2P Ally & Orbital   \x07[L] Early Release");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04Coop Multi-Builder Demo Complete");
+        printAt(9, "\x04Press [J], [K], or [L] to replay any scene");
+        printAt(10, "\x07[J] 3-Race 6x   \x04[K] 2P Ally & Orbital   [L] Early Release");
+    }
+    setcurpl(cp);
+}

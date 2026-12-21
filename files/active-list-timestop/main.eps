@@ -1,0 +1,358 @@
+// active-list-timestop 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT = 0x628438;
+
+var t = 0;
+var tailAnchor = 0;
+var top = 0;
+var bot = 0;
+
+var freezeX = 0;
+var freezeTimer = 0;
+
+var obsFrozen = 0;
+var obsHoldStill = 0;
+var obsBotGoneTopAlive = 0;
+var resumedStart = 0;
+var resumedMoved = 0;
+var obsResumedDone = 0;
+
+var stressTick = 0;
+var stressMask = 0;
+var stressOk = 0;
+var sTail = 0;
+var s1 = 0;
+var s2 = 0;
+var s2Frozen = 0;
+var s2HeldOk = 0;
+var s2Unf = 0;
+var s2Recycled = 0;
+var s3 = 0;
+var s3Frozen = 0;
+var s3ImmBlock = 0;
+var sAtt = 0;
+var sVic = 0;
+var s4PreTarget = 0;
+var s4Freeze = 0;
+var s4Dangling = 0;
+var s4Cleared = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Spot"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Spot"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnHalluZealot(x, y) {
+    boxLoc($L("Spot"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, "Protoss Zealot", $L("Spot"), P1, UnitProperty(hallucinated=True));
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function issueMove(u, x, y) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function issueAttackUnit(u, target) {
+    if (isAlive(u) == 0 || isAlive(target) == 0) return;
+    wwrite(u + 0x58, wread(target + 0x28));
+    wwrite(u + 0x5A, wread(target + 0x2A));
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 10);
+}
+
+function onPluginStart() {
+    // 중앙 시야 보강 (리빌러 목록 소속이라 활성 유닛 목록과 무관)
+    boxLoc($L("Spot"), 1024, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Spot"), P1);
+
+    // 1) 아래 대조 환영 생성 (1번째 활성 유닛)
+    bot = spawnHalluZealot(744, 976);
+    // 2) 화면 외곽 불멸 꼬리 앵커 마린 생성 (2번째 활성 유닛 -> 꼬리 고정)
+    tailAnchor = spawnPtr(0, P1, 192, 160);
+    if (tailAnchor != 0) {
+        dwwrite(tailAnchor + 0xDC, dwread(tailAnchor + 0xDC) | 0x04000000);
+    }
+    // 3) 위 정지 대상 환영 생성 (3번째 활성 유닛 -> 중간 노드)
+    top = spawnHalluZealot(744, 896);
+
+    if (top != 0) {
+        bwrite(top + 0x21, 64);
+        wwrite(top + 0x110, 200);
+        issueMove(top, 1312, 896);
+    }
+    if (bot != 0) {
+        bwrite(bot + 0x21, 64);
+        wwrite(bot + 0x110, 200);
+        issueMove(bot, 1312, 976);
+    }
+
+    boxLoc($L("Camera"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Camera"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 시연 종료 후 테스트 입력으로 tailAnchor 이동 시 Deaths P8 219 = 1 진입
+function tickStress() {
+    if (t >= 395 && Deaths(P8, Exactly, 0, 219) && isAlive(tailAnchor) == 1) {
+        if (bread(tailAnchor + 0x4D) == 6 && wread(tailAnchor + 0x58) >= 300) {
+            SetDeaths(P8, SetTo, 1, 219);
+            bwrite(tailAnchor + 0x4D, 3);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 보조 꼬리 앵커 확보 (목록 2기 이상 유지로 이후 생성 유닛이 꼬리에 가지 않게 고정)
+    if (stressTick == 1) {
+        sTail = spawnPtr(0, P1, 128, 160);
+        if (sTail != 0) {
+            dwwrite(sTail + 0xDC, dwread(sTail + 0xDC) | 0x04000000);
+        }
+    }
+
+    // 1) 이중 호출 차단, 머리 노드 재분리 및 재삽입, 꼬리 앵커 분리 거부
+    if (stressTick == 2) {
+        s1 = spawnPtr(65, P1, 832, 896);
+        const r1 = tech.freezeUnit(s1);
+        const r2 = tech.freezeUnit(s1);
+        const r3 = tech.unfreezeUnit(s1);
+        const r4 = tech.unfreezeUnit(s1);
+        var isHead = 0;
+        if (dwread(tech.FIRST_ACTIVE_UNIT) == s1) isHead = 1;
+        const r5 = tech.freezeUnit(s1);
+        const r6 = tech.unfreezeUnit(s1);
+        const r7 = tech.freezeUnit(sTail);
+        if (r1 == 1 && r2 == 0 && r3 == 1 && r4 == 0 && isHead == 1 && r5 == 1 && r6 == 1 && r7 == 0 && tech.isFrozen(sTail) == 0) {
+            stressMask |= 1;
+        }
+        RemoveUnit("Protoss Zealot", P1);
+    }
+
+    // 2) 정지 중 KillUnit -> 유지 -> unfreezeUnit 후 정상 사망 및 슬롯 회수
+    if (stressTick == 6) {
+        s2 = spawnPtr(65, P1, 960, 896);
+        s2Frozen = tech.freezeUnit(s2);
+    }
+    if (stressTick == 8) {
+        KillUnit("Protoss Zealot", P1);
+    }
+    if (stressTick == 14) {
+        if (s2Frozen == 1 && bread(s2 + 0x4D) == 0 && dwread(s2 + 0x0C) != 0 && tech.isFrozen(s2) == 1) {
+            s2HeldOk = 1;
+        }
+        s2Unf = tech.unfreezeUnit(s2);
+    }
+    if (stressTick >= 15 && stressTick <= 48 && s2Recycled == 0) {
+        if (s2HeldOk == 1 && s2Unf == 1 && dwread(s2 + 0x0C) == 0) {
+            s2Recycled = 1;
+            stressMask |= 2;
+        }
+    }
+
+    // 3) 정지 중 RemoveUnit -> isFrozen==0 및 unfreezeUnit==0 차단
+    if (stressTick == 50) {
+        s3 = spawnPtr(32, P1, 1088, 896);
+        s3Frozen = tech.freezeUnit(s3);
+    }
+    if (stressTick == 52) {
+        RemoveUnit("Terran Firebat", P1);
+        if (tech.isFrozen(s3) == 0 && tech.unfreezeUnit(s3) == 0) {
+            s3ImmBlock = 1;
+        }
+    }
+    if (stressTick == 60) {
+        if (s3Frozen == 1 && s3ImmBlock == 1 && tech.isFrozen(s3) == 0 && tech.unfreezeUnit(s3) == 0 && dwread(s3 + 0x0C) == 0) {
+            stressMask |= 4;
+        }
+    }
+
+    // 4) 공격 표적 v 제거 및 회수 후 unfreezeUnit(u) 시 u+0x5C==0 자동 정리 및 무크래시
+    if (stressTick == 62) {
+        sAtt = spawnPtr(0, P1, 960, 1000);
+        sVic = spawnPtr(7, P2, 1024, 1000);
+        if (sAtt != 0 && sVic != 0) {
+            bwrite(sAtt + 0x21, 64);
+            bwrite(sVic + 0x4D, 107);
+            issueAttackUnit(sAtt, sVic);
+        }
+    }
+    if (stressTick == 65) {
+        if (dwread(sAtt + 0x5C) == sVic) s4PreTarget = 1;
+        s4Freeze = tech.freezeUnit(sAtt);
+    }
+    if (stressTick == 67) {
+        RemoveUnit("Terran SCV", P2);
+    }
+    if (stressTick == 74) {
+        if (dwread(sVic + 0x0C) == 0 && dwread(sAtt + 0x5C) == sVic) s4Dangling = 1;
+        const unf = tech.unfreezeUnit(sAtt);
+        if (unf == 1 && dwread(sAtt + 0x5C) == 0) s4Cleared = 1;
+    }
+    if (stressTick == 86) {
+        if (s4PreTarget == 1 && s4Freeze == 1 && s4Dangling == 1 && s4Cleared == 1 && isAlive(sAtt) == 1 && dwread(sAtt + 0x5C) == 0) {
+            stressMask |= 8;
+        }
+        if (stressMask == 15) {
+            stressOk = 1;
+        }
+    }
+}
+
+function observe() {
+    var topTimer = 0;
+    var botTimer = 0;
+    var topX = 0;
+    if (isAlive(top) == 1) {
+        topTimer = wread(top + 0x110);
+        topX = wread(top + 0x28);
+    }
+    if (isAlive(bot) == 1) {
+        botTimer = wread(bot + 0x110);
+    }
+
+    SetDeaths(P8, SetTo, obsFrozen, 200);
+    SetDeaths(P8, SetTo, obsHoldStill, 201);
+    SetDeaths(P8, SetTo, obsBotGoneTopAlive, 202);
+    SetDeaths(P8, SetTo, obsResumedDone, 203);
+    SetDeaths(P8, SetTo, stressOk, 204);
+    SetDeaths(P8, SetTo, t, 205);
+    SetDeaths(P8, SetTo, topTimer, 206);
+    SetDeaths(P8, SetTo, botTimer, 207);
+    SetDeaths(P8, SetTo, topX, 208);
+    SetDeaths(P8, SetTo, stressMask, 209);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    if (t == 1) {
+        if (isAlive(top) == 1) {
+            wwrite(top + 0x110, 200);
+            issueMove(top, 1312, 896);
+        }
+        if (isAlive(bot) == 1) {
+            wwrite(bot + 0x110, 200);
+            issueMove(bot, 1312, 976);
+        }
+    }
+
+    // 2초(48프레임): 위 환영 질럿만 활성 목록에서 분리
+    if (t == 48) {
+        const ret = tech.freezeUnit(top);
+        if (ret == 1 && tech.isFrozen(top) == 1) {
+            obsFrozen = 1;
+            freezeX = wread(top + 0x28);
+            freezeTimer = wread(top + 0x110);
+        }
+    }
+
+    // 정지 유지 120프레임 경과 확인 (t=168)
+    if (t == 168) {
+        if (obsFrozen == 1 && tech.isFrozen(top) == 1 && isAlive(top) == 1 && isAlive(bot) == 1) {
+            if (wread(top + 0x28) == freezeX && wread(top + 0x110) == freezeTimer) {
+                if (wread(bot + 0x28) > freezeX + 100 && wread(bot + 0x110) + 100 < freezeTimer) {
+                    obsHoldStill = 1;
+                }
+            }
+        }
+    }
+
+    // 아래 대조 환영 먼저 소멸, 위 정지 환영 생존 및 동결 유지 확인 (t=220)
+    if (t == 220) {
+        if (obsHoldStill == 1 && dwread(bot + 0x0C) == 0 && isAlive(bot) == 0) {
+            if (tech.isFrozen(top) == 1 && isAlive(top) == 1) {
+                if (wread(top + 0x28) == freezeX && wread(top + 0x110) == freezeTimer) {
+                    obsBotGoneTopAlive = 1;
+                }
+            }
+        }
+    }
+
+    // 아래 소멸 후 위 환영 재삽입 (t=224)
+    if (t == 224) {
+        const unf = tech.unfreezeUnit(top);
+        if (unf == 1 && tech.isFrozen(top) == 0 && dwread(tech.FIRST_ACTIVE_UNIT) == top) {
+            resumedStart = 1;
+        }
+    }
+
+    // 재개 후 우측 전진 및 최종 소멸 확인
+    if (t >= 225 && t <= 392 && resumedStart == 1) {
+        if (resumedMoved == 0 && isAlive(top) == 1) {
+            if (wread(top + 0x28) >= freezeX + 100 && wread(top + 0x110) + 40 < freezeTimer) {
+                resumedMoved = 1;
+            }
+        }
+        if (resumedMoved == 1 && obsResumedDone == 0 && dwread(top + 0x0C) == 0 && isAlive(top) == 0) {
+            obsResumedDone = 1;
+        }
+    }
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 392) {
+        const topAlive = isAlive(top);
+        const botAlive = isAlive(bot);
+        var hudTopX = 0;
+        var hudTopT = 0;
+        var hudBotX = 0;
+        var hudBotT = 0;
+        if (topAlive == 1) {
+            hudTopX = wread(top + 0x28);
+            hudTopT = wread(top + 0x110);
+        }
+        if (botAlive == 1) {
+            hudBotX = wread(bot + 0x28);
+            hudBotT = wread(bot + 0x110);
+        }
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 48) {
+            eprintf("\x03[Active] \x04Top(Active): X={} Timer={}   \x07Bottom(Normal): X={} Timer={}", hudTopX, hudTopT, hudBotX, hudBotT);
+        } else if (t < 224) {
+            if (botAlive == 1) {
+                eprintf("\x03[Frozen] \x07Top(Frozen): X={} Timer={}   \x04Bottom(Normal): X={} Timer={}", hudTopX, hudTopT, hudBotX, hudBotT);
+            } else {
+                eprintf("\x03[Frozen] \x07Top(Frozen): X={} Timer={}   \x04Bottom(Normal): Expired", hudTopX, hudTopT);
+            }
+        } else {
+            if (topAlive == 1) {
+                eprintf("\x03[Resumed] \x07Top(Active): X={} Timer={}   \x04Bottom(Normal): Expired", hudTopX, hudTopT);
+            } else {
+                eprintf("\x03[Done] \x07Top(Active): Expired   \x04Bottom(Normal): Expired");
+            }
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

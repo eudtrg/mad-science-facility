@@ -1,0 +1,35 @@
+// nuke-percent-hp-slayer: 럴커 가시 무기(W109) + 핵 폭발 공식(5) + 크기별 피해 배율 시연 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+
+    // 럴커 가시(W109)에 핵 2/3 공식과 방어 무시 크기별 배율 적용 (소형 0 -> 0.5 피해, 대형 38/256 -> 약 9.89%)
+    T.enablePercentSlayer(256, 9);
+    T.setDamageFactor(T.DT_IGNORE_ARMOR, T.SZ_SMALL, 0);
+    T.setDamageFactor(T.DT_IGNORE_ARMOR, T.SZ_LARGE, 38);
+    T.setSlayerSplash(32, 32);
+
+    S.startPhase1();
+}
+
+function afterTriggerExec() {
+    S.updateStage();
+    S.drawHud();
+
+    // 막 전환 시 스플래시 반경을 맞추고 다음 무대를 배치 (4막은 20기 동시 타격 확인용 240px)
+    var nextPhase = S.takePhaseTransition();
+    if (nextPhase == 2) {
+        T.setSlayerSplash(32, 32);
+        S.startPhase2();
+    } else if (nextPhase == 3) {
+        T.setSlayerSplash(32, 32);
+        S.startPhase3();
+    } else if (nextPhase == 4) {
+        T.setSlayerSplash(240, 240);
+        S.startPhase4();
+    }
+
+    SetMemory(0x6509A0, SetTo, 0);
+}

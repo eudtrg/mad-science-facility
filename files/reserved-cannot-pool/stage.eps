@@ -1,0 +1,974 @@
+// reserved-cannot-pool 시연 무대: 1,700칸 채우기, 예약 칸 장부, J K L 장면, 키 입력, 추가 점검, HUD
+// 예약 풀 핵심 동작(꽂기, 빠른 반납 표시, 승격)은 main.eps가 tech.eps로 실행하고,
+// 여기서는 요청을 내고 생성 결과를 확인한다. 장면 분기는 동기 상태 변수로만 움직인다.
+import tech as T;
+
+const USED_UNITS = 0x6283F0;    // 사용 중인 CUnit 칸 수 (1,700이면 생성 실패)
+const FREE_TAIL = 0x62843C;     // 빈 목록 꼬리
+const VK_ARRAY = 0x596A18;      // 로컬 키 상태 (1인 체험 키 감지 전용)
+
+const UID_MARINE = 0;
+const UID_TANK = 5;
+const UID_BC = 12;
+const UID_TANK_SIEGE = 30;
+const UID_DRAGOON = 66;
+const UID_ARCHON = 68;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+const UID_T_BEACON = 195;
+const UID_P_BEACON = 196;
+
+const CAM_X = 992;
+const CAM_Y = 1024;
+const PAD_Y = 992;
+const PAD_L_X = 848;
+const PAD_R_X = 1136;
+
+const L_WORK = $L("Location 1");
+const L_LEFT = $L("Location 2");
+const L_RIGHT = $L("Location 3");
+const L_FILL = $L("Location 4");
+
+const POOL_CAP = 16;
+const FILL_BATCH = 40;
+const ACT2_HOLD = 18;
+const ACT_TIMEOUT = 90;
+const STRESS_LIMIT = 240;
+const STRESS_CYCLES = 8;
+const STEP_HALT = 99;
+
+// 예약 칸 상태
+const SLOT_FREE = 0;        // 떼어 둔 채 비어 있음 (빈 목록 밖)
+const SLOT_ACTIVE = 1;      // 경기장 유닛이 쓰는 중
+const SLOT_RECLAIMING = 2;  // 유닛이 사라져 빈 목록 복귀를 기다림
+const SLOT_WATCH = 3;       // 장면이 반납 프레임을 재는 중
+
+// main.eps가 받는 예약 풀 동작 요청
+const REQ_NONE = 0;
+const REQ_PLUG_PAIR = 1;
+const REQ_PLUG = 2;
+const REQ_FAST_KILL = 3;
+const REQ_PROMOTE = 4;
+
+// 요청을 낸 장면 단계
+const TAG_ACT1_TANK = 1;
+const TAG_ACT2_BC = 2;
+const TAG_ACT2_ARCHON = 3;
+const TAG_ACT3_TANK = 4;
+const TAG_ACT3_HERO = 5;
+const TAG_ACT3_CYCLE = 6;
+
+// 예약 풀 장부
+const poolPtr = EUDArray(16);
+const poolState = EUDArray(16);
+var reservedCnt = 0;
+var poolFreeCnt = 0;
+var intrusions = 0;
+var halluLeak = 0;
+
+// 채우기
+var t = 0;
+var satReady = 0;
+var capUsed = 0;
+var fillIdx = 0;
+var anchorP1 = 0;
+
+// 장면 진행
+var phase = 0;
+var subStep = 0;
+var subTimer = 0;
+
+// 요청 넘겨주기
+var pendingReq = 0;
+var pendingTag = 0;
+var pendingIdxA = 0;
+var pendingIdxB = 0;
+var curReq = 0;
+var curTag = 0;
+var curIdxA = 0;
+var curIdxB = 0;
+var killUid = 0;
+var cbWait = 0;
+
+// 장면 1
+var act1UsedBefore = 0;
+var act1VanillaFail = 0;
+var act1TankOk = 0;
+
+// 장면 2
+var bcSlow = 0;
+var bcFast = 0;
+var act2KillTick = 0;
+var act2FastGap = 0;
+var act2SlowGap = 0;
+var act2FastDone = 0;
+var act2SlowDone = 0;
+var act2SamePtrOk = 0;
+
+// 장면 3
+var act3Hero = 0;
+var act3Uid = 12;
+var act3KillTick = 0;
+var act3Cycles = 0;
+var act3MatchCnt = 0;
+
+// 키 표시
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+const keyPrev = EUDArray(4);
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stWait = 0;
+var stOk = 0;
+var stBaseUsed = 0;
+var stKillTick = 0;
+var stFastGap = 0;
+var stSlowGap = 0;
+var stFastDone = 0;
+var stSlowDone = 0;
+var stCycle = 0;
+var stCycleMatch = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stDyingGuardOk = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+// 패드 표지 Protoss Beacon을 P1로 만든 뒤 무적을 걸고 그 1기만 P12에게 넘긴다
+function spawnPadBeacon(x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, UID_P_BEACON, L_WORK, P1);
+    boxLoc(L_WORK, x, y, 24);
+    SetInvincibility(Enable, UID_P_BEACON, P1, L_WORK);
+    GiveUnits(1, UID_P_BEACON, P1, L_WORK, P12);
+}
+
+function isAlive(u) {
+    if (T.isCUnitPtr(u) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// 유닛 자리에 작은 로케이션을 씌워 그 1기만 죽인다 (유닛 종류는 상수 분기로 넘긴다)
+function killUnit(uid, u) {
+    if (isAlive(u) == 0) return;
+    boxLoc(L_WORK, wread(u + 0x28), wread(u + 0x2A), 6);
+    if (uid == UID_BC) {
+        KillUnitAt(1, UID_BC, L_WORK, P1);
+    } else if (uid == UID_ARCHON) {
+        KillUnitAt(1, UID_ARCHON, L_WORK, P1);
+    } else if (uid == UID_DRAGOON) {
+        KillUnitAt(1, UID_DRAGOON, L_WORK, P1);
+    } else if (uid == UID_MARINE) {
+        KillUnitAt(1, UID_MARINE, L_WORK, P1);
+    } else if (uid == UID_TANK) {
+        KillUnitAt(1, UID_TANK, L_WORK, P1);
+    }
+}
+
+// 빠른 반납 뒤 같은 칸에 새로 만든 유닛에 환영 비트가 남았는지 센다
+function checkHallu(k) {
+    if (dwread(k + 0x0C) == 0) return;
+    if ((dwread(k + 0xDC) & 0x40000000) != 0) halluLeak += 1;
+}
+
+// --- 예약 칸 장부 ---
+
+function setReservedCount(n) {
+    reservedCnt = n;
+    for (var i = 0; i < n; i++) {
+        poolState[i] = SLOT_FREE;
+    }
+}
+
+function freePoolCount() {
+    var n = 0;
+    for (var i = 0; i < reservedCnt; i++) {
+        if (poolState[i] == SLOT_FREE) n += 1;
+    }
+    return n;
+}
+
+// 16칸이 모두 떼어진 채 비어 있고 일반 생성이 막혀 있으면 1
+function poolReady() {
+    if (reservedCnt != POOL_CAP) return 0;
+    if (freePoolCount() != POOL_CAP) return 0;
+    if (dwread(T.NEXT_UNIT) != 0) return 0;
+    return 1;
+}
+
+// 꽂은 칸을 생성 직후 정리한다: 유닛이 들어갔으면 사용 중, 아니면 다시 떼어 둔다
+function settleSlot(i) {
+    var k = poolPtr[i];
+    if (dwread(k + 0x0C) != 0) {
+        poolState[i] = SLOT_ACTIVE;
+    } else {
+        T.detachFromFreeList(k);
+        poolState[i] = SLOT_FREE;
+    }
+}
+
+// 회수 대기나 반납 측정 중인 칸이 빈 목록에 돌아왔는데 머리·꼬리가 0으로 굳어 있으면 되살린다
+function syncWatchedSlots() {
+    for (var i = 0; i < reservedCnt; i++) {
+        var st = poolState[i];
+        if (st == SLOT_RECLAIMING || st == SLOT_WATCH) T.syncReturnedSlot(poolPtr[i]);
+    }
+}
+
+// 사망 대기 목록을 지나 빈 목록에 실제로 들어온 칸만 다시 떼어 풀로 돌린다
+function reclaimReturnedSlots() {
+    for (var i = 0; i < reservedCnt; i++) {
+        if (poolState[i] == SLOT_RECLAIMING) {
+            var k = poolPtr[i];
+            if (T.isInFreeList(k) == 1) {
+                if (T.detachFromFreeList(k) == 1) poolState[i] = SLOT_FREE;
+            }
+        }
+    }
+}
+
+// 비어 있어야 할 예약 칸에 다른 유닛이 들어왔는지 센다
+function watchPool() {
+    for (var i = 0; i < reservedCnt; i++) {
+        if (poolState[i] == SLOT_FREE) {
+            if (dwread(poolPtr[i] + 0x0C) != 0) intrusions += 1;
+        }
+    }
+}
+
+// --- main.eps와 주고받는 요청 ---
+
+function request(req, tag, ia, ib) {
+    pendingReq = req;
+    pendingTag = tag;
+    pendingIdxA = ia;
+    pendingIdxB = ib;
+}
+
+function pollAction() {
+    curReq = pendingReq;
+    curTag = pendingTag;
+    curIdxA = pendingIdxA;
+    curIdxB = pendingIdxB;
+    pendingReq = REQ_NONE;
+    if (curReq == REQ_PLUG_PAIR || curReq == REQ_PLUG || curReq == REQ_PROMOTE) cbWait = 1;
+    return curReq;
+}
+
+function getSlotA() {
+    return poolPtr[curIdxA];
+}
+
+function getSlotB() {
+    return poolPtr[curIdxB];
+}
+
+// --- 장면 정리 ---
+
+// 경기장 유닛만 지우고 쓰던 예약 칸을 회수 대기로 돌린다 (채움 유닛, 앵커, 패드는 남긴다)
+function clearArenaUnits() {
+    for (var i = 0; i < reservedCnt; i++) {
+        var st = poolState[i];
+        if (st == SLOT_ACTIVE || st == SLOT_WATCH) {
+            var k = poolPtr[i];
+            if (dwread(k + 0x0C) != 0 && bread(k + 0x4D) == 0) T.markFastReclaim(k);
+            poolState[i] = SLOT_RECLAIMING;
+        }
+    }
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_TANK_SIEGE, P1);
+    RemoveUnit(UID_BC, P1);
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_ARCHON, P1);
+    pendingReq = REQ_NONE;
+    cbWait = 0;
+    bcSlow = 0;
+    bcFast = 0;
+    act3Hero = 0;
+}
+
+// 요청이 거부되면 재던 칸을 회수 대기로 돌리고 키 입력을 기다린다
+function haltAct() {
+    for (var i = 0; i < reservedCnt; i++) {
+        if (poolState[i] == SLOT_WATCH) poolState[i] = SLOT_RECLAIMING;
+    }
+    subStep = STEP_HALT;
+}
+
+function beginAct(n) {
+    clearArenaUnits();
+    phase = n;
+    subStep = 0;
+    subTimer = 0;
+    centerCam();
+}
+
+// --- 장면 1: 1,700칸 캔낫에서 일반 생성 대 예약 칸 2칸 시즈 탱크 ---
+
+function startAct1() {
+    beginAct(1);
+    act1UsedBefore = 0;
+    act1VanillaFail = 0;
+    act1TankOk = 0;
+}
+
+function tickAct1() {
+    if (subStep == 0) {
+        if (poolReady() == 0) return;
+        act1UsedBefore = dwread(USED_UNITS);
+        CreateUnit(1, UID_MARINE, L_LEFT, P1);
+        if (dwread(USED_UNITS) == act1UsedBefore) act1VanillaFail = 1;
+        request(REQ_PLUG_PAIR, TAG_ACT1_TANK, 0, 1);
+        subStep = 1;
+    }
+}
+
+// --- 장면 2: 일반 사망 대 환영 비트 2프레임 반납과 같은 칸 재생성 ---
+
+function startAct2() {
+    beginAct(2);
+    act2KillTick = 0;
+    act2FastGap = 0;
+    act2SlowGap = 0;
+    act2FastDone = 0;
+    act2SlowDone = 0;
+    act2SamePtrOk = 0;
+}
+
+function tickAct2() {
+    if (subStep == 0) {
+        if (poolReady() == 0) return;
+        request(REQ_PLUG_PAIR, TAG_ACT2_BC, 0, 1);
+        subStep = 1;
+    } else if (subStep == 2) {
+        subTimer += 1;
+        if (subTimer < ACT2_HOLD) return;
+        act2KillTick = t;
+        killUnit(UID_BC, bcSlow);
+        poolState[0] = SLOT_WATCH;
+        poolState[1] = SLOT_WATCH;
+        killUid = UID_BC;
+        request(REQ_FAST_KILL, TAG_ACT2_BC, 1, 1);
+        subStep = 3;
+    } else if (subStep == 3) {
+        if (act2FastDone == 0 && T.isInFreeList(bcFast) == 1) {
+            act2FastGap = t - act2KillTick;
+            act2FastDone = 1;
+            request(REQ_PROMOTE, TAG_ACT2_ARCHON, 1, 1);
+        }
+        if (act2SlowDone == 0 && T.isInFreeList(bcSlow) == 1) {
+            act2SlowGap = t - act2KillTick;
+            act2SlowDone = 1;
+            T.detachFromFreeList(bcSlow);
+            poolState[0] = SLOT_FREE;
+        }
+        if (act2FastDone == 1 && act2SlowDone == 1) {
+            subStep = 4;
+        } else if (t - act2KillTick > ACT_TIMEOUT) {
+            haltAct();
+        }
+    }
+}
+
+// --- 장면 3: 예약 칸 탱크와 같은 칸 영웅 교대 ---
+
+function startAct3() {
+    beginAct(3);
+    act3Uid = UID_BC;
+    act3KillTick = 0;
+    act3Cycles = 0;
+    act3MatchCnt = 0;
+}
+
+function nextHeroUid(uid) {
+    if (uid == UID_BC) return UID_ARCHON;
+    if (uid == UID_ARCHON) return UID_DRAGOON;
+    return UID_BC;
+}
+
+// 오른쪽 패드에 영웅 1기를 만든다 (유닛 종류는 상수 분기로 넘긴다)
+function createRightHero(uid) {
+    setloc(L_RIGHT, PAD_R_X - 32, PAD_Y - 32, PAD_R_X + 32, PAD_Y + 32);
+    if (uid == UID_BC) {
+        CreateUnit(1, UID_BC, L_RIGHT, P1);
+    } else if (uid == UID_ARCHON) {
+        CreateUnit(1, UID_ARCHON, L_RIGHT, P1);
+    } else if (uid == UID_DRAGOON) {
+        CreateUnit(1, UID_DRAGOON, L_RIGHT, P1);
+    }
+}
+
+// 오른쪽 영웅을 빠른 반납으로 죽이고 같은 칸에 다음 유닛을 부른다
+function cycleAct3() {
+    if (subStep == STEP_HALT) {
+        startAct3();
+        return;
+    }
+    if (subStep != 4) return;
+    if (isAlive(act3Hero) == 0 || poolState[2] != SLOT_ACTIVE) {
+        startAct3();
+        return;
+    }
+    act3KillTick = t;
+    poolState[2] = SLOT_WATCH;
+    killUid = act3Uid;
+    request(REQ_FAST_KILL, TAG_ACT3_CYCLE, 2, 2);
+    subStep = 5;
+}
+
+function tickAct3() {
+    if (subStep == 0) {
+        if (poolReady() == 0) return;
+        request(REQ_PLUG_PAIR, TAG_ACT3_TANK, 0, 1);
+        subStep = 1;
+    } else if (subStep == 2) {
+        request(REQ_PLUG, TAG_ACT3_HERO, 2, 2);
+        subStep = 3;
+    } else if (subStep == 5) {
+        if (T.isInFreeList(act3Hero) == 1) {
+            request(REQ_PROMOTE, TAG_ACT3_CYCLE, 2, 2);
+            subStep = 6;
+        } else if (t - act3KillTick > ACT_TIMEOUT) {
+            haltAct();
+        }
+    }
+}
+
+// --- main.eps가 예약 풀 동작에 성공한 같은 프레임에 부르는 생성 단계 ---
+
+function onPairPlugged() {
+    cbWait = 0;
+    var k0 = poolPtr[0];
+    var k1 = poolPtr[1];
+    if (curTag == TAG_ACT1_TANK) {
+        var head = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_TANK, L_RIGHT, P1);
+        settleSlot(0);
+        settleSlot(1);
+        if (head == k0 && dwread(USED_UNITS) == act1UsedBefore + 2) {
+            if (wread(k0 + 0x64) == UID_TANK && dwread(k0 + 0x70) == k1 && dwread(T.NEXT_UNIT) == 0) act1TankOk = 1;
+        }
+        subStep = 2;
+    } else if (curTag == TAG_ACT2_BC) {
+        CreateUnit(1, UID_BC, L_LEFT, P1);
+        CreateUnit(1, UID_BC, L_RIGHT, P1);
+        settleSlot(0);
+        settleSlot(1);
+        bcSlow = k0;
+        bcFast = k1;
+        subStep = 2;
+        subTimer = 0;
+    } else if (curTag == TAG_ACT3_TANK) {
+        setloc(L_LEFT, PAD_L_X - 32, PAD_Y - 32, PAD_L_X + 32, PAD_Y + 32);
+        CreateUnit(1, UID_TANK, L_LEFT, P1);
+        settleSlot(0);
+        settleSlot(1);
+        if (poolState[0] == SLOT_ACTIVE && poolState[1] == SLOT_ACTIVE && wread(k0 + 0x64) == UID_TANK && dwread(k0 + 0x70) == k1) {
+            subStep = 2;
+        } else {
+            haltAct();
+        }
+    }
+}
+
+function onPlugged() {
+    cbWait = 0;
+    if (curTag == TAG_ACT3_HERO) {
+        act3Hero = poolPtr[2];
+        createRightHero(act3Uid);
+        settleSlot(2);
+        subStep = 4;
+    }
+}
+
+function killTargetForFastReclaim() {
+    killUnit(killUid, poolPtr[curIdxA]);
+}
+
+function onPromoted() {
+    cbWait = 0;
+    var k = poolPtr[curIdxA];
+    var before = dwread(T.NEXT_UNIT);
+    if (curTag == TAG_ACT2_ARCHON) {
+        CreateUnit(1, UID_ARCHON, L_RIGHT, P1);
+        if (before == k && dwread(T.NEXT_UNIT) == 0 && wread(k + 0x64) == UID_ARCHON) act2SamePtrOk = 1;
+        checkHallu(k);
+        settleSlot(curIdxA);
+    } else if (curTag == TAG_ACT3_CYCLE) {
+        var nextUid = nextHeroUid(act3Uid);
+        createRightHero(nextUid);
+        act3Cycles += 1;
+        if (before == k && wread(k + 0x64) == nextUid) act3MatchCnt += 1;
+        checkHallu(k);
+        act3Uid = nextUid;
+        settleSlot(curIdxA);
+        subStep = 4;
+    }
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStressStage(n) {
+    stStage = n;
+    stStep = 0;
+    stWait = 0;
+    stTimer = 0;
+}
+
+// 잘못된 포인터, 쓰는 칸, 떼어 둔 칸에 대한 가드가 아무것도 바꾸지 않는지 본다
+function stressGuards() {
+    var k0 = poolPtr[0];
+    var ok = 1;
+    if (T.isCUnitPtr(0) != 0) ok = 0;
+    if (T.isCUnitPtr(0x59CCA7) != 0) ok = 0;
+    if (T.isCUnitPtr(0x628299) != 0) ok = 0;
+    if (T.isInFreeList(0) != 0) ok = 0;
+    if (T.detachFromFreeList(0) != 0) ok = 0;
+    if (T.plugFreeHead(0) != 0) ok = 0;
+    if (T.plugFreeHeadPair(k0, k0) != 0) ok = 0;
+    if (T.markFastReclaim(0) != 0) ok = 0;
+    if (T.markFastReclaim(k0) != 0) ok = 0;
+    if (T.promoteToFreeHead(0) != 0) ok = 0;
+    if (T.promoteToFreeHead(k0) != 0) ok = 0;
+    if (T.isInFreeList(anchorP1) != 0) ok = 0;
+    if (T.plugFreeHead(anchorP1) != 0) ok = 0;
+    if (T.markFastReclaim(anchorP1) != 0) ok = 0;
+    if (dwread(T.NEXT_UNIT) != 0) ok = 0;
+    if (dwread(USED_UNITS) != stBaseUsed) ok = 0;
+    if (dwread(k0 + 0x00) != 0 || dwread(k0 + 0x04) != 0) ok = 0;
+    if (ok == 1) stressMask = stressMask | 1;
+}
+
+// 캔낫 상태 일반 생성 실패와 예약 2칸 시즈 탱크, 제거 직후 사망 대기 목록 가드
+function stressTank() {
+    var k0 = poolPtr[0];
+    var k1 = poolPtr[1];
+    if (stStep == 0) {
+        var ok = 1;
+        var used0 = dwread(USED_UNITS);
+        CreateUnit(1, UID_MARINE, L_LEFT, P1);
+        if (dwread(USED_UNITS) != used0) ok = 0;
+        if (T.plugFreeHeadPair(k0, k1) != 1) ok = 0;
+        var body = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_TANK, L_RIGHT, P1);
+        settleSlot(0);
+        settleSlot(1);
+        if (body != k0) ok = 0;
+        if (wread(k0 + 0x64) != UID_TANK) ok = 0;
+        if (dwread(k0 + 0x70) != k1) ok = 0;
+        if (dwread(USED_UNITS) != stBaseUsed + 2) ok = 0;
+        if (dwread(T.NEXT_UNIT) != 0) ok = 0;
+        RemoveUnit(UID_TANK, P1);
+        // 같은 프레임: 할당 표지는 이미 0이지만 아직 사망 대기 목록이라 떼기가 거부돼야 한다
+        if (dwread(k0 + 0x0C) == 0 && T.isInFreeList(k0) == 0 && T.detachFromFreeList(k0) == 0) stDyingGuardOk = 1;
+        if (poolState[0] == SLOT_ACTIVE) poolState[0] = SLOT_RECLAIMING;
+        if (poolState[1] == SLOT_ACTIVE) poolState[1] = SLOT_RECLAIMING;
+        stOk = ok;
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (poolReady() == 0) return;
+        if (stOk == 1 && dwread(USED_UNITS) == stBaseUsed) stressMask = stressMask | 2;
+        nextStressStage(3);
+    }
+}
+
+// 미끼 칸을 머리에 둬서 빠른 반납 칸이 꼬리 노드로 들어오게 한 뒤 승격한다
+function stressTailPromote() {
+    var k0 = poolPtr[0];
+    var k1 = poolPtr[1];
+    var k2 = poolPtr[2];
+    if (stStep == 0) {
+        stOk = 1;
+        if (T.plugFreeHeadPair(k0, k1) != 1) stOk = 0;
+        CreateUnit(1, UID_BC, L_LEFT, P1);
+        CreateUnit(1, UID_BC, L_RIGHT, P1);
+        settleSlot(0);
+        settleSlot(1);
+        if (poolState[0] != SLOT_ACTIVE || poolState[1] != SLOT_ACTIVE) stOk = 0;
+        stStep = 1;
+        stWait = 0;
+    } else if (stStep == 1) {
+        stWait += 1;
+        if (stWait < 3) return;
+        stKillTick = t;
+        killUnit(UID_BC, k0);
+        killUnit(UID_BC, k1);
+        if (T.markFastReclaim(k1) != 1) stOk = 0;
+        poolState[0] = SLOT_WATCH;
+        poolState[1] = SLOT_WATCH;
+        if (T.plugFreeHead(k2) != 1) stOk = 0;
+        poolState[2] = SLOT_WATCH;
+        stFastDone = 0;
+        stSlowDone = 0;
+        stStep = 2;
+    } else if (stStep == 2) {
+        if (stFastDone == 0 && dwread(k1 + 0x0C) == 0 && T.isInFreeList(k1) == 0) {
+            if (T.detachFromFreeList(k1) == 0) stDyingGuardOk = 1;
+        }
+        if (stFastDone == 0 && T.isInFreeList(k1) == 1) {
+            stFastDone = 1;
+            stFastGap = t - stKillTick;
+            if (stFastGap < 1 || stFastGap > 4) stOk = 0;
+            if (dwread(T.NEXT_UNIT) != k2 || dwread(FREE_TAIL) != k1) stOk = 0;
+            if (T.promoteToFreeHead(k1) != 1) stOk = 0;
+            if (dwread(T.NEXT_UNIT) != k1) stOk = 0;
+            CreateUnit(1, UID_MARINE, L_RIGHT, P1);
+            if (dwread(k1 + 0x0C) == 0 || wread(k1 + 0x64) != UID_MARINE) stOk = 0;
+            checkHallu(k1);
+            settleSlot(1);
+            if (T.detachFromFreeList(k2) != 1) stOk = 0;
+            poolState[2] = SLOT_FREE;
+            if (dwread(T.NEXT_UNIT) != 0) stOk = 0;
+            RemoveUnit(UID_MARINE, P1);
+            if (poolState[1] == SLOT_ACTIVE) poolState[1] = SLOT_RECLAIMING;
+        }
+        if (stSlowDone == 0 && T.isInFreeList(k0) == 1) {
+            stSlowDone = 1;
+            stSlowGap = t - stKillTick;
+            if (stSlowGap < 12) stOk = 0;
+            T.detachFromFreeList(k0);
+            poolState[0] = SLOT_FREE;
+        }
+        if (stFastDone == 1 && stSlowDone == 1) {
+            if (poolReady() == 0) return;
+            if (stOk == 1) stressMask = stressMask | 4;
+            nextStressStage(4);
+        }
+    }
+}
+
+// 같은 칸에서 배틀크루저 빠른 반납과 재생성을 8번 잇달아 돌린다
+function stressCycles() {
+    var k0 = poolPtr[0];
+    if (stStep == 0) {
+        stOk = 1;
+        stCycle = 0;
+        stCycleMatch = 0;
+        if (T.plugFreeHead(k0) != 1) stOk = 0;
+        CreateUnit(1, UID_BC, L_RIGHT, P1);
+        settleSlot(0);
+        if (poolState[0] == SLOT_ACTIVE) {
+            poolState[0] = SLOT_WATCH;
+        } else {
+            stOk = 0;
+        }
+        stStep = 1;
+        stWait = 0;
+    } else if (stStep == 1) {
+        stWait += 1;
+        if (stWait < 2) return;
+        stKillTick = t;
+        killUnit(UID_BC, k0);
+        T.markFastReclaim(k0);
+        stStep = 2;
+    } else if (stStep == 2) {
+        if (T.isInFreeList(k0) == 0) return;
+        var gap = t - stKillTick;
+        T.promoteToFreeHead(k0);
+        var before = dwread(T.NEXT_UNIT);
+        CreateUnit(1, UID_BC, L_RIGHT, P1);
+        if (before == k0 && dwread(k0 + 0x0C) != 0 && wread(k0 + 0x64) == UID_BC) {
+            if (gap >= 1 && gap <= 4) stCycleMatch += 1;
+        }
+        checkHallu(k0);
+        settleSlot(0);
+        if (poolState[0] == SLOT_ACTIVE) poolState[0] = SLOT_WATCH;
+        stCycle += 1;
+        stWait = 0;
+        if (stCycle < STRESS_CYCLES) {
+            stStep = 1;
+        } else {
+            stStep = 3;
+        }
+    } else if (stStep == 3) {
+        RemoveUnit(UID_BC, P1);
+        if (poolState[0] == SLOT_WATCH) poolState[0] = SLOT_RECLAIMING;
+        stStep = 4;
+    } else if (stStep == 4) {
+        if (poolReady() == 0) return;
+        if (stOk == 1 && stCycleMatch == STRESS_CYCLES && dwread(USED_UNITS) == stBaseUsed) {
+            if (intrusions == 0 && halluLeak == 0) stressMask = stressMask | 8;
+        }
+        stressDone = 1;
+        nextStressStage(5);
+    }
+}
+
+function tickStress() {
+    stTimer += 1;
+    if (stStage == 0) {
+        if (poolReady() == 0) return;
+        stBaseUsed = dwread(USED_UNITS);
+        nextStressStage(1);
+    } else if (stStage == 1) {
+        stressGuards();
+        nextStressStage(2);
+    } else if (stStage == 2) {
+        stressTank();
+    } else if (stStage == 3) {
+        stressTailPromote();
+    } else if (stStage == 4) {
+        stressCycles();
+    }
+    if (stStage >= 2 && stStage <= 4 && stTimer > STRESS_LIMIT) {
+        // 한 단계가 끝나지 않으면 경기장을 비우고 그 단계 비트 없이 끝낸다
+        clearArenaUnits();
+        stressDone = 1;
+        nextStressStage(5);
+    }
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) { res = 1; }
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollStressKey() {
+    var f12 = keyPressed(3, 0x7B);
+    if (f12 == 1 && satReady == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressOn = 1;
+        clearArenaUnits();
+        nextStressStage(0);
+        stOk = 0;
+        stBaseUsed = 0;
+        stFastGap = 0;
+        stSlowGap = 0;
+        stCycle = 0;
+        stCycleMatch = 0;
+        stressMask = 0;
+        stressDone = 0;
+        stDyingGuardOk = 0;
+    }
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, 0x4A);
+    var kK = keyPressed(1, 0x4B);
+    var kL = keyPressed(2, 0x4C);
+    if (satReady == 0) return;
+    if (kJ == 1) {
+        stopStress();
+        startAct1();
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        startAct2();
+        flashKey(1);
+    } else if (kL == 1) {
+        if (phase == 3 && stressOn == 0) {
+            cycleAct3();
+        } else {
+            stopStress();
+            startAct3();
+        }
+        flashKey(2);
+    }
+}
+
+// --- 1,700칸 채우기 ---
+
+// 화면 밖 왼쪽 위 모서리에 P8 Map Revealer를 프레임당 80기씩 채워 일반 생성을 막는다
+function fillStep() {
+    for (var b = 0; b < 2; b++) {
+        if (dwread(T.NEXT_UNIT) != 0) {
+            var fx = 64 + (fillIdx % 5) * 64;
+            var fy = 64 + ((fillIdx / 5) % 6) * 32;
+            boxLoc(L_FILL, fx, fy, 8);
+            CreateUnit(FILL_BATCH, UID_REVEALER, L_FILL, P8);
+            fillIdx += 1;
+        }
+    }
+    if (dwread(T.NEXT_UNIT) == 0) {
+        capUsed = dwread(USED_UNITS);
+        satReady = 1;
+        startAct1();
+        flashKey(0);
+    }
+}
+
+// --- 무대 ---
+
+function initStage() {
+    // 패배 방지용 화면 밖 무적 앵커 (건물이 타일에 맞춰 밀려도 잡히게 넓은 상자로 무적을 건다)
+    boxLoc(L_WORK, 480, 384, 8);
+    var before = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    if (dwread(T.NEXT_UNIT) != before) anchorP1 = before;
+    boxLoc(L_WORK, 480, 384, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    boxLoc(L_WORK, 544, 384, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    boxLoc(L_WORK, 544, 384, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // base.scx에 미리 놓인 경기장 유닛 2기(P1 마린, P12 Terran Beacon)를 채우기 전에 지운다.
+    // 예약 칸이 아닌 두 칸은 다음 프레임 빈 목록에 돌아와 채우기가 메우므로, 장면을 시작할 때
+    // clearArenaUnits()가 마린을 지워 빈 목록 머리에 일반 칸이 새고 poolReady()가 막히는 일이 없다.
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_T_BEACON, P12);
+
+    // 경기장 시야
+    boxLoc(L_WORK, CAM_X, CAM_Y, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+
+    // 왼쪽 일반 생성 패드, 오른쪽 예약 풀 패드: 같은 Protoss Beacon을 96x64 타일 정렬 중심에 세워 높이를 맞춘다
+    spawnPadBeacon(PAD_L_X, PAD_Y);
+    spawnPadBeacon(PAD_R_X, PAD_Y);
+    setloc(L_LEFT, PAD_L_X - 32, PAD_Y - 32, PAD_L_X + 32, PAD_Y + 32);
+    setloc(L_RIGHT, PAD_R_X - 32, PAD_Y - 32, PAD_R_X + 32, PAD_Y + 32);
+
+    // P1과 P2 서로 동맹
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    centerCam();
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    poolFreeCnt = freePoolCount();
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, reservedCnt, 201);
+    SetDeaths(P8, SetTo, intrusions, 202);
+    SetDeaths(P8, SetTo, capUsed, 203);
+    SetDeaths(P8, SetTo, phase, 204);
+    SetDeaths(P8, SetTo, act1VanillaFail, 205);
+    SetDeaths(P8, SetTo, act1TankOk, 206);
+    SetDeaths(P8, SetTo, act2FastGap, 207);
+    SetDeaths(P8, SetTo, act2SamePtrOk, 208);
+    SetDeaths(P8, SetTo, act2SlowGap, 209);
+    SetDeaths(P8, SetTo, act3Cycles, 210);
+    SetDeaths(P8, SetTo, act3MatchCnt, 211);
+    SetDeaths(P8, SetTo, poolFreeCnt, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stCycleMatch, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stDyingGuardOk, 216);
+    SetDeaths(P8, SetTo, halluLeak, 217);
+    SetDeaths(P8, SetTo, satReady, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+function stepFrame() {
+    syncWatchedSlots();
+    reclaimReturnedSlots();
+    t += 1;
+    if (cbWait == 1) {
+        // 지난 프레임 요청을 tech.eps 가드가 거부했다
+        cbWait = 0;
+        haltAct();
+    }
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollKeys();
+    pollStressKey();
+    if (satReady == 0) {
+        fillStep();
+    } else if (stressOn == 1) {
+        tickStress();
+    } else if (phase == 1) {
+        tickAct1();
+    } else if (phase == 2) {
+        tickAct2();
+    } else if (phase == 3) {
+        tickAct3();
+    }
+    watchPool();
+}
+
+// --- HUD ---
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] 1700 Cap Compare   \x04[K] 2f Fast Reclaim   \x04[L] Same-Slot Loop");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] 1700 Cap Compare   \x07[K] 2f Fast Reclaim   \x04[L] Same-Slot Loop");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] 1700 Cap Compare   \x04[K] 2f Fast Reclaim   \x07[L] Same-Slot Loop");
+    } else {
+        printAt(10, "\x04[J] 1700 Cap Compare   [K] 2f Fast Reclaim   [L] Same-Slot Loop");
+    }
+}
+
+function drawAct2() {
+    if (subStep < 3) {
+        printAt(9, "\x03[2/3 Fast Reclaim] \x04Slow:\x07ALIVE  \x04Fast:\x07ALIVE  \x04Same Slot:\x07WAIT");
+    } else if (act2FastDone == 0) {
+        printAt(9, "\x03[2/3 Fast Reclaim] \x04Slow:\x07DYING  \x04Fast:\x07DYING  \x04Same Slot:\x07WAIT");
+    } else if (act2SamePtrOk == 0) {
+        printAt(9, "\x03[2/3 Fast Reclaim] \x04Slow:\x07DYING  \x04Fast:\x07{}f  \x04Same Slot:\x07MISS", act2FastGap);
+    } else if (act2SlowDone == 0) {
+        printAt(9, "\x03[2/3 Fast Reclaim] \x04Slow:\x07DYING  \x04Fast:\x07{}f  \x04Same Slot:\x07MATCH", act2FastGap);
+    } else {
+        printAt(9, "\x03[2/3 Fast Reclaim] \x04Slow:\x07{}f  \x04Fast:\x07{}f  \x04Same Slot:\x07MATCH", act2SlowGap, act2FastGap);
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        var used = dwread(USED_UNITS);
+        if (satReady == 0) {
+            printAt(9, "\x03[Filling 1700 Cap] \x04Used:\x07{}/1700  \x04Pool:\x07{}/16", used, poolFreeCnt);
+        } else if (phase == 1) {
+            if (act1TankOk == 1) {
+                printAt(9, "\x03[1/3 Cannot Pool] \x04Used:\x07{}/1700  \x04Vanilla:\x07FAIL (0)  \x04Pool:\x07TANK OK (2 Slots)", used);
+            } else if (act1VanillaFail == 1) {
+                printAt(9, "\x03[1/3 Cannot Pool] \x04Used:\x07{}/1700  \x04Vanilla:\x07FAIL (0)  \x04Pool:\x07PLUGGING", used);
+            } else {
+                printAt(9, "\x03[1/3 Cannot Pool] \x04Used:\x07{}/1700  \x04Pool Free:\x07{}/16", used, poolFreeCnt);
+            }
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            printAt(9, "\x03[3/3 Pool Loop] \x04Pool Free:\x07{}/16  \x04Cycles:\x07{}  \x04Reused Slot:\x07{}/{} MATCH", poolFreeCnt, act3Cycles, act3MatchCnt, act3Cycles);
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

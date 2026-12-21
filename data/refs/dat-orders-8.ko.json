@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-8","table":"orders","index":8,"name":"Attack","does":"처리가 없음. 이 번호로 두면 유닛은 아무것도 하지 않음. 적을 우클릭할 때 쓰는 값이고, 유닛에 걸릴 때는 units.dat 대상 공격 명령으로 바뀜","ends":"스스로 끝나지 않음","runs":"처리 없음"}

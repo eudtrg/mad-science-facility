@@ -1,0 +1,8 @@
+[main]
+input: per-unit-256-palette-color-base.scx
+output: per-unit-256-palette-color.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

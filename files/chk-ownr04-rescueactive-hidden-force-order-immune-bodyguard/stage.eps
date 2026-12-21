@@ -1,0 +1,372 @@
+// chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard: 3막 무대, 영문 HUD, 100% 동기 관측
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+const LOC_ARENA = $L("Location 3");
+const LOC_ORDER = $L("Location 4");
+
+const NEXT_UNIT, FIRST_ACTIVE, RNG_SEED, VK_ARRAY = 0x628438, 0x628430, 0x51CA14, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const UID_MARINE, UID_HYDRA, UID_ZEALOT, UID_REVEALER = 0, 38, 65, 101;
+const CAM_X, CAM_Y = 1024, 960;
+
+const _keyPrev = EUDArray(3);
+const a1P1Ptr, a1P3Ptr, a1P3X0, a1P3Y0 = EUDArray(2), EUDArray(2), EUDArray(2), EUDArray(2);
+const a3P4Ptr, a3P5Ptr = EUDArray(3), EUDArray(3);
+
+// ---- 무대 전역 상태 (100% 동기) ----
+var t, act, actT, replay, isMulti, syncRng = 0, 0, 0, 0, 0, 0;
+var initRescueCount, initAutoSpawn, headerAuditOk = 0, 0, 0;
+var initP4P5Ffa, initForce1Humans, postAllyOk = 0, 0, 0;
+
+// ---- 막 1: Force 1 HP 공유 vs Order 면역 ----
+var a1Step, a1WantHp, a1WantOrder, a1InitHp, a1P1X0 = 0, 0, 0, 0, 832;
+var a1HpMask, a1P1Dx, a1P3Dx = 0, 0, 0;
+
+// ---- 막 2 & 샌드박스: 동맹 우클릭 Follow (1px vs 96px) ----
+var a2Step, a2Ready, sandboxReady = 0, 0, 0;
+var a2MarA, a2TgtA, a2MarB, a2TgtB = 0, 0, 0, 0;
+var a2FollowA, a2FollowB, a2CheckMask = 0, 0, 0;
+var a2LiveDistA, a2LiveDistB, a2FinalDistA, a2FinalDistB = 288, 288, 0, 0;
+
+// ---- 막 3: 숨김 P4 vs P5 비구출 FFA 자율 교전 ----
+var a3Step, a3InitP4Hp, a3InitP5Vital = 0, 0, 0;
+var a3AliveP4, a3AliveP5, a3P4Damaged, a3P5Damaged, a3OwnersOk, a3FfaMask = 0, 0, 0, 0, 1, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+
+function boxLoc(loc, x, y, r) {
+    const x1 = (x > r) ? (x - r) : 0;
+    const y1 = (y > r) ? (y - r) : 0;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function isAliveUnit(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnForPlayer(uid, p, x, y) {
+    boxLoc(LOC_SRC, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    if (p == 0) CreateUnit(1, uid, LOC_SRC, P1);
+    else if (p == 1) CreateUnit(1, uid, LOC_SRC, P2);
+    else if (p == 2) CreateUnit(1, uid, LOC_SRC, P3);
+    else if (p == 3) CreateUnit(1, uid, LOC_SRC, P4);
+    else if (p == 4) CreateUnit(1, uid, LOC_SRC, P5);
+    else if (p == 5) CreateUnit(1, uid, LOC_SRC, P6);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function clearArenaUnits() {
+    setloc(LOC_ARENA, 640, 680, 1408, 1240);
+    for (var k = 0; k < 3; k++) {
+        var uid = UID_MARINE;
+        if (k == 1) uid = UID_HYDRA;
+        else if (k == 2) uid = UID_ZEALOT;
+        RemoveUnitAt(All, uid, LOC_ARENA, P1);
+        RemoveUnitAt(All, uid, LOC_ARENA, P2);
+        RemoveUnitAt(All, uid, LOC_ARENA, P3);
+        RemoveUnitAt(All, uid, LOC_ARENA, P4);
+        RemoveUnitAt(All, uid, LOC_ARENA, P5);
+        RemoveUnitAt(All, uid, LOC_ARENA, P6);
+    }
+}
+
+function countActivePlayerUnits() {
+    var cnt, guard = 0, 0;
+    var u = dwread(FIRST_ACTIVE);
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x4C) < 8) cnt += 1;
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function spawnEscortArena(withP2) {
+    a2MarA = spawnForPlayer(UID_MARINE, 0, 864, 856);
+    a2TgtA = spawnForPlayer(UID_ZEALOT, 2, 1152, 856);
+    a2MarB = spawnForPlayer(UID_MARINE, 0, 864, 968);
+    a2TgtB = spawnForPlayer(UID_ZEALOT, 5, 1152, 968);
+    if (withP2 == 1 && T.readPlayerType(1) == T.PTYPE_HUMAN) {
+        spawnForPlayer(UID_MARINE, 1, 824, 912);
+    }
+    a2LiveDistA = T.unitDistPx(a2MarA, a2TgtA);
+    a2LiveDistB = T.unitDistPx(a2MarB, a2TgtB);
+}
+
+function enterSandbox() {
+    clearArenaUnits();
+    act, actT = 4, 0;
+    spawnEscortArena(1);
+    if (T.countRescueActiveSlots() == 3) sandboxReady = 1;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    clearArenaUnits();
+    act, actT, a1WantHp, a1WantOrder = n, 0, 0, 0;
+    if (n == 1) {
+        a1Step = 0;
+        if (replay == 1) { a1HpMask, a1P1Dx, a1P3Dx = 0, 0, 0; }
+    } else if (n == 2) {
+        a2Step = 0;
+        if (replay == 1) { a2Ready, a2FinalDistA, a2FinalDistB, a2CheckMask = 0, 0, 0, 0; }
+    } else if (n == 3) {
+        a3Step = 0;
+        if (replay == 1) a3FfaMask = 0;
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- Frame 0 초기화 ----
+function initStage() {
+    RemoveUnit("(any unit)", P12);
+    setloc(LOC_ARENA, 640, 680, 1408, 1240);
+    initAutoSpawn = countActivePlayerUnits();
+    initRescueCount = T.countRescueActiveSlots();
+    initForce1Humans = T.countForce1Humans();
+    headerAuditOk = T.auditOwnr04Header();
+    initP4P5Ffa = T.isP4P5FfaEnemy();
+    if (initForce1Humans >= 2) isMulti = 1;
+
+    for (var h = 0; h < 2; h++) {
+        if (T.readPlayerType(h) == T.PTYPE_HUMAN) {
+            spawnForPlayer(UID_REVEALER, h, 832, 928);
+            spawnForPlayer(UID_REVEALER, h, 1024, 928);
+            spawnForPlayer(UID_REVEALER, h, 1216, 928);
+        }
+    }
+    act, actT = 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function recordPostAlliance() {
+    if (
+        T.readAlliance(0, 2) >= 1 && T.readAlliance(2, 0) >= 1 &&
+        T.readAlliance(0, 5) >= 1 && T.readAlliance(5, 0) >= 1 &&
+        T.isP4P5FfaEnemy() == 1
+    ) {
+        postAllyOk = 1;
+    }
+}
+
+// ---- 막 1: Force 1 HP 동시 반응 vs Order 네이티브 면역 ----
+function runAct1() {
+    if (a1Step == 0) {
+        a1P1Ptr[0] = spawnForPlayer(UID_MARINE, 0, 832, 856);
+        a1P1Ptr[1] = spawnForPlayer(UID_MARINE, 0, 832, 892);
+        a1P3Ptr[0] = spawnForPlayer(UID_MARINE, 2, 832, 952);
+        a1P3Ptr[1] = spawnForPlayer(UID_MARINE, 2, 832, 988);
+        a1InitHp = (a1P1Ptr[0] != 0) ? dwread(a1P1Ptr[0] + 0x08) : 0;
+        a1P1X0 = (a1P1Ptr[0] != 0) ? wread(a1P1Ptr[0] + 0x28) : 832;
+        for (var i = 0; i < 2; i++) {
+            a1P3X0[i] = (a1P3Ptr[i] != 0) ? wread(a1P3Ptr[i] + 0x28) : 832;
+            a1P3Y0[i] = (a1P3Ptr[i] != 0) ? wread(a1P3Ptr[i] + 0x2A) : 952;
+        }
+        a1P1Dx, a1P3Dx, a1Step = 0, 0, 1;
+    } else if (a1Step == 1) {
+        if (actT == 24) {
+            setloc(LOC_ARENA, 640, 680, 1408, 1240);
+            a1WantHp = 1;
+        }
+    } else if (a1Step == 2) {
+        if (actT == 32) {
+            var p1Ok, p3Ok = 0, 0;
+            const halfHp = a1InitHp / 2;
+            if (isAliveUnit(a1P1Ptr[0]) == 1 && isAliveUnit(a1P1Ptr[1]) == 1) {
+                if (dwread(a1P1Ptr[0] + 0x08) <= halfHp && dwread(a1P1Ptr[1] + 0x08) <= halfHp) p1Ok = 1;
+            }
+            if (isAliveUnit(a1P3Ptr[0]) == 1 && isAliveUnit(a1P3Ptr[1]) == 1) {
+                if (dwread(a1P3Ptr[0] + 0x08) <= halfHp && dwread(a1P3Ptr[1] + 0x08) <= halfHp) p3Ok = 1;
+            }
+            a1HpMask = p1Ok + p3Ok * 2;
+        } else if (actT == 60) {
+            setloc(LOC_ARENA, 640, 680, 1408, 1240);
+            boxLoc(LOC_ORDER, 1200, 874, 16);
+            a1WantOrder = 1;
+        }
+    } else if (a1Step == 3) {
+        if (isAliveUnit(a1P1Ptr[0]) == 1) a1P1Dx = absDiff(wread(a1P1Ptr[0] + 0x28), a1P1X0);
+        var d3 = 0;
+        for (var k = 0; k < 2; k++) {
+            const u3 = a1P3Ptr[k];
+            if (isAliveUnit(u3) == 1) {
+                d3 += absDiff(wread(u3 + 0x28), a1P3X0[k]) + absDiff(wread(u3 + 0x2A), a1P3Y0[k]);
+            }
+        }
+        a1P3Dx = d3;
+        if (isMulti != 0 && actT >= 144) startAct(2);
+    }
+}
+
+// ---- 막 2: 동맹 우클릭 Follow (P3 1px 밀착 호위 vs P6 96px 정지 대조) ----
+function runAct2() {
+    if (a2Step == 0) {
+        spawnEscortArena(0);
+        a2FollowA, a2FollowB, a2Step = 0, 0, 1;
+    } else if (a2Step == 1) {
+        if (actT == 6) a2Ready = 1;
+        if (isAliveUnit(a2MarA) == 1 && bread(a2MarA + 0x4D) == T.ORDER_FOLLOW) a2FollowA = 1;
+        if (isAliveUnit(a2MarB) == 1 && bread(a2MarB + 0x4D) == T.ORDER_FOLLOW) a2FollowB = 1;
+        a2LiveDistA = T.unitDistPx(a2MarA, a2TgtA);
+        a2LiveDistB = T.unitDistPx(a2MarB, a2TgtB);
+        if (actT == 148) {
+            a2FinalDistA, a2FinalDistB = a2LiveDistA, a2LiveDistB;
+            var m = 0;
+            if (a2FollowA == 1) m = m | 1;
+            if (a2FollowB == 1) m = m | 2;
+            if (isAliveUnit(a2TgtA) == 1 && bread(a2TgtA + 0x4C) == 2) m = m | 4;
+            a2CheckMask = m;
+        }
+        if (isMulti != 0 && actT >= 164) startAct(3);
+    }
+}
+
+// ---- 막 3: 숨김 P4(저그) vs P5(프로토스) 비구출 순수 FFA 자율 교전 ----
+function runAct3() {
+    if (a3Step == 0) {
+        var hp4, vit5 = 0, 0;
+        for (var i = 0; i < 3; i++) {
+            const uy = 876 + i * 36;
+            const u4 = spawnForPlayer(UID_HYDRA, 3, 980, uy);
+            const u5 = spawnForPlayer(UID_ZEALOT, 4, 1068, uy);
+            a3P4Ptr[i], a3P5Ptr[i] = u4, u5;
+            if (u4 != 0) hp4 += dwread(u4 + 0x08);
+            if (u5 != 0) vit5 += dwread(u5 + 0x08) + dwread(u5 + 0x60);
+        }
+        a3InitP4Hp, a3InitP5Vital = hp4, vit5;
+        a3AliveP4, a3AliveP5, a3P4Damaged, a3P5Damaged, a3OwnersOk, a3Step = 3, 3, 0, 0, 1, 1;
+    } else if (a3Step == 1) {
+        var c4, c5, cur4, cur5 = 0, 0, 0, 0;
+        for (var j = 0; j < 3; j++) {
+            const p4u = a3P4Ptr[j];
+            if (isAliveUnit(p4u) == 1) {
+                c4 += 1;
+                cur4 += dwread(p4u + 0x08);
+                if (bread(p4u + 0x4C) != 3) a3OwnersOk = 0;
+            }
+            const p5u = a3P5Ptr[j];
+            if (isAliveUnit(p5u) == 1) {
+                c5 += 1;
+                cur5 += dwread(p5u + 0x08) + dwread(p5u + 0x60);
+                if (bread(p5u + 0x4C) != 4) a3OwnersOk = 0;
+            }
+        }
+        a3AliveP4, a3AliveP5 = c4, c5;
+        if (cur4 < a3InitP4Hp) a3P4Damaged = 1;
+        if (cur5 < a3InitP5Vital) a3P5Damaged = 1;
+        a3FfaMask = a3P4Damaged + a3P5Damaged * 2 + a3OwnersOk * 4;
+        if (actT >= 156) {
+            if (T.countRescueActiveSlots() == 3) sandboxReady = 1;
+            if (isMulti != 0) enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti != 0 || act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) { replay = 1; startAct(1); }
+    else if (keyPressed(1, KEY_K) == 1) { replay = 1; startAct(2); }
+    else if (keyPressed(2, KEY_L) == 1) { replay = 1; startAct(3); }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function marineUid() { return UID_MARINE; }
+function arenaLoc() { return LOC_ARENA; }
+function orderLoc() { return LOC_ORDER; }
+function wantsAct1Hp() { return a1WantHp; }
+function wantsAct1Order() { return a1WantOrder; }
+function onAct1HpDone() { a1WantHp = 0; a1Step = 2; }
+function onAct1OrderDone() { a1WantOrder = 0; a1Step = 3; }
+
+function nextTick() {
+    t += 1;
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    pollReplayKeys();
+    if (act == 0) { if (actT >= 4) startAct(1); }
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else {
+        a2LiveDistA = T.unitDistPx(a2MarA, a2TgtA);
+        a2LiveDistB = T.unitDistPx(a2MarB, a2TgtB);
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, initRescueCount, 202);
+    SetDeaths(P8, SetTo, initAutoSpawn, 203);
+    SetDeaths(P8, SetTo, (headerAuditOk == 1 && postAllyOk == 1) ? 1 : 0, 204);
+    SetDeaths(P8, SetTo, initP4P5Ffa, 205);
+    SetDeaths(P8, SetTo, initForce1Humans, 206);
+    SetDeaths(P8, SetTo, a1HpMask, 207);
+    SetDeaths(P8, SetTo, a1P1Dx, 208);
+    SetDeaths(P8, SetTo, a1P3Dx, 209);
+    SetDeaths(P8, SetTo, a2Ready, 210);
+    SetDeaths(P8, SetTo, a2FinalDistA, 211);
+    SetDeaths(P8, SetTo, a2FinalDistB, 212);
+    SetDeaths(P8, SetTo, a2CheckMask, 213);
+    SetDeaths(P8, SetTo, a3FfaMask, 214);
+    SetDeaths(P8, SetTo, sandboxReady, 215);
+    if ((act >= 4 || sandboxReady == 1) && syncRng == 0) syncRng = dwread(RNG_SEED);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(RNG_SEED), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Checking hidden RescueActive slots and Force layout");
+        printAt(9, "\x04Three hidden slots run with zero lobby rows and zero auto spawn");
+        printAt(10, "\x07[J] Force1 Immune   \x04[K] 1px Escort   [L] Hidden FFA");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Force1 HP vs Order Immune  \x07P1 Move:{}px  P3 Move:{}px", a1P1Dx, a1P3Dx);
+        printAt(9, "\x04Both squads take Force1 HP trigger; hidden P3 ignores Force1 Move");
+        printAt(10, "\x07[J] Force1 Immune   \x04[K] 1px Escort   [L] Hidden FFA");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Allied Follow Escort  \x07Hidden P3:{}px  Normal P6:{}px", a2LiveDistA, a2LiveDistB);
+        printAt(9, "\x04Top Marine hugs hidden P3 at 1px gap; bottom halts near 96px");
+        printAt(10, "\x04[J] Force1 Immune   \x07[K] 1px Escort   \x04[L] Hidden FFA");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Hidden FFA Combat  \x07P4 Hydras:{}  P5 Zealots:{}", a3AliveP4, a3AliveP5);
+        printAt(9, "\x04Hidden Zerg and Protoss fight autonomously with zero rescue");
+        printAt(10, "\x04[J] Force1 Immune   [K] 1px Escort   \x07[L] Hidden FFA");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Hidden P3:{}px  Normal P6:{}px", a2LiveDistA, a2LiveDistB);
+        printAt(9, "\x04Right-click Teal P3 vs Brown P6 with Marines, or press J, K, L");
+        printAt(10, "\x07[J] Force1 Immune   \x04[K] 1px Escort   [L] Hidden FFA");
+    }
+    setcurpl(cp);
+}

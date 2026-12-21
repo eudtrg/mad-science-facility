@@ -1,0 +1,8 @@
+[main]
+input: orders15-noncaster-revealer-native-spellcaster-base.scx
+output: orders15-noncaster-revealer-native-spellcaster.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

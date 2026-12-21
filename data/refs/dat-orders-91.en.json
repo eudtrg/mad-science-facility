@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-91","table":"orders","index":91,"name":"Harvesting Interrupted - Recharge Shields","does":"Removes the graphic attached during shield recharging","ends":"Goes on to the next order right away","runs":"every frame"}

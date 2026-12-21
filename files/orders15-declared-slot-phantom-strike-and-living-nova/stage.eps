@@ -1,0 +1,1312 @@
+// orders15-declared-slot-phantom-strike-and-living-nova:
+// 무대 배치, 3막 순차 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT  = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK   = 0x51CE98;
+const SYNC_RNG   = 0x51CA14;
+const VK_ARRAY   = 0x596A18;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE      = 0;
+const UID_WRAITH      = 8;
+const UID_DEFILER     = 46;
+const UID_INF_TERRAN  = 50;
+const UID_KERRIGAN    = 51;
+const UID_CORSAIR     = 60;
+const UID_ZEALOT      = 65;
+const UID_ARCHON      = 68;
+const UID_REVEALER    = 101;
+const UID_DISRUPT_WEB = 105;
+const UID_DARK_SWARM  = 202;
+
+const TECH_BW_AVAIL   = 0x58F050;
+const TECH_BW_RES     = 0x58F140;
+const TECH_DARK_SWARM = 14; // SC tech 14
+const TECH_DWEB_BW    = 1;  // BW tech 25 - 24 = 1
+
+const ORD_MOVE        = 6;
+const ORD_ATTACK_UNIT = 10;
+const ORD_NOTHING     = 23;
+const ORD_HOLD_POS    = 107;
+const ORD_DARK_SWARM  = 119;
+const ORD_DWEB        = 181;
+
+const FRIENDLY_MASK   = 0x03; // P1 | P2
+
+// 주 전투 무대 카메라 중심 (screen_x = x - 704, screen_y = y - 726)
+// 상단 HUD(printAt 0..2)는 screen_y 75..122, 모든 무대 유닛은 screen_y 159..319 배치 (겹침 0)
+const CAM_X = 1024;
+const CAM_Y = 918;
+
+// [F12] 추가 점검 격리 구역 (북동쪽 평지)
+const ST_X = 1664;
+const ST_Y = 320;
+
+const WAVE_MAX = 5;
+
+const _keyPrev  = EUDArray(4);
+const waveUnits = EUDArray(WAVE_MAX);
+
+// ---- 전역 무대 상태 ----
+var t        = 0;
+var act      = 1; // 1 Act1, 2 Act2, 3 Act3, 4 Sandbox
+var actT     = 0;
+var replay   = 0;
+var isMulti  = 0;
+var syncRng  = 0;
+
+// ---- main.eps 연동 요청 슬롯 ----
+var zealotPtr       = 0;
+var zealotTargetPtr = 0;
+var reqZealotStrike = 0;
+var infTerranPtr    = 0;
+var novaTargetPtr   = 0;
+var reqLivingNova   = 0;
+
+// ---- Act 1 상태 및 관측 ----
+var a1Step          = 0;
+var a1Kerr          = 0;
+var a1Air           = 0;
+var a1SwarmTgt      = 0;
+var a1AirStartHp    = 0;
+var a1SwarmStartEhp = 0;
+var a1DoneT         = 0;
+var a1LocalAirMax   = 0;
+var a1LocalSwarmMax = 0;
+var act1AirDmg      = 0;
+var act1SwarmDmg    = 0;
+var readyStep       = 0; // 0 초기화, 1 Act 1 클릭 대기, 2 Act 1 완료
+
+// ---- Act 2 상태 및 관측 ----
+var a2Step           = 0;
+var a2Air            = 0;
+var a2AirStartHp     = 0;
+var a2Melee          = 0;
+var a2MeleeStartHp   = 0;
+var a2MeleeDmg       = 0;
+var a2CastCount      = 0;
+var act2ZealotAirDmg = 0;
+
+// ---- Act 3 상태 및 관측 ----
+var a3Step                  = 0;
+var a3WaveCount             = 0;
+var a3NovaDone              = 0;
+var a3SettleT               = 0;
+var a3WaitNextT             = 0;
+var a3HoldT                 = 0;
+var act3Wave1KillAndSurvive = 0;
+var act3Wave2KillAndSurvive = 0;
+var act3InfTerranHp         = 0;
+
+// ---- Sandbox 상태 ----
+var sbStep          = 0;
+var sbNovaActive    = 0;
+var allActsComplete = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressOn             = 0;
+var stressT              = 0;
+var stPhase              = 0;
+var stWait               = 0;
+var stSettle             = 0;
+var stRound              = 0;
+var stDir                = 0;
+var stPrevHp             = 0;
+var stPrevEhp            = 0;
+var stZealPrevHp         = 0;
+var stZealAirDmg         = 0;
+var stKerr               = 0;
+var stAir                = 0;
+var stArchon             = 0;
+var stZeal               = 0;
+var stInf                = 0;
+var stTgt                = 0;
+var stFar                = 0;
+var stNovaDone           = 0;
+var stGuardFarReject     = 0;
+var stFarDetonated       = 0;
+var stBit0Ok             = 0;
+var stBit1Ok             = 0;
+var stBit2Ok             = 0;
+var stBit3Ok             = 0;
+var guardBlockOobOk      = 0;
+var h1MovingAirHits      = 0;
+var h1EmptyGroundZeroOk  = 0;
+var h1DualFieldPierceDmg = 0;
+var h2CloseNovaOk        = 0;
+var h2FarTargetZeroDmgOk = 0;
+var stressMask           = 0;
+var stressDone           = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SRC, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function issueOrder(u, ord, target, x, y) {
+    if (u == 0) return;
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function holdAtSelf(u) {
+    if (u == 0) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    issueOrder(u, ORD_HOLD_POS, 0, ux, uy);
+}
+
+function idleAtSelf(u) {
+    if (u == 0) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    issueOrder(u, ORD_NOTHING, 0, ux, uy);
+}
+
+function silenceWeapon(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    bwrite(u + 0x55, 60);
+    bwrite(u + 0x56, 60);
+}
+
+function lockTarget(u) {
+    if (u == 0) return;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl & 0xFFFDFFFF); // CanMove(bit 17) 해제: 컴퓨터 표적 이탈 원천 차단
+    holdAtSelf(u);
+    silenceWeapon(u);
+}
+
+// 0-DAT 임시 시전자(P3 디파일러/커세어)로 실제 P12 다크스웜/디스럽션웹 투하
+function dropDarkSwarmAt(x, y) {
+    var d = spawnPtr(UID_DEFILER, P3, x, y - 36, 8);
+    if (d != 0) {
+        wwrite(d + 0xA2, 200 * 256);
+        issueOrder(d, ORD_DARK_SWARM, 0, x, y);
+    }
+}
+
+function dropDisruptionWebAt(x, y) {
+    var c = spawnPtr(UID_CORSAIR, P3, x, y - 36, 8);
+    if (c != 0) {
+        wwrite(c + 0xA2, 200 * 256);
+        issueOrder(c, ORD_DWEB, 0, x, y);
+    }
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (isMulti != 0) return;
+    if (stressOn == 0 && Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        stressOn = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    var slotType = bread(0x57EEE8 + player * 36);
+    return (slotType == 2) ? 1 : 0;
+}
+
+function countAliveWave() {
+    var cnt = 0;
+    for (var i = 0; i < a3WaveCount; i += 1) {
+        if (T.isAliveUnit(waveUnits[i]) == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function clearWaveSlots() {
+    for (var i = 0; i < WAVE_MAX; i += 1) {
+        waveUnits[i] = 0;
+    }
+    a3WaveCount = 0;
+}
+
+function clearCombatUnits() {
+    a1Kerr = 0;
+    a1Air = 0;
+    a1SwarmTgt = 0;
+    zealotPtr = 0;
+    zealotTargetPtr = 0;
+    reqZealotStrike = 0;
+    a2Air = 0;
+    a2Melee = 0;
+    infTerranPtr = 0;
+    novaTargetPtr = 0;
+    reqLivingNova = 0;
+    clearWaveSlots();
+
+    RemoveUnit(UID_KERRIGAN, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    RemoveUnit(UID_INF_TERRAN, P1);
+    RemoveUnit(UID_WRAITH, P3);
+    RemoveUnit(UID_ARCHON, P3);
+    RemoveUnit(UID_MARINE, P3);
+    RemoveUnit(UID_DEFILER, P3);
+    RemoveUnit(UID_CORSAIR, P3);
+    RemoveUnit(UID_DARK_SWARM, P12);
+    RemoveUnit(UID_DISRUPT_WEB, P12);
+}
+
+function clearStressUnits() {
+    stKerr = 0;
+    stAir = 0;
+    stArchon = 0;
+    stZeal = 0;
+    stInf = 0;
+    stTgt = 0;
+    stFar = 0;
+    RemoveUnit(UID_KERRIGAN, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    RemoveUnit(UID_INF_TERRAN, P1);
+    RemoveUnit(UID_WRAITH, P4);
+    RemoveUnit(UID_ARCHON, P4);
+    RemoveUnit(UID_MARINE, P4);
+    RemoveUnit(UID_DEFILER, P3);
+    RemoveUnit(UID_CORSAIR, P3);
+    RemoveUnit(UID_DARK_SWARM, P12);
+    RemoveUnit(UID_DISRUPT_WEB, P12);
+}
+
+// ---- 막 전환 및 샌드박스 ----
+function enterSandbox() {
+    clearCombatUnits();
+    act = 4;
+    actT = 0;
+    sbStep = 0;
+    sbNovaActive = 0;
+    a3NovaDone = 0;
+    if (syncRng == 0) syncRng = dwread(SYNC_RNG);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    clearCombatUnits();
+    act = n;
+    actT = 0;
+    if (n == 1) {
+        a1Step = 0;
+        a1DoneT = 0;
+        a1LocalAirMax = 0;
+        a1LocalSwarmMax = 0;
+        if (replay == 0) {
+            act1AirDmg = 0;
+            act1SwarmDmg = 0;
+            readyStep = 0;
+        }
+    } else if (n == 2) {
+        a2Step = 0;
+        a2MeleeDmg = 0;
+        a2CastCount = 0;
+        if (replay == 0) act2ZealotAirDmg = 0;
+    } else if (n == 3) {
+        a3Step = 0;
+        a3NovaDone = 0;
+        a3SettleT = 0;
+        a3WaitNextT = 0;
+        a3HoldT = 0;
+        if (replay == 0) {
+            act3Wave1KillAndSurvive = 0;
+            act3Wave2KillAndSurvive = 0;
+            act3InfTerranHp = 0;
+        }
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 막 초기 스폰 ----
+function spawnAct1IfNeeded() {
+    if (a1Step != 0) return;
+    a1Kerr = spawnPtr(UID_KERRIGAN, P1, 896, 952, 6);
+    if (a1Kerr != 0) {
+        wwrite(a1Kerr + 0xA2, 200 * 256);
+        holdAtSelf(a1Kerr);
+    }
+    // 우측 상단 공중 레이스 (화면 412, 166 / 거리 228px = 7.1타일, 방어 0, 비재생 -> 정확 50 DMG)
+    a1Air = spawnPtr(UID_WRAITH, P3, 1116, 892, 8);
+    if (a1Air != 0) {
+        lockTarget(a1Air);
+        a1AirStartHp = dwread(a1Air + 0x08);
+    }
+    // 우측 하단 다크스웜 속 지상 아콘 (화면 412, 286 / 거리 228px = 7.1타일, 실드 방어 0 -> 정확 50 DMG)
+    a1SwarmTgt = spawnPtr(UID_ARCHON, P3, 1116, 1012, 8);
+    if (a1SwarmTgt != 0) {
+        lockTarget(a1SwarmTgt);
+        a1SwarmStartEhp = dwread(a1SwarmTgt + 0x08) + dwread(a1SwarmTgt + 0x60);
+    }
+    dropDarkSwarmAt(1116, 1012);
+    a1Step = 1;
+}
+
+function spawnAct2IfNeeded() {
+    if (a2Step != 0) return;
+    zealotPtr = spawnPtr(UID_ZEALOT, P1, 904, 964, 8);
+    if (zealotPtr != 0) idleAtSelf(zealotPtr);
+    // 우측 공중 레이스 (화면 428, 182 / 거리 235px = 7.3타일, 방어 0, 비재생 -> 2연타 16 DMG x 2 = 32 DMG)
+    a2Air = spawnPtr(UID_WRAITH, P3, 1132, 908, 8);
+    if (a2Air != 0) {
+        lockTarget(a2Air);
+        a2AirStartHp = dwread(a2Air + 0x08);
+    }
+    a2Step = 1;
+}
+
+function spawnAct3Wave1() {
+    clearWaveSlots();
+    // 아콘 1기(350실드+10체력=360, 중심거리 32px -> 내측 반경 500 DMG 즉사) + 마린 4기
+    var u0 = spawnPtr(UID_ARCHON, P3, 1056, 960, 8);
+    var u1 = spawnPtr(UID_MARINE, P3, 992, 936, 6);
+    var u2 = spawnPtr(UID_MARINE, P3, 992, 984, 6);
+    var u3 = spawnPtr(UID_MARINE, P3, 1044, 926, 6);
+    var u4 = spawnPtr(UID_MARINE, P3, 1044, 994, 6);
+    waveUnits[0] = u0;
+    waveUnits[1] = u1;
+    waveUnits[2] = u2;
+    waveUnits[3] = u3;
+    waveUnits[4] = u4;
+    a3WaveCount = 5;
+    for (var i = 0; i < 5; i += 1) {
+        idleAtSelf(waveUnits[i]);
+    }
+}
+
+function spawnAct3Wave2(cx, cy) {
+    clearWaveSlots();
+    var u0 = spawnPtr(UID_MARINE, P3, cx + 32, cy - 24, 6);
+    var u1 = spawnPtr(UID_MARINE, P3, cx + 32, cy + 24, 6);
+    var u2 = spawnPtr(UID_MARINE, P3, cx - 32, cy - 24, 6);
+    var u3 = spawnPtr(UID_MARINE, P3, cx - 32, cy + 24, 6);
+    waveUnits[0] = u0;
+    waveUnits[1] = u1;
+    waveUnits[2] = u2;
+    waveUnits[3] = u3;
+    a3WaveCount = 4;
+    for (var i = 0; i < 4; i += 1) {
+        idleAtSelf(waveUnits[i]);
+    }
+}
+
+function spawnAct3IfNeeded() {
+    if (a3Step != 0) return;
+    infTerranPtr = spawnPtr(UID_INF_TERRAN, P1, 1024, 960, 6);
+    if (infTerranPtr != 0) {
+        idleAtSelf(infTerranPtr);
+        act3InfTerranHp = dwread(infTerranPtr + 0x08) / 256;
+    }
+    spawnAct3Wave1();
+    a3Step = 1;
+}
+
+function spawnSandboxIfNeeded() {
+    if (sbStep != 0) return;
+    a1Kerr = spawnPtr(UID_KERRIGAN, P1, 872, 920, 6);
+    if (a1Kerr != 0) {
+        wwrite(a1Kerr + 0xA2, 200 * 256);
+        holdAtSelf(a1Kerr);
+    }
+    zealotPtr = spawnPtr(UID_ZEALOT, P1, 872, 1020, 8);
+    if (zealotPtr != 0) idleAtSelf(zealotPtr);
+
+    infTerranPtr = spawnPtr(UID_INF_TERRAN, P1, 976, 1020, 6);
+    if (infTerranPtr != 0) idleAtSelf(infTerranPtr);
+
+    a2Air = spawnPtr(UID_WRAITH, P3, 1116, 892, 8);
+    if (a2Air != 0) lockTarget(a2Air);
+
+    a1SwarmTgt = spawnPtr(UID_ARCHON, P3, 1116, 996, 8);
+    if (a1SwarmTgt != 0) lockTarget(a1SwarmTgt);
+    dropDarkSwarmAt(1116, 996);
+
+    sbStep = 1;
+}
+
+// ---- Act 1: Mode A 케리건 원판 [E] 9타일 대공 + 다크스웜 관통 히트스캔 ----
+function runAct1() {
+    if (a1Step == 0) return;
+    silenceWeapon(a1Air);
+    silenceWeapon(a1SwarmTgt);
+
+    // 다크스웜 투하 완료 후 임시 디파일러 제거 및 클릭 핸드셰이크 개방
+    if (a1Step == 1) {
+        if (actT >= 22) {
+            RemoveUnit(UID_DEFILER, P3);
+            if (T.isAliveUnit(a1SwarmTgt) == 1) {
+                a1SwarmStartEhp = dwread(a1SwarmTgt + 0x08) + dwread(a1SwarmTgt + 0x60);
+            }
+            if (readyStep == 0) readyStep = 1;
+            a1Step = 2;
+        }
+        return;
+    }
+
+    // 사용자 재시도 대비 에너지 부족 시에만 보충 (200 에너지는 원판 2회 150을 자체 수용)
+    if (T.isAliveUnit(a1Kerr) == 1 && wread(a1Kerr + 0xA2) < 75 * 256) {
+        wwrite(a1Kerr + 0xA2, 200 * 256);
+    }
+
+    var airHit = 0;
+    if (T.isAliveUnit(a1Air) == 1) {
+        var curAir = dwread(a1Air + 0x08);
+        if (a1AirStartHp > curAir) {
+            airHit = (a1AirStartHp - curAir) / 256;
+        }
+    } else if (a1Air != 0) {
+        airHit = 120;
+    }
+    if (airHit > a1LocalAirMax) a1LocalAirMax = airHit;
+    if (airHit > act1AirDmg) act1AirDmg = airHit;
+
+    var swHit = 0;
+    if (T.isAliveUnit(a1SwarmTgt) == 1) {
+        var curSw = dwread(a1SwarmTgt + 0x08) + dwread(a1SwarmTgt + 0x60);
+        if (a1SwarmStartEhp > curSw) {
+            swHit = (a1SwarmStartEhp - curSw + 128) / 256;
+        }
+    } else if (a1SwarmTgt != 0) {
+        swHit = 360;
+    }
+    if (swHit > a1LocalSwarmMax) a1LocalSwarmMax = swHit;
+    if (swHit > act1SwarmDmg) act1SwarmDmg = swHit;
+
+    if (a1LocalAirMax >= 50 && a1LocalSwarmMax >= 50) {
+        if (a1DoneT == 0) {
+            readyStep = 2;
+            a1DoneT = actT;
+        }
+        if (actT >= a1DoneT + 28) {
+            if (replay == 0) {
+                startAct(2);
+            } else {
+                replay = 0;
+                enterSandbox();
+            }
+        }
+    }
+}
+
+// ---- Act 2: Mode A 확장 — 질럿 9타일 대공 2연타(16 DMG x 2) + 원판 근접 평타 ----
+function runAct2() {
+    if (a2Step == 0) return;
+    silenceWeapon(a2Air);
+    silenceWeapon(a2Melee);
+
+    var curAirDmg = 0;
+    if (T.isAliveUnit(a2Air) == 1) {
+        var curHp = dwread(a2Air + 0x08);
+        if (a2AirStartHp > curHp) curAirDmg = (a2AirStartHp - curHp) / 256;
+    } else if (a2Air != 0) {
+        curAirDmg = 120;
+    }
+    if (curAirDmg > act2ZealotAirDmg) act2ZealotAirDmg = curAirDmg;
+
+    if (a2Step == 1 && actT >= 14) {
+        zealotTargetPtr = a2Air;
+        reqZealotStrike = 1;
+        a2CastCount = 1;
+        a2Step = 2;
+        return;
+    }
+
+    if (a2Step == 2 && actT >= 44) {
+        zealotTargetPtr = a2Air;
+        reqZealotStrike = 1;
+        a2CastCount = 2;
+        a2Step = 3;
+        return;
+    }
+
+    if (a2Step == 3 && actT >= 70) {
+        a2Melee = spawnPtr(UID_MARINE, P3, 940, 984, 6);
+        if (a2Melee != 0) {
+            lockTarget(a2Melee);
+            a2MeleeStartHp = dwread(a2Melee + 0x08);
+            issueOrder(zealotPtr, ORD_ATTACK_UNIT, a2Melee, 940, 984);
+        }
+        a2Step = 4;
+        return;
+    }
+
+    if (a2Step == 4) {
+        if (T.isAliveUnit(zealotPtr) == 1) {
+            dwwrite(zealotPtr + 0x60, 60 * 256);
+        }
+        if (T.isAliveUnit(a2Melee) == 1) {
+            var mHp = dwread(a2Melee + 0x08);
+            if (a2MeleeStartHp > mHp) {
+                var md = (a2MeleeStartHp - mHp) / 256;
+                if (md > a2MeleeDmg) a2MeleeDmg = md;
+            }
+        } else if (a2Melee != 0) {
+            a2MeleeDmg = 40;
+        }
+        if ((actT >= 112 && act2ZealotAirDmg >= 32 && a2MeleeDmg >= 16) || actT >= 140) {
+            if (replay == 0) {
+                startAct(3);
+            } else {
+                replay = 0;
+                enterSandbox();
+            }
+        }
+    }
+}
+
+// ---- Act 3: Mode B 인페스티드 테란 anim 13 비자폭 500 DMG 리빙 노바 2연속 생존 ----
+function runAct3() {
+    if (a3Step == 0) return;
+
+    if (T.isAliveUnit(infTerranPtr) == 1) {
+        act3InfTerranHp = dwread(infTerranPtr + 0x08) / 256;
+    } else {
+        act3InfTerranHp = 0;
+    }
+
+    if (a3Step == 1 && actT >= 14) {
+        novaTargetPtr = waveUnits[0];
+        reqLivingNova = 1;
+        a3NovaDone = 0;
+        a3SettleT = 0;
+        a3Step = 2;
+        return;
+    }
+
+    if (a3Step == 2) {
+        if (a3NovaDone == 1) {
+            if (T.isAliveUnit(infTerranPtr) == 1 && bread(infTerranPtr + 0x4D) != T.ORD_LIVING_NOVA) {
+                idleAtSelf(infTerranPtr);
+            }
+            a3SettleT += 1;
+            if (a3SettleT >= 10) {
+                if (
+                    countAliveWave() == 0 &&
+                    T.isAliveUnit(infTerranPtr) == 1 &&
+                    dwread(infTerranPtr + 0x08) == 60 * 256
+                ) {
+                    act3Wave1KillAndSurvive = 1;
+                }
+                a3WaitNextT = 0;
+                a3Step = 3;
+            }
+        }
+        return;
+    }
+
+    if (a3Step == 3) {
+        a3WaitNextT += 1;
+        if (
+            a3WaitNextT >= 18 &&
+            T.isAliveUnit(infTerranPtr) == 1 &&
+            bread(infTerranPtr + 0x57) == 0 &&
+            (bread(infTerranPtr + 0x20) & 8) == 0
+        ) {
+            spawnAct3Wave2(1024, 960);
+            a3WaitNextT = 0;
+            a3Step = 4;
+        }
+        return;
+    }
+
+    if (a3Step == 4) {
+        a3WaitNextT += 1;
+        if (a3WaitNextT >= 12) {
+            novaTargetPtr = waveUnits[0];
+            reqLivingNova = 1;
+            a3NovaDone = 0;
+            a3SettleT = 0;
+            a3Step = 5;
+        }
+        return;
+    }
+
+    if (a3Step == 5) {
+        if (a3NovaDone == 1) {
+            if (T.isAliveUnit(infTerranPtr) == 1 && bread(infTerranPtr + 0x4D) != T.ORD_LIVING_NOVA) {
+                idleAtSelf(infTerranPtr);
+            }
+            a3SettleT += 1;
+            if (a3SettleT >= 10) {
+                if (
+                    countAliveWave() == 0 &&
+                    T.isAliveUnit(infTerranPtr) == 1 &&
+                    dwread(infTerranPtr + 0x08) == 60 * 256
+                ) {
+                    act3Wave2KillAndSurvive = 1;
+                }
+                if (
+                    act1AirDmg >= 50 &&
+                    act1SwarmDmg >= 50 &&
+                    act2ZealotAirDmg >= 16 &&
+                    act3Wave1KillAndSurvive == 1 &&
+                    act3Wave2KillAndSurvive == 1 &&
+                    act3InfTerranHp == 60
+                ) {
+                    allActsComplete = 1;
+                }
+                a3HoldT = 0;
+                a3Step = 6;
+            }
+        }
+        return;
+    }
+
+    if (a3Step == 6) {
+        a3HoldT += 1;
+        if (a3HoldT >= 24) {
+            replay = 0;
+            enterSandbox();
+        }
+    }
+}
+
+// ---- Act 4: 샌드박스 ([E] 케리건 자유 클릭, [J] 리셋, [K] 질럿 검기, [L] 리빙 노바) ----
+function runSandbox() {
+    if (sbStep == 0) return;
+    if (actT == 22) RemoveUnit(UID_DEFILER, P3);
+    silenceWeapon(a2Air);
+    silenceWeapon(a1SwarmTgt);
+
+    if (T.isAliveUnit(a1Kerr) == 1 && wread(a1Kerr + 0xA2) < 75 * 256) {
+        wwrite(a1Kerr + 0xA2, 200 * 256);
+    }
+
+    if (T.isAliveUnit(a2Air) == 0) {
+        a2Air = spawnPtr(UID_WRAITH, P3, 1116, 892, 8);
+        if (a2Air != 0) lockTarget(a2Air);
+    }
+    if (T.isAliveUnit(a1SwarmTgt) == 0) {
+        a1SwarmTgt = spawnPtr(UID_ARCHON, P3, 1116, 996, 8);
+        if (a1SwarmTgt != 0) lockTarget(a1SwarmTgt);
+    }
+
+    if (sbNovaActive == 1 && a3NovaDone == 1) {
+        if (T.isAliveUnit(infTerranPtr) == 1 && bread(infTerranPtr + 0x4D) != T.ORD_LIVING_NOVA) {
+            idleAtSelf(infTerranPtr);
+            sbNovaActive = 0;
+        }
+    }
+}
+
+// ---- 1인 체험 키 ([J]/[K]/[L], isMulti == 0 전용) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        if (act == 4) {
+            enterSandbox();
+        } else {
+            replay = 1;
+            startAct(1);
+        }
+    } else if (keyPressed(1, KEY_K) == 1) {
+        if (act == 4) {
+            if (T.isAliveUnit(zealotPtr) == 1 && T.isAliveUnit(a2Air) == 1) {
+                zealotTargetPtr = a2Air;
+                reqZealotStrike = 1;
+            }
+        } else {
+            replay = 1;
+            startAct(2);
+        }
+    } else if (keyPressed(2, KEY_L) == 1) {
+        if (act == 4) {
+            if (
+                T.isAliveUnit(infTerranPtr) == 1 &&
+                bread(infTerranPtr + 0x57) == 0 &&
+                (bread(infTerranPtr + 0x20) & 8) == 0
+            ) {
+                var ix = wread(infTerranPtr + 0x28);
+                var iy = wread(infTerranPtr + 0x2A);
+                spawnAct3Wave2(ix, iy);
+                novaTargetPtr = waveUnits[0];
+                reqLivingNova = 1;
+                a3NovaDone = 0;
+                sbNovaActive = 1;
+            }
+        } else {
+            replay = 1;
+            startAct(3);
+        }
+    }
+}
+
+// ---- [F12] 추가 점검 4비트 (isMulti == 0 전용, 북동 격리 구역) ----
+function runStressBit0Guards() {
+    var ok = 1;
+    // anim >= 28 (145 포함) 및 ord >= 189 원천 차단
+    var cur113 = bread(T.DAT_ORD_ANIM + T.ORD_LIVING_NOVA);
+    if (T.setDeclaredOrderAnim(T.ORD_LIVING_NOVA, 145) != 0) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_LIVING_NOVA) != cur113) ok = 0;
+    if (T.setDeclaredOrderAnim(T.ORD_LIVING_NOVA, 28) != 0) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_LIVING_NOVA) != cur113) ok = 0;
+    if (T.setDeclaredOrderAnim(189, 5) != 0) ok = 0;
+    // 빈 포인터 / 아군 타깃 거부
+    if (T.issuePhantomStrike(0, 0, T.ORD_PHANTOM_KERRIGAN, FRIENDLY_MASK) != 0) ok = 0;
+
+    // DAT 백업·원복 무결성
+    if (T.disableAll() != 1) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_PHANTOM_KERRIGAN) != T.origAnim146) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_PHANTOM_ZEALOT) != T.origAnim144) ok = 0;
+    if (bread(T.DAT_ORD_TECH + T.ORD_PHANTOM_ZEALOT) != T.origTech144) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_LIVING_NOVA) != T.origAnim113) ok = 0;
+    if (bread(T.DAT_ORD_TECH + T.ORD_LIVING_NOVA) != T.origTech113) ok = 0;
+
+    T.enableAll();
+    if (bread(T.DAT_ORD_ANIM + T.ORD_PHANTOM_KERRIGAN) != T.ANIM_GND_ATTK_RPT) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_PHANTOM_ZEALOT) != T.ANIM_GND_ATTK_RPT) ok = 0;
+    if (bread(T.DAT_ORD_TECH + T.ORD_PHANTOM_ZEALOT) != T.TECH_NONE) ok = 0;
+    if (bread(T.DAT_ORD_ANIM + T.ORD_LIVING_NOVA) != T.ANIM_SPECIAL_1) ok = 0;
+    if (bread(T.DAT_ORD_TECH + T.ORD_LIVING_NOVA) != T.TECH_NONE) ok = 0;
+
+    guardBlockOobOk = ok;
+    stBit0Ok = ok;
+}
+
+function patrolStressAir() {
+    if (T.isAliveUnit(stAir) == 0) return;
+    var ay = wread(stAir + 0x2A);
+    if (stDir == 0) {
+        if (ay >= ST_Y + 60) {
+            stDir = 1;
+            issueOrder(stAir, ORD_MOVE, 0, ST_X + 32, ST_Y - 72);
+        } else if (bread(stAir + 0x4D) != ORD_MOVE) {
+            issueOrder(stAir, ORD_MOVE, 0, ST_X + 32, ST_Y + 72);
+        }
+    } else {
+        if (ay <= ST_Y - 60) {
+            stDir = 0;
+            issueOrder(stAir, ORD_MOVE, 0, ST_X + 32, ST_Y + 72);
+        } else if (bread(stAir + 0x4D) != ORD_MOVE) {
+            issueOrder(stAir, ORD_MOVE, 0, ST_X + 32, ST_Y - 72);
+        }
+    }
+}
+
+function finalizeStress() {
+    clearStressUnits();
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1) m = m | 8;
+    stressMask = m;
+    stressDone = (m == 15) ? 1 : 2;
+    stPhase = 90;
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+    stressT += 1;
+
+    // Phase 0: 무대 정리 + Bit 0 선언 슬롯 가드 및 DAT 백업·원복 검증
+    if (stPhase == 0) {
+        clearCombatUnits();
+        clearStressUnits();
+        stBit0Ok = 0;
+        stBit1Ok = 0;
+        stBit2Ok = 0;
+        stBit3Ok = 0;
+        guardBlockOobOk = 0;
+        h1MovingAirHits = 0;
+        h1EmptyGroundZeroOk = 0;
+        h1DualFieldPierceDmg = 0;
+        h2CloseNovaOk = 0;
+        h2FarTargetZeroDmgOk = 0;
+        runStressBit0Guards();
+        stPhase = 10;
+        return;
+    }
+
+    // Phase 10..15: Bit 1 (파괴 가설 1a) — 이동 중 공중 3연속 히트스캔 + 빈 땅(+0x5C==0) 0피해 대조
+    if (stPhase == 10) {
+        clearStressUnits();
+        stKerr = spawnPtr(UID_KERRIGAN, P1, ST_X - 160, ST_Y, 6);
+        if (stKerr != 0) {
+            wwrite(stKerr + 0xA2, 200 * 256);
+            holdAtSelf(stKerr);
+        }
+        stAir = spawnPtr(UID_WRAITH, P4, ST_X + 32, ST_Y - 72, 8);
+        stDir = 0;
+        if (stAir != 0) issueOrder(stAir, ORD_MOVE, 0, ST_X + 32, ST_Y + 72);
+        stRound = 0;
+        stWait = 0;
+        stPhase = 11;
+        return;
+    }
+    if (stPhase == 11) {
+        patrolStressAir();
+        stWait += 1;
+        if (
+            stWait >= 4 &&
+            T.isAliveUnit(stKerr) == 1 &&
+            T.isAliveUnit(stAir) == 1 &&
+            bread(stKerr + 0x57) == 0 &&
+            (bread(stKerr + 0x20) & 8) == 0 &&
+            (dwread(stKerr + 0xDC) & 0x2000) == 0
+        ) {
+            wwrite(stKerr + 0xA2, 200 * 256);
+            dwwrite(stAir + 0x08, 120 * 256);
+            stPrevHp = 120 * 256;
+            T.issuePhantomStrike(stKerr, stAir, T.ORD_PHANTOM_KERRIGAN, FRIENDLY_MASK);
+            stWait = 0;
+            stPhase = 12;
+        }
+        return;
+    }
+    if (stPhase == 12) {
+        patrolStressAir();
+        stWait += 1;
+        if (T.isAliveUnit(stAir) == 1) {
+            var curHp = dwread(stAir + 0x08);
+            if (curHp < stPrevHp) {
+                if (stPrevHp - curHp == 50 * 256) {
+                    h1MovingAirHits += 1;
+                }
+                stWait = 0;
+                stPhase = 13;
+                return;
+            }
+        }
+        if (stWait >= 48) {
+            stWait = 0;
+            stPhase = 13;
+        }
+        return;
+    }
+    if (stPhase == 13) {
+        patrolStressAir();
+        stWait += 1;
+        if (stWait >= 18) {
+            stRound += 1;
+            if (stRound < 3) {
+                stWait = 0;
+                stPhase = 11;
+            } else {
+                // 빈 땅(+0x5C == 0) 시전 0피해·0크래시 대조 준비
+                lockTarget(stAir);
+                dwwrite(stAir + 0x08, 120 * 256);
+                stWait = 0;
+                stPhase = 14;
+            }
+        }
+        return;
+    }
+    if (stPhase == 14) {
+        stWait += 1;
+        if (
+            T.isAliveUnit(stKerr) == 1 &&
+            T.isAliveUnit(stAir) == 1 &&
+            bread(stKerr + 0x57) == 0 &&
+            (bread(stKerr + 0x20) & 8) == 0 &&
+            (dwread(stKerr + 0xDC) & 0x2000) == 0
+        ) {
+            wwrite(stKerr + 0xA2, 200 * 256);
+            var gx = wread(stAir + 0x28);
+            var gy = wread(stAir + 0x2A);
+            // +0x5C = 0 (빈 땅 지정)으로 Order 146 직접 발행
+            issueOrder(stKerr, T.ORD_PHANTOM_KERRIGAN, 0, gx, gy);
+            stWait = 0;
+            stPhase = 15;
+        } else if (stWait >= 40) {
+            stPhase = 20;
+        }
+        return;
+    }
+    if (stPhase == 15) {
+        stWait += 1;
+        if (stWait >= 36) {
+            if (
+                T.isAliveUnit(stKerr) == 1 &&
+                wread(stKerr + 0xA2) <= 130 * 256 &&
+                T.isAliveUnit(stAir) == 1 &&
+                dwread(stAir + 0x08) == 120 * 256
+            ) {
+                h1EmptyGroundZeroOk = 1;
+            }
+            if (h1MovingAirHits == 3 && h1EmptyGroundZeroOk == 1) {
+                stBit1Ok = 1;
+            }
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Phase 20..22: Bit 2 (파괴 가설 1b) — 다크스웜(202)+디스럽션웹(105) 이중 결계 관통 + 질럿 대공 16 DMG
+    if (stPhase == 20) {
+        clearStressUnits();
+        stKerr = spawnPtr(UID_KERRIGAN, P1, ST_X - 160, ST_Y, 6);
+        if (stKerr != 0) {
+            wwrite(stKerr + 0xA2, 200 * 256);
+            holdAtSelf(stKerr);
+        }
+        stArchon = spawnPtr(UID_ARCHON, P4, ST_X + 48, ST_Y, 8);
+        if (stArchon != 0) {
+            lockTarget(stArchon);
+            stPrevEhp = dwread(stArchon + 0x08) + dwread(stArchon + 0x60);
+        }
+        dropDarkSwarmAt(ST_X + 48, ST_Y);
+        dropDisruptionWebAt(ST_X + 48, ST_Y);
+
+        stZeal = spawnPtr(UID_ZEALOT, P1, ST_X - 160, ST_Y + 64, 8);
+        if (stZeal != 0) idleAtSelf(stZeal);
+        stAir = spawnPtr(UID_WRAITH, P4, ST_X + 48, ST_Y + 64, 8);
+        if (stAir != 0) {
+            lockTarget(stAir);
+            stZealPrevHp = dwread(stAir + 0x08);
+        }
+        stZealAirDmg = 0;
+        stWait = 0;
+        stPhase = 21;
+        return;
+    }
+    if (stPhase == 21) {
+        stWait += 1;
+        silenceWeapon(stArchon);
+        silenceWeapon(stAir);
+        if (stWait >= 24) {
+            RemoveUnit(UID_DEFILER, P3);
+            RemoveUnit(UID_CORSAIR, P3);
+            if (T.isAliveUnit(stArchon) == 1) {
+                stPrevEhp = dwread(stArchon + 0x08) + dwread(stArchon + 0x60);
+            }
+            T.issuePhantomStrike(stKerr, stArchon, T.ORD_PHANTOM_KERRIGAN, FRIENDLY_MASK);
+            T.issuePhantomStrike(stZeal, stAir, T.ORD_PHANTOM_ZEALOT, FRIENDLY_MASK);
+            stWait = 0;
+            stPhase = 22;
+        }
+        return;
+    }
+    if (stPhase == 22) {
+        stWait += 1;
+        silenceWeapon(stArchon);
+        silenceWeapon(stAir);
+        if (T.isAliveUnit(stArchon) == 1) {
+            var ehp = dwread(stArchon + 0x08) + dwread(stArchon + 0x60);
+            if (stPrevEhp > ehp) {
+                var d1 = (stPrevEhp - ehp + 128) / 256;
+                if (d1 > h1DualFieldPierceDmg) h1DualFieldPierceDmg = d1;
+            }
+        }
+        if (T.isAliveUnit(stAir) == 1) {
+            var ahp = dwread(stAir + 0x08);
+            if (stZealPrevHp > ahp) {
+                var d2 = (stZealPrevHp - ahp) / 256;
+                if (d2 > stZealAirDmg) stZealAirDmg = d2;
+            }
+        }
+        if ((h1DualFieldPierceDmg >= 50 && stZealAirDmg >= 16) || stWait >= 48) {
+            if (h1DualFieldPierceDmg == 50 && stZealAirDmg == 16) {
+                stBit2Ok = 1;
+            }
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Phase 30..36: Bit 3 (파괴 가설 2) — Mode B 근접 2연속 500 DMG 생존 vs 8타일(256px) 원거리 0피해 대조
+    if (stPhase == 30) {
+        clearStressUnits();
+        stInf = spawnPtr(UID_INF_TERRAN, P1, ST_X, ST_Y, 6);
+        if (stInf != 0) idleAtSelf(stInf);
+        stTgt = spawnPtr(UID_ARCHON, P4, ST_X + 32, ST_Y, 8);
+        if (stTgt != 0) idleAtSelf(stTgt);
+        stNovaDone = 0;
+        stSettle = 0;
+        stWait = 0;
+        T.issueLivingNova(stInf, stTgt, FRIENDLY_MASK);
+        stPhase = 31;
+        return;
+    }
+    if (stPhase == 31) {
+        stWait += 1;
+        if (T.finishLivingNova(stInf) == 1) stNovaDone = 1;
+        if (stNovaDone == 1) {
+            if (T.isAliveUnit(stInf) == 1 && bread(stInf + 0x4D) != T.ORD_LIVING_NOVA) {
+                idleAtSelf(stInf);
+            }
+            stSettle += 1;
+            if (stSettle >= 8) {
+                if (T.isAliveUnit(stTgt) == 0 && T.isAliveUnit(stInf) == 1 && dwread(stInf + 0x08) == 60 * 256) {
+                    stWait = 0;
+                    stPhase = 32;
+                } else {
+                    finalizeStress();
+                }
+            }
+        } else if (stWait >= 45) {
+            finalizeStress();
+        }
+        return;
+    }
+    if (stPhase == 32) {
+        stWait += 1;
+        if (
+            T.isAliveUnit(stInf) == 1 &&
+            bread(stInf + 0x57) == 0 &&
+            (bread(stInf + 0x20) & 8) == 0
+        ) {
+            stTgt = spawnPtr(UID_MARINE, P4, ST_X + 32, ST_Y, 6);
+            if (stTgt != 0) idleAtSelf(stTgt);
+            stNovaDone = 0;
+            stSettle = 0;
+            stWait = 0;
+            T.issueLivingNova(stInf, stTgt, FRIENDLY_MASK);
+            stPhase = 33;
+        } else if (stWait >= 40) {
+            finalizeStress();
+        }
+        return;
+    }
+    if (stPhase == 33) {
+        stWait += 1;
+        if (T.finishLivingNova(stInf) == 1) stNovaDone = 1;
+        if (stNovaDone == 1) {
+            if (T.isAliveUnit(stInf) == 1 && bread(stInf + 0x4D) != T.ORD_LIVING_NOVA) {
+                idleAtSelf(stInf);
+            }
+            stSettle += 1;
+            if (stSettle >= 8) {
+                if (T.isAliveUnit(stTgt) == 0 && T.isAliveUnit(stInf) == 1 && dwread(stInf + 0x08) == 60 * 256) {
+                    h2CloseNovaOk = 1;
+                }
+                stWait = 0;
+                stPhase = 34;
+            }
+        } else if (stWait >= 45) {
+            finalizeStress();
+        }
+        return;
+    }
+    if (stPhase == 34) {
+        stWait += 1;
+        if (
+            T.isAliveUnit(stInf) == 1 &&
+            bread(stInf + 0x57) == 0 &&
+            (bread(stInf + 0x20) & 8) == 0
+        ) {
+            // 8타일(256px) 원거리 적 배치 (야마토 320px 사거리 안, 자폭 반경 60px 밖)
+            stFar = spawnPtr(UID_MARINE, P4, ST_X + 256, ST_Y, 6);
+            if (stFar != 0) idleAtSelf(stFar);
+            stGuardFarReject = (T.canCastLivingNova(stInf, stFar, FRIENDLY_MASK) == 0) ? 1 : 0;
+            // 가드 우회 원시 시전으로 시전자 발밑 헛폭발 -> 원거리 적 0피해 실증
+            var mv = bread(stInf + 0x20);
+            bwrite(stInf + 0x20, mv & 0xF7);
+            var sig = bread(stInf + 0x4F);
+            bwrite(stInf + 0x4F, sig & 0xFC);
+            issueOrder(stInf, T.ORD_LIVING_NOVA, stFar, ST_X + 256, ST_Y);
+            stFarDetonated = 0;
+            stSettle = 0;
+            stWait = 0;
+            stPhase = 35;
+        } else if (stWait >= 40) {
+            finalizeStress();
+        }
+        return;
+    }
+    if (stPhase == 35) {
+        stWait += 1;
+        if (T.finishLivingNova(stInf) == 1) stFarDetonated = 1;
+        if (stFarDetonated == 1) {
+            if (T.isAliveUnit(stInf) == 1 && bread(stInf + 0x4D) != T.ORD_LIVING_NOVA) {
+                idleAtSelf(stInf);
+            }
+            stSettle += 1;
+            if (stSettle >= 10) {
+                if (
+                    stGuardFarReject == 1 &&
+                    T.isAliveUnit(stFar) == 1 &&
+                    dwread(stFar + 0x08) == 40 * 256 &&
+                    T.isAliveUnit(stInf) == 1 &&
+                    dwread(stInf + 0x08) == 60 * 256
+                ) {
+                    h2FarTargetZeroDmgOk = 1;
+                }
+                if (h2CloseNovaOk == 1 && h2FarTargetZeroDmgOk == 1) {
+                    stBit3Ok = 1;
+                }
+                finalizeStress();
+            }
+        } else if (stWait >= 45) {
+            finalizeStress();
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function initStage() {
+    isMulti = (isHumanSlot(P2) != 0) ? 1 : 0;
+
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P4, Ally);
+    setcurpl(P4);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(0);
+
+    // P1/P2 시야 공유 및 무대·격리 구역 영구 시야 확보
+    dwwrite(SHARED_VIS + 0 * 4, 0x03);
+    dwwrite(SHARED_VIS + 1 * 4, 0x03);
+    bwrite(FOG_TICK, 0);
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P3, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P1, ST_X, ST_Y, 16);
+    spawnPtr(UID_REVEALER, P3, ST_X, ST_Y, 16);
+    spawnPtr(UID_REVEALER, P1, ST_X + 224, ST_Y, 16);
+
+    // P3 임시 투하 시전자용 다크스웜(Tech 14) · 디스럽션웹(BW Tech 25) 해금
+    bwrite(T.TECH_SC_AVAIL + 2 * 24 + TECH_DARK_SWARM, 1);
+    bwrite(T.TECH_SC_RES   + 2 * 24 + TECH_DARK_SWARM, 1);
+    bwrite(TECH_BW_AVAIL   + 2 * 20 + TECH_DWEB_BW, 1);
+    bwrite(TECH_BW_RES     + 2 * 20 + TECH_DWEB_BW, 1);
+
+    startAct(1);
+}
+
+function nextTick() {
+    t += 1;
+    if (stressOn == 0 && Deaths(P8, Exactly, 0, 219)) {
+        actT += 1;
+    }
+    return t;
+}
+
+function prepareActFrame() {
+    if (isMulti == 0) pollStressKey();
+    if (stressOn != 0 || Deaths(P8, AtLeast, 1, 219)) {
+        stressOn = 1;
+        return;
+    }
+    pollReplayKeys();
+    if (act == 1) spawnAct1IfNeeded();
+    else if (act == 2) spawnAct2IfNeeded();
+    else if (act == 3) spawnAct3IfNeeded();
+    else spawnSandboxIfNeeded();
+}
+
+function friendlyPlayerMask() { return FRIENDLY_MASK; }
+function zealotUnit() { return (stressOn != 0) ? 0 : zealotPtr; }
+function zealotTarget() { return (stressOn != 0) ? 0 : zealotTargetPtr; }
+function wantsZealotStrike() { return (stressOn != 0) ? 0 : reqZealotStrike; }
+function onZealotStrikeIssued() { reqZealotStrike = 0; }
+function infTerranUnit() { return (stressOn != 0) ? 0 : infTerranPtr; }
+function novaTarget() { return (stressOn != 0) ? 0 : novaTargetPtr; }
+function wantsLivingNova() { return (stressOn != 0) ? 0 : reqLivingNova; }
+function onLivingNovaIssued() { reqLivingNova = 0; }
+function onLivingNovaFinished() { a3NovaDone = 1; }
+
+function updateStage() {
+    if (stressOn != 0 || Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else runSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1AirDmg, 202);
+    SetDeaths(P8, SetTo, act1SwarmDmg, 203);
+    SetDeaths(P8, SetTo, act2ZealotAirDmg, 204);
+    SetDeaths(P8, SetTo, act3Wave1KillAndSurvive, 205);
+    SetDeaths(P8, SetTo, act3Wave2KillAndSurvive, 206);
+    SetDeaths(P8, SetTo, act3InfTerranHp, 207);
+    SetDeaths(P8, SetTo, readyStep, 208);
+    SetDeaths(P8, SetTo, h1MovingAirHits, 209);
+    SetDeaths(P8, SetTo, h1EmptyGroundZeroOk, 210);
+    SetDeaths(P8, SetTo, h1DualFieldPierceDmg, 211);
+    SetDeaths(P8, SetTo, h2CloseNovaOk, 212);
+    SetDeaths(P8, SetTo, h2FarTargetZeroDmgOk, 213);
+    SetDeaths(P8, SetTo, guardBlockOobOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (stressOn != 0) {
+        printAt(0, "\x03[Check] \x04Guard, Moving Air, Dual Field, Close/Far Nova  \x07Mask: {}", stressMask);
+        printAt(1, "\x04AirHits:{} Empty0:{} DualDmg:{}   Close:{} Far0:{} OobGuard:{}", h1MovingAirHits, h1EmptyGroundZeroOk, h1DualFieldPierceDmg, h2CloseNovaOk, h2FarTargetZeroDmgOk, guardBlockOobOk);
+        printAt(2, "\x04AllActs: {}   Done: {}", allActsComplete, stressDone);
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Mode A: Kerrigan Phantom Strike  \x07Air: {} DMG   Swarm: {} DMG", act1AirDmg, act1SwarmDmg);
+        printAt(1, "\x04Press E and click the air Wraith, then the Archon under Dark Swarm");
+        printAt(2, "\x07[J] Kerrigan Air/Swarm   \x04[K] Zealot Air Slash   [L] Living Nova");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Mode A: Zealot 9-Tile Air Double Slash  \x07Air Dmg: {}   Melee Dmg: {}", act2ZealotAirDmg, a2MeleeDmg);
+        printAt(1, "\x04Zealot lands two 16-DMG air slashes at range, then normal melee on Marine");
+        printAt(2, "\x04[J] Kerrigan Air/Swarm   \x07[K] Zealot Air Slash   \x04[L] Living Nova");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Mode B: Living Nova (500 DMG, 0 Self-Dmg)  \x07Wave1:{} Wave2:{} HP:{}/60", act3Wave1KillAndSurvive, act3Wave2KillAndSurvive, act3InfTerranHp);
+        printAt(1, "\x04Infested Terran detonates twice at full 60 HP and wipes both surrounding waves");
+        printAt(2, "\x04[J] Kerrigan Air/Swarm   [K] Zealot Air Slash   \x07[L] Living Nova");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Kerrigan [E]   Zealot [K]   Living Nova [L]");
+        printAt(1, "\x04Select Kerrigan to cast E on Air/Swarm targets, or trigger K and L live");
+        printAt(2, "\x07[J] Reset Arena   \x04[K] Zealot Air Slash   [L] Living Nova");
+    }
+    setcurpl(cp);
+}

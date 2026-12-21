@@ -1,0 +1,183 @@
+// tank-turret-cursor-follow: 2인 시연 무대, 전투 웨이브, 카메라, HUD, P8 동기 관측 격리 모듈
+import tech as T;
+
+const CALX       = 9;
+const CALY       = 14;
+const MOUSE_LEAD = 1;
+const N          = 6;
+
+// 커서(0~2): 속 빈 고대비 점선원(574, 방식13) + 속 빈 원(563, 방식13) + 조준점(233, 방식14)
+// 화면 고정 HUD(3~5): 카이다린 수정(396, 방식0)
+const tImg  = [574, 563, 233, 396, 396, 396];
+const tDraw = [ 13,  13,  14,   0,   0,   0];
+const tBX   = [1600, 1664, 1728, 1792, 1856, 1920];
+const tBY   = [1920, 1920, 1920, 1920, 1920, 1920];
+// 빨간 조준점(k=2)은 화살표 끝(mx, my)에 직접 맞추고 나머지는 CALX(9)/CALY(14) 보정 포함
+const tOX   = [9, 9, 0, 37, 71, 105];
+const tOY   = [14, 14, 0, 40, 40, 40];
+const tCur  = [1, 1, 1, 0, 0, 0];
+
+const bodies = EUDArray(N);
+const shown  = EUDArray(N);
+
+var made  = 0;
+var frame = 0;
+var lives = 3;
+var c1x   = 1000;
+var c1y   = 880;
+var c2x   = 1000;
+var c2y   = 880;
+
+function at(n, x, y) {
+    var epd = EPD(0x58DC60) + (n - 1) * 5;
+    dwwrite_epd(epd, x);
+    dwwrite_epd(epd + 1, y);
+    dwwrite_epd(epd + 2, x);
+    dwwrite_epd(epd + 3, y);
+    return n;
+}
+
+function boxLoc(n, x, y, r) {
+    setloc(n, x - r, y - r, x + r, y + r);
+    return n;
+}
+
+function getImg(k)   { return tImg[k]; }
+function getDraw(k)  { return tDraw[k]; }
+function getBaseX(k) { return tBX[k]; }
+function getBaseY(k) { return tBY[k]; }
+function getOffX(k)  { return tOX[k]; }
+function getOffY(k)  { return tOY[k]; }
+function isCursor(k) { return tCur[k]; }
+function getBody(k)  { return bodies[k]; }
+function isShown(k)  { return shown[k]; }
+
+function spawnTurretBody(k) {
+    boxLoc(1, tBX[k], tBY[k], 16);
+    var u = dwread_epd(EPD(0x628438));
+    CreateUnit(1, "Terran Siege Tank (Siege Mode)", 1, P1);
+    if (dwread_epd(EPD(0x628438)) == u) return;
+    bodies[k] = u;
+    GiveUnits(1, "Terran Siege Tank (Siege Mode)", P1, 1, P12);
+    SetInvincibility(Enable, "Terran Siege Tank (Siege Mode)", P12, 1);
+    shown[k] = 1;
+    made = k + 1;
+}
+
+function initStage() {
+    RemoveUnit("Terran Marine", P1);
+    RemoveUnit("Terran Marine", P2);
+    RemoveUnit("Terran Marine", P3);
+    setcurpl(P1);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P1);
+    foreach (y : py_range(192, 2048, 384)) {
+        foreach (x : py_range(192, 2048, 384)) {
+            CreateUnit(1, "Map Revealer", at(1, x, y), P1);
+            CreateUnit(1, "Map Revealer", at(1, x, y), P2);
+        }
+    }
+    CreateUnit(1, "Terran Command Center", at(1, 560, 880), P1);
+    CreateUnit(1, "Terran Supply Depot", at(1, 512, 1056), P1);
+    CreateUnit(1, "Terran Supply Depot", at(1, 640, 1056), P1);
+    CreateUnit(1, "Terran Barracks", at(1, 560, 704), P1);
+    foreach (i : py_range(6)) {
+        CreateUnit(1, "Terran Marine", at(1, 860 + (i % 2) * 24, 800 + i * 36), P1);
+    }
+    CreateUnit(1, "Terran Firebat", at(1, 910, 860), P1);
+    CreateUnit(1, "Terran Firebat", at(1, 910, 940), P1);
+    CreateUnit(1, "Terran Medic", at(1, 820, 860), P1);
+    CreateUnit(1, "Terran Medic", at(1, 820, 940), P1);
+}
+
+function wave() {
+    CreateUnit(4, "Zerg Zergling", at(1, 1500, 860), P3);
+    if (frame % 240 == 140) CreateUnit(1, "Zerg Hydralisk", at(1, 1520, 940), P3);
+    Order("Any unit", P3, 64, Attack, at(2, 700, 880));
+}
+
+function ease(a, b, t, d) {
+    var s = (3 * d - 2 * t) * t * t;
+    var d3 = d * d * d;
+    if (b >= a) return a + (b - a) * s / d3;
+    return a - (a - b) * s / d3;
+}
+
+function camera() {
+    if (frame >= 326 && frame < 406) {
+        c1x = ease(1000, 1260, frame - 326, 80);
+        c1y = ease(880, 980, frame - 326, 80);
+        c2x = ease(1000, 820, frame - 326, 80);
+        c2y = ease(880, 760, frame - 326, 80);
+    }
+    if (frame >= 436 && frame < 496) {
+        c1x = ease(1260, 1000, frame - 436, 60);
+        c1y = ease(980, 880, frame - 436, 60);
+        c2x = ease(820, 1000, frame - 436, 60);
+        c2y = ease(760, 880, frame - 436, 60);
+    }
+    at(3, c1x, c1y);
+    at(4, c2x, c2y);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (getuserplayerid() == 0) CenterView(3);
+    else CenterView(4);
+    setcurpl(cp);
+}
+
+function livesUpdate() {
+    if (frame == 465 && lives == 3) KillUnitAt(1, "Terran Marine", 64, P1);
+    if (frame >= 400 && lives == 3 && Command(P1, AtMost, 5, "Terran Marine")) {
+        lives = 2;
+        shown[5] = 0;
+    }
+}
+
+function nextTick() {
+    frame += 1;
+    return frame;
+}
+
+function updateStage() {
+    if (frame % 60 == 20) wave();
+    if (frame == 360) {
+        CreateUnit(8, "Zerg Zergling", at(1, 1480, 820), P3);
+        CreateUnit(2, "Zerg Hydralisk", at(1, 1500, 920), P3);
+        Order("Any unit", P3, 64, Attack, at(2, 700, 880));
+    }
+    camera();
+    livesUpdate();
+}
+
+function observe() {
+    // 동기 값만 기록 (로컬 좌표 mx/my/sx/sy는 절대 데스 표에 쓰지 않음)
+    SetDeaths(P8, SetTo, frame, 200);
+    SetDeaths(P8, SetTo, made, 201);
+    SetDeaths(P8, SetTo, lives, 202);
+    if (made >= 1 && bodies[0] != 0) {
+        SetDeaths(P8, SetTo, bread(bodies[0] + 0x4C), 203);
+        var inv = (dwread(bodies[0] + 0xDC) / 0x04000000) & 1;
+        SetDeaths(P8, SetTo, inv, 204);
+    }
+}
+
+function drawHud() {
+    if (frame >= 2) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (frame < 176) {
+            eprintf("\x03[1/3] \x04P1 Cursor Follow (P2 idle)  \x07Mouse ({}, {})  \x04APM: 0", T.getMouseX(), T.getMouseY());
+        } else if (frame < 326) {
+            eprintf("\x03[2/3] \x04P2 Cursor Follow (P1 idle)  \x07Mouse ({}, {})  \x04APM: 0", T.getMouseX(), T.getMouseY());
+        } else {
+            eprintf("\x03[3/3] \x04Screen-Locked HUD & Combat  \x07Lives: {}/3  \x04APM: 0", lives);
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

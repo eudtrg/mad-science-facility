@@ -1,0 +1,847 @@
+# SCR UMS Reference
+
+<a id="eud-660988"></a>
+
+## Units.dat - Transport Space Provided
+
+`0x660988` · 1B × 228 · RW
+
+<a id="eud-5193a0"></a>
+
+## Unit Information
+
+`0x5193A0` · 12B × 228 · RW*
+
+> +0x00 takes effect as the unit ID directly · +0x04/+0x08 take effect only for 0 or one of the 18 allowed functions
+
+<a id="eud-5187e8"></a>
+
+## s_button Offset
+
+`0x5187E8` · 12B × 250 · RW*
+
+> +0x00 (count) and +0x08 (linked unit) take effect directly · for the +0x04 pointer, each button's +0x04/+0x08 functions are validated on commit as 0 or one of the 127 allowed (a nonzero mismatch empties that set, and a read failure restores the whole initial 250×12B)
+
+<a id="eud-68c14c"></a>
+
+## Current Button Set
+
+`0x68C14C` · 2B · RW
+
+The ID (16-bit) of the active button set shown on the local command card, which depends on the currently selected unit or the order menu page.
+
+**Behavior**
+
+- The per-unit button set ID (CUnit+0x94) is 16-bit, and the write path on unit creation or transformation is separate from the UI read path.
+- The pointer of the chosen button record is copied to a display object and used from there, so the built-in button set array and the copy on screen are separate.
+- Changing an object's button set number changes the command card from the next frame on, while the name, rank, portrait and wireframe stay. A number changed before selection also takes effect when the object is selected later.
+- After changing requirements and research state, refreshing the display cache makes the command card button color follow the new conditions too. When a tech use condition changes, the actual cast and the button enabling change with it.
+- It changes when the selection changes and when the command card is rebuilt (page switches and so on) if the new button set number differs from the current value, and it is never synced with other clients.
+- Tech that picks a target returns to the default card after execution · cancel, while buttons that send a command right away without a target keep the current page.
+
+**Caveats**
+
+- It is per-client UI display state that changes with the selected card and menu page, separate from the shared production availability table, and shared state is not changed from per-window input.
+- On the local console the portrait can change at once, but the name, rank and buttons take effect only after a new selection or a UI refresh.
+- A command card button can look enabled even when blocked by a production restriction (button display and the execution check are separate), and after a tech is used the command card can return from a subpage to the default card on its own.
+
+**Uses**
+
+- Reuse an existing command card as an intermediate option screen or next page, and set up the back button on its own.
+- Instead of checking the local button set again in every branch, decide it once when the selection changes to cut branching cost.
+
+<a id="eud-664410"></a>
+
+## Units.dat - Transport Space Required
+
+`0x664410` · 1B × 228 · RW
+
+<a id="cunit-b0"></a>
+
+## Loaded Unit Index 1
+
+`0x59CD58` · 2B × 1700 · N/A
+
+<a id="cunit-5c"></a>
+
+## Order Target Unit
+
+`0x59CD04` · 4B × 1700 · RW
+
+Holds the CUnit pointer of the target unit the current main order is aiming at. Used as the target reference for attacks, gathering, healing, transport, following and spellcasting; 0 when there is no target.
+
+**Behavior**
+
+- When the order timer update settles the real attack target, Order Target Unit is filled with the target pointer. It is managed separately from Auto-Target Unit, which is for returning fire.
+- If a building has a rally unit (Rally Unit) set, newly produced units get a follow order with that unit as Order Target Unit.
+- External child units of Carriers and Reavers take over the parent's target pointer on an attack request. Secondary orders and transport orders check the target pointer's validity and the other unit's main order, then keep their state or clear the target pointer.
+- When alliance settings change, the engine rechecks whether Order Target Unit of every unit in that player's unit list is still a valid attack target, and clears it to 0 if not.
+- An alliance packet that changes only bits of empty player slots with no units does not reset target pointers aimed at other players in combat.
+- The engine reads this field both when it requests the attack animation and in the frame it actually fires, so if it changes in between, the bullet goes to the target of the firing frame.
+- Secondary order 68 keeps the yellow glow while the target in this field is running order 66 (shield recharge), and otherwise shows the glow for 2 frames, clears this field to 0 and returns to the original graphic.
+- Automatic target search while idle looks out to the units.dat target acquisition range × 32 pixels (for AI units, the larger of that and the sight range), and the actual firing distance is judged separately by the weapons.dat max range.
+
+**Caveats**
+
+- It is a raw memory pointer, so the target unit's fields are read after checking whether it is 0 and whether the unit is active and alive, converting it to EPD when needed.
+- Even when Order Target Unit is set directly as a spell target, the spell runs only if the real range and casting conditions are met.
+- Moving only a Bunker with MoveUnit leaves the coordinates and firing range of the infantry inside at the starting point, so their fire at targets goes wrong.
+- For units with special creation flags, automatic target selection changes too, not just collision.
+
+**Uses**
+
+- Looking up combat, healing and gathering targets: reads Order Target Unit at attack cooldown or heal/gather order transitions to implement knockback, damage exchange by comparing both sides' HP, heal target HP lookups, and resource pile remaining amount and bonus settlement.
+- Target-based attack patterns: reads the coordinates of the aimed target to implement directional bullet patterns, Lurker attack target assignment and focused targeting for formations.
+- Friendly fire prevention: checks the target unit's owner and, if it may not be attacked, gives a cooldown to suppress firing.
+
+<a id="cunit-4e"></a>
+
+## Main Order State
+
+`0x59CCF6` · 1B × 1700 · RW
+
+Holds the detailed progress step inside the current main order (Main Order ID). It is reset to 0 when a new order starts, and each order's state machine updates it according to its step transition conditions.
+
+**Behavior**
+
+- When a queued order becomes the current main order, Main Order State is reset to 0.
+- Its meaning depends on the current Main Order ID. Construction, morphing, warp-in, spellcasting, healing and attack orders each branch on their own step numbers (0 reset, entry, waiting, completion, etc.).
+- The Terran building construction order (44) advances its step from 1 to 6 by the current-to-max HP thresholds (2/5, 3/5, 4/5). At max HP, the sixth call requests the follow-up order for completion.
+- In animation-based appearance effects such as warp-in, the progress state holds until the Order Signal completion signal arrives, and on the next trigger cycle it switches to the return order and state 0.
+- The morph order (42) proceeds in state 0 only for Larva · Hydralisk · Mutalisk and checks only supply, and when supply is short it clears the production queue and returns to the default order. Minerals · gas · tech are not checked.
+- In state 2 of the morph order (42), when bit 0x04 of the order signal (CUnit+0x4F) is set, the unit turns into the target type at once with no supply · type check.
+- A spell order ends at once when energy is short, and when out of range it approaches the target and ends only if the movement fails.
+- When a move order arrives in state 2 after a spell is cast, it switches at once if bits 0x1000 · 0x2000 of CUnit+0xDC are both cleared, and waits in the order queue if either one is set.
+- Writing order 44 · state 5 to a completed building plays only the construction appearance while it stays completed, and once HP exceeds 4/5 of max it returns to order 23 in the next frame and keeps functioning.
+- During the warp-in order (174), a move order switches at once if bits 0x1000 · 0x2000 of CUnit+0xDC are cleared, and takes effect when the warp-in ends if they are set.
+- A completed unit moved with MoveUnit has its current order ended and returns to its default order.
+
+**Caveats**
+
+- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
+- Changing the main order directly without resetting Main Order State to 0 leaves the old order's step number, which can enter an unwanted branch or stall the behavior.
+- Player ID, Main Order ID, Main Order State and Order Signal sit next to each other in the same 4-byte word, so 4-byte writes use masks and bit shifts.
+- Unit Type does not change at once during morphing, so orders can be issued twice unless Main Order State or the build queue is checked too.
+- The Move order (6) reads the order position only in state 0 and then goes straight to state 1, so to change the destination while moving, this field must be set back to 0.
+
+**Uses**
+
+- Detecting order steps: detects Medic healing steps, morphing steps, Bunker and transport loading states, nuke launch cinematic steps and the like to run trigger effects only at the right moment.
+- Forcing an order restart: resets Main Order State to 0 together when writing Main Order ID, so the order starts from its first step.
+- Merging conditions on a shared 4-byte word: checks the adjacent Player ID, Main Order ID and Main Order State with one masked comparison to cut unit traversal cost.
+
+<a id="cunit-4d"></a>
+
+## Main Order ID
+
+`0x59CCF5` · 1B × 1700 · RW
+
+Holds the Order ID (0–188) of the main order the unit is currently carrying out. A value of 0 means the death (Die) state. It is used as a basis for controlling unit behavior, switching animations and checking survival.
+
+**Behavior**
+
+- When unit creation completes, the unit gets its initial order from Units.dat (Human Init Action or Computer Init Action) depending on whether the owner is a human or a computer. After that order ends, it returns to the default idle order (Idle Order) through the order queue and AI decisions.
+- When a queued order becomes the current main order, Main Order State is reset to 0 and the previous animation's end handling follows.
+- On death, Main Order ID first changes to 0 (Die). After the death animation and cleanup, the Sprite pointer later becomes 0 and the slot is reclaimed to the free list. Entry into death and actual slot reclamation happen at different times.
+- Right-click input branches by unit type and target into stop cleanup, replacement with an attack order, storing a building rally point, or queuing a normal order.
+- Some secondary orders and attached unit orders read the main order of Order Target Unit or the parent unit, not their own, to decide whether to continue.
+- Unit movement, state and main order updates run before trigger evaluation every frame, so the value a trigger reads is the state after that frame's update.
+- A worker's resource-carry overlay (images 397–404) is attached in harvest orders 81–83 · 85–87, using the base image when the carried amount is 8 or more and the next-numbered image when it is below 8.
+- The warp-in order (174) removes all existing images and creates only a new main image when it starts, so the status overlays that were attached disappear.
+- Order 150 writes the units.dat elevation value straight back to the sprite elevation (CSprite+0x0D).
+- Making a unit whose units.dat Computer AI Idle is order 26 computer-owned sends it down the failure branch because its order position is (0,0), so the air shadow Y offset changes to 7 (ground height) and order 150 runs.
+- A spell order rechecks every 9 frames, but while the facing is outside the allowed angle it rechecks every frame until the turn is done.
+
+**Caveats**
+
+- Writing Main Order ID=41, Main Order State=0 and Order Signal=4 together to an air unit held in place every frame by Halt crashes the game when the order runs.
+- Trying to transform into an out-of-range Unit Type of 228 or higher with a transform order crashes the game. The range is 0–227.
+- When only the local selection array is forcibly changed to show a selection circle and status panel, player input such as right-click or stop does not reach that unit's Main Order ID.
+- Death order 0 (Die) can last several frames, so use Uniqueness Identifier or removal from a managed set as well to prevent duplicate handling. Death can be canceled only on some paths before the unit moves to the dying list; melee attacks, Remove Timer expiry, burning buildings, RemoveUnit and the like cannot be undone.
+- Right after a normal removal, the unit slot is not reused within the same frame. Cutting the Sprite pointer to 0 in the death (0) state makes only the unit slot get reclaimed at once on the next frame, while the sprite remains.
+- During Zerg morphing, Unit Type keeps its old value for a while, so orders can be issued twice unless the main order, state and build queue are checked together.
+- The Move order (6) reads the order position (CUnit+0x58) only when the order state (CUnit+0x4E) is 0, so to change the destination while moving, CUnit+0x4E must also be written to 0. It takes effect up to 9 frames later.
+- Killing a unit by writing 0 (Die) to this field directly puts it through death processing with HP remaining, and Deaths does not go up.
+
+**Uses**
+
+- Survival/death checks and one-time death events: checks Main Order ID 0 together with Uniqueness Identifier or a managed set to run kill rewards, hero revival and reference cleanup only once per unit.
+- Custom skills and input detection: combines specific spell order IDs with Order Coordinates and Order Target Unit to implement custom skill casting, gather/return bonus settlement, heal target checks and building placement coordinate input.
+- Slot reuse for mass dot and sprite effects: after KillUnit, at the moment the main order is 0, cuts the Sprite pointer to 0 so the unit slot is reclaimed at once while only the sprite stays on screen.
+- Appearance reset and cinematic effects: gives specific orders such as warp-in, construction, landing and nuke launch to control sprite re-creation, tileset-dependent frame updates and the progress of effect stages.
+- Order-based behavior separation: uses initial and idle order settings or the split between order entry and holding states to control decoration unit creation and movement, defensive behavior and computer burrow orders.
+
+<a id="dat-orders-92"></a>
+
+## Move/Enter Transport
+
+orders.dat · 92
+
+- **Does** Approaches the target transport (CUnit+0x5C) and boards on getting within 1. If the target is a mobile transport, gives it Load Unit (Mobile Transport)(94) so it comes to pick the unit up
+- **Ends** Does not change orders after boarding. Goes on to the next order if there is no target, the target is a Hallucination or an Overlord without Ventral Sacs, or there is no room to board
+- **Runs** every 9 frames
+
+<a id="cunit-dc"></a>
+
+## Status Flags
+
+`0x59CD84` · 4B × 1700 · RW
+
+Stores 32 unit states as a bitmask: air, building, cloaked, burrowed, loaded, collision, invincible, upgrade bonuses and more.
+
+**Behavior**
+
+- 32 state bits share one field, so when changing a particular state, preserve the other bits with mask operations.
+- Set, clear and toggle in the SetInvincibility trigger action update the Invincible (0x04000000) bit within the same trigger cycle.
+- The IsBuilding (0x00020000) and InAir (0x00000004) bits affect registration in the 48px air repulsion grid and the movement state classification (air path at elevation 12 or higher, no-repulsion path below).
+- SpeedUpgrade (0x10000000), Stim Timer (+0x115) and Ensnare Timer (+0x116) are all added into the speed correction of the iscript move opcode.
+- In nearby cloaking and burrow handling, the RequiresDetection (0x00000100), Cloaked (0x00000200), CloakingForFree (0x00000800) and Burrowed (0x00000010) bits are used in cloak transitions, energy drain and exclusion from drag selection.
+- Some unfinished buildings and special state bit combinations affect the sight radius calculation and whether multiple selection is allowed.
+- Triggers run after that frame's unit · bullet updates, so invincibility turned on with SetInvincibility blocks combat damage starting from the next frame.
+- Weapon cooldown is halved when Stim Timer (+0x115) plus the CooldownUpgrade bit (bit 29) minus Ensnare Timer (+0x116) is positive, and has nothing to do with top speed (+0x34).
+- Burrow sets Burrowed (0x10) and CloakingForFree (0x800) together on the animation signal, and unburrow clears both together on the animation signal.
+- Cloaking · decloaking of a burrowed unit sets or clears Cloaked · RequiresDetection (0x300) at once, with no gradual transition stage.
+- After a cloak order, the image takes 32 frames to become fully cloaked, and decloaking takes 36 frames.
+- A unit created with images.dat drawing function 2 · 5 turns on Cloaked · RequiresDetection (0x300) by itself at frame 29 and enters the real cloaked state.
+- Normal movement changes the integer position (CUnit+0x28) · the ×256 position (CUnit+0x2C · +0x30) · the sprite position together in the same frame, and target · precise coordinates written by a trigger take effect in the next frame's movement processing.
+- When an order with orders.dat Interruptible 0 is active, bit 0x1000 is set, and while 0x1000 or 0x2000 is set, new orders stay in the order queue and apply when the current order ends.
+- Drag-box selection looks only at the units.dat unit box size and the sprite position, not at images.dat Clickable.
+
+**Caveats**
+
+- Setting the InBuilding (0x00000020) bit at will without a real building load link makes the firing path read a wrong building reference and crashes the game.
+- Turning on only the InAir (0x00000004) bit for a ground obstacle or ground unit does not remove its existing blocking of ground movement automatically; it is removed through a separate path such as shrinking the collision box and reapplying the position.
+- Writing the Cloaked (0x00000200) and RequiresDetection (0x00000100) bits directly does not hide every unit's appearance or block clicking, dragging and control group assignment entirely.
+- The Invincible (0x04000000) bit alone does not block every map damage and removal path; direct damage calculations handle invincibility, shield absorption and the HP floor separately.
+- Some bits such as NoBrkCodeStart (0x00002000) are updated by the engine at any time during iscript and order progress.
+- Command · Bring conditions count units in training · construction for At most, and only completed units for At least · Exactly (the same goes for computer players).
+
+**Uses**
+
+- Combines NoCollide (0x00200000) with movement and overlap flags to control clearing temporary jams, easing nearby stalls when creating display units, and knockback position effect conditions.
+- Toggles the Invincible (0x04000000) bit to match boss and guardian kill events, temporary protection and per-difficulty unit state adjustments.
+- Detects the off transition of NoBrkCodeStart (0x00002000) (on in the previous frame → off now) to detect the end of an attack only once per unit.
+- Uses the SpeedUpgrade (0x10000000) and CooldownUpgrade (0x20000000) bits to adjust the movement and attack speed of specific units independently of player upgrades.
+- Combines CloakingForFree (0x00000800) and cloaking bits to make cloaking without energy cost or custom energy-draining cloaking.
+
+<a id="eud-628438"></a>
+
+## First Empty Unit
+
+`0x628438` · 4B · RW*
+
+> Only a valid CUnit pointer or 0 takes effect (invalid values are ignored)
+
+A global pointer to the logical address of the free CUnit slot that the next unit creation will get (the head of the free unit linked list).
+
+**Behavior**
+
+- When the 1,700-slot CUnit pool is full, this pointer becomes 0 and further creation fails.
+- When CreateUnit runs, it initializes and assigns the slot pointed to, and updates the next free pointer, the in-use slot count (Unit Pool In-Use Count), the per-owner lists, the generation identifier (Uniqueness Identifier) and the sprite pool together.
+- Units that come with a subunit such as a turret (Siege Tank, etc.) use two free CUnit slots and link them to each other; if only 1 slot is free, they are not created.
+- A created unit is visible right from the next action of the same trigger node, but a slot removed in the same frame returns to the free list only after death and sprite cleanup finish, so it is not reassigned at once.
+- Even when placement fails, the pointer and used count advance within the same execution frame and the type and HP are written temporarily, but Sprite (CUnit+0x0C) can stay 0 (a creation attempt for P12 leaves the pointer and count unchanged).
+- CHK start location entries (unit ID 214) are stored only in the start coordinate array and do not use a CUnit slot.
+- A returned slot is always inserted right after the head when the free list is not empty, so the next creation uses the current head slot and the creation after that uses the most recently returned slot.
+- A failed building placement uses no slot, while the slot returns to the free list two frames later for a failed ground unit placement, as with RemoveUnit, and on the next frame for a failure from a lack of subunit slots.
+- Giving P9–P11 directly to CreateUnit skips the creation, so this pointer and the use count do not change.
+- At map load, the unit doodads in THG2 use empty slots before the units in the UNIT section, and a Carrier · Reaver with a set hangar count uses Interceptor · Scarab slots right after the parent unit.
+- Preplaced units owned by an empty slot · inactive player are not created at all and use no slot.
+- Every unit creation takes the free list head once, so counting by following the changes of this pointer counts Scanner Sweep and units created hidden exactly once each, without missing any.
+
+**Caveats**
+
+- The candidate pointer read right before CreateUnit does not by itself decide whether creation succeeds. Right after creation, the check is whether this pointer actually changed or whether that slot's Sprite (CUnit+0x0C) and Uniqueness Identifier (CUnit+0xA5) were updated.
+- If another creation action cuts in between reading the candidate pointer and the actual creation, the old candidate address becomes another unit's slot, and values written to the free slot in advance are overwritten by CreateUnit's initialization.
+- In the technique of briefly changing this pointer to a specific free slot address to create at a fixed index and then restoring it, the target slot is first checked to be a free slot (Sprite==0, etc.). The game crashes if the target slot is in use, in death processing, or the restore address overlaps.
+- Trying to insert free unit slots into another internal list such as the scan list fails because of the offset difference.
+- CreateUnit changes synchronized multiplayer game state, so running it inside a local condition branch causes a desync.
+- After a failed ground unit placement, Sprite (CUnit+0x0C) is not yet 0 within the same trigger cycle and becomes 0 on the next frame, so within that cycle the failure cannot be told apart from Sprite alone.
+
+**Uses**
+
+- Reads this pointer right before CreateUnit to get the CUnit reference of hero, cursor, bullet-pattern, menu and decoration units at once, and immediately sets HP, Remove Timer, sprite color, control groups and the like.
+- Right before creation, briefly changes this pointer to a free slot near the end (for example, slot 1699) to make a fixed-index anchor unit or a fixed slot group, then restores the original pointer.
+- Tracks the candidate slot's generation identifier or before/after list changes to catch only newly created units as events, reducing full scans of all 1,700 slots.
+
+<a id="cunit-0c"></a>
+
+## Sprite
+
+`0x59CCB4` · 4B × 1700 · RW
+
+A logical pointer to the unit's CSprite object, which handles its appearance, team color, selection circle and HP bar.
+
+**Behavior**
+
+- The unit is drawn on screen by the CSprite this pointer points to and its child CImage list. When all child images are released by iscript ending or engine cleanup, the sprite is released too.
+- In normal death cleanup, after Main Order ID (CUnit+0x4D) changes to Die (0), the hidden sprite and dependent sprites are freed and this pointer becomes 0. Then the CUnit slot returns to the free list.
+- Writing 0 to this field of a unit whose Main Order ID is 0 (Die) after KillUnit makes the CUnit slot get reclaimed on the next frame, and only the detached sprite stays on screen.
+- A CUnit unlinked from the engine's unit linked list skips death processing and cleanup of its dependent sprites and images, so its appearance is preserved.
+- In the branch where Transmission finds a valid target, it writes 45 to the target sprite's selection circle timer (CSprite+0x0F).
+- A slot where CreateUnit failed placement can keep this pointer at 0. THG2 standalone decoration objects have their own sprite reference, separate from CUnit.
+- The front overlay of Defensive Matrix attaches to the subunit sprite when there is a subunit (Siege Tank · Goliath) and to the parent unit sprite otherwise, while the back overlay always attaches to the parent unit sprite.
+- A siege transition and a Lurker morph discard both the old sprite and the extra overlays and create a new sprite in the same frame, reattaching only the status overlays whose timers have time left.
+- Sprite drawing order is decided by values such as elevation (CSprite+0x0D) · Y coordinate, not by the CSprite address.
+- When CreateUnit fails because there is no slot left for a subunit such as a turret, this value in the main unit's slot becomes 0 before the action finishes. When a non-building unit fails because there is no room to place it, the value is not 0 within the same cycle and becomes 0 on the next frame, so within that cycle it cannot be told apart from a success by this value.
+- Even when MoveUnit or ModifyHangarCount fails for lack of placement space, the unit's sprite stays as it is.
+
+**Caveats**
+
+- Even when this pointer reads as 0, a real sprite can exist. Objects allocated outside the default logical sprite pool (2,500 slots), such as under extended limits, can also read as 0.
+- CSprite members (display color, etc.) are accessed after checking that this pointer is a valid nonzero address.
+- Calling KillUnit or RemoveUnit while a unit is unlinked from the unit linked list to preserve its sprite corrupts memory, so it is linked back into the list before removal.
+- Cutting this field to 0 to reclaim only the unit slot leaves the sprite occupying the pool. Its address is stored separately and freed by a cleanup path.
+- The moment Main Order ID becomes 0 (Die) differs from the moment this pointer empties to 0 when freeing completes.
+- For some CSprite fields, such as the logical position, elevation and image list pointer, writes to logical space do not take effect on the real screen.
+- The logical CImage space is an isolated buffer for EUD only, so it does not reflect the actual image lists even after a supported sprite update.
+- A 0 in this field does not mean an empty slot. Slots in the dead list waiting to be reclaimed are also 0, so an empty slot has to be identified by whether it is actually linked into the free list.
+
+**Uses**
+
+- Right after creation or during a unit traversal, this pointer is followed to change CSprite+0x0A (Player ID), which changes the display color and warp color without changing ownership.
+- Changing CSprite+0x08 (Sprite ID) switches display properties from Sprites.dat, such as selection circle size and HP bar length.
+- After KillUnit, at the Die (0) moment, this field is cut to 0 to reuse the unit slot while leaving many dot and decoration sprites. The stored sprite addresses are put in a Pylon's CUnit+0xD0 and deleted all at once with RemoveUnit.
+- Only valid objects with a nonzero pointer are selected for HP change tracking and dot number displays.
+
+<a id="cunit-a5"></a>
+
+## Uniqueness Identifier
+
+`0x59CD4D` · 1B × 1700 · RW
+
+A cyclic generation identifier updated each time the same CUnit slot is reassigned to a new unit. Combined with the slot number, it is used for handle checks that tell the old unit from a new unit reusing the slot, and for control group tags.
+
+**Behavior**
+
+- Each time a unit is newly allocated, it goes up by 1 from the previous value and wraps with a 31 (0x1F) mask (it returns to the same value every 32 allocations).
+- When CreateUnit runs, this value is updated along with the free list head, the used count, the per-owner lists and the sprite and image pools, and the new unit struct is initialized.
+- The unit tag of a normal control group combines the slot number plus 1 with the unique identifier bits to tell apart different generations of units in the same slot.
+- The switch to the death order (Die) happens at a different time from sprite release and reclamation to the free list, and a normally removed slot is not reused within the same frame.
+- A control group tag is slot index + 1 ORed with CUnit+0xA5 shifted left by 11 bits (13 bits when the unit limit is over 1700), so when the slot is reused the upper bits change along with this value.
+- Zerg morphs (including building morphs), the leading unit of an Archon · Dark Archon merge, Siege Mode transitions and burrow · unburrow keep the existing slot and this value as they are.
+- The second Zergling · Scourge of a pair gets a new slot and a new value, the merge partner and the Drone that built an Extractor are removed, and the Extractor takes over the slot and value of the Vespene Geyser.
+- A unit removed by a trigger RemoveUnit gets CUnit+0x4D set to 0 (Die) in that frame, the unit count drops in the next frame, and the empty slot is reused as early as two frames later.
+- A new unit is inserted right after the head of the active list, so when there is at least 1 existing unit, the new unit sits after the existing first entry.
+
+**Caveats**
+
+- Changing this field at will makes control groups and selection references fall out of step with the current unit, which can break control group recall and selection persistence.
+- Even if a free slot candidate is read right before creation, the slot can change or stay unused if creation fails or another creation intervenes, so the real unit's validity and generation identifier are checked after creation.
+- When running per-slot user data arrays, failing to reset and clean them up at creation and death transitions leaves the old state on the next-generation unit reassigned to the same slot.
+- The value wraps every 32 allocations, so for slots that are reused often, it is checked together with other survival indicators such as the death order (Die) or sprite validity.
+- When counting new units by walking the lists, CreateUnit units show up only in the active list, produced units show up once each in the hidden list and the active list, and Scanner Sweep · Map Revealer are in neither.
+- RemoveUnitAt removes the given number of matching units in the location in spatial search order, so among overlapping units of the same type an unintended newer one can be removed first.
+
+**Uses**
+
+- Uses a handle combining the slot number and generation identifier to tell the survival of heroes, skill targets and summons apart from slot reuse, and to handle death events only once per unit.
+- Manages a cache keyed on selection changes and the generation identifier to look up per-unit extra state without linearly scanning the whole selection array or board every frame.
+- Restores control groups broken by ownership round-trips and the like from per-player hotkey state, or assigns just-created menu or vehicle units to a control group hotkey at once.
+- Bundles birth, morph, merge and death transitions into a shared tracking routine to register and clean up only the needed unit types in separate managed sets.
+
+<a id="cunit-80"></a>
+
+## Connected Unit
+
+`0x59CD28` · 4B × 1700 · RW
+
+Holds the CUnit pointer of the other unit this unit belongs to or is connected to. Units loaded in a transport or Bunker point to the carrier, Larvae to their Hatchery, and add-ons to their main building.
+
+**Behavior**
+
+- What it points to depends on the unit's state and role. Units loaded in a transport or Bunker reference the carrier, Larvae the Hatchery, and add-ons the connected main building.
+- Both Bunkers and transports are pointed to as the carrier by the Connected Unit of loaded units, but whether units can attack while loaded and their order states behave differently.
+- Even if it usually looks empty at 0, the engine uses this field once a unit enters a loaded, add-on or gathering state.
+
+**Caveats**
+
+- Borrowing an engine field that looks empty to store user data conflicts with loading, Larva and add-on links, so extra user data is kept in a separate array.
+- It is a raw CUnit pointer, so it is used after checking whether it is 0 and whether the target unit is alive.
+
+**Uses**
+
+- Reverse lookup and position sync of passengers and Larvae: reads Connected Unit to build the passengers per transport or Bunker or the Larvae per Hatchery, and updates the positions of loaded and decoration objects to follow the transport's coordinates.
+- Gathering state settlement: checks the worker's order together with its connected resource target to pay bonus income only on the state transition tick.
+
+<a id="cunit-64"></a>
+
+## Unit Type
+
+`0x59CD0C` · 2B × 1700 · RW
+
+Stores the type ID (0–227) of the unit instance. It is used as the index into the Units.dat tables and is read directly for the type check of the selection status panel · attacks · abilities · the Bring condition. The Command condition reads the unit count table, not this field.
+
+**Behavior**
+
+- Valid unit types are 0–227. When a new unit is created, the whole CUnit struct is initialized, so values written to an empty slot in advance are overwritten at creation.
+- Types with a subunit (turret), such as the Siege Tank, use 2 empty CUnit slots at creation, and the parent unit and turret reference each other. Creation fails if only 1 empty slot is left.
+- When the type changes, the name, rank, wireframe and max HP in the single-selection status panel follow the new type's Units.dat, but the raw current HP and Button Set are separate fields and do not change automatically.
+- When the type changes while keeping the existing slot, as in Zerg morphing or Archon merging, the original type ID stays for a while during the process, so the order state or build queue is checked as well.
+- Unit name and rank string IDs are Units.dat values per Unit Type, not per unit, so showing different names for several units of the same type needs a local display branch on selection change.
+- The single-selection status panel is drawn by calling the callback of the per-type record. At map loading, some doodad types and the start location (214) take owner and filter branches different from normal placement.
+- When the type changes in the same slot, the multi-selection icon is redrawn in the next frame, but the portrait changes late, waiting until the portrait clip now playing ends.
+- A slot where Siege Tank creation failed because only 1 free slot was left goes back to the free list in the next frame with type 5 still in it.
+
+**Caveats**
+
+- Writing a code unit number of 228 or higher, by transformation or similar, crashes the game. CreateUnit does not support 228 or higher either, so only 0–227 is used.
+- Even when creation fails from lack of placement space or subunit slots, the free list pointer advances in the same frame, and that slot can be left with Unit Type and HP set and Sprite at 0. The type value alone does not show whether creation succeeded.
+- When the selection is cleared, the selection array pointer becomes 0, so the selected unit's Unit Type is read after checking the pointer.
+- When CUnit fields are copied wholesale to another unit, overwriting the engine linked list pointers too (Previous Unit, Next Unit, etc.) corrupts the lists.
+- Temporarily changing Unit Type and changing it back to pick only certain units as targets of a standard action has side effects on count tables, the UI and processing that cuts in between, so coordinate comparison or handle-based checks are used.
+- A unit that uses an effect image as a still decoration can lead to a crash if it is not removed before the effect animation ends.
+- Writing to this field directly does not change the unit count table, so the result of the Command condition stays the same. The unit count table is updated only on creation · morph · transfer · removal.
+- MoveUnit · Order run while the unit is switched to a temporary type are processed with that temporary type's units.dat size · flags · order permission rules, so their results remain even after the type is switched back.
+- Creating a Map Revealer (type 101) at a spot where it cannot be placed makes the failure cleanup try to unlink it from a different list, so when it was the head · tail of the hidden list, the list is corrupted and a duplicate death occurs.
+
+**Uses**
+
+- Per-type rule branching and managed set registration: registers only the needed types in a managed set at creation to handle HP regeneration, shield regeneration, cooldowns, Stim, cloaking, Lockdown limits and the like per type.
+- Detecting morph and merge transitions: tracks units whose type changes without new creation, such as Larvae, Eggs and Archons, with a dedicated pool or queue to handle morph completion events.
+- Local info and input for the selected unit: reads the Unit Type and owner of the locally selected unit to implement status panel text, per-unit nicknames, diagnostic info and tile/piece selection input.
+- Units.dat-linked calculations: looks up collision bounds, elevation, max HP, kill score and the like by Unit Type for marker location placement and combat calculations.
+
+<a id="dat-orders-111"></a>
+
+## Unload Unit (Transport)
+
+orders.dat · 111
+
+- **Does** The transport unloads its passengers onto open spots beside it. Mobile transports unload them one at a time at intervals, and landed buildings (Bunker) unload them all at once. Unloaded units get the default idle order
+- **Ends** Goes on to the next order when everything is unloaded or there is no spot to unload to (AI transports stay if there is no spot)
+- **Runs** every 9 frames
+
+<a id="dat-orders-23"></a>
+
+## Nothing 2 (Normal)
+
+orders.dat · 23
+
+- **Does** Does nothing and waits for a queued order. AI-controlled burrowed units insert an in-place Unburrow(118) before the next order
+- **Ends** Stays if there is no queued order. If there is one, goes on to that order
+- **Runs** every 9 frames
+
+<a id="cunit-85"></a>
+
+## Order Queue Timer
+
+`0x59CD2D` · 1B × 1700 · RW
+
+A countdown timer that controls the target search and condition recheck period of the current order. When it reaches 0, the engine evaluates the attack target, range and direction conditions again.
+
+**Behavior**
+
+- It goes down during the unit movement, state and order processing step of the frame update, and at 0 the target search or the recheck of spell conditions runs.
+- When the target goes beyond the weapon attack angle limit, this value becomes 0 and the check runs again on the next frame.
+- Writing 0 to this timer can trigger a target search immediately on the next frame and update Order Target Unit.
+- Every 150 frames this value is scattered again to 0–7 for all active units, so even units under the same conditions recheck on different frames.
+- In the frame a spell is cast, this value is refilled to 8, and a random number from -1 to +2 is added to the spell cooldown (CUnit+0x57).
+
+**Caveats**
+
+- When a spell or move order is issued directly while this timer remains, there can be a response delay of up to about 9 frames.
+- Even if setting the timer to 0 brings reevaluation forward, firing or casting does not happen at once unless the turning time, range and script conditions are met.
+
+**Uses**
+
+- Shortening order response delay and immediate target search: when giving move, attack or spell orders through EUD, resets Order Queue Timer to 0 together so the unit responds on the next frame.
+- Appearance re-creation helper: sets the timer to 0 together with the tileset-based image update order for turrets, Vespene Geysers and the like so reevaluation runs at once.
+
+<a id="buttons-sets-summary"></a>
+
+## Button Set Records (98 sets)
+
+`0x515BE8` · 20B × 554 · RW*
+
+> Only the 127 allowed button functions can be assigned (+0x04/+0x08 · an unregistered value empties the button set)
+
+An array of 20-byte command card button records referenced by the built-in button sets (250 rows, 12-byte header per row). One record groups the position, icon, condition, action and tooltip fields.
+
+**Behavior**
+
+- The 250 built-in button set headers reference 554 unique button records at a 20-byte stride, 896 times in total.
+- Command card display slot numbers start at 1, but button record array indexes count from 0, skipping empty slots.
+- The button validity callback checks the low byte of the button argument and context such as the local player. If it returns 0, the next candidate record is tried.
+- The pointer of the chosen button record is copied to a display object and the UI uses that displayed copy, so the original record array and the copy currently on screen are different things.
+- [Position +0x00] A 2-byte field inside the 20-byte button record that sets the display slot position on the command card (3×3 grid).
+- Command card display slots use 1-based numbers starting at 1, but button record array indexes count from 0, skipping empty slots.
+- When the button validity callback checks the low byte of the button argument and context such as the local player and returns 0, the next candidate record is tried, so several candidates can sit in the same slot.
+- The first field of the 20-byte button record referenced by the built-in button sets (250 rows × 12B).
+- [Icon +0x02] A 2-byte field inside the 20-byte button record that sets the icon frame number drawn on the command card.
+- It sits right after the position field in the 20-byte button record array referenced by the built-in button sets (250 rows × 12B).
+- Display slots are 1-based, but button record indexes count from 0, skipping empty slots.
+- Changing the icon frame changes only what the command card shows. It is separate from the real production, order and energy logic.
+- [Tooltip +0x10] A 2-byte field inside the 20-byte button record that sets the tooltip text (a stat_txt.tbl string index) of a command card button.
+- It is part of each entry of the 20-byte button record array referenced by the built-in button sets (250 rows × 12B).
+- The command card's tooltip text, DAT costs (Units.dat and others) and internal action functions are managed through separate paths.
+- stat_txt.tbl text and map strings (STR/STRx) differ in display path, reserved length and encoding.
+- [Tooltip Aux +0x12] A 2-byte auxiliary argument field inside the 20-byte button record that is passed to the condition check callback and the tooltip display.
+- The button validity callback uses the low byte of this button argument and context such as the local player. If it returns 0, the next candidate record is tried.
+- Some display candidate branches change a 2-byte (WORD) field in the record, but it is not a fixed state value of every normal button.
+- Tech buttons that pick a target return to the default card after execution · cancel, while buttons that send a command right away without a target, such as upgrades, keep the current page.
+- Tooltip text is read from the built-in string resource by the button record's string number when the command card refreshes or on mouse hover, and overwriting stat_txt.tbl Pointer Alias (0x6D5A30) does not carry over to it.
+
+**Caveats**
+
+- Even if swapping button records shows a button and cost on the command card, the unit may not be able to actually carry out that order, tech or morph.
+- What button set and requirement edits can control is separate from engine-internal execution logic such as loading, shields and special orders.
+- Reusing an existing command card as a submenu page can make it return to the default card on its own after a tech is cast.
+- The serialized record bytes alone do not tell what each internal field means. Editing display fields is different from changing internal action function pointers.
+- Even if placing a button position shows an icon and cost on the card, the unit may not be able to actually carry out that order or morph.
+- The local command card's row layout and icons can differ per client and are separate from shared order behavior.
+- The local command card's icons and row layout can differ per client and are separate from shared order execution rules.
+- stat_txt.tbl text and map strings are stored and used along different paths, so each has its own reserved length and encoding.
+- The local command card's icons, tooltips and row layout can differ per client. Changing only the tooltip does not change shared order behavior or the real resource or energy spending.
+- The meaning of this auxiliary argument (unit, tech, upgrade or order number and so on) depends on the callback linked to each button.
+
+**Uses**
+
+- Swap the position, icon and tooltip display fields of standard button records to build map-specific command panels, skill selection panels and intermediate option pages.
+- Place dedicated production buttons and read the build queue record or order bytes as map input instead of real production (tell apart the differences on cancel and multi-selection).
+- Disable the normal buttons of display-only objects (for example, mounts), or store per player only a few command card object references to cut down full scans.
+- Place back buttons and tech buttons in the wanted command card slots on map-specific command panels or intermediate option screens.
+- Swap the icons and tooltips of standard button slots to match tech choices and stat combinations, building map-specific command panels and skill cards.
+- Show selection candidates with the icons of existing production buttons, and do the real handling by reading the build queue record and turning it into the wanted building or effect.
+- Swap the icons and tooltips of standard button slots to match tech choices or stat combinations, showing a map-specific command panel and tech descriptions (mana, cooldown and so on).
+- On a selection change, assemble the buff and armor display text only once, or write only active buffs to the status panel string.
+
+<a id="eud-6607c0"></a>
+
+## Units.dat - Subunit 1
+
+`0x6607C0` · 2B × 228 · RW
+
+The unit ID of the secondary unit attached to the parent unit (for example, the Siege Tank or Goliath turret).
+
+**Behavior**
+
+- It points to another unit entry in Units.dat. When a subunit is set, applying unit settings at map load uses the subunit's ground and air weapon entries instead of the parent unit's.
+- The subunit also shows its own look with its own Flingy, sprite and image links.
+
+<a id="cunit-70"></a>
+
+## Sub Unit
+
+`0x59CD18` · 4B × 1700 · RW
+
+Holds the CUnit pointer of the paired subunit for units made of two objects, a parent unit and a turret, such as the Siege Tank and Goliath. The parent unit and subunit reference each other; it is 0 for a standalone unit.
+
+**Behavior**
+
+- When a type with a defined subunit is created, the engine allocates 2 empty CUnit slots in a row to make the parent unit and turret, and writes each other's pointer to both Sub Unit fields.
+- In the frame update, the subunit update runs before trigger evaluation, together with the parent unit's movement, state and order updates.
+- The parent unit and turret are separate CUnits, so Ensnare, Acid Spores, movement state and the like are managed separately. Hiding the parent unit by shrinking its placement box hides the turret too, but the turret's coordinates keep updating.
+- Linking the parent unit and turret to each other by the tank-type linking rules makes the turret move and fire with the parent unit. Controlling the parent unit's precise coordinates (Halt X/Y) and Movement State lets only the turret graphic show at chosen screen coordinates, apart from the parent unit's position.
+- Even if the parent unit and shadow of a display-only Siege Tank are hidden, the turret graphic is drawn as long as vision is kept at the parent unit's position. A turret created directly in Siege Mode and one made by the siege order behave differently when shown over unexplored areas.
+- The front overlay of Defensive Matrix attaches to the turret sprite and the back overlay to the parent unit sprite, and on siege · unsiege the parent unit · turret sprites are recreated and the overlays are attached again.
+- Every type with a subunit, such as Goliath, uses 2 CUnit slots, and a parent unit slot cleaned up after a failed turret creation returns to the free list in the next frame.
+- When cloaked, the parent unit and the turret are each hidden or not according to the images.dat Draw If Cloaked value of their own image.
+
+**Caveats**
+
+- Creating a unit that needs a subunit, such as a tank, when only 1 empty CUnit slot is left creates neither the parent unit nor the turret; the free list head pointer advances and that slot can keep a leftover parent Unit Type.
+- In effects that attach a turret to a per-window local screen position by manipulating the parent unit's coordinates, the owner is set to neutral P12 (11) and the unit is made invincible to block target acquisition. If the turret acquires an enemy target, the multiplayer game desyncs.
+- For a turret linked to a moving parent unit, directly overwriting direction or order fields does not keep the wanted direction because of the engine's update that makes it follow the parent unit.
+- When units are transferred, if the owner, color and player list of the parent unit and linked turret do not match, the hull and turret team colors can differ.
+
+**Uses**
+
+- Local HUD and cursor-tracking graphics (turret separation effect): keeps the parent unit of a Siege Tank or Goliath neutral, invincible and hidden, and updates its Halt X/Y and Movement State based on the local camera to show the turret graphic at the wanted position on each client's screen.
+- Parent-turret state sync and reverse lookup: follows the Sub Unit pointer to match the parent unit's Ensnare, Acid Spores, color and owner with the turret, or detects the end of the turret's attack.
+- Moving-fire turret pairing: builds the mutual link between a parent unit and turret, as on the Goliath, to make move-and-fire effects.
+
+<a id="eud-664080"></a>
+
+## Units.dat - Advanced Flags
+
+`0x664080` · 4B × 228 · RW
+
+Defines the properties of the unit type, such as building, air, worker, invincible, detector, mechanical and organic, as a bit mask.
+
+**Behavior**
+
+- Bits such as building (isBuilding), air (isFlyer) and whether creep or power is needed decide tile grid snapping and placement check rules on creation.
+- A unit with a certain combination of special creation traits does not collide even when it overlaps other units, and its automatic target selection behaves differently.
+- Registering automatic target candidates in response to being hit depends on whether there is an AI, whether the unit can attack, its range and its combination of unit traits.
+- Changing traits such as invincible at the moment of deselection can make the selection circle disappear while the HP and shield display stays, and real damage can keep applying afterward.
+- 0x08000000 · 0x10000000 are not read directly during the game; when a unit is created they are carried over to 0x20000 · 0x10000 of CUnit+0xDC.
+- A type with the subunit bit (0x10) set is not registered in the search bounds when created, so it cannot be picked by click · drag, and a registered subunit is changed to its parent unit when selected.
+- Every selection looks at the Invincible bit (bit 29) and, if it is set, makes only the selection circle without an HP bar, so turning it off before creation and on after creation hides the HP bar while the unit still takes damage.
+- CUnit+0xDC bit 17, copied from bit 27, is used for whether to flee (order 6) when hit and unable to fight back and for target priority, and bit 16, copied from bit 28, is used for whether to skip the firing angle check.
+- A unit created with the subunit bit (0x10) on is not selected even when dragged together with normal units (only the normal units are), and this is the same in SD and HD.
+
+**Caveats**
+
+- GiveUnits may not apply to units made with a special combination of creation flags.
+- These are shared flags per type, so they are kept apart from CUnit Status Flags when controlling the temporary state of individual units (invincible, air, cloaked and so on).
+- Even after 0x10 is turned off, the unit returns to the selection candidates only after a re-registration event such as unloading · morph · relocation · Recall · landing/lift-off, and normal movement does not bring it back.
+- An HP bar hidden this way stays hidden when the selection changes or the unit moves, but it can come back if a sprite re-creation or burrow switch happens while the unit is selected.
+- The trigger unit groups Men · Buildings · Factories filter not by this value but by bits 0x08 · 0x10 · 0x20 of the Units.dat group flags (0x6637A0).
+
+**Uses**
+
+- Combine setting isFlyer and clearing isBuilding with a shrunk collision box for placement on a 4px grid or for running decoration objects.
+- Adjust the traits, look and placement size of a building type to use it as a decoration object with no collision.
+- Used to control the selection circle or HP bar display in the UI by changing traits at creation or deselection.
+
+<a id="cunit-c8"></a>
+
+## Carrier/Reaver - In Hangar Count
+
+`0x59CD70` · 1B × 1700 · RW*
+
+Holds the number of Interceptors or Scarabs stored inside a Carrier's or Reaver's hangar. It is tied to the number of elements in the internal hangar linked list (+0xC0).
+
+**Behavior**
+
+- When the standard ModifyUnitHangarCount action creates a new hangar unit, it links the child and parent, hides the child, adds it to the head of the internal list (+0xC0) and raises this value by 1.
+- When a child launches, this value goes down by 1 and Out Hangar Count (+0xC9) goes up by 1. On return, Out Hangar Count goes down and this value goes up, then the child is hidden.
+- A hangar count initialized from unit properties is limited to the smaller of the given value and the allowed maximum.
+- In the standard hangar refill action, the action's target budget can drop by 1 even if adding to a suitable target fails.
+- The Carrier limit for ModifyUnitHangarCount is 4 before the Carrier Capacity upgrade and 8 after it, and hero Carriers always have 8.
+- When a child dies, this value drops by 1 if CUnit+0xCC is 0 (in the hangar), and Out Hangar Count (+0xC9) drops by 1 if it is 1 (out of the hangar).
+- A ModifyUnitHangarCount run that fails because of the limit or a lack of unit slots does not touch this value, Out Hangar Count, or the hangar linked list.
+
+**Caveats**
+
+- Raising only this byte does not create or launch real Interceptors or Scarabs, so real ones are put in the hangar with the standard ModifyUnitHangarCount action.
+- In standard actions, a quantity of 0 does not mean 0 units; it is read as the per-function target budget, and the traversal rules differ per action.
+- Hangar maximum checks count not only the inside count (+0xC8) but also the launched count (+0xC9) and the build queue count.
+- Even with the same hangar · in-flight counts, a Reaver's next firing interval varies with its cooldown (CUnit+0x54, 60 on firing), its turning, and when the Scarab in flight disappears.
+
+**Uses**
+
+- Each time a Reaver's +0xC8 reaches 0, refills 1 with the standard ModifyUnitHangarCount action to build a continuous Scarab firing loop that costs no minerals.
+- Adds a Carrier's inside count (+0xC8), outside count (+0xC9) and build queue count to allow production only within the hangar limit of hero Carriers and the like.
+
+<a id="cunit-c9"></a>
+
+## Carrier/Reaver - Out Hangar Count
+
+`0x59CD71` · 1B × 1700 · RW*
+
+Holds the number of Interceptors or Scarabs launched outside a Carrier's or Reaver's hangar. It is tied to the number of elements in the external hangar linked list (+0xC4).
+
+**Behavior**
+
+- When a child launches, In Hangar Count (+0xC8) goes down by 1 and this value goes up by 1, and the child moves to the parent's coordinates and is shown.
+- When a child returns, this value goes down by 1 and In Hangar Count (+0xC8) goes up by 1; 0 is written to the child's +0xCC, then the child is hidden.
+- The Carrier/Reaver attack path sets the draw elevation of each child in the outside list to 1 below the parent's, and requests an attack order on the parent's target (+0x5C).
+- On a stop order, the Reaver requests order 165 for outside children and 58 for the parent, and the Carrier requests 69 for outside children and 50 for the parent.
+- A Scarab does not return and leaves the parent's +0xC4 list when it explodes · dies, and this value drops by 1.
+
+**Caveats**
+
+- It goes up and down only on launch · return · removal and is never recounted, so a written value stays.
+- The outside count counter is a field separate from the actual outside child linked list (+0xC4), so it is treated as a read for state checks.
+- Writing a value larger than the number of children actually outside ends the game the moment that Carrier dies.
+- Even with the same hangar · in-flight counts, a Reaver's next firing interval varies with its cooldown (CUnit+0x54, 60 on firing), its turning, and when the Scarab in flight disappears.
+
+**Uses**
+
+- Adds In Hangar Count (+0xC8), Out Hangar Count (+0xC9) and the build queue count to allow production only within the total hangar limit of Carriers and the like.
+
+<a id="cunit-cc"></a>
+
+## Scarab/Interceptor - In Hangar
+
+`0x59CD74` · 1B × 1700 · RW*
+
+A union field recording whether an Interceptor or Scarab is inside or outside its parent's hangar.
+
+**Behavior**
+
+- When a launched child returns to the parent's internal hangar list (+0xC0), the parent's outside count goes down and inside count goes up, 0 is written to this field of the child, and the child is hidden.
+
+**Caveats**
+
+- Contrary to the English field name, 0 is written when the child returns into the hangar.
+- It belongs to a per-type union area and shares a DWORD with adjacent bytes, so DWORD writes use mask operations.
+
+<a id="cunit-00"></a>
+
+## Previous Unit
+
+`0x59CCA8` · 4B × 1700 · RW
+
+A logical pointer to the previous CUnit node in the lifecycle doubly linked list the unit belongs to (active, hidden, scanner, dead, free list, etc.).
+
+**Behavior**
+
+- Together with Next Unit (CUnit+0x04) it forms the engine's lifecycle doubly linked lists. It points to 0 at the first node of a list.
+- Subunits (turrets) have no previous/next links in the normal active list and connect to their parent unit only via the per-player list.
+- An old slot that has already been removed may still hold leftover values in other fields.
+
+**Caveats**
+
+- When CUnit fields are copied wholesale to another unit slot, overwriting the CUnit+0x00/+0x04 link pointers corrupts the engine's linked lists.
+- A CUnit unlinked from its list skips death processing and cleanup of its dependent sprites and images. Calling KillUnit or RemoveUnit while it is unlinked corrupts memory, so it is linked back into a list first.
+
+**Uses**
+
+- Used with Next Unit to adjust the forward and back links for custom list management: detaching a unit from the engine list to keep it for warp-color preservation, or linking it temporarily after First Unit Pointer only during a traversal and unlinking it again.
+
+<a id="cunit-04"></a>
+
+## Next Unit
+
+`0x59CCAC` · 4B × 1700 · RW
+
+A logical pointer to the next CUnit node in the lifecycle doubly linked list the unit belongs to (active, hidden, scanner, dead, free list, etc.).
+
+**Behavior**
+
+- Paired with Previous Unit (CUnit+0x00), it forms a doubly linked list. Following this pointer from First Unit Pointer (0x628430) visits every active (visible) unit exactly once.
+- A unit belongs to one of the active, hidden, scanner, dead or free lists depending on its state. When the first unit of the dead list is reclaimed, this pointer of that unit becomes the head of the new dead list.
+- Subunits (turrets) have empty previous/next links in the normal active list and connect to their parent unit only through the per-player links (CUnit+0x68/+0x6C).
+- The active list order is tied to the order of unit updates and firing within a frame and to the order in which the shared random numbers are used.
+- An old slot that disappeared and went back to the free list may still hold previous values in other fields.
+- A unit newly entering the active list is inserted right after the first unit rather than at the front, so after the first unit the list continues from the most recently added units.
+
+**Caveats**
+
+- Following only this pointer from First Unit Pointer visits only visible active units. Units hidden in a hangar, a transport or production, scanners, and units in death processing are not included.
+- When CUnit members are copied wholesale to another slot, overwriting link pointers such as CUnit+0x00/+0x04 corrupts the engine's linked lists.
+- A CUnit unlinked from its list skips death processing and sprite and image cleanup. Calling KillUnit or RemoveUnit while it is unlinked corrupts memory, so it is linked back into a list first.
+
+**Uses**
+
+- Following this pointer from First Unit Pointer until it is 0 visits only active units instead of scanning all 1,700 slots, and bundling several condition checks into one loop cuts the traversal cost.
+- In warp-color preservation effects, a unit is detached from the engine list to keep its sprite and image, and custom list management links it temporarily after First Unit Pointer only during a traversal, then unlinks it again.
+
+<a id="eud-628430"></a>
+
+## First Unit Pointer
+
+`0x628430` · 4B · RW*
+
+> Only a valid CUnit pointer or 0 takes effect (invalid values are ignored)
+
+A pointer to the logical address of the first CUnit in the doubly linked list of active (visible) units shown on the map.
+
+**Behavior**
+
+- Following each unit's Next Unit link from this pointer visits the set of active units exactly once, and the set matches the result of traversing the per-player unit linked lists.
+- Turrets (subunits) have no previous/next links in the normal active list; only their per-player next reference leads to the parent unit.
+- Besides the active list, the engine manages units in a hidden list (loaded, in a hangar, in production), a scanner list and a list in death processing, and units move to another list on the next frame based on the movement, order and projectile updates before triggers run.
+- A new unit becomes the head only when the list is empty and is otherwise always inserted right after the existing first unit, so creating units does not change this pointer. Movement does not change the list links either.
+
+**Caveats**
+
+- It points only to the visible active list, so units in hidden or special lists, such as those loaded in a transport, in a Carrier or Reaver hangar, in production inside a building, or Scanner Sweeps, are not included.
+- The CUnit pool in-use count (Unit Pool In-Use Count) includes hidden objects and objects in death processing besides active ones, so it does not match the number of nodes in this list.
+- Linked list traversal costs reading the next pointer and adjusting the current player (CP) for each node, so frame drops grow when several features traverse the whole list separately or the share of non-targets is high.
+- The switch to the death order and the sprite release happen at different times, so a filter for living units only also checks the death order (Die) or the generation identifier.
+- The head pointers of the dead list and Pylon list do not map directly the same way as the normal unit array.
+
+**Uses**
+
+- Traverses the active list once per frame in a shared routine to track new units appearing, Larva and Egg morphs, Archon merges and hidden/death transitions together.
+- Temporarily links a list detached from the unit linked list (for warp-color preservation and the like) after this pointer only at traversal time, then unlinks it after the traversal.
+- Registers a few fixed targets such as heroes in a managed set at creation to reduce traversals of the whole active list.
+
+<a id="eud-628428"></a>
+
+## Hidden Unit List Head
+
+`0x628428` · 4B · RW*
+
+> Only a valid CUnit pointer or 0 takes effect (invalid values are ignored)
+
+A global pointer to the first CUnit node of the doubly linked list of hidden units not visible on the map, such as units loaded in a transport, placed in a Bunker, in a hangar or in production.
+
+**Behavior**
+
+- The engine manages units in active, hidden, scanner, dead and free lists by lifecycle state, and following each unit's Next Unit (CUnit+0x04) from this pointer traverses the set of hidden units.
+- Unit Pool In-Use Count includes units in this hidden list as well as the active list.
+- As movement, orders and projectiles are updated before triggers run each frame, units move between the active and hidden lists on the next frame upon loading, unloading, launching, finishing production and the like.
+- At the time triggers run, a normal unit made with CreateUnit is not in this list but only in the active list, and Scanner Sweep · Map Revealer are in neither list.
+
+**Caveats**
+
+- Traversing only the visible active unit list (First Unit Pointer) misses units that are loaded, in a hangar or in production, so hidden targets are found by traversing this list separately.
+- Objects created directly in the hidden list can be missed by new-unit detection routines that watch only the active and free lists.
+- Units created hidden, such as Interceptor · Scarab, show up in this list first and again in the active list when they become visible, so watching the two lists separately counts them twice.
+
+**Uses**
+
+- Records a generation tag on hidden units in production and uses the moment the same tag appears in the active list to distinguish production completion, appearance and hiding transition events.
+- Reverse-indexes the Connected Unit (CUnit+0x80) of hidden units to look up transport passengers or Larvae without scanning all slots.
+
+<a id="eud-628434"></a>
+
+## firstRevealer
+
+`0x628434` · 4B · RW*
+
+> Only a valid CUnit pointer or 0 takes effect (invalid values are ignored)
+
+<a id="cunit-68"></a>
+
+## Previous Player Unit
+
+`0x59CD10` · 4B × 1700 · RW
+
+A CUnit pointer to the previous unit in the doubly linked list of units owned by the same player. It is 0 for the first unit in that player's list.
+
+**Behavior**
+
+- Updated as a pair with Next Player Unit (CUnit+0x6C) during CreateUnit, GiveUnits and removal to maintain the per-player doubly linked list.
+- For living units, the forward and back links match each slot's owner, type, coordinates and reverse links. In the old slot of a removed unit they are cleared to 0.
+
+**Caveats**
+
+- It is a linked list pointer the engine manages, so overwriting it directly can corrupt the list during per-player unit traversal or removal.
+
+<a id="cunit-6c"></a>
+
+## Next Player Unit
+
+`0x59CD14` · 4B × 1700 · RW
+
+A CUnit pointer to the next unit in the doubly linked list of units owned by the same player. It is 0 for the last unit in the list.
+
+**Behavior**
+
+- Starting from the per-player unit list head pointer and following Next Player Unit visits every unit that player owns exactly once.
+- Updated as a pair with Previous Player Unit during CreateUnit, GiveUnits, removal and defeat handling.
+- KillUnit and RemoveUnit actions without a location, and target rechecks on alliance changes, traverse this per-player list.
+- Subunits such as the Siege Tank turret are not linked into the normal active unit list (Previous/Next Unit), but their Next Player Unit points to the parent unit.
+
+**Caveats**
+
+- The old slot of a removed unit keeps some leftover values or has its links cleared to 0, so traversal starts from a valid per-player list head.
+- Overwriting engine linked list pointers at will can make per-player traversal, alliance checks and unit removal malfunction or crash.
+
+**Uses**
+
+- Fast traversal of a player's active units: instead of scanning every unit slot, follows Next Player Unit from that player's list head to apply Stim, order step changes and skills only to that player's units.
+
+<a id="eud-6283f0"></a>
+
+## Unit Pool In-Use Count
+
+`0x6283F0` · 4B · RO
+
+A global counter of the total number of slots currently allocated and in use in the CUnit pool.
+
+**Behavior**
+
+- It goes up when CreateUnit assigns a slot and goes down when a unit fully finishes death and removal and returns to the free list.
+- It counts every object that occupies a CUnit slot: not only active units visible on screen but also hidden units (loaded, in a hangar, in production), scanners and objects in death processing.
+- The default native pool limits are 1,700 unit slots (2,500 sprites, 5,000 images, 100 projectiles), and further allocation fails when the pool is full.
+- Right after a removal request (RemoveUnit, KillUnit), the switch to the Die (0) order and the moment this counter actually goes down are separate, so there is a delay.
+- Even when a unit creation substep fails and returns, not all cleanup and slot returns complete at the same moment.
+- For a unit removed with the RemoveUnit trigger this value goes down two frames later, and for a unit killed with KillUnit it goes down on the frame when the Death animation ends and all its images are gone (two frames later for hidden units · Hallucinations).
+
+**Caveats**
+
+- It is a counter the engine manages, so a direct write is not stored and does not take effect.
+- It does not equal the number of living units or of objects visible on screen (slots in death processing, hidden units and subunit turrets also take slots, while corpse sprites and standalone decorations use the separate sprite and image pools).
+- Values obtained indirectly, such as by creating map revealers, depend on the initial placement count, so they are not the general limit.
+- Corpses use the standalone effect pool (500 slots by default), not unit slots, so when many corpses pile up, new corpses are dropped regardless of this value.
+
+**Uses**
+
+- Used as a pool management baseline that watches whether the CUnit pool is near full (close to the 1,700-slot limit) to limit bullet-pattern and decoration creation or reuse existing effect units.

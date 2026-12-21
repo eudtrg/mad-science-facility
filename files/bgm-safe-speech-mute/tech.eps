@@ -1,0 +1,36 @@
+// 0x64086C(4B) 직접 쓰기로 BGM 100%를 유지한 채 유닛 대사(선택, 명령, 생산)를 끄고, 현재 음소거 상태를 읽는다.
+// 로컬 오디오 전용이므로 멀티플레이에서 플레이어별 적용은 getuserplayerid() 분기로 감싸고,
+// 읽은 값을 동기 게임 상태나 분기에 흘리지 않는다.
+
+const SPEECH_MUTE_FLAG = 0x64086C;
+
+// 현재 클라이언트에서 BGM 감쇠 없이 유닛 대사 음소거를 켜거나(1) 끈다(0).
+function setSpeechMute(enabled) {
+    if (enabled != 0) {
+        dwwrite(SPEECH_MUTE_FLAG, 1);
+    } else {
+        dwwrite(SPEECH_MUTE_FLAG, 0);
+    }
+}
+
+// 특정 플레이어 클라이언트에서만 BGM 유지 음소거를 적용한다.
+function setSpeechMuteForPlayer(player, enabled) {
+    if (getuserplayerid() == player) {
+        setSpeechMute(enabled);
+    }
+}
+
+// 클래식 MuteUnitSpeech()로 이미 줄어든 BGM 볼륨만 100%로 복구하면서 음소거 플래그(1)는 유지한다.
+function releaseBgmDuckKeepMute() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    UnMuteUnitSpeech();
+    setcurpl(cp);
+    dwwrite(SPEECH_MUTE_FLAG, 1);
+}
+
+// 현재 클라이언트의 유닛 대사 음소거 여부(0 또는 1)를 읽는다(로컬 전용).
+function isSpeechMuted() {
+    if (dwread(SPEECH_MUTE_FLAG) != 0) return 1;
+    return 0;
+}

@@ -1,0 +1,127 @@
+// living-mineral-titan-airborne-harvest: 살아 움직이는 무적 광물 타이탄, 배틀크루저 공중 채굴선, 조종 가능한 셔틀 자원 기지
+// 전역 주소는 onPluginStart()에서 1회 패치하고, 개체 칸(+0xD0, +0xDC)은 생성 직후 1회만 쓴다.
+
+const TITAN_UID   = 176; // Mineral Field (Type 1)
+const BC_UID      = 12;  // Battlecruiser
+const DEPOT_UID   = 69;  // Shuttle
+const PROBE_UID   = 64;  // Probe (버튼셋 원본)
+const CC_UID      = 106; // Command Center (반환 기지 탐색 선행 검사 대상)
+
+const UNITS_FLINGY     = 0x6644F8; // units.dat[0]  1B
+const UNITS_COMP_IDLE  = 0x662EA0; // units.dat[12] 1B
+const UNITS_HUMAN_IDLE = 0x662268; // units.dat[13] 1B
+const UNITS_RET_IDLE   = 0x664898; // units.dat[14] 1B
+const UNITS_ATK_UNIT   = 0x663320; // units.dat[15] 1B
+const UNITS_GND_WEAPON = 0x6636B8; // units.dat[17] 1B
+const UNITS_AIR_WEAPON = 0x6616E0; // units.dat[19] 1B
+const UNITS_FLAGS      = 0x664080; // units.dat[22] 4B
+const UNITS_ACQ_RANGE  = 0x662DB8; // units.dat[23] 1B
+const UNITS_RCLICK     = 0x662098; // units.dat[28] 1B
+const IMAGES_ISCRIPT   = 0x66EC48; // images.dat[7] 4B
+const S_BUTTON_BASE    = 0x5187E8; // s_button[uid] 12B {개수, 버튼 배열, 연결}
+const CUR_BTNSET       = 0x68C14C; // 현재 명령 카드 갱신
+const DONE_CNT         = 0x584DE4; // Game+0x5CF4 완공 유닛 수 (uid * 12 + p) * 4
+const ORDER_REQ_START  = 0x514CF8; // order_req_table
+const ORDER_REQ_END    = 0x515210;
+
+// 광물 uid는 생성 직후 엔진이 장갑량 1500을 넣고 단계 애니메이션 20번을 1회 요청한다.
+// 파이어뱃 스크립트는 그 슬롯이 대기 반복이라 프레임과 스프라이트를 건드리지 않는다.
+const FIREBAT_FLINGY   = 73;  // Firebat flingy (turn_radius 40, anim 20 = 대기 반복)
+const FLAME_THROWER    = 25;
+const WEAPON_NONE      = 130;
+const ORDER_GUARD      = 2;
+const ORDER_ATTACK_UNIT = 10;
+const RCLICK_HARVEST   = 4;
+const IMG_BC           = 218; // BattleCr.grp, 17프레임, .lo 특수 오버레이 보유
+const SCR_PROBE        = 156; // Probe iscript (playfram 0 전용)
+
+const TITAN_FLAGS      = 0x3C002000; // ResourceContainer | LargeOverlays | BattleReactions | FullAutoAttack | Invincible
+const FLAG_WORKER      = 0x8;
+const FLAG_DEPOT       = 0x1000;
+const ST_GROUNDED      = 0x2;
+const ST_INAIR         = 0x4;
+const LOCK_ANIM_0D     = 0x0D;
+const OP_CAN_MOVE      = 0xFF14; // 지상 건물 상태면 이동 거부
+const OP_PASS          = 0xFF1E;
+const ORDER_MOVE       = 6;
+const ORDER_PATROL     = 152;
+
+var moveReqOp   = 0;
+var patrolReqOp = 0;
+
+// order_req_table에서 [order, 0xFF14] 항목 첫 opcode 자리를 찾는다. (직전 워드 0xFFFF = 항목 경계)
+function findMoveReqOp(orderId) {
+    for (var p = ORDER_REQ_START + 2; p < ORDER_REQ_END; p += 2) {
+        if (wread(p - 2) == 0xFFFF && wread(p) == orderId && wread(p + 2) == OP_CAN_MOVE) {
+            return p + 2;
+        }
+    }
+    return 0;
+}
+
+// 12주소 결합 체인을 onPluginStart()에서 1회 초기화한다. (176, 12, 69가 맵에 0기인 상태)
+function initLivingTitan(player) {
+    if (player >= 8) return 0;
+    if (moveReqOp == 0) moveReqOp = findMoveReqOp(ORDER_MOVE);
+    if (patrolReqOp == 0) patrolReqOp = findMoveReqOp(ORDER_PATROL);
+    if (moveReqOp == 0 || patrolReqOp == 0) return 0;
+
+    // 광물 176 -> 움직이고 화염을 뿜는 무적 파이어뱃 타이탄 (Building 0x1 해제)
+    bwrite(UNITS_FLINGY + TITAN_UID, FIREBAT_FLINGY);
+    dwwrite(UNITS_FLAGS + TITAN_UID * 4, TITAN_FLAGS);
+    bwrite(UNITS_HUMAN_IDLE + TITAN_UID, ORDER_GUARD);
+    bwrite(UNITS_COMP_IDLE + TITAN_UID, ORDER_GUARD);
+    bwrite(UNITS_RET_IDLE + TITAN_UID, ORDER_GUARD);
+    bwrite(UNITS_ATK_UNIT + TITAN_UID, ORDER_ATTACK_UNIT);
+    bwrite(UNITS_GND_WEAPON + TITAN_UID, FLAME_THROWER);
+    bwrite(UNITS_ACQ_RANGE + TITAN_UID, 8);
+
+    // 배틀크루저 -> 공중 일꾼 (Worker, Harvest 우클릭, Probe 스크립트, 공중 무기 없음, Probe 버튼 5개)
+    dwwrite(UNITS_FLAGS + BC_UID * 4, dwread(UNITS_FLAGS + BC_UID * 4) | FLAG_WORKER);
+    bwrite(UNITS_RCLICK + BC_UID, RCLICK_HARVEST);
+    dwwrite(IMAGES_ISCRIPT + IMG_BC * 4, SCR_PROBE);
+    bwrite(UNITS_AIR_WEAPON + BC_UID, WEAPON_NONE);
+    dwwrite(S_BUTTON_BASE + BC_UID * 12 + 0, 5);
+    dwwrite(S_BUTTON_BASE + BC_UID * 12 + 4, dwread(S_BUTTON_BASE + PROBE_UID * 12 + 4));
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+
+    // 셔틀 -> 날아다니는 자원 기지 (ResourceDepot, 반환 탐색 선행 검사 해금, Move/Patrol 요구조건 통과)
+    dwwrite(UNITS_FLAGS + DEPOT_UID * 4, dwread(UNITS_FLAGS + DEPOT_UID * 4) | FLAG_DEPOT);
+    if (dwread(DONE_CNT + (CC_UID * 12 + player) * 4) == 0) {
+        dwwrite(DONE_CNT + (CC_UID * 12 + player) * 4, 1);
+    }
+    wwrite(moveReqOp, OP_PASS);
+    wwrite(patrolReqOp, OP_PASS);
+    return 1;
+}
+
+// 생성 직후 타이탄 1기에 광물 장갑량과 단계 애니메이션 잠금(+0xD2 = 0x0D)을 1회 기록한다.
+// amount는 8의 배수, 8..248 (250 미만이면 엔진이 고르는 단계가 늘 0x0D라 애니메이션 호출이 생략된다)
+function armMineralTitan(titan, amount) {
+    if (titan == 0) return 0;
+    if (amount < 8 || amount > 248 || amount % 8 != 0) return 0;
+    if (wread(titan + 0x64) != TITAN_UID) return 0;
+    if (bread(titan + 0x4D) == 0 || dwread(titan + 0x0C) == 0) return 0;
+    dwwrite(titan + 0xD0, amount + LOCK_ANIM_0D * 65536);
+    return 1;
+}
+
+// 생성 직후 셔틀 1기에 지상 건물 상태 비트(+0xDC |= 0x2)와 빈 건물 슬롯을 1회 초기화해 반환 기지로 만든다.
+// (+0x98..0xA0 = 0xE4, +0xC0 = 0, +0xC8 = 0x2C, +0xC9 = 0x3D: 파괴/제거 시 지상 건물 정리 분기가 잘못된 취소 경로를 타지 않게 함)
+// (+0xC0/+0xC8/+0xC9 공용체 칸은 유닛에 Building(0x1)이 켜져 있을 때만 쓰기가 반영되므로 같은 틱 안에서만 잠시 켰다 복원한다)
+function armAirborneDepot(depot) {
+    if (depot == 0) return 0;
+    if (wread(depot + 0x64) != DEPOT_UID) return 0;
+    if (bread(depot + 0x4D) == 0 || dwread(depot + 0x0C) == 0) return 0;
+    dwwrite(depot + 0x98, 0x00E400E4);
+    dwwrite(depot + 0x9C, 0x00E400E4);
+    wwrite(depot + 0xA0,  0x00E4);
+    const savedFlags = dwread(UNITS_FLAGS + DEPOT_UID * 4);
+    dwwrite(UNITS_FLAGS + DEPOT_UID * 4, savedFlags | 1);
+    dwwrite(depot + 0xC0, 0);
+    bwrite(depot + 0xC8,  0x2C);
+    bwrite(depot + 0xC9,  0x3D);
+    dwwrite(UNITS_FLAGS + DEPOT_UID * 4, savedFlags);
+    dwwrite(depot + 0xDC, dwread(depot + 0xDC) | ST_GROUNDED);
+    return 1;
+}

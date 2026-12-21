@@ -1,0 +1,173 @@
+// aiscript-areatown-human-shield-recall:
+// 1) *0x68C104 꼬리에 start_areatown(0x04) + stop(0x24) 2바이트를 설치하고,
+//    "PB3F" 오프셋 4바이트만 0틱 치환 및 원복해 인간 플레이어 실드 배터리 1기(3x2 로케이션)에만 정식 타운 AI를 부여한다.
+// 2) CUnit+0x4D를 23(Nothing, OFF)과 156(ComputerAI, ON)으로 전환해 자동 귀환과 수동 이동 보존을 자유롭게 제어한다.
+// 3) 정식 타운 AI 경로로 부착되므로 KillUnit, RemoveUnit, GiveUnits(P1->P2->P1) 회수 시 크래시 없이 반납된다.
+
+const AISCRIPT_PTR = 0x68C104;
+
+const OP_START_AREATOWN = 0x04;
+const OP_STOP           = 0x24;
+
+const UID_PROBE   = 64;
+const UID_ZEALOT  = 65;
+const UID_DRAGOON = 66;
+const UID_ARBITER = 71;
+const UID_PYLON   = 156;
+const UID_BATTERY = 172;
+const UID_MINERAL = 176;
+
+const ORDER_GUARD         = 2;
+const ORDER_PLAYER_GUARD  = 3;
+const ORDER_NOTHING       = 23;
+const ORDER_FOLLOW        = 49;
+const ORDER_RECHARGE_UNIT = 66;
+const ORDER_RECHARGE_AREA = 67;
+const ORDER_BATTERY_SEC   = 68;
+const ORDER_HARVEST_MIN   = 81;
+const ORDER_MOVE_MINERAL  = 85;
+const ORDER_COMPUTER_AI   = 156;
+
+const BATTERY_MIN_ENERGY     = 12800; // 에너지 50 (50 * 256)
+const UNIT_RECALL_SHIELD_MAX = 10240; // 실드 40 (40 * 256)
+
+// units.dat 읽기 전용 체크섬 검증용 기준 주소 (전역 0B 무변조 확인)
+const DAT_UNIT_FLAGS = 0x664080;
+const DAT_UNIT_DIMS  = 0x662860;
+const DAT_UNIT_GROUP = 0x6637A0;
+
+var aiBase      = 0;
+var pb3fEntry   = 0;
+var pb3fOrig0   = 0;
+var pb3fOrig1   = 0;
+var pb3fOrig2   = 0;
+var pb3fOrig3   = 0;
+var offAreatown = 0;
+var ready       = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// *0x68C104 헤더에서 "PB3F" 엔트리와 끝 센티널을 찾아 꼬리에 2바이트(0x04, 0x24)를 설치한다.
+function initAreatownTail() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    const hdrOff = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var foundEnd  = 0;
+    for (var i = 0; i < 512; i++) {
+        const lo = wread(aiBase + off);
+        const hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            foundEnd = off;
+            break;
+        }
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (foundPb3f == 0 || foundEnd == 0) return 0;
+
+    const base = (foundEnd + 24) & 0xFFFFFFFC;
+    if (base >= 0xFFF0) return 0;
+
+    pb3fEntry   = foundPb3f;
+    pb3fOrig0   = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1   = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2   = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3   = bread(aiBase + pb3fEntry + 7);
+    offAreatown = base;
+
+    bwrite(aiBase + offAreatown + 0, OP_START_AREATOWN);
+    bwrite(aiBase + offAreatown + 1, OP_STOP);
+    ready = 1;
+    return 1;
+}
+
+// "PB3F" 헤더 오프셋 4바이트가 원복되어 있는지 검증한다.
+function isPb3fHeaderIntact() {
+    if (ready == 0 || aiBase == 0 || pb3fEntry == 0) return 0;
+    const addr = aiBase + pb3fEntry + 4;
+    if (bread(addr + 0) != pb3fOrig0) return 0;
+    if (bread(addr + 1) != pb3fOrig1) return 0;
+    if (bread(addr + 2) != pb3fOrig2) return 0;
+    if (bread(addr + 3) != pb3fOrig3) return 0;
+    return 1;
+}
+
+// 실드 배터리 1기 외곽 3x2 타일 이내(88x56px <= 96x64px)로 로케이션을 엄격 격리한다.
+function boxBattery3x2(loc, u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_BATTERY) return 0;
+    const bx = wread(u + 0x28);
+    const by = wread(u + 0x2A);
+    var x1 = 0;
+    var y1 = 0;
+    if (bx > 44) x1 = bx - 44;
+    if (by > 28) y1 = by - 28;
+    setloc(loc, x1, y1, bx + 44, by + 28);
+    return 1;
+}
+
+// player < 8 가드 후 "PB3F" 오프셋 4바이트를 0틱 치환하여 지정 3x2 로케이션에 0x04 0x24를 실행하고 즉시 원복한다.
+function attachBatteryAreatownFor(player, loc) {
+    if (ready == 0 && initAreatownTail() == 0) return 0;
+    if (player >= 8 || offAreatown == 0 || offAreatown >= 0xFFF0) return 0;
+
+    const patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, offAreatown & 0xFF);
+    bwrite(patchAddr + 1, (offAreatown / 256) & 0xFF);
+    bwrite(patchAddr + 2, 0);
+    bwrite(patchAddr + 3, 0);
+
+    const prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", loc);
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+// P1 전용 단축 호출 (동기 구간 전용)
+function attachBatteryAreatown(loc) {
+    return attachBatteryAreatownFor(P1, loc);
+}
+
+// 실드 배터리(uid 172)의 자동 귀환을 1바이트 오더로 ON(156) / OFF(23) 전환한다.
+function setBatteryRecallEnabled(u, on) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_BATTERY) return 0;
+    if (on != 0) {
+        bwrite(u + 0x4D, ORDER_COMPUTER_AI);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x85, 0);
+    } else {
+        bwrite(u + 0x4D, ORDER_NOTHING);
+        bwrite(u + 0x4E, 0);
+    }
+    return 1;
+}
+
+// 실드 배터리가 자동 귀환 스캔(156) 또는 실드 충전 호출(67/66) 상태인지 판별한다.
+function isBatteryRechargingOrRecalling(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_BATTERY) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == ORDER_RECHARGE_AREA || ord == ORDER_RECHARGE_UNIT || ord == ORDER_COMPUTER_AI) {
+        return 1;
+    }
+    return 0;
+}

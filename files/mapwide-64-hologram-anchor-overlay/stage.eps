@@ -1,0 +1,942 @@
+// Demo stage: 3 showcase scenes, synced win2 auto-director, HUD, telemetry, and F12 self-test.
+import tech as T;
+
+const LOC_1 = $L("Location 1");
+const LOC_2 = $L("Location 2");
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const SEL_P1 = 0x6284E8;
+const NEXT_UNIT = 0x628438;
+const RNG_SEED = 0x51CA14;
+
+const UID_TANK = 5;
+const UID_TANK_SIEGE = 30;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const ORD_SIEGE = 98;
+const ORD_UNSIEGE = 99;
+const TECH_RESEARCHED = 0x58CF44;
+const ST_INVINCIBLE = 0x04000000;
+const ST_CAN_MOVE = 0x00020000;
+
+// Camera and hero placement (matches proven 640x480 window coordinates)
+const CAM_X = 1024;
+const CAM_Y = 960;
+const HERO_X = 800;
+const HERO_Y = 1040;
+
+// Scene 2 Comsat anchor centers (tile-aligned) and Pad 1 bunker center
+const C1_X = 896;
+const C1_Y = 864;
+const C2_X = 1120;
+const C2_Y = 864;
+const C3_X = 896;
+const C3_Y = 992;
+const C4_X = 1120;
+const C4_Y = 992;
+const PAD1_X = 1008;
+const PAD1_Y = 864;
+const BLOCKER_HOME_X = 1008;
+const BLOCKER_HOME_Y = 928;
+
+// Stage globals (synced)
+var t = 0;
+var isMulti = 0;
+var hero = 0;
+var sceneId = 0;            // 0 setup, 1 [J], 2 [K], 3 [L], 4 [F12]
+var sceneTick = 0;
+var reqInitReady = 0;
+var allScenesDone = 0;
+var syncRng = 0;
+
+// Requests polled by main.eps
+var reqInitReqs = 0;
+var reqOpenBc = 0;
+var reqOpenBnk = 0;
+var reqCancelNow = 0;
+var pauseReqKeep = 0;
+
+// Telemetry counters
+var localOpenCount = 0;     // local to P1
+var localCloseCount = 0;    // local to P1
+var landInterceptCount = 0; // synced
+var activeAnchorCount = 0;  // synced
+var scene2OccStage = 0;     // synced: 1=4 open, 2=Pad1 blocked, 3=Pad1 restored
+var scene3StressStage = 0;  // synced: 1=65 open, 2=10 removed, 3=closed
+var blockerOnPad1 = 0;      // synced
+var maxHeroDrift = 0;       // synced
+var unwantedBldgCount = 0;  // synced
+
+// Scene 1: 12 moving Mojo anchors
+const s1Anchors = EUDArray(12);
+var s1PatrolIdx = 0;
+
+// Scene 2: 4 Comsat anchors + 1 ground Vulture blocker
+const s2Anchors = EUDArray(4);
+var s2Blocker = 0;
+var s2Sub = 0;
+var s2StageTick = 0;
+
+// Scene 3: 65 Mojo anchors
+const s3Anchors = EUDArray(65);
+var s3Removed10 = 0;
+var s3PendingRemove = 0;
+var pendSceneId = 0;
+var pendSceneWait = 0;
+
+// Key edge state (solo only)
+const prevKey = EUDArray(4);
+var flashKey = 0;
+var flashTicks = 0;
+
+// F12 self-test state (solo only)
+var guardRejectCount = 0;
+var f12BitMask = 0;
+var f12Done = 0;
+var stPhase = 0;
+var stWait = 0;
+var stOpenSeen = 0;
+var stCloseSeen = 0;
+var stRestoreMm = 0;
+
+// Vanilla snapshots captured before tech setup
+var bkTrait80 = 0;
+var bkPlace12 = 0;
+var bkPlace202 = 0;
+var bkAddon107 = 0;
+var bkReqOff80 = 0;
+var bkReqOff107 = 0;
+var bkReqSlot1A = 0;
+var bkReqSlot1B = 0;
+var bkReqSlot2A = 0;
+var bkReqSlot2B = 0;
+const bkRow0 = EUDArray(3);
+const bkRow230 = EUDArray(3);
+const bkArrBc = EUDArray(5);
+const bkArrBnk = EUDArray(5);
+const bkArrCnl = EUDArray(5);
+
+// ---------------------------------------------------------------- helpers
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setLocBox(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function makeInvincible(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function spawnOwnedPtr(uid, owner, x, y) {
+    setLocBox(LOC_1, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_1, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    makeInvincible(u);
+    return u;
+}
+
+// Spawn as P3 then transfer 1 unit to P12 Neutral (never direct P12 CreateUnit, never GiveUnits All).
+function spawnNeutralAnchor(uid, x, y) {
+    setLocBox(LOC_1, x, y, 6);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_1, P3);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, uid, P3, LOC_1, P12);
+    makeInvincible(u);
+    return u;
+}
+
+function removeNeutralAnchor(u, uid) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    setLocBox(LOC_1, ux, uy, 8);
+    RemoveUnitAt(1, uid, LOC_1, P12);
+    return 1;
+}
+
+function isStressMode() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 1;
+    return 0;
+}
+
+function isHeroSelected() {
+    if (T.isAliveUnit(hero) == 0) return 0;
+    if (dwread(SEL_P1) == hero) return 1;
+    return 0;
+}
+
+function getHero() {
+    if (isStressMode() == 1) return 0;
+    return hero;
+}
+
+function isReqKeepPaused() {
+    return pauseReqKeep;
+}
+
+function centerCamera() {
+    setLocBox(LOC_2, CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_2);
+    setcurpl(cp);
+}
+
+function putDw(addr, v) {
+    dwwrite(addr, v);
+    if (dwread(addr) != v) return 1;
+    return 0;
+}
+
+function putW(addr, v) {
+    wwrite(addr, v);
+    if (wread(addr) != v) return 1;
+    return 0;
+}
+
+// ---------------------------------------------------------------- vanilla snapshots
+
+function saveVanilla() {
+    bkTrait80 = dwread(T.UNIT_TRAITS + T.U1_MOJO * 4);
+    bkPlace12 = dwread(T.PLACE_SIZE + T.B1_BC * 4);
+    bkPlace202 = dwread(T.PLACE_SIZE + 202 * 4);
+    bkAddon107 = dwread(T.ADDON_POS + (T.U2_COMSAT - 106) * 4);
+    bkReqOff80 = wread(T.UNIT_REQ_OFF + T.U1_MOJO * 2);
+    bkReqOff107 = wread(T.UNIT_REQ_OFF + T.U2_COMSAT * 2);
+    bkReqSlot1A = wread(T.UNIT_REQ_DAT + T.REQ_SLOT_1 * 2);
+    bkReqSlot1B = wread(T.UNIT_REQ_DAT + (T.REQ_SLOT_1 + 1) * 2);
+    bkReqSlot2A = wread(T.UNIT_REQ_DAT + T.REQ_SLOT_2 * 2);
+    bkReqSlot2B = wread(T.UNIT_REQ_DAT + (T.REQ_SLOT_2 + 1) * 2);
+
+    bkRow0[0] = dwread(T.S_BUTTON);
+    bkRow0[1] = dwread(T.S_BUTTON + 4);
+    bkRow0[2] = dwread(T.S_BUTTON + 8);
+    bkRow230[0] = dwread(T.S_BUTTON_PLACE);
+    bkRow230[1] = dwread(T.S_BUTTON_PLACE + 4);
+    bkRow230[2] = dwread(T.S_BUTTON_PLACE + 8);
+
+    for (var i = 0; i < 5; i += 1) {
+        bkArrBc[i] = dwread(T.ARR_LAND_BC + i * 4);
+        bkArrBnk[i] = dwread(T.ARR_LAND_BNK + i * 4);
+        bkArrCnl[i] = dwread(T.ARR_CNL + i * 4);
+    }
+}
+
+function restoreVanilla() {
+    var mm = 0;
+    mm += putDw(T.UNIT_TRAITS + T.U1_MOJO * 4, bkTrait80);
+    mm += putDw(T.PLACE_SIZE + T.B1_BC * 4, bkPlace12);
+    mm += putDw(T.PLACE_SIZE + 202 * 4, bkPlace202);
+    mm += putDw(T.ADDON_POS + (T.U2_COMSAT - 106) * 4, bkAddon107);
+    mm += putW(T.UNIT_REQ_OFF + T.U1_MOJO * 2, bkReqOff80);
+    mm += putW(T.UNIT_REQ_OFF + T.U2_COMSAT * 2, bkReqOff107);
+    mm += putW(T.UNIT_REQ_DAT + T.REQ_SLOT_1 * 2, bkReqSlot1A);
+    mm += putW(T.UNIT_REQ_DAT + (T.REQ_SLOT_1 + 1) * 2, bkReqSlot1B);
+    mm += putW(T.UNIT_REQ_DAT + T.REQ_SLOT_2 * 2, bkReqSlot2A);
+    mm += putW(T.UNIT_REQ_DAT + (T.REQ_SLOT_2 + 1) * 2, bkReqSlot2B);
+
+    mm += putDw(T.S_BUTTON, bkRow0[0]);
+    mm += putDw(T.S_BUTTON + 4, bkRow0[1]);
+    mm += putDw(T.S_BUTTON + 8, bkRow0[2]);
+    mm += putDw(T.S_BUTTON_PLACE, bkRow230[0]);
+    mm += putDw(T.S_BUTTON_PLACE + 4, bkRow230[1]);
+    mm += putDw(T.S_BUTTON_PLACE + 8, bkRow230[2]);
+
+    for (var i = 0; i < 5; i += 1) {
+        mm += putDw(T.ARR_LAND_BC + i * 4, bkArrBc[i]);
+        mm += putDw(T.ARR_LAND_BNK + i * 4, bkArrBnk[i]);
+        mm += putDw(T.ARR_CNL + i * 4, bkArrCnl[i]);
+    }
+    return mm;
+}
+
+function rowsMatchVanilla() {
+    var mm = 0;
+    if (dwread(T.S_BUTTON) != bkRow0[0]) mm += 1;
+    if (dwread(T.S_BUTTON + 4) != bkRow0[1]) mm += 1;
+    if (dwread(T.S_BUTTON + 8) != bkRow0[2]) mm += 1;
+    if (dwread(T.S_BUTTON_PLACE) != bkRow230[0]) mm += 1;
+    if (dwread(T.S_BUTTON_PLACE + 4) != bkRow230[1]) mm += 1;
+    if (dwread(T.S_BUTTON_PLACE + 8) != bkRow230[2]) mm += 1;
+    return mm;
+}
+
+// ---------------------------------------------------------------- anchor lifecycle
+
+function clearAllAnchors() {
+    for (var i = 0; i < 12; i += 1) {
+        if (s1Anchors[i] != 0) {
+            removeNeutralAnchor(s1Anchors[i], T.U1_MOJO);
+            s1Anchors[i] = 0;
+        }
+    }
+    for (var j = 0; j < 4; j += 1) {
+        if (s2Anchors[j] != 0) {
+            removeNeutralAnchor(s2Anchors[j], T.U2_COMSAT);
+            s2Anchors[j] = 0;
+        }
+    }
+    for (var k = 0; k < 65; k += 1) {
+        if (s3Anchors[k] != 0) {
+            removeNeutralAnchor(s3Anchors[k], T.U1_MOJO);
+            s3Anchors[k] = 0;
+        }
+    }
+    if (T.isAliveUnit(s2Blocker) == 1) {
+        const bx = wread(s2Blocker + 0x28);
+        const by = wread(s2Blocker + 0x2A);
+        setLocBox(LOC_1, bx, by, 24);
+        RemoveUnitAt(1, UID_TANK, LOC_1, P1);
+        RemoveUnitAt(1, UID_TANK_SIEGE, LOC_1, P1);
+    }
+    s2Blocker = 0;
+    blockerOnPad1 = 0;
+}
+
+function countAliveAnchors() {
+    var cnt = 0;
+    if (sceneId == 1) {
+        for (var i = 0; i < 12; i += 1) {
+            if (T.isAliveUnit(s1Anchors[i]) == 1) cnt += 1;
+        }
+    } else if (sceneId == 2) {
+        for (var j = 0; j < 4; j += 1) {
+            if (T.isAliveUnit(s2Anchors[j]) == 1) cnt += 1;
+        }
+    } else if (sceneId == 3) {
+        for (var k = 0; k < 65; k += 1) {
+            if (T.isAliveUnit(s3Anchors[k]) == 1) cnt += 1;
+        }
+    }
+    activeAnchorCount = cnt;
+    return cnt;
+}
+
+// ---------------------------------------------------------------- scene spawners
+
+function issueScene1Patrol(step) {
+    var dx = 0;
+    var dy = 0;
+    const m = step & 3;
+    if (m == 0) {
+        dx = 0;
+        dy = 48;
+    } else if (m == 1) {
+        dx = 44;
+        dy = 48;
+    } else if (m == 2) {
+        dx = 44;
+        dy = 0;
+    } else {
+        dx = 0;
+        dy = 0;
+    }
+    for (var i = 0; i < 12; i += 1) {
+        const u = s1Anchors[i];
+        if (T.isAliveUnit(u) == 1) {
+            var col = i;
+            var baseY = 844;
+            if (i >= 6) {
+                col = i - 6;
+                baseY = 964;
+            }
+            const tx = 868 + col * 72 + dx;
+            const ty = baseY + dy;
+            T.issueMoveOrder(u, tx, ty);
+        }
+    }
+}
+
+function requestSceneSwitch(id) {
+    // Always close placement mode BEFORE RemoveUnit on non-building anchors
+    // so CancelPlacement returns all 64 dedicated overlay slots before sprite teardown.
+    reqOpenBc = 0;
+    reqOpenBnk = 0;
+    reqCancelNow = 1;
+    pendSceneId = id;
+    pendSceneWait = 4;
+}
+
+function startScene(id) {
+    clearAllAnchors();
+    reqOpenBc = 0;
+    reqOpenBnk = 0;
+    reqCancelNow = 0;
+    sceneId = id;
+    sceneTick = 0;
+
+    if (id == 1) {
+        s1PatrolIdx = 0;
+        for (var i = 0; i < 12; i += 1) {
+            var col = i;
+            var y0 = 844;
+            if (i >= 6) {
+                col = i - 6;
+                y0 = 964;
+            }
+            const x0 = 868 + col * 72;
+            s1Anchors[i] = spawnNeutralAnchor(T.U1_MOJO, x0, y0);
+        }
+    } else if (id == 2) {
+        scene2OccStage = 0;
+        s2Sub = 0;
+        s2StageTick = 0;
+        s2Anchors[0] = spawnNeutralAnchor(T.U2_COMSAT, C1_X, C1_Y);
+        s2Anchors[1] = spawnNeutralAnchor(T.U2_COMSAT, C2_X, C2_Y);
+        s2Anchors[2] = spawnNeutralAnchor(T.U2_COMSAT, C3_X, C3_Y);
+        s2Anchors[3] = spawnNeutralAnchor(T.U2_COMSAT, C4_X, C4_Y);
+        s2Blocker = spawnOwnedPtr(UID_TANK, P1, BLOCKER_HOME_X, BLOCKER_HOME_Y);
+    } else if (id == 3) {
+        scene3StressStage = 0;
+        s3Removed10 = 0;
+        s3PendingRemove = 0;
+        var idx = 0;
+        for (var r = 0; r < 5; r += 1) {
+            const ry = 816 + r * 50;
+            for (var c = 0; c < 13; c += 1) {
+                const cx = 856 + c * 36;
+                s3Anchors[idx] = spawnNeutralAnchor(T.U1_MOJO, cx, ry);
+                idx += 1;
+            }
+        }
+    }
+    countAliveAnchors();
+}
+
+// ---------------------------------------------------------------- init
+
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    saveVanilla();
+
+    // Mutual alliances so units never engage across players
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+
+    // Zero resources proves Land placement needs no mineral/gas/supply patch
+    SetResources(P1, SetTo, 0, OreAndGas);
+    SetResources(P2, SetTo, 0, OreAndGas);
+    // Unlock Siege Mode for Scene 2 occupancy contrast (CanMove=1 Tank vs CanMove=0 Siege)
+    bwrite(TECH_RESEARCHED + 5, 1);
+
+    // Hero Marine at bottom-left safe corner; off-screen P2 keeper
+    hero = spawnOwnedPtr(T.HERO_UID, P1, HERO_X, HERO_Y);
+    spawnOwnedPtr(UID_DEPOT, P2, 128, 128);
+
+    // Full stage vision for both P1 and P2
+    spawnOwnedPtr(UID_REVEALER, P1, 864, 864);
+    spawnOwnedPtr(UID_REVEALER, P1, 1184, 864);
+    spawnOwnedPtr(UID_REVEALER, P1, 864, 1056);
+    spawnOwnedPtr(UID_REVEALER, P1, 1184, 1056);
+    spawnOwnedPtr(UID_REVEALER, P2, 864, 864);
+    spawnOwnedPtr(UID_REVEALER, P2, 1184, 864);
+    spawnOwnedPtr(UID_REVEALER, P2, 864, 1056);
+    spawnOwnedPtr(UID_REVEALER, P2, 1184, 1056);
+
+    centerCamera();
+}
+
+// ---------------------------------------------------------------- keys (solo only)
+
+function keyPressed(slot, vk) {
+    const now = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (now != 0 && prevKey[slot] == 0) hit = 1;
+    prevKey[slot] = now;
+    return hit;
+}
+
+function pollStressKey() {
+    if (isMulti == 1) return;
+    if (keyPressed(3, VK_F12) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            guardRejectCount = 0;
+            f12BitMask = 0;
+            f12Done = 0;
+            stPhase = 0;
+            stWait = 0;
+            stOpenSeen = 0;
+            stCloseSeen = 0;
+            stRestoreMm = 0;
+            sceneId = 4;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function flash(key) {
+    flashKey = key;
+    flashTicks = 24;
+}
+
+// ---------------------------------------------------------------- scene ticks
+
+function tickScene1() {
+    if (sceneTick == 4) {
+        reqOpenBc = 1;
+        issueScene1Patrol(0);
+        s1PatrolIdx = 1;
+    } else if (sceneTick > 4 && ((sceneTick - 4) % 36) == 0) {
+        issueScene1Patrol(s1PatrolIdx);
+        s1PatrolIdx += 1;
+    }
+    if (isMulti == 1 && sceneTick >= 56) {
+        requestSceneSwitch(2);
+    }
+}
+
+function tickScene2() {
+    var tankOnPad = 0;
+    var tankSieged = 0;
+    var tankUnsieged = 0;
+    if (T.isAliveUnit(s2Blocker) == 1) {
+        const bx = wread(s2Blocker + 0x28);
+        const by = wread(s2Blocker + 0x2A);
+        const buid = wread(s2Blocker + 0x64);
+        const canMove = dwread(s2Blocker + 0xDC) & ST_CAN_MOVE;
+        if (bx >= 972 && bx <= 1044 && by >= 840 && by <= 882) {
+            tankOnPad = 1;
+        }
+        if (tankOnPad == 1 && buid == UID_TANK_SIEGE && canMove == 0) {
+            tankSieged = 1;
+            blockerOnPad1 = 1;
+        } else {
+            blockerOnPad1 = 0;
+        }
+        if (buid == UID_TANK && canMove != 0) {
+            tankUnsieged = 1;
+        }
+    } else {
+        blockerOnPad1 = 0;
+    }
+
+    if (s2Sub == 0 && sceneTick == 4) {
+        reqOpenBnk = 1;
+        scene2OccStage = 1;
+        s2Sub = 1;
+        s2StageTick = sceneTick;
+    } else if (s2Sub == 1 && sceneTick >= s2StageTick + 36) {
+        T.issueMoveOrder(s2Blocker, PAD1_X, PAD1_Y);
+        s2Sub = 2;
+        s2StageTick = sceneTick;
+    } else if (s2Sub == 2) {
+        if (tankOnPad == 1 || sceneTick >= s2StageTick + 48) {
+            if (T.isAliveUnit(s2Blocker) == 1) {
+                bwrite(s2Blocker + 0x4D, ORD_SIEGE);
+                bwrite(s2Blocker + 0x4E, 0);
+            }
+            s2Sub = 3;
+            s2StageTick = sceneTick;
+        }
+    } else if (s2Sub == 3) {
+        if (tankSieged == 1 || sceneTick >= s2StageTick + 96) {
+            reqOpenBnk = 1;
+            scene2OccStage = 2;
+            s2Sub = 4;
+            s2StageTick = sceneTick;
+        }
+    } else if (s2Sub == 4 && sceneTick >= s2StageTick + 48) {
+        if (T.isAliveUnit(s2Blocker) == 1) {
+            bwrite(s2Blocker + 0x4D, ORD_UNSIEGE);
+            bwrite(s2Blocker + 0x4E, 0);
+        }
+        s2Sub = 5;
+        s2StageTick = sceneTick;
+    } else if (s2Sub == 5) {
+        if (tankUnsieged == 1 || sceneTick >= s2StageTick + 96) {
+            T.issueMoveOrder(s2Blocker, BLOCKER_HOME_X, BLOCKER_HOME_Y);
+            reqOpenBnk = 1;
+            scene2OccStage = 3;
+            s2Sub = 6;
+            s2StageTick = sceneTick;
+        }
+    } else if (s2Sub == 6) {
+        if (isMulti == 1 && sceneTick >= s2StageTick + 34) {
+            requestSceneSwitch(3);
+        }
+    }
+}
+
+function tickScene3() {
+    if (sceneTick == 4) {
+        reqOpenBc = 1;
+        scene3StressStage = 1;
+    } else if (sceneTick == 38 && s3Removed10 == 0 && s3PendingRemove == 0) {
+        // Safely close placement mode first so dedicated overlay pool slots return cleanly
+        // before RemoveUnit frees the 10 non-building Mojo sprites, then reopen on the 55 survivors.
+        reqCancelNow = 1;
+        s3PendingRemove = 4;
+    } else if (s3PendingRemove > 0) {
+        s3PendingRemove -= 1;
+        if (s3PendingRemove == 0 && s3Removed10 == 0) {
+            for (var i = 0; i < 10; i += 1) {
+                if (s3Anchors[i] != 0) {
+                    removeNeutralAnchor(s3Anchors[i], T.U1_MOJO);
+                    s3Anchors[i] = 0;
+                }
+            }
+            s3Removed10 = 1;
+            scene3StressStage = 2;
+            reqOpenBc = 1;
+        }
+    }
+    if (isMulti == 1) {
+        if (sceneTick == 74) {
+            reqCancelNow = 1;
+            scene3StressStage = 3;
+        } else if (sceneTick == 86 && allScenesDone == 0) {
+            allScenesDone = 1;
+            syncRng = dwread(RNG_SEED);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- F12 self-test (solo)
+
+function runGuardRejectChecks() {
+    var rej = 0;
+    // 1) U=0 in forbidden 0..79 band
+    if (T.configureAnchor(0, T.B1_BC, T.REQ_SLOT_1, 0, 0) == 0) rej += 1;
+    // 2) U=92 forbidden alias (maps to 214)
+    if (T.configureAnchor(92, T.B1_BC, T.REQ_SLOT_1, 0, 0) == 0) rej += 1;
+    // 3) U=205 in forbidden 202..227 OOB band
+    if (T.configureAnchor(205, T.B1_BC, T.REQ_SLOT_1, 0, 0) == 0) rej += 1;
+    // 4) U == B self-match forbidden
+    if (T.configureAnchor(T.U2_COMSAT, T.U2_COMSAT, T.REQ_SLOT_2, 0, 0) == 0) rej += 1;
+    // 5) offX = 200 outside signed 8-bit [-128, 127]
+    if (T.configureAnchor(T.U2_COMSAT, T.B2_BUNKER, T.REQ_SLOT_2, 200, 0) == 0) rej += 1;
+    // 6) offX = -128 pushes computed image dx = +144 > 127 (would wrap i8)
+    if (T.configureAnchor(T.U2_COMSAT, T.B2_BUNKER, T.REQ_SLOT_2, -128, 0) == 0) rej += 1;
+    return rej;
+}
+
+function tickStress() {
+    stWait += 1;
+    if (stPhase == 0) {
+        clearAllAnchors();
+        if (T.isPlacementActiveLocal(0) == 1 && T.isTrampolineBusy(0) == 0) {
+            T.armForceCancel(0);
+        }
+        guardRejectCount = runGuardRejectChecks();
+        if (guardRejectCount >= 6) f12BitMask = f12BitMask | 1;
+        stPhase = 1;
+        stWait = 0;
+    } else if (stPhase == 1) {
+        if ((T.isPlacementActiveLocal(0) == 0 && T.isTrampolineBusy(0) == 0 && T.isCardSettled(0) == 1) || stWait >= 16) {
+            // Bit 1: verify 1-tick Order 71 (BuildingLand) interception and zero drift
+            if (T.isAliveUnit(hero) == 1) {
+                const hx0 = wread(hero + 0x28);
+                const hy0 = wread(hero + 0x2A);
+                bwrite(hero + 0x4D, T.ORD_LAND);
+                bwrite(hero + 0x4E, 0);
+                const ok = T.interceptLandOrder(hero);
+                if (ok == 1) {
+                    landInterceptCount += 1;
+                    if (bread(hero + 0x4D) == T.ORD_GUARD && bread(hero + 0x4E) == 0 && wread(hero + 0x28) == hx0 && wread(hero + 0x2A) == hy0) {
+                        f12BitMask = f12BitMask | 2;
+                    }
+                }
+            }
+            stPhase = 2;
+            stWait = 0;
+        }
+    } else if (stPhase == 2) {
+        // Bit 2: contrast 31x31 (tileW=0, tileH=0) vs 96x64 (tileW=3, tileH=2) + live open/cancel cycle
+        var dimOk = 1;
+        const p31 = dwread(T.PLACE_SIZE + T.B1_BC * 4);
+        const tw31 = (p31 & 0xFFFF) >> 5;
+        const th31 = ((p31 >> 16) & 0xFFFF) >> 5;
+        if (tw31 != 0 || th31 != 0) dimOk = 0;
+
+        T.setBlueprintPlaceSize(T.B1_BC, 96, 64);
+        const p96 = dwread(T.PLACE_SIZE + T.B1_BC * 4);
+        const tw96 = (p96 & 0xFFFF) >> 5;
+        const th96 = ((p96 >> 16) & 0xFFFF) >> 5;
+        if (tw96 != 3 || th96 != 2) dimOk = 0;
+
+        T.setBlueprintPlaceSize(T.B1_BC, 31, 31);
+        if (dimOk == 1 && isHeroSelected() == 1) {
+            T.armLandPlacement(0, T.HERO_UID, T.ARR_LAND_BC);
+            stOpenSeen = 0;
+            stCloseSeen = 0;
+            stPhase = 3;
+            stWait = 0;
+        } else {
+            stPhase = 4;
+            stWait = 0;
+        }
+    } else if (stPhase == 3) {
+        if (stOpenSeen == 0 && T.isPlacementActiveLocal(0) == 1 && T.isTrampolineBusy(0) == 0 && T.isCardSettled(0) == 1) {
+            stOpenSeen = 1;
+            T.armForceCancel(0);
+            stWait = 0;
+        } else if (stOpenSeen == 1 && T.isPlacementActiveLocal(0) == 0 && T.isTrampolineBusy(0) == 0 && T.isCardSettled(0) == 1) {
+            stCloseSeen = 1;
+            if (rowsMatchVanilla() == 0) f12BitMask = f12BitMask | 4;
+            stPhase = 4;
+            stWait = 0;
+        } else if (stWait >= 24) {
+            stPhase = 4;
+            stWait = 0;
+        }
+    } else if (stPhase == 4) {
+        // Bit 3: full vanilla table restore verification and clean re-arm
+        pauseReqKeep = 1;
+        stRestoreMm = restoreVanilla();
+        T.refreshCommandCard();
+        stPhase = 5;
+        stWait = 0;
+    } else if (stPhase == 5) {
+        const rowMm = rowsMatchVanilla();
+        T.initTrampoline(T.HERO_UID);
+        T.setBlueprintPlaceSize(T.B1_BC, 31, 31);
+        const a1 = T.configureAnchor(T.U1_MOJO, T.B1_BC, T.REQ_SLOT_1, 0, 0);
+        const a2 = T.configureAnchor(T.U2_COMSAT, T.B2_BUNKER, T.REQ_SLOT_2, -96, 0);
+        pauseReqKeep = 0;
+        if (stRestoreMm == 0 && rowMm == 0 && a1 == 1 && a2 == 1) {
+            f12BitMask = f12BitMask | 8;
+        }
+        if (f12BitMask == 15) f12Done = 1;
+        stPhase = 6;
+    }
+}
+
+// ---------------------------------------------------------------- main.eps hooks
+
+function wantsInitReqs() {
+    return reqInitReqs;
+}
+
+function onReqsInitialized(ok) {
+    reqInitReqs = 0;
+    if (ok == 1) reqInitReady = 1;
+}
+
+function wantsOpenBc() {
+    if (isStressMode() == 1) return 0;
+    if (reqOpenBc == 1 && isHeroSelected() == 1) {
+        reqOpenBc = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function wantsOpenBnk() {
+    if (isStressMode() == 1) return 0;
+    if (reqOpenBnk == 1 && isHeroSelected() == 1) {
+        reqOpenBnk = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function wantsForceCancel() {
+    if (isStressMode() == 1) return 0;
+    if (reqCancelNow == 1) {
+        reqCancelNow = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function onPlacementOpened() {
+    if (isStressMode() == 0) {
+        localOpenCount += 1;
+    }
+}
+
+function onPlacementClosed() {
+    if (isStressMode() == 0) {
+        localCloseCount += 1;
+        if (isMulti == 0 && sceneId == 3 && scene3StressStage == 2) {
+            scene3StressStage = 3;
+            allScenesDone = 1;
+        }
+    }
+}
+
+function onLandOrderIntercepted() {
+    landInterceptCount += 1;
+}
+
+function checkInvariants() {
+    if (T.isAliveUnit(hero) == 1) {
+        const hx = wread(hero + 0x28);
+        const hy = wread(hero + 0x2A);
+        var d = absDiff(hx, HERO_X);
+        d += absDiff(hy, HERO_Y);
+        if (d > maxHeroDrift) maxHeroDrift = d;
+    }
+    if (Command(P1, AtLeast, 1, T.B1_BC) || Command(P1, AtLeast, 1, T.B2_BUNKER)) {
+        unwantedBldgCount += 1;
+    }
+}
+
+// ---------------------------------------------------------------- per-tick update
+
+function updateStage() {
+    t += 1;
+    pollStressKey();
+
+    if (t == 2 && reqInitReady == 0) {
+        reqInitReqs = 1;
+    }
+
+    if (isStressMode() == 1) {
+        tickStress();
+        countAliveAnchors();
+        return;
+    }
+
+    if (pendSceneId != 0) {
+        if (pendSceneWait > 0) {
+            pendSceneWait -= 1;
+        }
+        if (pendSceneWait == 0) {
+            var nextId = pendSceneId;
+            pendSceneId = 0;
+            startScene(nextId);
+        }
+        countAliveAnchors();
+        checkInvariants();
+        return;
+    }
+
+    if (isMulti == 0) {
+        const goJ = keyPressed(0, VK_J);
+        const goK = keyPressed(1, VK_K);
+        const goL = keyPressed(2, VK_L);
+        if (reqInitReady == 1 && isHeroSelected() == 1) {
+            if (goJ == 1) {
+                requestSceneSwitch(1);
+                flash(1);
+            } else if (goK == 1) {
+                requestSceneSwitch(2);
+                flash(2);
+            } else if (goL == 1) {
+                requestSceneSwitch(3);
+                flash(3);
+            }
+        }
+    }
+
+    if (sceneId == 0) {
+        if (t >= 5 && reqInitReady == 1 && isHeroSelected() == 1) {
+            startScene(1);
+        }
+    } else {
+        sceneTick += 1;
+        if (sceneId == 1) tickScene1();
+        else if (sceneId == 2) tickScene2();
+        else if (sceneId == 3) tickScene3();
+    }
+
+    if (flashTicks > 0) flashTicks -= 1;
+    countAliveAnchors();
+    checkInvariants();
+}
+
+// ---------------------------------------------------------------- telemetry & HUD
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, sceneId, 201);
+    SetDeaths(P8, SetTo, T.isPlacementActiveLocal(0), 202);
+    SetDeaths(P8, SetTo, localOpenCount, 203);
+    SetDeaths(P8, SetTo, localCloseCount, 204);
+    SetDeaths(P8, SetTo, landInterceptCount, 205);
+    SetDeaths(P8, SetTo, activeAnchorCount, 206);
+    SetDeaths(P8, SetTo, scene2OccStage, 207);
+    SetDeaths(P8, SetTo, scene3StressStage, 208);
+    SetDeaths(P8, SetTo, guardRejectCount, 209);
+    SetDeaths(P8, SetTo, reqInitReady, 210);
+    SetDeaths(P8, SetTo, isHeroSelected(), 211);
+    SetDeaths(P8, SetTo, maxHeroDrift, 212);
+    SetDeaths(P8, SetTo, unwantedBldgCount, 213);
+    SetDeaths(P8, SetTo, f12BitMask, 214);
+    SetDeaths(P8, SetTo, f12Done, 215);
+    SetDeaths(P8, SetTo, allScenesDone, 216);
+    SetDeaths(P8, SetTo, blockerOnPad1, 217);
+    if (allScenesDone == 1 && syncRng != 0) {
+        SetDeaths(P8, SetTo, syncRng, 218);
+    } else {
+        SetDeaths(P8, SetTo, dwread(RNG_SEED), 218);
+    }
+}
+
+function drawStatus() {
+    const active = T.isPlacementActiveLocal(0);
+    if (sceneId == 0) {
+        printAt(0, "\x03[Mapwide Hologram]  \x04Select bottom-left Marine to open 64-slot overlay");
+    } else if (sceneId == 1) {
+        if (active == 1) {
+            printAt(0, "\x03[12 Moving Air Holograms]  \x07Mode: Active  \x04Anchors: \x07{}  \x0431x31 Unconditional Follow", activeAnchorCount);
+        } else {
+            printAt(0, "\x03[12 Moving Air Holograms]  \x04Mode: Closed  \x04Anchors: \x07{}  \x04Press J to Re-Open", activeAnchorCount);
+        }
+    } else if (sceneId == 2) {
+        if (scene2OccStage == 2) {
+            printAt(0, "\x03[4 Bunker Pads]  \x06Pad 1 Sieged (Hidden!)  \x04Pads 2-4 Visible  \x04Anchors: \x07{}", activeAnchorCount);
+        } else if (scene2OccStage == 3) {
+            printAt(0, "\x03[4 Bunker Pads]  \x07Pad 1 Unsieged (Restored!)  \x04All 4 Visible  \x04Anchors: \x07{}", activeAnchorCount);
+        } else {
+            printAt(0, "\x03[4 Bunker Pads]  \x07All 4 Empty Pads Projected  \x04CanMove=0 Occupancy Live  \x04Anchors: \x07{}", activeAnchorCount);
+        }
+    } else if (sceneId == 3) {
+        if (active == 1 && scene3StressStage == 2) {
+            printAt(0, "\x03[65-Pool Saturation]  \x07Live Remove -10 OK  \x04Active Anchors: \x07{}  \x04HD/SD Ready", activeAnchorCount);
+        } else if (active == 1) {
+            printAt(0, "\x03[65-Pool Saturation]  \x0764/64 Pool Full (65th Skipped)  \x04Anchors: \x07{}", activeAnchorCount);
+        } else {
+            printAt(0, "\x03[65-Pool Saturation]  \x07Closed Cleanly  \x04All Overlays Cleared  \x04Anchors: \x07{}", activeAnchorCount);
+        }
+    }
+}
+
+function drawLegend() {
+    var hi = sceneId;
+    if (flashTicks > 0) hi = flashKey;
+    if (hi == 3) {
+        printAt(10, "\x04[J] 12 Moving Air   \x04[K] 4 Bunker Occupancy   \x07[L] 65-Pool & Remove   \x03| Right-Click Close");
+    } else if (hi == 2) {
+        printAt(10, "\x04[J] 12 Moving Air   \x07[K] 4 Bunker Occupancy   \x04[L] 65-Pool & Remove   \x03| Right-Click Close");
+    } else {
+        printAt(10, "\x07[J] 12 Moving Air   \x04[K] 4 Bunker Occupancy   \x04[L] 65-Pool & Remove   \x03| Right-Click Close");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawStatus();
+        drawLegend();
+        setcurpl(cp);
+    }
+}

@@ -1,0 +1,325 @@
+// universal-squad-stimpack:
+// tech_use_req[0] 제자리 28B 패치와 CImage VAR(0x52F600) 공식 스팀 버튼(12슬롯 OR 조건 0x00429470)만으로
+// 전역 DAT 0B, CUnit 쓰기 0회, 매 프레임 폴링 0줄 상태에서 혼합 12기 부대와 포톤 캐논 등
+// 임의 유닛에 정품 동기 스팀팩(CMD 0x36)을 개방한다.
+
+const TECH_USE_REQ_STIM = 0x514A4C; // tech_use_req[0] 본문 7 DWORD (28B: 0x514A4C..0x514A67)
+const TECH_USE_REQ_END  = 0x514A68; // Tech 0 종료 표식 0xFFFF (절대 덮어쓰기 금지!)
+const TECH_SC_AVAIL     = 0x58CE24; // u8[12][24] 플레이어별 기술 사용 가능 표
+const TECH_SC_RES       = 0x58CF44; // u8[12][24] 플레이어별 기술 연구 완료 표
+
+const CIMAGE_VAR_BASE   = 0x52F600; // CImage VAR 저장 공간 시작 (프로브 메뉴 0x516D08 무침범)
+const CIMAGE_VAR_END    = 0x57D768;
+const S_BUTTON_BASE     = 0x5187E8; // s_button[0..249] 12B x 250
+const CUR_BUTTON_SET    = 0x68C14C; // 현재 명령 카드 ID (0xFFFF 기록으로 즉시 재구축)
+const PROBE_MENU_ADDR   = 0x516D08; // 프로브 기본 건설 메뉴 180B (45 DWORD, 읽기 전용 무손상 확인)
+const SET_PROBE_BUILD   = 240;
+
+// tech_use_req[0] 제자리 패치 모드
+const MODE_RESEARCH_GATED = 1; // 0xFF0FFF0F: Tech 0 연구 ON/OFF 연동
+const MODE_ALWAYS_OPEN    = 2; // 0xFF1EFF1E: 무연구 즉시 개방 (TechAvail[p][0]=1 필수)
+const OP_HAS_TECH_PAIR    = 0xFF0FFF0F;
+const OP_ALWAYS_TRUE_PAIR = 0xFF1EFF1E;
+
+// CImage VAR 버튼 배열 주소 (각 256B, 64B 정렬, 0x52F600..0x52FDFF)
+const BUF_MIXED    = 0x52F600; // s_button[244] (0xF4 혼합 부대, 6버튼)
+const BUF_CANNON   = 0x52F700; // s_button[162] (포톤 캐논, 3버튼)
+const BUF_BC       = 0x52F800; // s_button[12]  (배틀크루저, 7버튼)
+const BUF_OVERLORD = 0x52F900; // s_button[42]  (오버로드, 8버튼)
+const BUF_COMBAT5  = 0x52FA00; // s_button[65/68] (질럿/아콘, 6버튼)
+const BUF_REAVER   = 0x52FB00; // s_button[83]  (리버, 8버튼)
+const BUF_CLOAK     = 0x52FC00; // s_button[246] (0xF6 은폐 혼합, 8버튼)
+const BUF_BURROW    = 0x52FD00; // s_button[247] (0xF7 잠복 혼합, 8버튼)
+const BUF_MIXED_ONE = 0x52FE00; // H1 대조 전용: 0xF4 혼합 카드 + 단일 대표 검사(0x004294E0)
+
+// 모든 대상 버튼셋에서 중복 없는 고정 스팀 버튼 칸 (pos=6 -> 화면 616, 416)
+const STIM_BTN_POS  = 6;
+const STIM_ICON_ID  = 237;
+const STIM_ENA_STR  = 334;
+const STIM_DIS_STR  = 346;
+
+// 검증된 BW 1.16 논리 버튼 조건 함수
+const COND_ALWAYS     = 0x004282D0;
+const COND_MOVE_MIXED = 0x00428DA0;
+const COND_STOP_MIXED = 0x00428D40;
+const COND_ATK        = 0x00428F30;
+const COND_BLDG_ATK   = 0x00428ED0;
+const COND_LOAD       = 0x00428FF0;
+const COND_UNLOAD     = 0x00428EA0;
+const COND_RVR_ATK    = 0x004286A0;
+const COND_RVR_SCARAB = 0x00428E00;
+const COND_RVR_CANCEL = 0x00428530;
+const COND_CLOAK      = 0x004292C0;
+const COND_DECLOAK    = 0x00429210;
+const COND_BUR_MOVE   = 0x004283C0;
+const COND_BUR_ATK    = 0x00428FA0;
+const COND_BURROW     = 0x004290F0;
+const COND_UNBURROW   = 0x00429070;
+const COND_STIM_OR12  = 0x00429470; // 12슬롯 OR 검사 (필수)
+const COND_STIM_ONE   = 0x004294E0; // 대표 1기 단일 검사 (대조 테스트 전용)
+
+// 검증된 BW 1.16 논리 버튼 동작 함수
+const ACT_MOVE        = 0x00424440;
+const ACT_STOP        = 0x004233F0;
+const ACT_ATK         = 0x00424380;
+const ACT_PATROL      = 0x00424140;
+const ACT_HOLD        = 0x00423370;
+const ACT_BLDG_ATK    = 0x004242C0;
+const ACT_LOAD        = 0x00423B40;
+const ACT_UNLOAD      = 0x00423B00;
+const ACT_RVR_MOVE    = 0x00424260;
+const ACT_RVR_STOP    = 0x004233B0;
+const ACT_RVR_ATK     = 0x004241A0;
+const ACT_RVR_SCARAB  = 0x00423390;
+const ACT_RVR_CANCEL  = 0x00423490;
+const ACT_USE_TECH    = 0x00423F70;
+const ACT_CLOAK       = 0x00423730;
+const ACT_DECLOAK     = 0x00423270;
+const ACT_BURROW      = 0x004232B0;
+const ACT_UNBURROW    = 0x00423290;
+const ACT_STIM        = 0x004234D0; // 정품 1B 동기 스팀팩 패킷 송신
+
+// 패치 대상 s_button 세트 9종 (혼합 0xF4/0xF6/0xF7 + 캐논 162 + 개별 유닛 12/42/65/68/83)
+const TARGET_SET_COUNT = 9;
+const TARGET_SETS = [244, 162, 12, 42, 65, 68, 83, 246, 247];
+
+// 원본 백업 버퍼
+const bkTechReq   = EUDArray(7);
+const bkSetCnt    = EUDArray(9);
+const bkSetPtr    = EUDArray(9);
+const bkSetConn   = EUDArray(9);
+const bkProbeRow  = EUDArray(3);
+
+var originalsSaved  = 0;
+var bkProbeChecksum = 0;
+var stimInstalled   = 0;
+var currentMode     = 0;
+
+function probeMenuChecksum() {
+    var sum = 0;
+    for (var i = 0; i < 45; i++) {
+        sum += dwread(PROBE_MENU_ADDR + i * 4);
+    }
+    return sum;
+}
+
+function flushCommandCard() {
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+function writeVarButton(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, disStr) {
+    if (addr < CIMAGE_VAR_BASE || addr + 20 > CIMAGE_VAR_END) return 0;
+    if (pos < 1 || pos > 9 || condFn == 0 || actFn == 0) return 0;
+    dwwrite(addr + 0,  pos + icon * 65536);
+    dwwrite(addr + 4,  condFn);
+    dwwrite(addr + 8,  actFn);
+    dwwrite(addr + 12, condVar + actVar * 65536);
+    dwwrite(addr + 16, enaStr + disStr * 65536);
+    return 1;
+}
+
+function bindButtonSet(setId, count, varPtr) {
+    if (setId >= 249 || count == 0 || count > 9) return 0;
+    if (varPtr < CIMAGE_VAR_BASE || varPtr + count * 20 > CIMAGE_VAR_END) return 0;
+    const row = S_BUTTON_BASE + setId * 12;
+    dwwrite(row + 0, count);
+    dwwrite(row + 4, varPtr);
+    dwwrite(row + 8, 0x0000FFFF);
+    return 1;
+}
+
+function writeBasicCombat5(base) {
+    writeVarButton(base + 0,  1, 228, COND_ALWAYS, ACT_MOVE,   0, 0, 664, 0);
+    writeVarButton(base + 20, 2, 229, COND_ALWAYS, ACT_STOP,   0, 0, 665, 0);
+    writeVarButton(base + 40, 3, 230, COND_ATK,    ACT_ATK,    0, 0, 666, 0);
+    writeVarButton(base + 60, 4, 254, COND_ALWAYS, ACT_PATROL, 0, 0, 667, 0);
+    writeVarButton(base + 80, 5, 255, COND_ALWAYS, ACT_HOLD,   0, 0, 668, 0);
+}
+
+function saveOriginals() {
+    if (originalsSaved == 1) return 1;
+    for (var i = 0; i < 7; i++) {
+        bkTechReq[i] = dwread(TECH_USE_REQ_STIM + i * 4);
+    }
+    for (var i = 0; i < TARGET_SET_COUNT; i++) {
+        var row = S_BUTTON_BASE + TARGET_SETS[i] * 12;
+        bkSetCnt[i]  = dwread(row + 0);
+        bkSetPtr[i]  = dwread(row + 4);
+        bkSetConn[i] = dwread(row + 8);
+    }
+    const probeRow = S_BUTTON_BASE + SET_PROBE_BUILD * 12;
+    bkProbeRow[0] = dwread(probeRow + 0);
+    bkProbeRow[1] = dwread(probeRow + 4);
+    bkProbeRow[2] = dwread(probeRow + 8);
+    bkProbeChecksum = probeMenuChecksum();
+    originalsSaved = 1;
+    return 1;
+}
+
+// tech_use_req[0] 7 DWORD(28B) 제자리 패치 (0x514A68 0xFFFF 경계 절대 보존)
+function setTechReqMode(mode) {
+    if (mode != MODE_RESEARCH_GATED && mode != MODE_ALWAYS_OPEN) return 0;
+    if (originalsSaved == 0) saveOriginals();
+    if (wread(TECH_USE_REQ_END) != 0xFFFF) return 0;
+    const fill = (mode == MODE_ALWAYS_OPEN) ? OP_ALWAYS_TRUE_PAIR : OP_HAS_TECH_PAIR;
+    for (var i = 0; i < 7; i++) {
+        dwwrite(TECH_USE_REQ_STIM + i * 4, fill);
+    }
+    currentMode = mode;
+    flushCommandCard();
+    return 1;
+}
+
+// 플레이어 Tech 0(스팀팩) 사용 가능 및 연구 상태 설정
+function setPlayerStimTech(player, avail, researched) {
+    if (player >= 12) return 0;
+    bwrite(TECH_SC_AVAIL + player * 24 + 0, (avail != 0) ? 1 : 0);
+    bwrite(TECH_SC_RES   + player * 24 + 0, (researched != 0) ? 1 : 0);
+    flushCommandCard();
+    return 1;
+}
+
+// CImage VAR(0x52F600..)에 오름차순 pos 정렬로 기존 버튼 복사 + pos=6 스팀 버튼 부착 후 s_button 연결
+function installUniversalStim(mode) {
+    if (mode != MODE_RESEARCH_GATED && mode != MODE_ALWAYS_OPEN) return 0;
+    if (originalsSaved == 0) saveOriginals();
+    if (wread(TECH_USE_REQ_END) != 0xFFFF) return 0;
+
+    // 1) s_button[244] (0xF4 혼합 비건물 부대): pos 1..5 + pos 6 스팀 (12슬롯 OR)
+    writeVarButton(BUF_MIXED + 0,   1, 228, COND_MOVE_MIXED, ACT_MOVE,   0, 0, 664, 0);
+    writeVarButton(BUF_MIXED + 20,  2, 229, COND_STOP_MIXED, ACT_STOP,   0, 0, 665, 0);
+    writeVarButton(BUF_MIXED + 40,  3, 230, COND_ATK,        ACT_ATK,    0, 0, 666, 0);
+    writeVarButton(BUF_MIXED + 60,  4, 254, COND_MOVE_MIXED, ACT_PATROL, 0, 0, 667, 0);
+    writeVarButton(BUF_MIXED + 80,  5, 255, COND_MOVE_MIXED, ACT_HOLD,   0, 0, 668, 0);
+    writeVarButton(BUF_MIXED + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+
+    // 1B) H1 대조 전용 사본: 동일한 0xF4 카드에서 스팀 조건만 단일 대표 검사(0x004294E0)로 분리
+    writeVarButton(BUF_MIXED_ONE + 0,   1, 228, COND_MOVE_MIXED, ACT_MOVE,   0, 0, 664, 0);
+    writeVarButton(BUF_MIXED_ONE + 20,  2, 229, COND_STOP_MIXED, ACT_STOP,   0, 0, 665, 0);
+    writeVarButton(BUF_MIXED_ONE + 40,  3, 230, COND_ATK,        ACT_ATK,    0, 0, 666, 0);
+    writeVarButton(BUF_MIXED_ONE + 60,  4, 254, COND_MOVE_MIXED, ACT_PATROL, 0, 0, 667, 0);
+    writeVarButton(BUF_MIXED_ONE + 80,  5, 255, COND_MOVE_MIXED, ACT_HOLD,   0, 0, 668, 0);
+    writeVarButton(BUF_MIXED_ONE + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_ONE, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+
+    // 2) s_button[162] (포톤 캐논 건물): pos 2, 3 + pos 6 스팀
+    writeVarButton(BUF_CANNON + 0,  2, 229, COND_BLDG_ATK,  ACT_STOP,     0, 0, 665, 0);
+    writeVarButton(BUF_CANNON + 20, 3, 230, COND_BLDG_ATK,  ACT_BLDG_ATK, 0, 0, 666, 0);
+    writeVarButton(BUF_CANNON + 40, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+
+    // 3) s_button[12] (배틀크루저): pos 1..5 + pos 6 스팀 + pos 7 야마토 (오름차순 정렬 유지)
+    writeBasicCombat5(BUF_BC);
+    writeVarButton(BUF_BC + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+    writeVarButton(BUF_BC + 120, 7, 251, COND_STIM_ONE, ACT_USE_TECH, 8, 8, 343, 353);
+
+    // 4) s_button[42] (오버로드): pos 1..5 + pos 6 스팀 + pos 8 탑승 + pos 9 하차
+    writeBasicCombat5(BUF_OVERLORD);
+    writeVarButton(BUF_OVERLORD + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+    writeVarButton(BUF_OVERLORD + 120, 8, 309, COND_LOAD,   ACT_LOAD,   0, 0, 683, 0);
+    writeVarButton(BUF_OVERLORD + 140, 9, 312, COND_UNLOAD, ACT_UNLOAD, 0, 0, 684, 0);
+
+    // 5) s_button[65/68] (질럿/아콘 공통 5버튼): pos 1..5 + pos 6 스팀
+    writeBasicCombat5(BUF_COMBAT5);
+    writeVarButton(BUF_COMBAT5 + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+
+    // 6) s_button[83] (리버): pos 1..5 + pos 6 스팀 + pos 7 스캐럽 + pos 9 취소
+    writeVarButton(BUF_REAVER + 0,   1, 228, COND_ALWAYS,     ACT_RVR_MOVE,   0,   0, 664, 0);
+    writeVarButton(BUF_REAVER + 20,  2, 229, COND_ALWAYS,     ACT_RVR_STOP,   0,   0, 665, 0);
+    writeVarButton(BUF_REAVER + 40,  3, 230, COND_RVR_ATK,    ACT_RVR_ATK,    0,   0, 666, 760);
+    writeVarButton(BUF_REAVER + 60,  4, 254, COND_ALWAYS,     ACT_PATROL,     0,   0, 667, 0);
+    writeVarButton(BUF_REAVER + 80,  5, 255, COND_ALWAYS,     ACT_HOLD,       0,   0, 668, 0);
+    writeVarButton(BUF_REAVER + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+    writeVarButton(BUF_REAVER + 120, 7, 85,  COND_RVR_SCARAB, ACT_RVR_SCARAB, 85, 85, 609, 0);
+    writeVarButton(BUF_REAVER + 140, 9, 236, COND_RVR_CANCEL, ACT_RVR_CANCEL, 0, 254, 693, 0);
+
+    // 7) s_button[246] (0xF6 은폐 혼합): pos 1..5 + pos 6 스팀 + pos 7 은폐/해제
+    writeBasicCombat5(BUF_CLOAK);
+    writeVarButton(BUF_CLOAK + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+    writeVarButton(BUF_CLOAK + 120, 7, 252, COND_CLOAK,   ACT_CLOAK,   0, 0, 344, 0);
+    writeVarButton(BUF_CLOAK + 140, 7, 253, COND_DECLOAK, ACT_DECLOAK, 0, 0, 345, 0);
+
+    // 8) s_button[247] (0xF7 잠복 혼합): pos 1..5 + pos 6 스팀 + pos 9 잠복/해제
+    writeVarButton(BUF_BURROW + 0,   1, 228, COND_BUR_MOVE, ACT_MOVE,     0,  0, 664, 0);
+    writeVarButton(BUF_BURROW + 20,  2, 229, COND_BUR_MOVE, ACT_STOP,     0,  0, 665, 0);
+    writeVarButton(BUF_BURROW + 40,  3, 230, COND_BUR_ATK,  ACT_ATK,      0,  0, 666, 0);
+    writeVarButton(BUF_BURROW + 60,  4, 254, COND_BUR_MOVE, ACT_PATROL,   0,  0, 667, 0);
+    writeVarButton(BUF_BURROW + 80,  5, 255, COND_BUR_MOVE, ACT_HOLD,     0,  0, 668, 0);
+    writeVarButton(BUF_BURROW + 100, STIM_BTN_POS, STIM_ICON_ID, COND_STIM_OR12, ACT_STIM, 0, 0, STIM_ENA_STR, STIM_DIS_STR);
+    writeVarButton(BUF_BURROW + 120, 9, 259, COND_BURROW,   ACT_BURROW,   11, 11, 372, 382);
+    writeVarButton(BUF_BURROW + 140, 9, 260, COND_UNBURROW, ACT_UNBURROW, 11,  0, 373, 0);
+
+    // s_button 9개 행 일괄 연결
+    bindButtonSet(244, 6, BUF_MIXED);
+    bindButtonSet(162, 3, BUF_CANNON);
+    bindButtonSet(12,  7, BUF_BC);
+    bindButtonSet(42,  8, BUF_OVERLORD);
+    bindButtonSet(65,  6, BUF_COMBAT5);
+    bindButtonSet(68,  6, BUF_COMBAT5);
+    bindButtonSet(83,  8, BUF_REAVER);
+    bindButtonSet(246, 8, BUF_CLOAK);
+    bindButtonSet(247, 8, BUF_BURROW);
+
+    setTechReqMode(mode);
+    stimInstalled = 1;
+    return 1;
+}
+
+// H1 대조용: 혼합 부대 카드(s_button[244])의 포인터를 단일 대표/12슬롯 OR 버퍼 사이로 전환
+function setMixedStimCondFn(condFn) {
+    if (stimInstalled == 0) return 0;
+    if (condFn == COND_STIM_ONE) {
+        bindButtonSet(244, 6, BUF_MIXED_ONE);
+    } else if (condFn == COND_STIM_OR12) {
+        bindButtonSet(244, 6, BUF_MIXED);
+    } else {
+        return 0;
+    }
+    flushCommandCard();
+    return 1;
+}
+
+// tech_use_req[0] 7 DWORD와 s_button 9개 행 원본 전체 복원
+function restoreOriginals() {
+    if (originalsSaved == 0) return 0;
+    for (var i = 0; i < 7; i++) {
+        dwwrite(TECH_USE_REQ_STIM + i * 4, bkTechReq[i]);
+    }
+    for (var i = 0; i < TARGET_SET_COUNT; i++) {
+        var row = S_BUTTON_BASE + TARGET_SETS[i] * 12;
+        dwwrite(row + 0, bkSetCnt[i]);
+        dwwrite(row + 4, bkSetPtr[i]);
+        dwwrite(row + 8, bkSetConn[i]);
+    }
+    stimInstalled = 0;
+    currentMode = 0;
+    flushCommandCard();
+    return 1;
+}
+
+// 경계 워드(0x514A68 == 0xFFFF) 및 프로브 기본 건설 메뉴(0x516D08) 무손상 불변량 확인
+function isBoundaryAndProbeIntact() {
+    if (originalsSaved == 0) return 0;
+    if (wread(TECH_USE_REQ_END) != 0xFFFF) return 0;
+    if (probeMenuChecksum() != bkProbeChecksum) return 0;
+    const probeRow = S_BUTTON_BASE + SET_PROBE_BUILD * 12;
+    if (dwread(probeRow + 0) != bkProbeRow[0]) return 0;
+    if (dwread(probeRow + 4) != bkProbeRow[1]) return 0;
+    if (dwread(probeRow + 8) != bkProbeRow[2]) return 0;
+    return 1;
+}
+
+// restoreOriginals() 직후 원본 일치 여부 확인
+function isOriginalsRestored() {
+    if (originalsSaved == 0) return 0;
+    if (isBoundaryAndProbeIntact() == 0) return 0;
+    for (var i = 0; i < 7; i++) {
+        if (dwread(TECH_USE_REQ_STIM + i * 4) != bkTechReq[i]) return 0;
+    }
+    for (var i = 0; i < TARGET_SET_COUNT; i++) {
+        var row = S_BUTTON_BASE + TARGET_SETS[i] * 12;
+        if (dwread(row + 0) != bkSetCnt[i]) return 0;
+        if (dwread(row + 4) != bkSetPtr[i]) return 0;
+        if (dwread(row + 8) != bkSetConn[i]) return 0;
+    }
+    return 1;
+}

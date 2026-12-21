@@ -1,0 +1,8 @@
+[main]
+input: deterministic-death-attribution-and-ally-splash-rollback-base.scx
+output: deterministic-death-attribution-and-ally-splash-rollback.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

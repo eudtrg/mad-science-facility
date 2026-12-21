@@ -1,0 +1,56 @@
+// 아군 공유 수송선 시연 진입점
+// 무대(stage)가 장면 단계를 정하고, 기법(tech)이 그 단계에 맞춰 유닛을 다룬다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 로컬 입력을 받아 동기화된 명령으로 바꾼다.
+    S.pollLocalControl();
+
+    const cmd = S.consumeSyncCommand();
+    if (cmd == 1) {
+        S.startSharedScene();
+    } else if (cmd == 2) {
+        S.startContrastScene();
+    } else if (cmd == 3) {
+        S.resetStage();
+    } else if (cmd == 4) {
+        S.enterStressMode();
+    } else if (cmd == 5) {
+        S.startP2UnloadScene();
+    }
+
+    // 이번 프레임의 장면 단계와 대상 유닛
+    const act = S.stepScene();
+    const drop = S.getSharedDrop();
+    const p1m = S.getSharedP1Marine();
+    const p1f = S.getSharedP1Firebat();
+    const p2m = S.getSharedP2Marine();
+
+    if (act == 1) {
+        // P2 수송선을 잠시 P1 소유로 바꾸고 P1 병력을 태운다.
+        T.beginSharedBoarding(drop, 1, 0);
+        T.orderBoardTransport(p1m, drop);
+        T.orderBoardTransport(p1f, drop);
+    } else if (act == 2) {
+        // 탑승 완료 즉시 수송선을 P2 소유로 되돌린다.
+        T.finishSharedBoarding(drop, 1);
+    } else if (act == 3) {
+        // 수송선을 세워 두고 P1 화면에서 P2 화물 하차를 시도한다(거부 확인).
+        T.holdTransportIdle(drop);
+        T.sendUnloadPacket(p2m, 0);
+    } else if (act == 4) {
+        T.sendUnloadPassenger(p1m);
+    } else if (act == 5) {
+        T.sendUnloadPassenger(p1f);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

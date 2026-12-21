@@ -1,0 +1,195 @@
+// 고스트 없이 임의 유닛이 붉은 핵 조준점과 실전 핵폭격을 수행하는 기법. 전역 DAT 수정은 0바이트다.
+// Order 128(사일로 자동 발사) 또는 Order 125(사일로 없는 직발사)로 핵 미사일(14)을 띄운 뒤,
+// 시전자 u는 Order 129 상태 6(또는 Anim 12 불량 유닛은 상태 7)으로 진입해 고인돌과 사망 시 도트 누수를 원천 차단하고,
+// 고인돌 안전 도트 앵커(스캐너 스윕 33, 지상 커맨드센터 106, 메딕 34 등)가 Order 129 상태 0->6으로 원판 붉은 핵 조준점을 생성·회수한다.
+
+// Order 129 완료 시 Anim 12(WalkingToIdle)가 불량(offset 0 등)인 유닛을 판별한다.
+function hasBadAnim12(uid) {
+    if (uid >= 106) return 1;
+    if (uid == 25 || uid == 30 || uid == 36 || uid == 59 || uid == 97 || uid == 101) return 1;
+    return 0;
+}
+
+// 사일로 기반 Order 127/128을 안전하게 수행할 수 있는 이동·선회 가능 전투 유닛인지 검사한다.
+function canOrderNuke(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 129) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;                      // P9+ 확장 플레이어 차단
+    const uid = wread(u + 0x64);
+    if (uid == 14 || hasBadAnim12(uid) != 0) return 0;       // 핵 자체 및 Anim 12 불량(시즈모드 30 등) 차단
+    if ((dwread(0x664080 + uid * 4) & 0x18000011) != 0x18000000) return 0;  // 이동·선회 가능 비건물·비보조유닛만 허용
+    if ((dwread(u + 0xDC) & 0x471) != 0x001) return 0;       // 완성, 비잠복, 비은닉, 비정지
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    return 1;
+}
+
+// 붉은 핵 조준점(CThingy)을 고인돌·사망 크래시 없이 띄울 수 있는 도트 앵커인지 검사한다.
+function canDotAnchor(a) {
+    if (a == 0 || dwread(a + 0x0C) == 0 || dwread(a + 0x08) == 0) return 0;
+    if (bread(a + 0x4D) == 0 || bread(a + 0x4C) >= 8) return 0;
+    if ((dwread(a + 0xDC) & 0x471) != 0x001) return 0;
+    const uid = wread(a + 0x64);
+    if (uid == 33 || uid == 34) return 1;                    // 스캐너 스윕(full=0, elev 18), 메딕(A12/A13 정상)
+    if (uid == 128 || uid == 129 || (uid >= 215 && uid <= 227)) return 1;  // 무적 파워업(full=0, elev 4)
+    if (uid == 106 || uid == 111 || uid == 113 || uid == 114 || uid == 116 || uid == 122) {
+        if ((dwread(a + 0xDC) & 0x04) == 0) return 1;        // 지상 테란 건물(A12/A13 정상, 그림자·화염 full=0)
+    }
+    if (uid == 1 || uid == 16 || uid == 99 || uid == 100 || uid == 104) return 1;
+    return 0;
+}
+
+// 무장된 핵 사일로(108)를 자동 소비하는 지점 핵 조준(Order 128)을 하달한다.
+function orderNukeStrike(u, tx, ty) {
+    if (canOrderNuke(u) == 0) return 0;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 128);
+    return 1;
+}
+
+// 무장된 핵 사일로(108)를 자동 소비하는 유닛 추적 핵 조준(Order 127)을 하달한다.
+function orderNukeUnit(u, target) {
+    if (canOrderNuke(u) == 0) return 0;
+    if (target == 0 || dwread(target + 0x0C) == 0 || bread(target + 0x4D) == 0) return 0;
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 127);
+    return 1;
+}
+
+// 사일로 없이(또는 시즈모드 탱크 30처럼 선회 불가 유닛으로) 핵 미사일(14)을 직접 발사·유도한다.
+function launchDirectNuke(u, nuke, dotAnchor, tx, ty) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (nuke == 0 || dwread(nuke + 0x0C) == 0 || dwread(nuke + 0x08) == 0) return 0;
+    if (u == nuke) return 0;
+    const uOrder = bread(u + 0x4D);
+    if (uOrder == 0 || uOrder == 129 || bread(u + 0x4C) >= 8) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228 || uid == 14) return 0;
+    if ((dwread(0x664080 + uid * 4) & 0x10) != 0) return 0;  // 보조유닛(포탑) 직접 조준 차단
+    if ((dwread(u + 0xDC) & 0x471) != 0x001) return 0;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+
+    if (wread(nuke + 0x64) != 14) return 0;
+    const nOrder = bread(nuke + 0x4D);
+    if (nOrder == 0 || nOrder == 125 || bread(nuke + 0x4C) >= 8) return 0;
+
+    wwrite(nuke + 0x58, tx);
+    wwrite(nuke + 0x5A, ty);
+    dwwrite(nuke + 0x80, u);
+    bwrite(nuke + 0x4E, 0);
+    bwrite(nuke + 0x85, 0);
+    bwrite(nuke + 0x4D, 125);
+
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x80, nuke);
+    if (hasBadAnim12(uid) != 0) {
+        bwrite(u + 0x4E, 7);                                 // Anim 13과 Anim 12 둘 다 우회
+    } else {
+        bwrite(u + 0x4E, 6);                                 // Anim 13 우회, 완료 시 원판 UI·버튼 복원
+        wwrite(u + 0x94, 237);
+    }
+    bwrite(u + 0x4D, 129);
+
+    if (canDotAnchor(dotAnchor) != 0 && bread(dotAnchor + 0x4D) != 129) {
+        dwwrite(dotAnchor + 0x80, u);
+        bwrite(dotAnchor + 0x4E, 0);
+        bwrite(dotAnchor + 0x4D, 129);
+    }
+    return 1;
+}
+
+// 시전자의 핵 조준·유도를 안전하게 중단하고 비행 중인 핵(상태 5 미만)과 도트를 정리한다.
+function cancelDesignator(u, dotAnchor) {
+    if (u != 0 && dwread(u + 0x0C) != 0 && bread(u + 0x4D) != 0) {
+        const order = bread(u + 0x4D);
+        const uid = wread(u + 0x64);
+        if (order == 126 || order == 127 || order == 128) {
+            dwwrite(u + 0x5C, 0);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, bread(0x662268 + uid));
+        } else if (order == 129) {
+            var nuke = dwread(u + 0x80);
+            if (nuke != 0 && dwread(nuke + 0x0C) != 0
+                && wread(nuke + 0x64) == 14 && bread(nuke + 0x4D) == 125 && bread(nuke + 0x4E) < 5) {
+                dwwrite(nuke + 0x80, 0);
+            }
+            dwwrite(u + 0x80, 0);
+            if (bread(u + 0x4E) == 7) {
+                bwrite(u + 0x4E, 0);
+                bwrite(u + 0x4D, bread(0x662268 + uid));
+            }
+        }
+    }
+    if (dotAnchor != 0 && dwread(dotAnchor + 0x0C) != 0
+        && bread(dotAnchor + 0x4D) == 129 && dwread(dotAnchor + 0x80) == u) {
+        dwwrite(dotAnchor + 0x80, 0);
+    }
+}
+
+// 매 프레임 beforeTriggerExec()에서 호출해 Order 129 상태 0 고인돌을 차단하고 도트·마비·상태 7 종료를 동기화한다.
+function tickDesignator(u, dotAnchor) {
+    if (dotAnchor != 0 && dwread(dotAnchor + 0x0C) != 0 && bread(dotAnchor + 0x4D) != 0) {
+        if (wread(dotAnchor + 0x64) == 33 && bread(dotAnchor + 0x4D) == 140) {
+            bwrite(dotAnchor + 0x4F, bread(dotAnchor + 0x4F) & 0xFB);  // 스캐너 스윕 자폭 신호 제거
+            bwrite(dotAnchor + 0x4D, 23);
+        }
+    }
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0 || bread(u + 0x4D) == 0) {
+        if (dotAnchor != 0 && dwread(dotAnchor + 0x0C) != 0
+            && bread(dotAnchor + 0x4D) == 129 && dwread(dotAnchor + 0x80) == u) {
+            dwwrite(dotAnchor + 0x80, 0);
+        }
+        return;
+    }
+    const order = bread(u + 0x4D);
+    if (order == 129) {
+        if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0
+            || bread(u + 0x124) != 0 || (dwread(u + 0xDC) & 0x400) != 0) {
+            cancelDesignator(u, dotAnchor);
+            return;
+        }
+        const st = bread(u + 0x4E);
+        if (st == 0) {
+            var nuke = dwread(u + 0x80);
+            const uid = wread(u + 0x64);
+            if (hasBadAnim12(uid) != 0) {
+                bwrite(u + 0x4E, 7);
+            } else {
+                bwrite(u + 0x4E, 6);
+            }
+            if (nuke != 0 && dwread(nuke + 0x0C) != 0 && wread(nuke + 0x64) == 14) {
+                wwrite(u + 0x58, wread(nuke + 0x58));
+                wwrite(u + 0x5A, wread(nuke + 0x5A));
+                if (canDotAnchor(dotAnchor) != 0 && bread(dotAnchor + 0x4D) != 129) {
+                    dwwrite(dotAnchor + 0x80, u);
+                    bwrite(dotAnchor + 0x4E, 0);
+                    bwrite(dotAnchor + 0x4D, 129);
+                }
+            }
+        } else if (st == 7) {
+            var nuke = dwread(u + 0x80);
+            if (nuke == 0 || dwread(nuke + 0x0C) == 0
+                || wread(nuke + 0x64) != 14 || bread(nuke + 0x4D) != 125 || bread(nuke + 0x4E) >= 5) {
+                bwrite(u + 0x4E, 0);
+                dwwrite(u + 0x80, 0);
+                bwrite(u + 0x4D, bread(0x662268 + wread(u + 0x64)));
+                if (dotAnchor != 0 && dwread(dotAnchor + 0x0C) != 0
+                    && bread(dotAnchor + 0x4D) == 129 && dwread(dotAnchor + 0x80) == u) {
+                    dwwrite(dotAnchor + 0x80, 0);
+                }
+            }
+        }
+        return;
+    }
+    if (dotAnchor != 0 && dwread(dotAnchor + 0x0C) != 0
+        && bread(dotAnchor + 0x4D) == 129 && dwread(dotAnchor + 0x80) == u) {
+        dwwrite(dotAnchor + 0x80, 0);
+    }
+}

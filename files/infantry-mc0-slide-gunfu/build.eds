@@ -1,0 +1,8 @@
+[main]
+input: infantry-mc0-slide-gunfu-base.scx
+output: infantry-mc0-slide-gunfu.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

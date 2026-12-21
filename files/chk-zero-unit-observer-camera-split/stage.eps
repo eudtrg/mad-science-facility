@@ -1,0 +1,234 @@
+// chk-zero-unit-observer-camera-split: 무대 배치, 관전자 겸용 HUD, P8 관측
+// 카메라를 옮기는 액션은 쓰지 않는다. 착지 지점은 전부 엔진 초기값이다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const RNG_SEED  = 0x51CA14; // 공유 난수 시드 (모든 창이 같은 값)
+const L_WORK    = $L("Location 1");
+
+const ORDER_NOTHING    = 23;
+const STAGE_UNIT_COUNT = 28;
+const CREW_FIRST       = 5;  // stageUnits[5..8] = 스튜디오 옵저버 2, 하이 템플러 2
+const CREW_END         = 9;
+
+var t = 0;
+const stageUnits = EUDArray(28);
+var stageFill = 0;
+
+// 동기 상태 (모든 창이 같은 값)
+var syncStartLoc0X      = 0;
+var syncStartLoc0Y      = 0;
+var syncStartLocAllZero = 0;
+var syncUnitCount       = 0;
+var syncHash            = 0;
+
+// 로컬 상태 (창마다 다르다. HUD와 관측에만 쓴다)
+var locInitOk      = 0;
+var locInitTilePxX = 0;
+var locInitTilePxY = 0;
+var locInitCamX    = 0;
+var locInitCamY    = 0;
+var locSavedF2X    = 0;
+var locSavedF2Y    = 0;
+var locSavedF3X    = 0;
+var locSavedF4X    = 0;
+var locPlayerId    = 0;
+var locIsObs       = 0;
+var locCamX        = 0;
+var locCamY        = 0;
+var locAtInitCam   = 0;
+var locWasDeparted = 0;
+var locReturnCount = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+// P1..P8 전용: 생성 실패면 0
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 중립 무적: P1으로 만든 뒤 그 자리의 1기만 P12로 넘긴다.
+function spawnNeutral(uid, x, y) {
+    const u = spawnPtr(uid, P1, x, y);
+    if (u == 0) return 0;
+    boxLoc(L_WORK, x, y, 48);
+    GiveUnits(1, uid, P1, L_WORK, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+    SetInvincibility(Enable, uid, P12, L_WORK);
+    return u;
+}
+
+function isPlaced(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function addStageUnit(u) {
+    if (stageFill >= STAGE_UNIT_COUNT) return;
+    stageUnits[stageFill] = u;
+    stageFill += 1;
+}
+
+// --- main.eps에서 부르는 무대 API ---
+
+function recordInitialLanding(startZeroed, splitOk) {
+    locInitOk = splitOk;
+
+    syncStartLoc0X = T.getStartLocX(0);
+    syncStartLoc0Y = T.getStartLocY(0);
+    syncStartLocAllZero = startZeroed;
+
+    locInitTilePxX = T.getScreenTileX() * 32;
+    locInitTilePxY = T.getScreenTileY() * 32;
+    locInitCamX = T.getLocalScrollX();
+    locInitCamY = T.getLocalScrollY();
+    locSavedF2X = T.getSavedCamX(0);
+    locSavedF2Y = T.getSavedCamY(0);
+    locSavedF3X = T.getSavedCamX(1);
+    locSavedF4X = T.getSavedCamX(2);
+    locPlayerId = T.getLocalPlayerId();
+    locIsObs = T.isLocalObserver();
+
+    locCamX = locInitCamX;
+    locCamY = locInitCamY;
+    locAtInitCam = 1;
+    locWasDeparted = 0;
+    locReturnCount = 0;
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P12);
+
+    // 1. 좌상단 (0, 0) 관전 방송 스튜디오 (중립, 무적)
+    addStageUnit(spawnNeutral(159, 320, 176)); // Protoss Observatory
+    addStageUnit(spawnNeutral(156, 192, 176)); // Protoss Pylon
+    addStageUnit(spawnNeutral(156, 448, 176));
+    addStageUnit(spawnNeutral(196, 128, 96));  // Protoss Beacon
+    addStageUnit(spawnNeutral(196, 512, 96));
+    addStageUnit(spawnNeutral(84, 256, 120));  // Protoss Observer
+    addStageUnit(spawnNeutral(84, 384, 120));
+    addStageUnit(spawnNeutral(67, 248, 240));  // Protoss High Templar
+    addStageUnit(spawnNeutral(67, 392, 240));
+
+    // 2. 중앙 경유지 (768, 768): 미니맵으로 나가면 두 창이 같이 보는 지점
+    addStageUnit(spawnNeutral(195, 768, 768)); // Terran Beacon
+    addStageUnit(spawnNeutral(196, 640, 768)); // Protoss Beacon
+    addStageUnit(spawnNeutral(196, 896, 768));
+
+    // 3. 우하단 (1280, 1280) P1 테란 본진: 직접 골라서 움직여 볼 수 있다
+    addStageUnit(spawnPtr(106, P1, 1280, 1264)); // Terran Command Center
+    addStageUnit(spawnPtr(109, P1, 1152, 1216)); // Terran Supply Depot
+    addStageUnit(spawnPtr(109, P1, 1408, 1216));
+    addStageUnit(spawnPtr(111, P1, 1440, 1344)); // Terran Barracks
+    addStageUnit(spawnPtr(7, P1, 1216, 1344));   // Terran SCV
+    addStageUnit(spawnPtr(7, P1, 1256, 1344));
+    addStageUnit(spawnPtr(7, P1, 1304, 1344));
+    addStageUnit(spawnPtr(7, P1, 1344, 1344));
+    addStageUnit(spawnPtr(0, P1, 1128, 1328));   // Terran Marine
+    addStageUnit(spawnPtr(0, P1, 1160, 1344));
+    addStageUnit(spawnPtr(0, P1, 1192, 1360));
+    addStageUnit(spawnPtr(0, P1, 1224, 1376));
+
+    // 4. 시야 (P1 Map Revealer): 스튜디오, 중앙, 본진, 우상단 경유지
+    addStageUnit(spawnPtr(101, P1, 320, 184));
+    addStageUnit(spawnPtr(101, P1, 768, 768));
+    addStageUnit(spawnPtr(101, P1, 1280, 1280));
+    addStageUnit(spawnPtr(101, P1, 1440, 512));
+}
+
+// 스튜디오 옵저버와 하이 템플러가 자리를 뜨지 않게 대기 오더로 묶는다.
+function holdStudioCrew() {
+    for (var i = CREW_FIRST; i < CREW_END; i++) {
+        const u = stageUnits[i];
+        if (isPlaced(u) == 0) continue;
+        if (bread(u + 0x4D) != ORDER_NOTHING) {
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, ORDER_NOTHING);
+        }
+    }
+}
+
+// 배치 유닛 생존 수와 동기 해시 (공유 난수 + 시작 위치 표 + 유닛 좌표)
+function refreshSyncState() {
+    var alive = 0;
+    var h = dwread(RNG_SEED) + syncStartLocAllZero;
+    for (var i = 0; i < STAGE_UNIT_COUNT; i++) {
+        const u = stageUnits[i];
+        if (isPlaced(u) == 0) continue;
+        alive += 1;
+        h = h * 31 + wread(u + 0x28);
+        h = h * 31 + wread(u + 0x2A);
+    }
+    h = h & 0x7FFFFFFF;
+    if (h == 0) h = 1;
+    syncUnitCount = alive;
+    syncHash = h;
+}
+
+function stepFrame(cx, cy) {
+    t += 1;
+    holdStudioCrew();
+    if (t == 1 || (t & 15) == 0) refreshSyncState();
+
+    // 여기부터 로컬 화면 값: 동기 변수로 흘리지 않는다.
+    locCamX = cx;
+    locCamY = cy;
+    if (cx == locInitCamX && cy == locInitCamY) {
+        locAtInitCam = 1;
+        if (locWasDeparted == 1) {
+            locReturnCount += 1;
+            locWasDeparted = 0;
+        }
+    } else {
+        locAtInitCam = 0;
+        locWasDeparted = 1;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, locInitOk, 201);
+    SetDeaths(P8, SetTo, syncStartLoc0X, 202);
+    SetDeaths(P8, SetTo, syncStartLoc0Y, 203);
+    SetDeaths(P8, SetTo, syncStartLocAllZero, 204);
+    SetDeaths(P8, SetTo, locInitTilePxX, 205);
+    SetDeaths(P8, SetTo, locInitTilePxY, 206);
+    SetDeaths(P8, SetTo, locCamX, 207);
+    SetDeaths(P8, SetTo, locCamY, 208);
+    SetDeaths(P8, SetTo, locPlayerId, 209);
+    SetDeaths(P8, SetTo, locInitCamX, 210);
+    SetDeaths(P8, SetTo, locInitCamY, 211);
+    SetDeaths(P8, SetTo, syncHash, 212);
+    SetDeaths(P8, SetTo, locSavedF2X, 213);
+    SetDeaths(P8, SetTo, locSavedF2Y, 214);
+    SetDeaths(P8, SetTo, locSavedF3X, 215);
+    SetDeaths(P8, SetTo, locSavedF4X, 216);
+    SetDeaths(P8, SetTo, locIsObs, 217);
+    SetDeaths(P8, SetTo, locAtInitCam, 218);
+    SetDeaths(P8, SetTo, locReturnCount, 219);
+    SetDeaths(P8, SetTo, syncUnitCount, 220);
+    setcurpl(0);
+}
+
+// 관전자 창에도 뜨도록 printAt(DisplayText)만 쓴다. 두 창 모두 매 프레임 같은 횟수로 부른다.
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (locIsObs == 0) {
+        printAt(9, "\x03[Player P1] \x04Cam: \x07({}, {}) \x04| Init: \x07({}, {}) \x04| F2-F4: \x07Base", locCamX, locCamY, locInitCamX, locInitCamY);
+        printAt(10, "\x04Click Minimap to Pan  |  \x07[F2] [F3] [F4] \x04Return to Base  |  Select Units to Move");
+    } else {
+        printAt(9, "\x03[Observer] \x04Cam: \x07({}, {}) \x04| Init: \x07({}, {}) \x04| F2-F4: \x07Studio (0,0)", locCamX, locCamY, locInitCamX, locInitCamY);
+        printAt(10, "\x04Click Minimap to Pan  |  \x07[F2] [F3] [F4] \x04Return to Studio (0,0)");
+    }
+    setcurpl(cp);
+    observe();
+}

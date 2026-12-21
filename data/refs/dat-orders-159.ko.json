@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-159","table":"orders","index":159,"name":"Patrol (Computer)","does":"AI의 순찰. 오더 타이머가 0이 될 때마다 AI 지역 목록에서 맡을 지역을 골라 그쪽으로 가고, 맡을 곳이 없으면 다음 순찰 좌표로 감","ends":"스스로 끝나지 않음","runs":"9프레임마다"}

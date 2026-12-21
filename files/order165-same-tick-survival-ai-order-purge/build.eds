@@ -1,0 +1,8 @@
+[main]
+input: order165-same-tick-survival-ai-order-purge-base.scx
+output: order165-same-tick-survival-ai-order-purge.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

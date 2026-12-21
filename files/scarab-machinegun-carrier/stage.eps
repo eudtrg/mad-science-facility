@@ -1,0 +1,207 @@
+// scarab-machinegun-carrier 무대 배치, 연출, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT = 0x628438; // 다음 생성될 CUnit 포인터
+
+const EV_NONE              = 0;
+const EV_LOAD_INTERCEPTORS = 1;
+const EV_LOAD_SCARABS      = 2;
+const EV_RESTORE_LAUNCH    = 3;
+
+var f = 0;
+var phase = 1;
+
+var c1 = 0;
+var c2 = 0;
+var peakOut1 = 0;
+var phase2Start = 0;
+var s2ReadyFrame = 0;
+var s2ArmySpawned = 0;
+var scarabsFired = 0;
+var stressTick = 0;
+var stressPassed = 0;
+
+var aliveCar = 0;
+var aliveInt = 0;
+var aliveScarab = 0;
+var p2Units = 0;
+
+function box(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function scanUnits() {
+    aliveCar = 0;
+    aliveInt = 0;
+    aliveScarab = 0;
+    p2Units = 0;
+    foreach (u : EUDLoopCUnit()) {
+        if (u.owner == P1) {
+            if (u.unitType == 72) aliveCar += 1;
+            else if (u.unitType == 73) {
+                aliveInt += 1;
+                if (phase == 2 && s2ReadyFrame == 0 && u.order == 69) u.orderQueueTimer = 0;
+            }
+            else if (u.unitType == 85) aliveScarab += 1;
+        } else if (u.owner == P2) {
+            p2Units += 1;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, f, 200);
+    SetDeaths(P8, SetTo, peakOut1, 201);
+    SetDeaths(P8, SetTo, aliveInt, 202);
+    SetDeaths(P8, SetTo, scarabsFired, 203);
+    SetDeaths(P8, SetTo, aliveScarab, 204);
+    SetDeaths(P8, SetTo, stressPassed, 205);
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+
+    box($L("Location 1"), 992, 960, 32);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setcurpl(P1);
+    CenterView($L("Location 1"));
+
+    // 캐리어 #1 생성 (좌측 사격선 848, 960 -> 화면 176, 196)
+    box($L("Location 1"), 848, 960, 16);
+    c1 = dwread(NEXT_UNIT);
+    CreateUnit(1, "Protoss Carrier", $L("Location 1"), P1);
+    SetInvincibility(Enable, "Protoss Carrier", P1, $L("Anywhere"));
+}
+
+function stepStage() {
+    f += 1;
+    scanUnits();
+
+    // 스트레스 검증 진입 감지 (테스트 전용: 캐리어 #2 좌상단 이동 명령)
+    if (s2ArmySpawned == 1 && scarabsFired >= 10 && Deaths(P8, Exactly, 0, 219) && c2 != 0 && bread(c2 + 0x4D) == 6) {
+        if (wread(c2 + 0x58) < 256 && wread(c2 + 0x5A) < 256) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+
+    if (Deaths(P8, Exactly, 1, 219)) {
+        stressTick += 1;
+        if (stressTick == 1) return EV_RESTORE_LAUNCH;
+        return EV_NONE;
+    }
+
+    if (f == 2) return EV_LOAD_INTERCEPTORS;
+    if (s2ReadyFrame > 0 && f == s2ReadyFrame + 2) return EV_LOAD_SCARABS;
+    return EV_NONE;
+}
+
+function finishTick() {
+    if (Deaths(P8, Exactly, 1, 219)) {
+        if (stressTick == 1) {
+            box($L("Location 1"), 448, 960, 64);
+            box($L("Location 2"), 768, 960, 16);
+            MoveUnit(1, "Protoss Carrier", P1, $L("Location 1"), $L("Location 2"));
+        }
+        if (stressTick == 6) {
+            SetInvincibility(Disable, "Protoss Carrier", P1, $L("Anywhere"));
+            SetInvincibility(Disable, "Protoss Interceptor", P1, $L("Anywhere"));
+            KillUnit("Protoss Carrier", P1);
+        }
+        if (stressTick >= 70 && aliveCar == 0 && aliveInt == 0 && aliveScarab == 0) {
+            stressPassed = 1;
+        }
+        observe();
+        return;
+    }
+
+    // [1/2] 인터셉터 40기 탑재 후 무적 설정 및 적 공중 표적 배치
+    if (f == 3) {
+        SetInvincibility(Enable, "Protoss Interceptor", P1, $L("Anywhere"));
+    }
+    if (f == 18) {
+        box($L("Location 2"), 1048, 920, 16); CreateUnit(1, "Terran Battlecruiser", $L("Location 2"), P2);
+        box($L("Location 2"), 1048, 1008, 16); CreateUnit(1, "Terran Battlecruiser", $L("Location 2"), P2);
+        box($L("Location 2"), 1104, 964, 24); CreateUnit(1, "Terran Command Center", $L("Location 2"), P2);
+        box($L("Location 2"), 1056, 964, 48);
+        Order("Protoss Carrier", P1, $L("Anywhere"), Attack, $L("Location 2"));
+    }
+    if (phase == 1 && f >= 20 && f % 10 == 0) {
+        ModifyUnitHitPoints(All, "(any unit)", P2, $L("Anywhere"), 100);
+    }
+
+    var c1Out = T.getOutHangarCount(c1);
+    if (phase == 1 && c1Out > peakOut1) peakOut1 = c1Out;
+
+    if (phase == 1 && phase2Start == 0 && (c1Out >= 34 || f == 315)) {
+        phase2Start = f + 10;
+    }
+
+    // [2/2] 캐리어 #1 사거리 밖(448, 960) 격리 후 전원 귀환 대기
+    if (phase2Start > 0 && f == phase2Start) {
+        phase = 2;
+        RemoveUnit("(any unit)", P2);
+        box($L("Location 1"), 448, 960, 16);
+        MoveUnit(1, "Protoss Carrier", P1, $L("Anywhere"), $L("Location 1"));
+        Order("Protoss Carrier", P1, $L("Location 1"), Move, $L("Location 1"));
+    }
+
+    // 캐리어 #1 인터셉터 40기 전원 귀환(c1Out == 0) 뒤 캐리어 #2 생성
+    if (phase == 2 && s2ReadyFrame == 0 && f >= phase2Start + 8 && (c1Out == 0 || f == phase2Start + 70)) {
+        s2ReadyFrame = f;
+        box($L("Location 2"), 848, 960, 8);
+        c2 = dwread(NEXT_UNIT);
+        CreateUnit(1, "Protoss Carrier", $L("Location 2"), P1);
+        SetInvincibility(Enable, "Protoss Carrier", P1, $L("Anywhere"));
+    }
+
+    // 지상 적 부대 배치 후 캐리어 #2 공격 명령
+    if (s2ReadyFrame > 0 && f == s2ReadyFrame + 16) {
+        s2ArmySpawned = 1;
+        foreach (y : py_range(900, 1021, 24)) {
+            box($L("Location 2"), 996, y, 8); CreateUnit(1, "Protoss Zealot", $L("Location 2"), P2);
+            box($L("Location 2"), 1024, y, 8); CreateUnit(1, "Terran Marine", $L("Location 2"), P2);
+        }
+        foreach (y : py_range(912, 1009, 48)) {
+            box($L("Location 2"), 1048, y, 10); CreateUnit(1, "Protoss Dragoon", $L("Location 2"), P2);
+            box($L("Location 2"), 1068, y, 12); CreateUnit(1, "Terran Siege Tank (Tank Mode)", $L("Location 2"), P2);
+        }
+        box($L("Location 2"), 1056, 936, 12); CreateUnit(1, "Zerg Ultralisk", $L("Location 2"), P2);
+        box($L("Location 2"), 1056, 984, 12); CreateUnit(1, "Zerg Ultralisk", $L("Location 2"), P2);
+
+        box($L("Location 1"), wread(c2 + 0x28), wread(c2 + 0x2A), 32);
+        box($L("Location 2"), 1032, 960, 48);
+        Order("Protoss Carrier", P1, $L("Location 1"), Attack, $L("Location 2"));
+    }
+
+    // 캐리어 #1 대기 유지 및 캐리어 #2 지속 교전 유지
+    if (phase == 2 && s2ArmySpawned == 1 && f % 16 == 0) {
+        box($L("Location 1"), 448, 960, 48);
+        Order("Protoss Carrier", P1, $L("Location 1"), Move, $L("Location 1"));
+        if (c2 != 0) {
+            var ord2 = bread(c2 + 0x4D);
+            if (ord2 != 0x38 && ord2 != 0x35 && ord2 != 0x36) {
+                box($L("Location 1"), wread(c2 + 0x28), wread(c2 + 0x2A), 32);
+                box($L("Location 2"), 1040, 960, 48);
+                Order("Protoss Carrier", P1, $L("Location 1"), Attack, $L("Location 2"));
+            }
+        }
+    }
+
+    if (phase == 2 && s2ArmySpawned == 1 && c2 != 0) {
+        var c2In = T.getInHangarCount(c2);
+        if (30 >= c2In) scarabsFired = 30 - c2In;
+    }
+
+    setcurpl(P1);
+    if (phase == 1) {
+        eprintf("\x03[1/2] \x0440-Interceptor Carrier (5x Cap)  \x07Out: {}/40  \x03Peak: {}", c1Out, peakOut1);
+    } else {
+        eprintf("\x03[2/2] \x047f Homing Scarab Carrier  \x07Fired: {}/30  \x03Targets Left: {}", scarabsFired, p2Units);
+    }
+
+    observe();
+}

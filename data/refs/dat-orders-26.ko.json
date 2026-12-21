@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-26","table":"orders","index":26,"name":"Drone Mutate","does":"Drone이 지을 자리에 서 있으면 비용을 내고 건물로 변이함. Extractor는 가스 위에 새 건물을 따로 만듦. 자리가 어긋나거나 막혔거나 비용이 모자라면 그만둠","ends":"변이하면 Zerg Build Self(45)로 넘어감. 실패하면 Reset Collision (2 Units)(150)을 앞에 끼우고 다음 오더로 넘어감","runs":"프레임마다"}

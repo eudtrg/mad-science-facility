@@ -1,0 +1,8 @@
+[main]
+input: damage-overlay-relay-script314-onhit-counterspell-base.scx
+output: damage-overlay-relay-script314-onhit-counterspell.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

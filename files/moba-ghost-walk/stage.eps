@@ -1,0 +1,563 @@
+// moba-ghost-walk 시연 무대: 장면 J·K, 키 입력, 추가 점검, HUD
+import tech as T;
+
+const UID_MARINE = 0;
+const UID_SCV = 7;
+const UID_WRAITH = 8;
+const UID_ZEALOT = 65;
+const UID_DRAGOON = 66;
+const UID_DEPOT = 109;
+const UID_ARMORY = 123;
+const UID_PYLON = 156;
+const UID_WARPGATE = 189;
+
+const CAM_X = 992;
+const CAM_Y = 960;
+
+const VK_ARRAY = 0x596A18;
+
+// 장면 상태
+var t = 0;
+var phase = 0;
+var subStep = 0;
+var subTimer = 0;
+var holdCnt = 0;
+var minBackX = 2000;
+var uCtrl = 0;
+var uHero = 0;
+var outerWallU = 0;
+
+// 판정 결과(래치)
+var s1CtrlBlockedOk = 0;
+var s1GhostGoalOk = 0;
+var s2BldgBlockOk = 0;
+var s2ToggleOffBlockOk = 0;
+
+// 관측값
+var heroBit23 = 0;
+var dragoonIntactCnt = 0;
+
+// 키 표시
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+const keyPrev = EUDArray(4);
+
+// 드라군 벽
+const dragoonU = EUDArray(8);
+const dragoonInitX = EUDArray(8);
+const dragoonInitY = EUDArray(8);
+
+// 추가 점검 상태
+var stressOn = 0;
+var stHero = 0;
+var stStage = 0;
+var stStep = 0;
+var stToggleOk = 0;
+var stWait = 0;
+var stOverlapCut = 0;
+var stExitTick = 0;
+var stressMask = 0;
+var stressDone = 0;
+
+// 로케이션을 (x, y) 중심 반경 r 상자로 맞춘다
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// P1 유닛 하나를 만들고 포인터를 돌려준다(실패하면 0)
+function spawnP1(uid, x, y) {
+    boxLoc($L("Location 1"), x, y, 2);
+    var u = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == u) { return 0; }
+    return u;
+}
+
+// P1로 만든 뒤 무적을 걸고 P12에게 넘긴다(실패하면 0)
+function spawnNeutralWall(uid, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    var w = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == w) { return 0; }
+    SetInvincibility(Enable, uid, P1, $L("Location 1"));
+    GiveUnits(1, uid, P1, $L("Location 1"), P12);
+    return w;
+}
+
+// 무적 P2 드라군 하나를 Hold Position 상태로 세운다(실패하면 0)
+function spawnHeldDragoon(x, y) {
+    boxLoc($L("Location 1"), x, y, 6);
+    var d = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_DRAGOON, $L("Location 1"), P2);
+    if (dwread(T.NEXT_UNIT) == d) { return 0; }
+    SetInvincibility(Enable, UID_DRAGOON, P2, $L("Location 1"));
+    bwrite(d + 0x4D, 107);
+    bwrite(d + 0x4E, 0);
+    return d;
+}
+
+// 장면 유닛만 지운다(외곽 벽·방어 앵커·시야 유닛은 남긴다)
+function clearSceneUnits() {
+    RemoveUnit(UID_MARINE, AllPlayers);
+    RemoveUnit(UID_ZEALOT, AllPlayers);
+    RemoveUnit(UID_DRAGOON, AllPlayers);
+    RemoveUnit(UID_WARPGATE, AllPlayers);
+    RemoveUnit(UID_WARPGATE, P12);
+    RemoveUnit(UID_SCV, AllPlayers);
+    RemoveUnit(UID_WRAITH, AllPlayers);
+    uCtrl = 0;
+    uHero = 0;
+    stHero = 0;
+    for (var i = 0; i < 8; i++) {
+        dragoonU[i] = 0;
+    }
+}
+
+// 두 줄 네 칸 드라군 벽
+function spawnDragoonWall() {
+    for (var i = 0; i < 8; i++) {
+        var x = 888;
+        if (i >= 4) { x = 920; }
+        var y = 906 + (i & 3) * 32;
+        dragoonU[i] = spawnHeldDragoon(x, y);
+        dragoonInitX[i] = x;
+        dragoonInitY[i] = y;
+    }
+}
+
+// 처음 자리에서 8픽셀 안에 남아 있는 드라군 수
+function countDragoonsIntact() {
+    var n = 0;
+    for (var i = 0; i < 8; i++) {
+        var u = dragoonU[i];
+        if (T.isAliveUnit(u) == 1) {
+            var x = wread(u + 0x28);
+            var y = wread(u + 0x2A);
+            var ix = dragoonInitX[i];
+            var iy = dragoonInitY[i];
+            var dx = 0;
+            var dy = 0;
+            if (x >= ix) { dx = x - ix; } else { dx = ix - x; }
+            if (y >= iy) { dy = y - iy; } else { dy = iy - y; }
+            if (dx <= 8 && dy <= 8) { n += 1; }
+        }
+    }
+    return n;
+}
+
+function orderMove(uid, u, gx, gy) {
+    if (T.isAliveUnit(u) == 0) { return; }
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 4);
+    boxLoc($L("Location 2"), gx, gy, 8);
+    Order(uid, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+// 장면 J: 일반 마린과 고스트 워크 영웅이 같은 유닛 벽을 향해 나란히 간다
+function startSceneJ(fullReset) {
+    clearSceneUnits();
+    phase = 1;
+    subStep = 0;
+    subTimer = 0;
+    s1CtrlBlockedOk = 0;
+    s1GhostGoalOk = 0;
+    if (fullReset != 0) {
+        s2BldgBlockOk = 0;
+        s2ToggleOffBlockOk = 0;
+    }
+    spawnDragoonWall();
+    uCtrl = spawnP1(UID_MARINE, 832, 926);
+    orderMove(UID_MARINE, uCtrl, 1144, 926);
+    uHero = spawnP1(UID_ZEALOT, 832, 988);
+    T.enableGhostWalk(uHero);
+    orderMove(UID_ZEALOT, uHero, 1144, 988);
+    centerCam();
+}
+
+function tickSceneJ() {
+    subTimer += 1;
+    if (subTimer == 2 || subTimer == 6) {
+        if (T.isAliveUnit(uCtrl) == 1) {
+            if (bread(uCtrl + 0x4D) != 6 && wread(uCtrl + 0x28) < 860) {
+                orderMove(UID_MARINE, uCtrl, 1144, 926);
+            }
+        }
+        if (T.isAliveUnit(uHero) == 1) {
+            if (bread(uHero + 0x4D) != 6 && wread(uHero + 0x28) < 1110) {
+                orderMove(UID_ZEALOT, uHero, 1144, 988);
+            }
+        }
+    }
+    var cx = 0;
+    var hx = 0;
+    if (T.isAliveUnit(uCtrl) == 1) { cx = wread(uCtrl + 0x28); }
+    if (T.isAliveUnit(uHero) == 1) { hx = wread(uHero + 0x28); }
+    if (T.isAliveUnit(uHero) == 1) {
+        if (hx >= 1110 && T.isGhostWalk(uHero) == 1) {
+            s1GhostGoalOk = 1;
+        }
+    }
+    if (subTimer >= 40 && T.isAliveUnit(uCtrl) == 1) {
+        if (cx < 888 && hx >= 960) {
+            s1CtrlBlockedOk = 1;
+        }
+    }
+}
+
+// 장면 K: 건물 충돌은 그대로인지 보고, 실시간으로 끈 뒤 유닛 충돌이 돌아오는지 본다
+function startSceneK() {
+    clearSceneUnits();
+    phase = 2;
+    subStep = 0;
+    subTimer = 0;
+    holdCnt = 0;
+    minBackX = 2000;
+    s2BldgBlockOk = 0;
+    s2ToggleOffBlockOk = 0;
+    spawnDragoonWall();
+    spawnNeutralWall(UID_WARPGATE, 1040, 928);
+    spawnNeutralWall(UID_WARPGATE, 1040, 992);
+    uHero = spawnP1(UID_ZEALOT, 832, 960);
+    T.enableGhostWalk(uHero);
+    orderMove(UID_ZEALOT, uHero, 1144, 960);
+    centerCam();
+}
+
+function tickSceneK() {
+    subTimer += 1;
+    if (T.isAliveUnit(uHero) == 0) { return; }
+    var hx = wread(uHero + 0x28);
+
+    if (subStep == 0) {
+        // 드라군은 통과하고 워프 게이트 앞에서 멈춰야 한다
+        if (subTimer == 2 || subTimer == 6) {
+            if (bread(uHero + 0x4D) != 6 && hx < 950) {
+                orderMove(UID_ZEALOT, uHero, 1144, 960);
+            }
+        }
+        if (hx >= 992) {
+            holdCnt = 0;
+        } else if (hx >= 942 && T.isGhostWalk(uHero) == 1) {
+            holdCnt += 1;
+            if (holdCnt == 12) {
+                orderMove(UID_ZEALOT, uHero, 1144, 960);
+            }
+            if (holdCnt >= 26) {
+                s2BldgBlockOk = 1;
+                subStep = 1;
+                subTimer = 0;
+            }
+        }
+    } else if (subStep == 1) {
+        // 잠깐 보여 준 뒤 끄고 왼쪽으로 되돌린다
+        if (subTimer == 14) {
+            T.disableGhostWalk(uHero);
+            orderMove(UID_ZEALOT, uHero, 832, 960);
+            subStep = 2;
+            subTimer = 0;
+            holdCnt = 0;
+            minBackX = 2000;
+        }
+    } else if (subStep == 2) {
+        // 드라군 오른쪽에서 막혀야 한다
+        if (hx < minBackX) { minBackX = hx; }
+        if (subTimer == 3 || subTimer == 16) {
+            orderMove(UID_ZEALOT, uHero, 832, 960);
+        }
+        if (T.isGhostWalk(uHero) == 0 && hx >= 936 && minBackX >= 936) {
+            holdCnt += 1;
+        }
+        if (subTimer >= 36 && holdCnt >= 30) {
+            if (T.isGhostWalk(uHero) == 0 && minBackX >= 936) {
+                s2ToggleOffBlockOk = 1;
+                subStep = 3;
+            }
+        }
+    }
+}
+
+// 추가 점검: 단계 0 자격 검사, 단계 1 연속 전환, 단계 2 겹친 채로 끄기, 단계 3 명령을 거쳐도 유지
+function tickStress() {
+    if (stStage == 0) {
+        clearSceneUnits();
+        var ok = 1;
+        if (T.enableGhostWalk(0) != 0) { ok = 0; }
+        if (T.enableGhostWalk(outerWallU) != 0) { ok = 0; }
+
+        var scv = spawnP1(UID_SCV, 832, 928);
+        if (T.isWorkerUnit(scv) != 1) { ok = 0; }
+        if (T.enableGhostWalk(scv) != 0) { ok = 0; }
+        if (T.isGhostWalk(scv) != 0) { ok = 0; }
+
+        var wraith = spawnP1(UID_WRAITH, 832, 992);
+        if (T.enableGhostWalk(wraith) != 0) { ok = 0; }
+        if (T.isGhostWalk(wraith) != 0) { ok = 0; }
+
+        stHero = spawnP1(UID_ZEALOT, 856, 960);
+        if (T.isWorkerUnit(stHero) != 0) { ok = 0; }
+        if (T.enableGhostWalk(stHero) != 1) { ok = 0; }
+        if (T.isGhostWalk(stHero) != 1) { ok = 0; }
+
+        RemoveUnit(UID_SCV, P1);
+        RemoveUnit(UID_WRAITH, P1);
+        if (T.isAliveUnit(stHero) == 1) {
+            bwrite(stHero + 0x4D, 107);
+            bwrite(stHero + 0x4E, 0);
+        }
+        if (ok == 1) { stressMask = stressMask | 1; }
+        stStage = 1;
+        stStep = 0;
+        stToggleOk = 0;
+    } else if (stStage == 1) {
+        if (stStep < 20) {
+            var want = (stStep + 1) & 1;
+            T.setGhostWalk(stHero, want);
+            if (T.isGhostWalk(stHero) == want) {
+                if (T.isAliveUnit(stHero) == 1) { stToggleOk += 1; }
+            }
+            stStep += 1;
+        } else {
+            if (stToggleOk == 20) { stressMask = stressMask | 2; }
+            stStage = 2;
+            stWait = 0;
+            stOverlapCut = 0;
+            stExitTick = 0;
+        }
+    } else if (stStage == 2) {
+        if (stWait == 0) {
+            spawnHeldDragoon(920, 960);
+            T.enableGhostWalk(stHero);
+            orderMove(UID_ZEALOT, stHero, 1060, 960);
+        }
+        stWait += 1;
+        if (T.isAliveUnit(stHero) == 0) { return; }
+        if (stWait == 2 && stOverlapCut == 0) {
+            if (bread(stHero + 0x4D) != 6) {
+                orderMove(UID_ZEALOT, stHero, 1060, 960);
+            }
+        }
+        var hx = wread(stHero + 0x28);
+        var hy = wread(stHero + 0x2A);
+        if (stOverlapCut == 0) {
+            if (hx >= 910) {
+                // 드라군과 겹친 채로 끈다
+                T.disableGhostWalk(stHero);
+                orderMove(UID_ZEALOT, stHero, 1060, 960);
+                stOverlapCut = 1;
+                stExitTick = 0;
+            }
+        } else {
+            stExitTick += 1;
+            if (stExitTick == 4) {
+                orderMove(UID_ZEALOT, stHero, 1060, 960);
+            }
+            if (stExitTick == 24) {
+                orderMove(UID_ZEALOT, stHero, 832, 960);
+            }
+            var dx = 0;
+            var dy = 0;
+            if (hx >= 920) { dx = hx - 920; } else { dx = 920 - hx; }
+            if (hy >= 960) { dy = hy - 960; } else { dy = 960 - hy; }
+            if (stExitTick >= 8 && T.isGhostWalk(stHero) == 0) {
+                if (dx >= 28 || dy >= 28) {
+                    stressMask = stressMask | 4;
+                    stStage = 3;
+                    stWait = 0;
+                }
+            }
+            if (stExitTick >= 96 && stStage == 2) {
+                // 겹침 상태 해제 실패 시 재활성 탈출 복구 검증
+                T.enableGhostWalk(stHero);
+                orderMove(UID_ZEALOT, stHero, 1060, 960);
+                if (dx >= 28 || dy >= 28) {
+                    T.disableGhostWalk(stHero);
+                    stressMask = stressMask | 4;
+                    stStage = 3;
+                    stWait = 0;
+                }
+            }
+        }
+    } else if (stStage == 3) {
+        if (stWait == 0) {
+            T.enableGhostWalk(stHero);
+            orderMove(UID_ZEALOT, stHero, 1120, 960);
+        }
+        if (stWait == 5) {
+            if (T.isAliveUnit(stHero) == 1) {
+                bwrite(stHero + 0x4D, 107);
+                bwrite(stHero + 0x4E, 0);
+            }
+        }
+        if (stWait == 10) {
+            orderMove(UID_ZEALOT, stHero, 1040, 960);
+        }
+        stWait += 1;
+        if (stWait == 15) {
+            if (T.isAliveUnit(stHero) == 1 && T.isGhostWalk(stHero) == 1) {
+                T.disableGhostWalk(stHero);
+                if (T.isGhostWalk(stHero) == 0) { stressMask = stressMask | 8; }
+            }
+            stressDone = 1;
+            stStage = 4;
+        }
+    }
+}
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) { res = 1; }
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, 0x7B) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressOn = 1;
+        stStage = 0;
+        stStep = 0;
+        stToggleOk = 0;
+        stWait = 0;
+        stOverlapCut = 0;
+        stExitTick = 0;
+        stressMask = 0;
+        stressDone = 0;
+    }
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function stopStress() {
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollKeys() {
+    if (keyPressed(0, 0x4A) == 1) {
+        stopStress();
+        startSceneJ(0);
+        flashKey(0);
+    }
+    if (keyPressed(1, 0x4B) == 1) {
+        stopStress();
+        startSceneK();
+        flashKey(1);
+    }
+    if (keyPressed(2, 0x4C) == 1) {
+        stopStress();
+        startSceneJ(1);
+        flashKey(2);
+    }
+}
+
+function initStage() {
+    clearSceneUnits();
+
+    // 패배 방지용 화면 밖 무적 앵커
+    boxLoc($L("Location 1"), 176, 256, 16);
+    CreateUnit(1, UID_DEPOT, $L("Location 1"), P1);
+    SetInvincibility(Enable, UID_DEPOT, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), 288, 256, 16);
+    CreateUnit(1, UID_PYLON, $L("Location 1"), P2);
+    SetInvincibility(Enable, UID_PYLON, P2, $L("Location 1"));
+
+    // P1과 P2 서로 동맹
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    // 빈틈없는 외곽 벽(P12 무적 아머리)
+    for (var i = 0; i < 6; i++) {
+        var wx = 752 + i * 96;
+        var w = spawnNeutralWall(UID_ARMORY, wx, 864);
+        if (i == 0) { outerWallU = w; }
+        spawnNeutralWall(UID_ARMORY, wx, 1056);
+    }
+    spawnNeutralWall(UID_ARMORY, 752, 928);
+    spawnNeutralWall(UID_ARMORY, 752, 992);
+    spawnNeutralWall(UID_ARMORY, 1232, 928);
+    spawnNeutralWall(UID_ARMORY, 1232, 992);
+
+    // 시야
+    boxLoc($L("Location 1"), 992, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    startSceneJ(1);
+    centerCam();
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    heroBit23 = T.isGhostWalk(uHero);
+    dragoonIntactCnt = countDragoonsIntact();
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, s1CtrlBlockedOk, 201);
+    SetDeaths(P8, SetTo, s1GhostGoalOk, 202);
+    SetDeaths(P8, SetTo, s2BldgBlockOk, 203);
+    SetDeaths(P8, SetTo, s2ToggleOffBlockOk, 204);
+    SetDeaths(P8, SetTo, phase, 205);
+    SetDeaths(P8, SetTo, heroBit23, 206);
+    SetDeaths(P8, SetTo, dragoonIntactCnt, 207);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stToggleOk, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+function stepFrame() {
+    t += 1;
+    if (keyFlashTimer > 0) { keyFlashTimer -= 1; }
+    pollKeys();
+    pollStressKey();
+    if (stressOn == 1) {
+        tickStress();
+    } else if (phase == 1) {
+        tickSceneJ();
+    } else if (phase == 2) {
+        tickSceneK();
+    }
+    observe();
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        var intact = dragoonIntactCnt;
+        if (phase == 1) {
+            eprintf("\x03[Ghost Walk vs Normal] \x04Marine Blocked:\x07{}  \x04Hero Goal:\x07{}  \x04Wall Intact:\x07{}/8", s1CtrlBlockedOk, s1GhostGoalOk, intact);
+        } else if (phase == 2) {
+            if (heroBit23 == 1) {
+                eprintf("\x03[Building Collision Check] \x04GhostWalk:\x07ON  \x04Building Stop:\x07{}  \x04Toggle-Off Block:\x07{}", s2BldgBlockOk, s2ToggleOffBlockOk);
+            } else {
+                eprintf("\x03[Live Toggle OFF] \x04GhostWalk:\x07OFF  \x04Building Stop:\x07{}  \x04Unit Block:\x07{}", s2BldgBlockOk, s2ToggleOffBlockOk);
+            }
+        }
+        if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Unit-Wall Phase   \x04[K] Building Stop + Toggle Off   \x04[L] Reset");
+        } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Unit-Wall Phase   \x07[K] Building Stop + Toggle Off   \x04[L] Reset");
+        } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Unit-Wall Phase   \x04[K] Building Stop + Toggle Off   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Unit-Wall Phase   [K] Building Stop + Toggle Off   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

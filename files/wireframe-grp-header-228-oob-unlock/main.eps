@@ -1,0 +1,33 @@
+// 와이어프레임 GRP 헤더 228 확장 시연 (6구역 무대, 셔틀 적재, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 창마다 1회: 선두 RLE 블록 대피 -> 참조 프레임 이전 -> 신규 슬롯 기록 -> 프레임 수 228
+    T.unlockWireframes228();
+
+    // 고번호 탑승 유닛의 수송 칸 크기 (전역 DAT, 모든 창이 같은 프레임에 기록)
+    T.setTransportSlotSize(154, 4);
+    T.setTransportSlotSize(160, 2);
+    T.setTransportSlotSize(156, 1);
+    T.setTransportSlotSize(219, 1);
+
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // [L]로 고른 테마를 이 창의 고번호 와이어프레임에만 다시 쓴다 (로컬 전용)
+    if (S.hasThemeRequest() == 1) {
+        const ok = T.setHighUidTheme(S.getLocalTheme());
+        S.onThemeCommitted(ok);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,95 @@
+// 생산 조건 표(0x514178, 2바이트 단어 배열)의 일반 단어 자리에 456 + uid를 적어 플레이어별 데스 값을 생산 조건으로 읽게 한다.
+// 완성 유닛 수 표(0x584DE4)와 데스 표(0x58A364)가 유닛 456개분(0x5580) 떨어져 있어 456 + uid가 Deaths[플레이어][uid]를 가리킨다.
+// 조건 중간에 0xFFFF를 넣는 함수는 시작 색인(units.dat[43], 0x660A70)이 채워진 뒤에만 쓴다.
+
+var savedMarine0 = 0x006FFF02;
+var savedMarine1 = 0xFF05FF08;
+var savedFirebat0 = 0xFF020020;
+var savedFirebat1 = 0xFF08006F;
+var savedFirebat2 = 0x0070FF05;
+var savedRuleFlags = 0;
+
+// Deaths[플레이어][uid]를 가리키는 조건 단어, 범위 밖이면 0
+function deathReqWord(uid) {
+    if (uid >= 228) return 0;
+    return 456 + uid;
+}
+
+// 생산 조건 시작 색인이 채워졌으면 1
+function isReqIndexReady() {
+    if (wread(0x660A70) != 0xFFFF) return 1;
+    return 0;
+}
+
+// 마린, 파이어뱃 조건 줄과 규칙 플래그 두 비트의 원본 저장
+function saveBarracksReqs() {
+    savedMarine0 = dwread(0x51417C);
+    savedMarine1 = dwread(0x514180);
+    savedFirebat0 = dwread(0x51420C);
+    savedFirebat1 = dwread(0x514210);
+    savedFirebat2 = dwread(0x514214);
+    savedRuleFlags = dwread(0x6D5A6C) & 0x3000;
+}
+
+// 마린 조건: Deaths[플레이어][uid]가 0이 아닐 것
+function setMarineReqDeath(uid) {
+    if (uid >= 228 || isReqIndexReady() == 0) return 0;
+    dwwrite(0x51417C, 0xFFFF0000 | deathReqWord(uid));
+    dwwrite(0x514180, 0xFF05FF08);
+    return 1;
+}
+
+// 마린 조건: Deaths[플레이어][uid1] + Deaths[플레이어][uid2]의 32비트 합이 0이 아닐 것
+function setMarineReqDeathSum(uid1, uid2) {
+    if (uid1 >= 228 || uid2 >= 228 || isReqIndexReady() == 0) return 0;
+    dwwrite(0x51417C, 0xFF010000 | deathReqWord(uid1));
+    dwwrite(0x514180, 0xFFFF0000 | deathReqWord(uid2));
+    return 1;
+}
+
+// 마린 조건: 기술 techId 연구 (단어 수가 그대로라 색인 준비와 무관)
+function setMarineReqTech(techId) {
+    if (techId >= 44) return 0;
+    dwwrite(0x51417C, (techId << 16) | 0xFF25);
+    dwwrite(0x514180, 0xFF05FF08);
+    return 1;
+}
+
+// 파이어뱃 조건: Deaths[플레이어][uid]가 0이 아닐 것 (머리 단어 0x0020과 뒤쪽 0xFF08은 그대로)
+function setFirebatReqDeath(uid) {
+    if (uid >= 228 || isReqIndexReady() == 0) return 0;
+    wwrite(0x51420E, deathReqWord(uid));
+    wwrite(0x514210, 0xFFFF);
+    return 1;
+}
+
+// 파이어뱃 조건: Deaths[플레이어][uid1] + Deaths[플레이어][uid2]의 32비트 합이 0이 아닐 것
+function setFirebatReqDeathSum(uid1, uid2) {
+    if (uid1 >= 228 || uid2 >= 228 || isReqIndexReady() == 0) return 0;
+    wwrite(0x51420E, deathReqWord(uid1));
+    wwrite(0x514210, 0xFF01);
+    wwrite(0x514212, deathReqWord(uid2));
+    wwrite(0x514214, 0xFFFF);
+    return 1;
+}
+
+// 규칙 플래그 0x1000(기술 조건 통과), 0x2000(일반 단어 1 가산)만 바꾸고 나머지 비트는 둔다
+function setReqRuleFlags(ruleBits) {
+    dwwrite(0x6D5A6C, (dwread(0x6D5A6C) & 0xFFFFCFFF) | (ruleBits & 0x3000));
+}
+
+// 커맨드 카드 단추를 다음 화면 갱신에서 다시 평가
+function refreshCommandCard() {
+    wwrite(0x68C14C, 0xFFFF);
+}
+
+// 저장한 원본(저장 전이면 원판 값)으로 되돌리고 단추 갱신
+function restoreBarracksReqs() {
+    dwwrite(0x51417C, savedMarine0);
+    dwwrite(0x514180, savedMarine1);
+    dwwrite(0x51420C, savedFirebat0);
+    dwwrite(0x514210, savedFirebat1);
+    dwwrite(0x514214, savedFirebat2);
+    setReqRuleFlags(savedRuleFlags);
+    refreshCommandCard();
+}

@@ -1,0 +1,469 @@
+// oob-custom-armor-upgrades: 무대 배치, 3열 사격 대조, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797) ---
+// 좌측 (880,  940 -> 176, 143): P1 파이어뱃 (바닐라 방어업 0, 기본 방어 1, 30피해 -> -29 HP)
+// 중앙 (1024, 940 -> 320, 143): P1 마린     (커스텀 방어 136, P1 단계 25/100/255/0 -> -5 / -0.5 / -30 HP)
+// 우측 (1168, 940 -> 464, 143): P2 마린     (동일 방어 136, P2 단계 0 고정 -> -30 HP, 플레이어 격리 대조)
+// 하단 (880 / 1024 / 1168, 1050 -> y=253): 적 P3 드라군 3기 (일반 30피해, 쿨다운 30f, 사거리 144px)
+const CAM_X       = 1024;
+const CAM_Y       = 988;
+const TARGET_Y    = 940;
+const SHOOTER_Y   = 1050;
+const LEFT_X      = 880;
+const CENTER_X    = 1024;
+const RIGHT_X     = 1168;
+
+const UID_MARINE  = 0;
+const UID_FIREBAT = 32;
+const UID_DRAGOON = 66;
+const WID_DRAGOON = 66;
+const CUSTOM_UPG  = 136;
+
+const MAX_HP_PTS  = 200;
+const MAX_HP_RAW  = MAX_HP_PTS * 256;
+const HEAL_THRES  = 40 * 256;
+const VOLLEY_CD   = 12;
+
+var t = 0;
+
+// 3열 표적과 적 사수 포인터
+var tgtFirebat = 0;
+var tgtP1Mar   = 0;
+var tgtP2Mar   = 0;
+var dgLeft     = 0;
+var dgCenter   = 0;
+var dgRight    = 0;
+
+// 직전 프레임 체력 (1회 피격 순감소량을 0.5 HP = 128 단위로 정확히 계측)
+var prevHpL = 0;
+var prevHpC = 0;
+var prevHpR = 0;
+
+// 인터랙티브 시연 상태
+var armorStage = 0; // 0:25, 1:100, 2:255, 3:0
+var iconStyle  = 0; // 0:Chitinous(379), 1:Protoss(303), 2:Terran Plating(293)
+
+// 원시 관측값 (Deaths P8 200..215)
+var obsHitLeft   = 0; // Left P1 Firebat 1타 피해 (0.5 HP 단위, 기대 58 = 29.0 HP)
+var obsHitCenter = 0; // Center P1 Marine 1타 피해 (0.5 HP 단위, 기대 10 -> 1 -> 60)
+var obsHitRight  = 0; // Right P2 Marine 1타 피해 (0.5 HP 단위, 기대 60 = 30.0 HP)
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase        = 0;
+var stTick         = 0;
+var stGuardRejects = 0;
+var stExtraMask    = 0;
+var stP1Hit        = 0;
+var stP2Hit        = 0;
+var stDone         = 0;
+
+function freezeTarget(u) {
+    if (isAlive(u) == 0) return;
+    if (bread(u + 0x4D) != 23) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x54, 0);
+        bwrite(u + 0x4D, 23); // Nothing 2: 제자리 완전 고정 (반격/도주 차단)
+    }
+}
+
+function lockShooter(dg, tgt) {
+    if (isAlive(dg) == 0 || isAlive(tgt) == 0) return;
+    if (bread(dg + 0x4D) != 10 || dwread(dg + 0x5C) != tgt) {
+        wwrite(dg + 0x58, wread(tgt + 0x28));
+        wwrite(dg + 0x5A, wread(tgt + 0x2A));
+        dwwrite(dg + 0x5C, tgt);
+        bwrite(dg + 0x4E, 0);
+        bwrite(dg + 0x54, 0);
+        bwrite(dg + 0x85, 0);
+        bwrite(dg + 0x4D, 10);
+    }
+}
+
+function makeInvincibleAt(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    SetInvincibility(Enable, uid, owner, $L("Location 1"));
+}
+
+function syncShooterCooldown(dg, cd) {
+    if (isAlive(dg) == 0) return;
+    bwrite(dg + 0x55, cd);
+    bwrite(dg + 0x56, cd);
+}
+
+function healTarget(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x08, MAX_HP_RAW);
+}
+
+function configureArenaDat() {
+    // 표적 체력 200 고정 및 기본 방어력 명시 (마린 0, 파이어뱃 1, 파이어뱃 바닐라 업글 0 유지)
+    dwwrite(0x662350 + UID_MARINE  * 4, MAX_HP_RAW);
+    dwwrite(0x662350 + UID_FIREBAT * 4, MAX_HP_RAW);
+    bwrite(0x65FEC8 + UID_MARINE,  0);
+    bwrite(0x65FEC8 + UID_FIREBAT, 1);
+    bwrite(0x6635D0 + UID_FIREBAT, 0);
+
+    // 바닐라 보병 방어업(0)과 P3 프로토스 지상 무기(13)를 0으로 고정
+    bwrite(0x58D2B0 + 0,       0);
+    bwrite(0x58D2B0 + 46,      0);
+    bwrite(0x58D2B0 + 92 + 13, 0);
+
+    // 적 드라군 무기(66): 일반형(3, 소형 100%), 피해 30, 보너스 0, 쿨다운 30f, 사거리 144px(인접 열 간섭 차단)
+    bwrite(0x6636B8 + UID_DRAGOON,      WID_DRAGOON);
+    bwrite(0x657258 + WID_DRAGOON,      3);
+    wwrite(0x656EB0 + WID_DRAGOON * 2,  30);
+    wwrite(0x657678 + WID_DRAGOON * 2,  0);
+    bwrite(0x656FB8 + WID_DRAGOON,      30);
+    dwwrite(0x657470 + WID_DRAGOON * 4, 144);
+}
+
+function spawnShowcaseUnits() {
+    tgtFirebat = spawnPtr(UID_FIREBAT, P1, LEFT_X,   TARGET_Y);
+    tgtP1Mar   = spawnPtr(UID_MARINE,  P1, CENTER_X, TARGET_Y);
+    tgtP2Mar   = spawnPtr(UID_MARINE,  P2, RIGHT_X,  TARGET_Y);
+
+    healTarget(tgtFirebat);
+    healTarget(tgtP1Mar);
+    healTarget(tgtP2Mar);
+    freezeTarget(tgtFirebat);
+    freezeTarget(tgtP1Mar);
+    freezeTarget(tgtP2Mar);
+
+    prevHpL = MAX_HP_RAW;
+    prevHpC = MAX_HP_RAW;
+    prevHpR = MAX_HP_RAW;
+
+    dgLeft   = spawnPtr(UID_DRAGOON, P3, LEFT_X,   SHOOTER_Y);
+    dgCenter = spawnPtr(UID_DRAGOON, P3, CENTER_X, SHOOTER_Y);
+    dgRight  = spawnPtr(UID_DRAGOON, P3, RIGHT_X,  SHOOTER_Y);
+
+    makeInvincibleAt(UID_DRAGOON, P3, LEFT_X,   SHOOTER_Y);
+    makeInvincibleAt(UID_DRAGOON, P3, CENTER_X, SHOOTER_Y);
+    makeInvincibleAt(UID_DRAGOON, P3, RIGHT_X,  SHOOTER_Y);
+
+    syncShooterCooldown(dgLeft,   VOLLEY_CD);
+    syncShooterCooldown(dgCenter, VOLLEY_CD);
+    syncShooterCooldown(dgRight,  VOLLEY_CD);
+
+    lockShooter(dgLeft,   tgtFirebat);
+    lockShooter(dgCenter, tgtP1Mar);
+    lockShooter(dgRight,  tgtP2Mar);
+}
+
+function sampleTargetsAndMaintain() {
+    freezeTarget(tgtFirebat);
+    freezeTarget(tgtP1Mar);
+    freezeTarget(tgtP2Mar);
+
+    lockShooter(dgLeft,   tgtFirebat);
+    lockShooter(dgCenter, tgtP1Mar);
+    lockShooter(dgRight,  tgtP2Mar);
+
+    if (isAlive(tgtFirebat) == 1) {
+        const curL = dwread(tgtFirebat + 0x08);
+        if (curL < prevHpL) obsHitLeft = (prevHpL - curL) / 128;
+        if (curL <= HEAL_THRES) {
+            healTarget(tgtFirebat);
+            prevHpL = MAX_HP_RAW;
+        } else {
+            prevHpL = curL;
+        }
+    }
+
+    if (isAlive(tgtP1Mar) == 1) {
+        const curC = dwread(tgtP1Mar + 0x08);
+        if (curC < prevHpC) obsHitCenter = (prevHpC - curC) / 128;
+        if (curC <= HEAL_THRES) {
+            healTarget(tgtP1Mar);
+            prevHpC = MAX_HP_RAW;
+        } else {
+            prevHpC = curC;
+        }
+    }
+
+    if (isAlive(tgtP2Mar) == 1) {
+        const curR = dwread(tgtP2Mar + 0x08);
+        if (curR < prevHpR) obsHitRight = (prevHpR - curR) / 128;
+        if (curR <= HEAL_THRES) {
+            healTarget(tgtP2Mar);
+            prevHpR = MAX_HP_RAW;
+        } else {
+            prevHpR = curR;
+        }
+    }
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    // P1/P2 동맹, P3 적대 (P3 드라군이 P1/P2 표적 모두 사격)
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), LEFT_X,   CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), CENTER_X, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), RIGHT_X,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), CENTER_X, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P3);
+
+    configureArenaDat();
+    spawnShowcaseUnits();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedCycleArmor() {
+    return keyPressed(0, KEY_J);
+}
+
+function pressedResetVolley() {
+    return keyPressed(1, KEY_K);
+}
+
+function pressedCycleIcon() {
+    return keyPressed(2, KEY_L);
+}
+
+function advanceArmorLv() {
+    armorStage += 1;
+    if (armorStage >= 4) armorStage = 0;
+    if (isAlive(tgtP1Mar) == 1) prevHpC = dwread(tgtP1Mar + 0x08);
+    obsHitCenter = 0; // 직전 프레임 잔여 피해 배제 후 새 방어 단계 첫 피격만 계측
+    if (armorStage == 0) return 25;
+    if (armorStage == 1) return 100;
+    if (armorStage == 2) return 255;
+    return 0;
+}
+
+function resetTargetsAndVolley() {
+    healTarget(tgtFirebat);
+    healTarget(tgtP1Mar);
+    healTarget(tgtP2Mar);
+    prevHpL = MAX_HP_RAW;
+    prevHpC = MAX_HP_RAW;
+    prevHpR = MAX_HP_RAW;
+    syncShooterCooldown(dgLeft,   VOLLEY_CD);
+    syncShooterCooldown(dgCenter, VOLLEY_CD);
+    syncShooterCooldown(dgRight,  VOLLEY_CD);
+}
+
+function advanceIconStyle() {
+    iconStyle += 1;
+    if (iconStyle >= 3) iconStyle = 0;
+    return iconStyle;
+}
+
+// Deaths P8 219 == 1 전용 스트레스 (가드 3종 + 울트라 래핑/라벨/6P 경계 + lv=255 0.5HP 실전 피격)
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        stGuardRejects = 0;
+        stExtraMask = 0;
+        stP1Hit = 0;
+        stP2Hit = 0;
+
+        // 가드 1: iconId >= 390 차단 및 기존 아이콘 보존
+        const iconBefore = T.getCustomArmorIcon(CUSTOM_UPG);
+        const rIcon1 = T.setCustomArmorIcon(CUSTOM_UPG, 390);
+        const rIcon2 = T.initCustomArmor(UID_MARINE, CUSTOM_UPG, 390, 1278);
+        if (rIcon1 == 0 && rIcon2 == 0 && T.getCustomArmorIcon(CUSTOM_UPG) == iconBefore) {
+            stGuardRejects += 1;
+        }
+
+        // 가드 2: u < 126 또는 u > 155 차단
+        const rLo1 = T.initCustomArmor(UID_MARINE, 125, 379, 1278);
+        const rHi1 = T.initCustomArmor(UID_MARINE, 156, 379, 1278);
+        const rLo2 = T.setCustomArmorLv(0, 125, 10);
+        const rHi2 = T.setCustomArmorLv(0, 156, 10);
+        if (rLo1 == 0 && rHi1 == 0 && rLo2 == 0 && rHi2 == 0) {
+            stGuardRejects += 1;
+        }
+
+        // 가드 3: p >= 6 또는 (p = 5, u = 150 -> 0x58F3DF/0x58F3E0 침범) 차단
+        const rP6  = T.setCustomArmorLv(6, CUSTOM_UPG, 10);
+        const rP5O = T.setCustomArmorLv(5, 150, 10);
+        if (rP6 == 0 && rP5O == 0) {
+            stGuardRejects += 1;
+        }
+
+        // 추가 검증 1: 울트라리스크(39) 255 입력 -> 확장팩 모드 253 클램프 (보조 슬롯 137 사용 후 0 원복)
+        const rUlt = T.setUnitCustomArmorLv(39, 0, 137, 255);
+        if (rUlt == 1 && T.getCustomArmorLv(0, 137) == 253) stExtraMask |= 1;
+        T.setCustomArmorLv(0, 137, 0);
+
+        // 추가 검증 2: 라벨 경계(0, 1540) 차단
+        if (T.setCustomArmorLabel(CUSTOM_UPG, 0) == 0 && T.setCustomArmorLabel(CUSTOM_UPG, 1540) == 0) {
+            stExtraMask |= 2;
+        }
+
+        // 추가 검증 3: 6인 최상단 안전 슬롯(p = 5, u = 149) 왕복 읽기/쓰기 후 원복
+        if (T.setCustomArmorLv(5, 149, 77) == 1 && T.getCustomArmorLv(5, 149) == 77) {
+            stExtraMask |= 4;
+        }
+        T.setCustomArmorLv(5, 149, 0);
+
+        // 실전 0.5 HP 검증 준비: 아이콘 379 복구, P1 lv=255 / P2 lv=0 고정 후 즉시 사격
+        T.initCustomArmor(UID_MARINE, CUSTOM_UPG, 379, 1278);
+        T.setCustomArmorLv(0, CUSTOM_UPG, 255);
+        T.setCustomArmorLv(1, CUSTOM_UPG, 0);
+
+        healTarget(tgtFirebat);
+        healTarget(tgtP1Mar);
+        healTarget(tgtP2Mar);
+        prevHpL = MAX_HP_RAW;
+        prevHpC = MAX_HP_RAW;
+        prevHpR = MAX_HP_RAW;
+        obsHitCenter = 0;
+        obsHitRight  = 0;
+
+        syncShooterCooldown(dgCenter, 4);
+        syncShooterCooldown(dgRight,  4);
+        lockShooter(dgCenter, tgtP1Mar);
+        lockShooter(dgRight,  tgtP2Mar);
+
+        stPhase = 1;
+        return;
+    }
+
+    if (stPhase == 1) {
+        sampleTargetsAndMaintain();
+        if (obsHitCenter > 0) stP1Hit = obsHitCenter;
+        if (obsHitRight  > 0) stP2Hit = obsHitRight;
+        if ((stP1Hit > 0 && stP2Hit > 0) || stTick >= 160) {
+            stDone = 1;
+            stPhase = 2;
+        }
+        return;
+    }
+
+    sampleTargetsAndMaintain();
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    sampleTargetsAndMaintain();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                             200);
+    SetDeaths(P8, SetTo, T.getCustomArmorLv(0, CUSTOM_UPG), 201);
+    SetDeaths(P8, SetTo, obsHitLeft,                    202);
+    SetDeaths(P8, SetTo, obsHitCenter,                  203);
+    SetDeaths(P8, SetTo, obsHitRight,                   204);
+    SetDeaths(P8, SetTo, T.getCustomArmorIcon(CUSTOM_UPG), 205);
+    SetDeaths(P8, SetTo, stGuardRejects,                206);
+    SetDeaths(P8, SetTo, stExtraMask,                   207);
+    SetDeaths(P8, SetTo, stDone,                        215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const p1Lv = T.getCustomArmorLv(0, CUSTOM_UPG);
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (p1Lv == 0) {
+            eprintf("\x04L: Firebat \x03Arm 1  \x04|  C: P1 Marine \x03Arm 0+0 (Off)  \x04|  R: P2 Marine \x03Arm 0+0");
+        } else if (iconStyle == 0) {
+            eprintf("\x04L: Firebat \x03Arm 1  \x04|  C: P1 Marine \x07Arm 0+{} Chitin  \x04|  R: P2 Marine \x03Arm 0+0", p1Lv);
+        } else if (iconStyle == 1) {
+            eprintf("\x04L: Firebat \x03Arm 1  \x04|  C: P1 Marine \x07Arm 0+{} Protoss  \x04|  R: P2 Marine \x03Arm 0+0", p1Lv);
+        } else {
+            eprintf("\x04L: Firebat \x03Arm 1  \x04|  C: P1 Marine \x07Arm 0+{} Plating  \x04|  R: P2 Marine \x03Arm 0+0", p1Lv);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Armor Lv (25/100/255/0)\x04   [K] Heal + Volley   [L] Swap Icon");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Armor Lv (25/100/255/0)   \x07[K] Heal + Volley\x04   [L] Swap Icon");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Armor Lv (25/100/255/0)   [K] Heal + Volley   \x07[L] Swap Icon");
+        else                        printAt(10, "\x04[J] Armor Lv (25/100/255/0)   [K] Heal + Volley   [L] Swap Icon");
+
+        setcurpl(cp);
+    }
+    observe();
+}

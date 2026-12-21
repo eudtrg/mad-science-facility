@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-5193a0","name":"Unit Information","ko":"","address":"0x5193A0","size":12,"count":228,"perm":"RW*","writeNote":"+0x00 takes effect as the unit ID directly · +0x04/+0x08 take effect only for 0 or one of the 18 allowed functions","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

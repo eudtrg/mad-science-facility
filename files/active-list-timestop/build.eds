@@ -1,0 +1,8 @@
+[main]
+input: active-list-timestop-base.scx
+output: active-list-timestop.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

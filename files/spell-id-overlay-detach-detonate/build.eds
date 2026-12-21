@@ -1,0 +1,8 @@
+[main]
+input: spell-id-overlay-detach-detonate-base.scx
+output: spell-id-overlay-detach-detonate.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: universal-auto-healer-base.scx
+output: universal-auto-healer.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

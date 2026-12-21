@@ -1,0 +1,124 @@
+// 수신 채팅 비트마스크(0x57F1D8, 2B) 기반 플레이어별 단방향 방화벽 및 근접 무전기 모듈
+// 모든 쓰기는 하위 2바이트(wwrite)만 사용해 인접 송신 마스크(0x57F1DA)를 보존한다.
+
+const RX_CHAT_MASK = 0x57F1D8;       // Game+0xE8 (u16 RW): 발신자 dwStormId별 수신 채팅 마스크
+const TX_CHAT_MASK = 0x57F1DA;       // Game+0xEA (u16 RW): 로컬 채팅 송신 대상 마스크 (읽기 전용 참조)
+const PLAYER_STORM_BASE = 0x57EEE4;  // Player[p].dwStormId = 0x57EEE4 + p * 36 (4B, 읽기 전용)
+const PLAYER_STRIDE = 36;
+const LOCAL_PLAYER_ID = 0x512684;    // 로컬 플레이어 슬롯 인덱스 (0..7)
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_STRIDE = 336;
+const CUNIT_END = 0x628298;
+const INVALID_STORM_ID = 0xFFFFFFFF;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (((u - CUNIT_BASE) % CUNIT_STRIDE) != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 슬롯 p(0..7)의 네트워크 Storm ID를 읽기 전용으로 조회한다.
+// 빈 슬롯이나 컴퓨터(0xFFFFFFFF), 범위 밖 값은 INVALID_STORM_ID를 반환한다.
+function getStormId(p) {
+    if (p >= 8) return INVALID_STORM_ID;
+    const sid = dwread(PLAYER_STORM_BASE + p * PLAYER_STRIDE);
+    if (sid >= 8) return INVALID_STORM_ID;
+    return sid;
+}
+
+function getStormBit(p) {
+    const sid = getStormId(p);
+    if (sid >= 8) return 0;
+    return 1 << sid;
+}
+
+function getRxMask() {
+    return wread(RX_CHAT_MASK);
+}
+
+function getTxMask() {
+    return wread(TX_CHAT_MASK);
+}
+
+// 반드시 2바이트 쓰기(wwrite)로 하위 16비트만 갱신해 0x57F1DA 송신 마스크를 보존한다.
+function setRxMask(mask) {
+    wwrite(RX_CHAT_MASK, mask & 0xFFFF);
+    return 1;
+}
+
+function allowAllChat() {
+    wwrite(RX_CHAT_MASK, 0xFFFF);
+    return 1;
+}
+
+// 특정 슬롯 p의 발신 채팅을 로컬 수신 게이트에서 차단한다 (sid < 8 가드 필수).
+function blockPlayerChat(p) {
+    const bit = getStormBit(p);
+    if (bit == 0) return 0;
+    const cur = wread(RX_CHAT_MASK);
+    wwrite(RX_CHAT_MASK, cur & (0xFFFF ^ bit));
+    return 1;
+}
+
+// 특정 슬롯 p의 발신 채팅을 로컬 수신 게이트에서 허용한다 (sid < 8 가드 필수).
+function allowPlayerChat(p) {
+    const bit = getStormBit(p);
+    if (bit == 0) return 0;
+    const cur = wread(RX_CHAT_MASK);
+    wwrite(RX_CHAT_MASK, cur | bit);
+    return 1;
+}
+
+// 로컬 플레이어 자신의 에코 비트를 유지해 본인이 친 채팅은 계속 표시되게 한다.
+function keepSelfEcho() {
+    const me = getuserplayerid();
+    const myBit = getStormBit(me);
+    if (myBit == 0) return 0;
+    const cur = wread(RX_CHAT_MASK);
+    wwrite(RX_CHAT_MASK, cur | myBit);
+    return 1;
+}
+
+// 비연속 로비 슬롯(예: P1 + P4)에서도 활성 상대 인간 슬롯을 자동 탐색한다.
+function findPeerPlayer(me) {
+    for (var p = 0; p < 8; p++) {
+        if (p != me && getStormId(p) < 8) {
+            return p;
+        }
+    }
+    return 255;
+}
+
+// 두 유닛 사이 픽셀 거리가 maxDistPx 이내면 peer 채팅을 열고, 초과하면 차단한다.
+// 반환값: 0=대상 없음, 1=원거리 차단(>maxDistPx), 2=근접 개방(<=maxDistPx)
+function updateProximityChat(myUnit, peerPlayer, peerUnit, maxDistPx) {
+    if (getStormBit(peerPlayer) == 0) return 0;
+    if (isAliveUnit(myUnit) == 0 || isAliveUnit(peerUnit) == 0) return 0;
+
+    const x1 = wread(myUnit + 0x28);
+    const y1 = wread(myUnit + 0x2A);
+    const x2 = wread(peerUnit + 0x28);
+    const y2 = wread(peerUnit + 0x2A);
+
+    var dx = 0;
+    if (x1 >= x2) dx = x1 - x2;
+    else dx = x2 - x1;
+
+    var dy = 0;
+    if (y1 >= y2) dy = y1 - y2;
+    else dy = y2 - y1;
+
+    const distSq = dx * dx + dy * dy;
+    const maxSq = maxDistPx * maxDistPx;
+    if (distSq <= maxSq) {
+        allowPlayerChat(peerPlayer);
+        keepSelfEcho();
+        return 2;
+    }
+    blockPlayerChat(peerPlayer);
+    keepSelfEcho();
+    return 1;
+}

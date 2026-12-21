@@ -1,0 +1,708 @@
+// local-warp-building-skin 무대 스폰, 프로브 워프 제어, 2창 동기 입력 중계, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const L_CAM = 1;
+const L_WORK = 2;
+
+const NEXT_UNIT = 0x628438;
+const RNG_SEED = 0x51CA14;
+const LOC_TABLE = 0x58DC60;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const PKT_RELAY = Db(b"\x13\x00\x11\x09\x01\x00\x00\x14\x00\x00\x00\x00\x00\x00\xE4\x00\x00\x13\x01\x11");
+
+const DROPSHIP = 11;
+const PROBE = 64;
+const REVEALER = 101;
+const PYLON = 156;
+
+const TARGET_SPRITE = 214;      // Protoss Pylon sprite ID (sprites.dat[0][214] = 0x66630C)
+const PYLON_BUILD_TIME = 0x660560; // units.dat[42][156] (2B)
+
+// 안전한 프로토스 건물 이미지 (Init/Built/Death waitrand 0건, Built anim 16 완비)
+const ORIG_IMAGE = 189;         // Protoss Pylon
+const IMG_CANNON = 183;         // Photon Cannon
+const IMG_PYLON = 189;          // Pylon
+const IMG_GATEWAY = 171;        // Gateway
+const IMG_OBSERVATORY = 161;    // Observatory
+const IMG_ROBO = 192;           // Robotics Facility
+const IMG_ARCHIVES = 208;       // Templar Archives
+
+const ORDER_MOVE = 6;
+const ORDER_NOTHING = 23;
+const ORDER_PROTOSS_BUILD = 31;
+const INVINCIBLE = 0x04000000;
+
+const MAX_JOBS = 4;
+
+// 추적 슬롯 (동기)
+const slotX = EUDArray(MAX_JOBS);
+const slotY = EUDArray(MAX_JOBS);
+const slotApply = EUDArray(MAX_JOBS);
+const slotSkinP1 = EUDArray(MAX_JOBS);
+const slotSkinP2 = EUDArray(MAX_JOBS);
+const slotUnit = EUDArray(MAX_JOBS);
+const slotState = EUDArray(MAX_JOBS); // 0=미사용, 1=대기, 2=프로브배치중, 3=워프중, 4=완료
+
+// 2창 동기 입력 중계용 화면 밖 드랍십 (P1, P2 각 1기)
+const sigUnit = EUDArray(2);
+const sigLastX = EUDArray(2);
+const sigLastY = EUDArray(2);
+
+// 로컬 입력/HUD 전용 상태 (동기 분기 금지)
+const _keyPrev = EUDArray(4);
+var locSigSeq = 0;
+var locFlashSlot = 255;
+var locFlashTick = 0;
+var locAppliedImg = 189;
+var locSwapObservedMask = 0;
+
+// 동기 무대 상태
+var t = 0;
+var sceneId = 0;
+var prevNextUnit = 0;
+var builder = 0;
+var ctrlPylon0 = 0;
+var ctrlPylon1 = 0;
+
+var jobCount = 0;
+var activeJob = 0;
+var jobCooldown = 0;
+var jobOrderAge = 0;
+var probeParked = 0;
+
+var swapRestorePending = 0;
+var activeSwapIdx = 0;
+var totalSwapTicks = 0;
+var totalRestores = 0;
+
+var jCompleted = 0;
+var kSkinnedDone = 0;
+var kCtrlWarpDone = 0;
+var resetCount = 0;
+
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+
+// 스트레스 상태 (F12 전용)
+var stressMode = 0;
+var stressPhase = 0;
+var stressSub = 0;
+var stressGuardMask = 0;
+var stressWarpsDone = 0;
+var stressKillClean = 0;
+var stressDone = 0;
+
+function rectLoc(loc, l, tp, r, b) {
+    const a = LOC_TABLE + (loc - 1) * 20;
+    dwwrite(a, l);
+    dwwrite(a + 4, tp);
+    dwwrite(a + 8, r);
+    dwwrite(a + 12, b);
+}
+
+function boxLoc(loc, x, y, r) {
+    var l = 0;
+    var tp = 0;
+    if (x >= r) l = x - r;
+    if (y >= r) tp = y - r;
+    rectLoc(loc, l, tp, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_CAM);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    const before = dwread(NEXT_UNIT);
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (T.isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function setInvincible(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function orderMove(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_MOVE);
+    bwrite(u + 0x85, 0);
+}
+
+function orderProbeBuild(pr, x, y) {
+    if (T.isAliveUnit(pr) == 0) return;
+    SetResources(P1, SetTo, 5000, Ore);
+    wwrite(pr + 0x50, PYLON);
+    wwrite(pr + 0x98, PYLON);
+    wwrite(pr + 0x9A, PYLON);
+    wwrite(pr + 0x9C, PYLON);
+    wwrite(pr + 0x9E, PYLON);
+    wwrite(pr + 0xA0, PYLON);
+    wwrite(pr + 0x58, x);
+    wwrite(pr + 0x5A, y);
+    dwwrite(pr + 0x5C, 0);
+    bwrite(pr + 0x4E, 0);
+    bwrite(pr + 0x4D, ORDER_PROTOSS_BUILD);
+    bwrite(pr + 0x85, 0);
+}
+
+function latchSyncRng() {
+    const seed = dwread(RNG_SEED);
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed / 65536) & 0xFFFF;
+}
+
+function isTrackedUnit(u) {
+    if (u == 0) return 0;
+    for (var i = 0; i < MAX_JOBS; i++) {
+        if (slotUnit[i] == u) return 1;
+    }
+    return 0;
+}
+
+function clearSlots() {
+    for (var i = 0; i < MAX_JOBS; i++) {
+        slotX[i] = 0;
+        slotY[i] = 0;
+        slotApply[i] = 0;
+        slotSkinP1[i] = ORIG_IMAGE;
+        slotSkinP2[i] = ORIG_IMAGE;
+        slotUnit[i] = 0;
+        slotState[i] = 0;
+    }
+    jobCount = 0;
+    activeJob = 0;
+    jobCooldown = 0;
+    jobOrderAge = 0;
+    probeParked = 0;
+    activeSwapIdx = 0;
+}
+
+function queueJob(idx, x, y, applySkin, p1Img, p2Img) {
+    slotX[idx] = x;
+    slotY[idx] = y;
+    slotApply[idx] = applySkin;
+    slotSkinP1[idx] = p1Img;
+    slotSkinP2[idx] = p2Img;
+    slotUnit[idx] = 0;
+    slotState[idx] = 1;
+}
+
+function clearRightBuildings() {
+    rectLoc(L_WORK, 984, 780, 1320, 1080);
+    RemoveUnitAt(All, PYLON, L_WORK, P1);
+}
+
+function ensureControlPylons(keepBottom) {
+    if (T.isAliveUnit(ctrlPylon0) == 0) {
+        ctrlPylon0 = spawnPtr(PYLON, P1, 832, 864);
+    }
+    if (keepBottom == 1) {
+        if (T.isAliveUnit(ctrlPylon1) == 0) {
+            ctrlPylon1 = spawnPtr(PYLON, P1, 832, 992);
+        }
+    } else {
+        rectLoc(L_WORK, 792, 952, 872, 1032);
+        RemoveUnitAt(All, PYLON, L_WORK, P1);
+        ctrlPylon1 = 0;
+    }
+}
+
+function ensureBuilderAt(x, y) {
+    if (T.isAliveUnit(builder) == 0) {
+        builder = spawnPtr(PROBE, P1, x, y);
+        setInvincible(builder);
+    } else {
+        bwrite(builder + 0x4D, 3);
+        bwrite(builder + 0x4E, 0);
+        dwwrite(builder + 0x5C, 0);
+        orderMove(builder, x, y);
+    }
+}
+
+function startSceneJ() {
+    T.restoreWarpSkin(TARGET_SPRITE, ORIG_IMAGE);
+    swapRestorePending = 0;
+    clearSlots();
+    clearRightBuildings();
+    ensureControlPylons(1);
+    wwrite(PYLON_BUILD_TIME, 18);
+    ensureBuilderAt(976, 912);
+
+    // 우측 3기: P1 창은 포톤 캐논(183), P2 창은 파일런(189)
+    queueJob(0, 1088, 864, 1, IMG_CANNON, IMG_PYLON);
+    queueJob(1, 1184, 928, 1, IMG_CANNON, IMG_PYLON);
+    queueJob(2, 1088, 992, 1, IMG_CANNON, IMG_PYLON);
+    jobCount = 3;
+    jCompleted = 0;
+    sceneId = 1;
+}
+
+function startSceneK() {
+    T.restoreWarpSkin(TARGET_SPRITE, ORIG_IMAGE);
+    swapRestorePending = 0;
+    clearSlots();
+    clearRightBuildings();
+    ensureControlPylons(0);
+    wwrite(PYLON_BUILD_TIME, 18);
+    ensureBuilderAt(976, 928);
+
+    // 우측 2기: P1 창은 게이트웨이(171), P2 창은 옵저버토리(161) (우->좌 순 배치로 경로 걸림 방지)
+    // 좌하 1기: 스왑 없는 일반 워프(applySkin=0) -> sprites.dat[0] 원복 검증 대조군
+    queueJob(0, 1216, 928, 1, IMG_GATEWAY, IMG_OBSERVATORY);
+    queueJob(1, 1056, 928, 1, IMG_GATEWAY, IMG_OBSERVATORY);
+    queueJob(2, 832, 992, 0, ORIG_IMAGE, ORIG_IMAGE);
+    jobCount = 3;
+    kSkinnedDone = 0;
+    kCtrlWarpDone = 0;
+    sceneId = 2;
+}
+
+function resetStage() {
+    T.restoreWarpSkin(TARGET_SPRITE, ORIG_IMAGE);
+    swapRestorePending = 0;
+    clearSlots();
+    clearRightBuildings();
+    ensureControlPylons(1);
+    wwrite(PYLON_BUILD_TIME, 18);
+    ensureBuilderAt(960, 928);
+    resetCount += 1;
+    sceneId = 0;
+    latchSyncRng();
+}
+
+function runStressGuards() {
+    var mask = 0;
+    if (T.isAliveUnit(0) == 0 && T.isAliveUnit(T.CUNIT_BASE + 1) == 0) mask |= 1;
+    if (T.isWarpCompletionTick(0) == 0 && T.isWarpCompletionTick(ctrlPylon0) == 0) mask |= 2;
+    if (T.writeSpriteImage(T.MAX_SPRITE_ID, IMG_CANNON) == 0 && T.writeSpriteImage(TARGET_SPRITE, T.MAX_IMAGE_ID) == 0) mask |= 4;
+    if (T.readSpriteImage(T.MAX_SPRITE_ID) == 0xFFFF && T.getUnitSpriteId(0) == 0xFFFF) mask |= 8;
+    if (T.applyLocalWarpSkin(0, TARGET_SPRITE, IMG_CANNON, IMG_PYLON) == 0 && T.applyLocalWarpSkin(ctrlPylon0, TARGET_SPRITE, IMG_CANNON, IMG_PYLON) == 0) mask |= 16;
+    if (T.readSpriteImage(TARGET_SPRITE) == ORIG_IMAGE) mask |= 32;
+    stressGuardMask = mask;
+}
+
+function enterStressMode() {
+    if (stressMode != 0) return;
+    T.restoreWarpSkin(TARGET_SPRITE, ORIG_IMAGE);
+    swapRestorePending = 0;
+    clearSlots();
+    clearRightBuildings();
+    ensureControlPylons(1);
+    wwrite(PYLON_BUILD_TIME, 2);
+    ensureBuilderAt(1008, 928);
+
+    stressMode = 1;
+    sceneId = 9;
+    stressPhase = 1;
+    stressSub = 0;
+    stressGuardMask = 0;
+    stressWarpsDone = 0;
+    stressKillClean = 0;
+    stressDone = 0;
+    SetDeaths(P8, SetTo, 1, 219);
+
+    runStressGuards();
+
+    // 4회 연속 고속 워프: 3종 서로 다른 로컬 스킨 쌍 + 1기 바닐라 원복 대조
+    queueJob(0, 1088, 864, 1, IMG_CANNON, IMG_PYLON);
+    queueJob(1, 1184, 864, 1, IMG_GATEWAY, IMG_OBSERVATORY);
+    queueJob(2, 1088, 992, 1, IMG_ROBO, IMG_ARCHIVES);
+    queueJob(3, 1184, 992, 0, ORIG_IMAGE, ORIG_IMAGE);
+    jobCount = 4;
+}
+
+function initStage() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp);
+
+    // 양 창 중앙 무대 전체 시야 확보
+    spawnPtr(REVEALER, P1, 864, 928);
+    spawnPtr(REVEALER, P1, 1152, 928);
+    spawnPtr(REVEALER, P2, 864, 928);
+    spawnPtr(REVEALER, P2, 1152, 928);
+
+    // 2창 동기 입력 중계용 화면 밖 드랍십 (P1, P2)
+    sigUnit[0] = spawnPtr(DROPSHIP, P1, 96, 64);
+    sigUnit[1] = spawnPtr(DROPSHIP, P2, 160, 64);
+    for (var s = 0; s < 2; s++) {
+        const su = sigUnit[s];
+        if (su != 0) {
+            setInvincible(su);
+            bwrite(su + 0x4D, ORDER_NOTHING);
+            bwrite(su + 0x4E, 0);
+            sigLastX[s] = wread(su + 0x58);
+            sigLastY[s] = wread(su + 0x5A);
+        }
+    }
+
+    wwrite(PYLON_BUILD_TIME, 18);
+    SetResources(P1, SetTo, 5000, Ore);
+
+    // 좌측 바닐라 대조군 파일런 2기 + 중앙 프로브 1기
+    ctrlPylon0 = spawnPtr(PYLON, P1, 832, 864);
+    ctrlPylon1 = spawnPtr(PYLON, P1, 832, 992);
+    builder = spawnPtr(PROBE, P1, 960, 928);
+    setInvincible(builder);
+
+    lookAt(1024, 928);
+    prevNextUnit = dwread(NEXT_UNIT);
+    latchSyncRng();
+}
+
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    const prev = _keyPrev[slot];
+    _keyPrev[slot] = cur;
+    if (cur >= 1 && prev == 0) {
+        locFlashSlot = slot;
+        locFlashTick = 20;
+        return 1;
+    }
+    return 0;
+}
+
+function relaySyncCode(code) {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+    if (me >= 2) return;
+    const su = sigUnit[me];
+    if (T.isAliveUnit(su) == 0) return;
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 22) return;
+    const tag = (((su - T.CUNIT_BASE) / T.CUNIT_STRIDE + 1) + bread(su + 0xA5) * 2048) & 0xFFFF;
+    locSigSeq = (locSigSeq % 12) + 1;
+    wwrite(PKT_RELAY + 5, tag);
+    wwrite(PKT_RELAY + 8, 256 + code * 32);
+    wwrite(PKT_RELAY + 10, 96 + locSigSeq * 24);
+    QueueGameCommand(PKT_RELAY, 20);
+}
+
+function pollLocalKeys() {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == 0 && stressMode == 0) {
+        if (keyPressed(3, VK_F12) == 1) {
+            relaySyncCode(4);
+            return;
+        }
+    }
+    if (stressMode == 0 && t >= 4) {
+        if (keyPressed(0, VK_J) == 1) relaySyncCode(1);
+        if (keyPressed(1, VK_K) == 1) relaySyncCode(2);
+        if (keyPressed(2, VK_L) == 1) relaySyncCode(3);
+    }
+}
+
+function consumeSyncCommand() {
+    for (var i = 0; i < 2; i++) {
+        const su = sigUnit[i];
+        if (T.isAliveUnit(su) == 1) {
+            const sx = wread(su + 0x58);
+            const sy = wread(su + 0x5A);
+            if (sx != sigLastX[i] || sy != sigLastY[i]) {
+                if (sx >= 288 && sx <= 416 && sy >= 120) {
+                    sigLastX[i] = sx;
+                    sigLastY[i] = sy;
+                    bwrite(su + 0x4D, ORDER_NOTHING);
+                    bwrite(su + 0x4E, 0);
+                    return (sx - 256) / 32;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+function onBuildingCompleted(idx) {
+    const u = slotUnit[idx];
+    if (sceneId == 1) {
+        jCompleted += 1;
+        if (jCompleted == 3) latchSyncRng();
+    } else if (sceneId == 2) {
+        if (slotApply[idx] == 1) {
+            kSkinnedDone += 1;
+        } else {
+            kCtrlWarpDone = 1;
+            ctrlPylon1 = u;
+            latchSyncRng();
+        }
+    } else if (stressMode == 1) {
+        stressWarpsDone += 1;
+        if (stressWarpsDone == 4) {
+            stressPhase = 2;
+            stressSub = 0;
+            latchSyncRng();
+        }
+    }
+}
+
+function stepBuilderQueue() {
+    const curNext = dwread(NEXT_UNIT);
+
+    if (activeJob < jobCount) {
+        const st = slotState[activeJob];
+        if (st == 1) {
+            if (jobCooldown > 0) {
+                jobCooldown -= 1;
+            } else if (T.isAliveUnit(builder) == 1) {
+                orderProbeBuild(builder, slotX[activeJob], slotY[activeJob]);
+                slotState[activeJob] = 2;
+                jobOrderAge = 0;
+            }
+        } else if (st == 2) {
+            jobOrderAge += 1;
+            var cand = 0;
+            if (T.isAliveUnit(builder) == 1) {
+                if (bread(builder + 0x4D) == ORDER_PROTOSS_BUILD && bread(builder + 0x4E) == 3) {
+                    cand = dwread(builder + 0x5C);
+                }
+            }
+            if (cand == 0 && prevNextUnit != curNext) {
+                if (T.isWarpingBuilding(prevNextUnit) == 1 && wread(prevNextUnit + 0x64) == PYLON) {
+                    if (isTrackedUnit(prevNextUnit) == 0) cand = prevNextUnit;
+                }
+            }
+            if (cand != 0 && T.isWarpingBuilding(cand) == 1 && wread(cand + 0x64) == PYLON && isTrackedUnit(cand) == 0) {
+                slotUnit[activeJob] = cand;
+                slotState[activeJob] = 3;
+                activeJob += 1;
+                if (stressMode == 1) jobCooldown = 8;
+                else jobCooldown = 10;
+            } else if (jobOrderAge >= 6 && T.isAliveUnit(builder) == 1) {
+                if (bread(builder + 0x4D) != ORDER_PROTOSS_BUILD) {
+                    slotState[activeJob] = 1;
+                }
+            }
+        }
+    } else if (jobCount > 0 && probeParked == 0) {
+        if (T.isAliveUnit(builder) == 1 && bread(builder + 0x4D) != ORDER_PROTOSS_BUILD) {
+            orderMove(builder, 960, 928);
+            probeParked = 1;
+        }
+    }
+
+    for (var i = 0; i < jobCount; i++) {
+        if (slotState[i] == 3) {
+            const u = slotUnit[i];
+            if (T.isWarpCompleted(u) == 1) {
+                slotState[i] = 4;
+                onBuildingCompleted(i);
+            }
+        }
+    }
+
+    prevNextUnit = dwread(NEXT_UNIT);
+}
+
+function tickStressTail() {
+    if (stressPhase == 2) {
+        stressSub += 1;
+        if (stressSub == 8 && swapRestorePending == 0) {
+            rectLoc(L_WORK, 984, 780, 1320, 1080);
+            KillUnitAt(All, PYLON, L_WORK, P1);
+            stressPhase = 3;
+            stressSub = 0;
+        }
+    } else if (stressPhase == 3) {
+        stressSub += 1;
+        if (stressSub >= 12) {
+            var allDead = 1;
+            for (var i = 0; i < 4; i++) {
+                if (T.isAliveUnit(slotUnit[i]) != 0) allDead = 0;
+            }
+            if (allDead == 1) {
+                stressKillClean = 1;
+                latchSyncRng();
+                if (stressGuardMask == 63 && stressWarpsDone == 4 && totalRestores == totalSwapTicks) {
+                    stressDone = 1;
+                }
+                stressPhase = 4;
+            } else if (stressSub >= 48) {
+                stressPhase = 4;
+            }
+        }
+    }
+}
+
+function stepFrame() {
+    pollLocalKeys();
+    const cmd = consumeSyncCommand();
+    if (cmd == 1) {
+        if (stressMode == 0) startSceneJ();
+    } else if (cmd == 2) {
+        if (stressMode == 0) startSceneK();
+    } else if (cmd == 3) {
+        if (stressMode == 0) resetStage();
+    } else if (cmd == 4) {
+        enterStressMode();
+    }
+
+    t += 1;
+    if (t == 6 && sceneId == 0 && resetCount == 0 && stressMode == 0) {
+        startSceneJ();
+    }
+
+    stepBuilderQueue();
+    if (stressMode == 1) {
+        tickStressTail();
+    }
+}
+
+function findCompletionBuilding() {
+    for (var i = 0; i < jobCount; i++) {
+        if (slotState[i] == 3 && slotApply[i] == 1) {
+            const u = slotUnit[i];
+            if (T.isWarpCompletionTick(u) == 1) {
+                activeSwapIdx = i;
+                return u;
+            }
+        }
+    }
+    return 0;
+}
+
+function getSkinImageP1() {
+    return slotSkinP1[activeSwapIdx];
+}
+
+function getSkinImageP2() {
+    return slotSkinP2[activeSwapIdx];
+}
+
+function needsSkinRestore() {
+    return swapRestorePending;
+}
+
+function clearSkinRestore() {
+    swapRestorePending = 0;
+    totalRestores += 1;
+}
+
+function onSkinArmed() {
+    swapRestorePending = 1;
+    totalSwapTicks += 1;
+    // 로컬 관측 전용: 실제 sprites.dat[0][214]에 기록된 이 창의 이미지 번호를 기록한다.
+    const applied = T.readSpriteImage(TARGET_SPRITE);
+    locAppliedImg = applied;
+    if (applied == IMG_CANNON) locSwapObservedMask |= 1;
+    else if (applied == IMG_PYLON) locSwapObservedMask |= 2;
+    else if (applied == IMG_GATEWAY) locSwapObservedMask |= 4;
+    else if (applied == IMG_OBSERVATORY) locSwapObservedMask |= 8;
+    else if (applied == IMG_ROBO) locSwapObservedMask |= 16;
+    else if (applied == IMG_ARCHIVES) locSwapObservedMask |= 32;
+}
+
+function countControlAlive() {
+    var n = 0;
+    if (T.isAliveUnit(ctrlPylon0) == 1) n += 1;
+    if (T.isAliveUnit(ctrlPylon1) == 1) n += 1;
+    return n;
+}
+
+function computeSyncUnitHash() {
+    var h = 11;
+    if (T.isAliveUnit(ctrlPylon0) == 1) {
+        h = (h * 31 + wread(ctrlPylon0 + 0x28) + wread(ctrlPylon0 + 0x2A) + wread(ctrlPylon0 + 0x64)) & 0xFFFF;
+    }
+    if (T.isAliveUnit(ctrlPylon1) == 1) {
+        h = (h * 31 + wread(ctrlPylon1 + 0x28) + wread(ctrlPylon1 + 0x2A) + wread(ctrlPylon1 + 0x64)) & 0xFFFF;
+    }
+    for (var i = 0; i < jobCount; i++) {
+        const u = slotUnit[i];
+        if (T.isAliveUnit(u) == 1) {
+            h = (h * 31 + wread(u + 0x28) + wread(u + 0x2A) + wread(u + 0x64) + T.isWarpCompleted(u)) & 0xFFFF;
+        }
+    }
+    return h;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, sceneId, 201);
+    SetDeaths(P8, SetTo, locAppliedImg, 202);
+    SetDeaths(P8, SetTo, T.readSpriteImage(TARGET_SPRITE), 203);
+    SetDeaths(P8, SetTo, jCompleted, 204);
+    SetDeaths(P8, SetTo, kSkinnedDone, 205);
+    SetDeaths(P8, SetTo, kCtrlWarpDone, 206);
+    SetDeaths(P8, SetTo, totalSwapTicks, 207);
+    SetDeaths(P8, SetTo, totalRestores, 208);
+    SetDeaths(P8, SetTo, resetCount, 209);
+    SetDeaths(P8, SetTo, countControlAlive(), 210);
+    SetDeaths(P8, SetTo, syncRngLo16, 211);
+    SetDeaths(P8, SetTo, syncRngHi16, 212);
+    SetDeaths(P8, SetTo, stressGuardMask, 213);
+    SetDeaths(P8, SetTo, stressWarpsDone, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressKillClean, 216);
+    SetDeaths(P8, SetTo, locSwapObservedMask, 217);
+    SetDeaths(P8, SetTo, computeSyncUnitHash(), 218);
+    SetDeaths(P8, SetTo, stressMode, 219);
+}
+
+function drawHud() {
+    if (locFlashTick > 0) {
+        locFlashTick -= 1;
+        if (locFlashTick == 0) locFlashSlot = 255;
+    }
+
+    if (stressMode == 0) {
+        const me = dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (me == 0) {
+            if (sceneId == 1) {
+                eprintf("\x03[P1 View] \x04Right Skin: \x07Photon Cannon   \x04Left: \x03Control Pylon   \x04Warps: \x07{}/3", jCompleted);
+            } else if (sceneId == 2) {
+                eprintf("\x03[P1 View] \x04Right Skin: \x07Gateway   \x04Left: \x03Control Pylon   \x04Warps: \x07{}/2", kSkinnedDone);
+            } else {
+                eprintf("\x03[P1 View] \x04Left: \x03Control Pylon   \x04Status: \x07Reset & Restored");
+            }
+        } else {
+            if (sceneId == 1) {
+                eprintf("\x03[P2 View] \x04Right Skin: \x07Pylon   \x04Left: \x03Control Pylon   \x04Warps: \x07{}/3", jCompleted);
+            } else if (sceneId == 2) {
+                eprintf("\x03[P2 View] \x04Right Skin: \x07Observatory   \x04Left: \x03Control Pylon   \x04Warps: \x07{}/2", kSkinnedDone);
+            } else {
+                eprintf("\x03[P2 View] \x04Left: \x03Control Pylon   \x04Status: \x07Reset & Restored");
+            }
+        }
+
+        if (locFlashSlot == 0 || sceneId == 1) {
+            printAt(10, "\x07[J] Cannon / Pylon   \x04[K] Gateway / Observatory   [L] Reset");
+        } else if (locFlashSlot == 1 || sceneId == 2) {
+            printAt(10, "\x04[J] Cannon / Pylon   \x07[K] Gateway / Observatory   \x04[L] Reset");
+        } else if (locFlashSlot == 2 || sceneId == 0) {
+            printAt(10, "\x04[J] Cannon / Pylon   [K] Gateway / Observatory   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Cannon / Pylon   [K] Gateway / Observatory   [L] Reset");
+        }
+
+        setcurpl(cp);
+    }
+
+    observe();
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-75","table":"orders","index":75,"name":"Is Researching Technology","does":"건물이 연구를 진행함. 남은 시간(CUnit+0xC6)을 프레임마다 1씩 줄이고, 0이 되면 기술을 완료로 기록함","ends":"연구가 끝나거나 연구할 기술이 없으면 다음 오더로 넘어감(AI 유닛은 Script (Computer)(156))","runs":"프레임마다"}

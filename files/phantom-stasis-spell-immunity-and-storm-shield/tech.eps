@@ -1,0 +1,103 @@
+// phantom-stasis-spell-immunity-and-storm-shield: Pure core technique module
+// Global DAT writes: 0B (reads units.dat[22] only for fixed-invincible species guard)
+// 1) Storm Shield (+0x11B = 255): 85s (2,040f) Psionic Storm immunity with zero control/attack side effects
+// 2) Phantom Stasis (+0x119 = 2..255): zero-overlay rail march spell immunity (EMP/single-target spells/SCV repair)
+// 3) 1-Tick Invincibility Strip (+0x119 = 1, +0x122 = 7): official engine trigger-invincibility removal
+
+const CUNIT_BASE                 = 0x59CCA8;
+const CUNIT_END                  = 0x6283E8;
+const UNITS_ADV_FLAGS            = 0x664080; // units.dat[22] Advanced Flags (4B x 228, read-only)
+
+const UNIT_FLAG_FIXED_INVINCIBLE = 0x20000000; // units.dat[22] bit 29: permanently invincible species
+const STATUS_INVINCIBLE          = 0x04000000; // CUnit+0xDC bit 26: runtime / trigger invincibility
+const STATUS_HALLUCINATION       = 0x40000000; // CUnit+0xDC bit 30: hallucination flag
+
+const STORM_SHIELD_MAX           = 255;        // 255 * 8 frames = 2,040 frames (~85s at Fastest)
+const PHANTOM_STASIS_MIN         = 2;          // Minimum active duration (1 expires on next 8f cycle)
+const CYCLE_TRIGGER_NOW          = 7;          // CUnit+0x122 = 7 fires the 8-frame status tick next frame
+
+// 4-way CUnit bounds and liveness guard
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Check whether unit is a hallucination (EMP kills hallucinations prior to stasis check)
+function isHallucination(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & STATUS_HALLUCINATION) != 0) ? 1 : 0;
+}
+
+// Check runtime invincibility bit (CUnit+0xDC bit 26)
+function isInvincibleUnit(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & STATUS_INVINCIBLE) != 0) ? 1 : 0;
+}
+
+// Check whether species has permanent fixed-invincible flag in units.dat[22]
+function isFixedInvincibleSpecies(uid) {
+    if (uid >= 228) return 1;
+    return ((dwread(UNITS_ADV_FLAGS + uid * 4) & UNIT_FLAG_FIXED_INVINCIBLE) != 0) ? 1 : 0;
+}
+
+// Only species without units.dat[22] bit 29 allow engine trigger-invincibility stripping
+function canStripInvincibility(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (isFixedInvincibleSpecies(uid) != 0) return 0;
+    return 1;
+}
+
+// 1) Inject 85s Psionic Storm Shield (+0x11B = 1..255)
+// Blocks Psionic Storm damage without overwriting timer; zero overlay and zero movement/attack penalty
+function applyStormShield(u, ticks) {
+    if (isUnitAlive(u) == 0 || ticks == 0) return 0;
+    if (ticks > STORM_SHIELD_MAX) ticks = STORM_SHIELD_MAX;
+    bwrite(u + 0x11B, ticks);
+    return 1;
+}
+
+// Read remaining Psionic Storm shield timer (each unit = 8 frames)
+function getStormShieldTicks(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return bread(u + 0x11B);
+}
+
+// 2) Inject Phantom Stasis (+0x119 = 2..255) on a real (non-hallucination) unit
+// Preserves pre-issued locomotion and normal-attack damage while blocking EMP, single-target spells, and repair
+// NOTE: Own orders, weapon fire, right-click control, drag selection, and detection are disabled while > 0
+function applyPhantomStasis(u, ticks) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (isHallucination(u) != 0) return 0;
+    if (ticks < PHANTOM_STASIS_MIN) return 0;
+    if (ticks > 255) ticks = 255;
+    bwrite(u + 0x119, ticks);
+    return 1;
+}
+
+// Read remaining Phantom Stasis timer (each unit = 8 frames)
+function getPhantomStasisTicks(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return bread(u + 0x119);
+}
+
+// Safe Phantom Stasis release via 1-tick natural engine expiry (+0x119 = 1, +0x122 = 7)
+// Never clear +0x119 directly to 0, so official UI/selection cleanup runs cleanly on expiry
+function releasePhantomStasis(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x119) == 0) return 0;
+    bwrite(u + 0x119, 1);
+    bwrite(u + 0x122, CYCLE_TRIGGER_NOW);
+    return 1;
+}
+
+// 3) 1-tick official engine trigger-invincibility strip (+0x119 = 1, +0x122 = 7)
+// Clears CUnit+0xDC bit 26 on the next frame for non-fixed-invincible species with NULL-safe overlay return
+function stripTriggerInvincibility(u) {
+    if (canStripInvincibility(u) == 0) return 0;
+    if (isInvincibleUnit(u) == 0) return 0;
+    bwrite(u + 0x119, 1);
+    bwrite(u + 0x122, CYCLE_TRIGGER_NOW);
+    return 1;
+}

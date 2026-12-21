@@ -1,0 +1,784 @@
+// warpflash-airburst-timebomb-chain: arena setup, key controls, HUD, P8 telemetry, F12 stress & ablation
+import tech as T;
+
+// --- Shared stage helpers ---
+const NEXT_UNIT    = 0x628438;
+const BULLET_COUNT = 0x64DEBC; // Native active CBullet pool count (4B RW)
+const VK_ARRAY     = 0x596A18; // Local virtual key table (1P interactive stage.eps only)
+const KEY_J        = 0x4A;     // [J] Short-range crater time-bomb volley
+const KEY_K        = 0x4B;     // [K] Long-range mid-air airburst + homing morph volley
+const KEY_L        = 0x4C;     // [L] Reset arena
+const KEY_STRESS   = 0x7B;     // [F12] Internal stress + live ablation checks (P8 219 = 1)
+
+const UNITS_FLAGS   = 0x664080; // units.dat[22] special ability flags (4B x 228)
+const UNITS_GND_WEP = 0x6636B8; // units.dat[17] ground weapon (1B x 228)
+const UNITS_AIR_WEP = 0x6616E0; // units.dat[19] air weapon (1B x 228)
+
+const UID_MARINE    = 0;
+const UID_VULTURE   = 2;
+const UID_RAYNOR    = 19;
+const UID_ZERGLING  = 37;
+const UID_ZEALOT    = 65;
+
+const MARINE_MAX_HP = 40 * 256;
+const LING_MAX_HP   = 35 * 256;
+const ZEALOT_MAX_HP = 100 * 256;
+const ZEALOT_MAX_SH = 60 * 256;
+
+// Arena sectors (default sector 0 centered at (1024, 980))
+const SEC_CAM_X     = [1024, 1024, 420, 1620];
+const SEC_CAM_Y     = [980,  400,  400, 400];
+const SEC_REVEALED  = EUDArray(4);
+
+const ST_CAM_X      = 1620;
+const ST_CAM_Y      = 1580;
+var stRevealed      = 0;
+
+const _keyPrev      = EUDArray(8);
+var keyFlashSlot    = -1;
+var keyFlashTick    = 0;
+
+var t               = 0;
+var arenaSlot       = 0;
+var camX            = 1024;
+var camY            = 980;
+var pendingTopAt    = 0;
+var pendingBotAt    = 0;
+
+// Public arena units & firing states
+var topLeftVult     = 0;
+var topL_M0         = 0;
+var topL_M1         = 0;
+var topL_M2         = 0;
+
+var topRightRaynor  = 0;
+var topR_M0         = 0;
+var topR_M1         = 0;
+var topR_M2         = 0;
+
+var botVult         = 0;
+var botZ0           = 0;
+var botZ1           = 0;
+var botZealot       = 0;
+
+var topArmed        = 0;
+var topLFired       = 0;
+var topRFired       = 0;
+var topLShotTick    = 0;
+var topRShotTick    = 0;
+
+var botArmed        = 0;
+var botFired        = 0;
+var botShotTick     = 0;
+var botZealotStop   = 0;
+
+// Damage tracking state
+var prevTopLSum     = 0;
+var topLHit1Tick    = 0;
+var topLHit2Tick    = 0;
+var prevZealotTotal = 0;
+
+// Public telemetry (Deaths P8 200..210)
+var obsLaneAHit1Dmg      = 0;
+var obsLaneAHit2Dmg      = 0;
+var obsLaneAHit2Gap      = 0;
+var obsCtrlAdjDmg        = 0;
+var obsCtrlPrimDmg       = 0;
+var obsLaneBScreenDmg    = 0;
+var obsLaneBZealotPreDmg = 0;
+var obsLaneBZealotDmg    = 0;
+var obsActiveBullets     = 0;
+
+// Internal stress + live ablation state (Deaths P8 219 == 1 only, P8 208 & 211..215)
+var stPhase         = 0;
+var stTick          = 0;
+var stSub           = 0;
+var stMask          = 0;
+var stPeakBullets   = 0;
+var stEndBullets    = 0;
+var stRestoreOk     = 0;
+var stDone          = 0;
+
+var stV1            = 0;
+var stTgt1          = 0;
+var stScr1          = 0;
+var stScr2          = 0;
+var stV1Fired       = 0;
+var stLaunch1       = 0;
+var stDrain1        = 0;
+
+var stV2            = 0;
+var stM0            = 0;
+var stM1            = 0;
+var stM2            = 0;
+var stV2Fired       = 0;
+var stLaunch2       = 0;
+
+const stSalvoV      = EUDArray(6);
+const stSalvoT      = EUDArray(6);
+const stSalvoFired  = EUDArray(6);
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function immobilizeInPlace(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF); // Clear CanMove so dummy never flees on hit
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function moveUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function fireSingleShot(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    dwwrite(sh + 0xDC, dwread(sh + 0xDC) & 0xF7FFFFFF); // Clear bit 27 so AttackUnit never auto-switches target
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    dwwrite(sh + 0x7C, 0);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function unitHp(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08);
+}
+
+function unitShields(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x60);
+}
+
+function ensureSectorVision(slot) {
+    if (SEC_REVEALED[slot] != 0) return;
+    const cx = SEC_CAM_X[slot];
+    const cy = SEC_CAM_Y[slot];
+    boxLoc($L("Location 1"), cx - 160, cy - 40, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), cx,       cy - 40, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), cx + 160, cy - 40, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    SEC_REVEALED[slot] = 1;
+}
+
+function clearPublicUnits() {
+    RemoveUnit(UID_VULTURE, P1);
+    RemoveUnit(UID_RAYNOR, P1);
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_ZEALOT, P2);
+    topLeftVult = 0; topL_M0 = 0; topL_M1 = 0; topL_M2 = 0;
+    topRightRaynor = 0; topR_M0 = 0; topR_M1 = 0; topR_M2 = 0;
+    botVult = 0; botZ0 = 0; botZ1 = 0; botZealot = 0;
+}
+
+function spawnArena() {
+    camX = SEC_CAM_X[arenaSlot];
+    camY = SEC_CAM_Y[arenaSlot];
+    ensureSectorVision(arenaSlot);
+
+    const topY = camY - 104;
+    const botY = camY + 48;
+
+    // Top-Left: Vulture (W4 WarpFlash torpedo) vs cluster of 3 immobile Marines (d = 84 px < 120 px)
+    topLeftVult = spawnPtr(UID_VULTURE, P1, camX - 188, topY);
+    if (isAlive(topLeftVult) == 1) {
+        holdUnit(topLeftVult);
+        bwrite(topLeftVult + 0x55, 240);
+    }
+    topL_M0 = spawnPtr(UID_MARINE, P2, camX - 104, topY);
+    topL_M1 = spawnPtr(UID_MARINE, P2, camX - 104, topY - 34);
+    topL_M2 = spawnPtr(UID_MARINE, P2, camX - 104, topY + 34);
+    immobilizeInPlace(topL_M0);
+    immobilizeInPlace(topL_M1);
+    immobilizeInPlace(topL_M2);
+
+    // Top-Right Control: Raynor Vulture (W5 vanilla) vs identical cluster of 3 immobile Marines
+    topRightRaynor = spawnPtr(UID_RAYNOR, P1, camX + 72, topY);
+    if (isAlive(topRightRaynor) == 1) {
+        holdUnit(topRightRaynor);
+        bwrite(topRightRaynor + 0x55, 240);
+    }
+    topR_M0 = spawnPtr(UID_MARINE, P2, camX + 156, topY);
+    topR_M1 = spawnPtr(UID_MARINE, P2, camX + 156, topY - 34);
+    topR_M2 = spawnPtr(UID_MARINE, P2, camX + 156, topY + 34);
+    immobilizeInPlace(topR_M0);
+    immobilizeInPlace(topR_M1);
+    immobilizeInPlace(topR_M2);
+
+    // Bottom Lane: Long-range Vulture -> fleeing Zealot (d = 168 px) with 2 mid-path screening Zerglings
+    botVult = spawnPtr(UID_VULTURE, P1, camX - 208, botY);
+    if (isAlive(botVult) == 1) {
+        holdUnit(botVult);
+        bwrite(botVult + 0x55, 240);
+    }
+    botZ0 = spawnPtr(UID_ZERGLING, P2, camX - 84, botY - 18);
+    botZ1 = spawnPtr(UID_ZERGLING, P2, camX - 84, botY + 38);
+    immobilizeInPlace(botZ0);
+    immobilizeInPlace(botZ1);
+
+    botZealot = spawnPtr(UID_ZEALOT, P2, camX - 40, botY);
+    if (isAlive(botZealot) == 1) {
+        dwwrite(botZealot + 0x08, ZEALOT_MAX_HP);
+        dwwrite(botZealot + 0x60, ZEALOT_MAX_SH);
+        holdUnit(botZealot);
+    }
+
+    topArmed        = 0;
+    topLFired       = 0;
+    topRFired       = 0;
+    topLShotTick    = 0;
+    botArmed        = 0;
+    botFired        = 0;
+    botShotTick     = 0;
+    botZealotStop   = 0;
+
+    prevTopLSum     = MARINE_MAX_HP * 3;
+    topLHit1Tick    = 0;
+    topLHit2Tick    = 0;
+    prevZealotTotal = ZEALOT_MAX_HP + ZEALOT_MAX_SH;
+
+    obsLaneAHit1Dmg      = 0;
+    obsLaneAHit2Dmg      = 0;
+    obsLaneAHit2Gap      = 0;
+    obsCtrlAdjDmg        = 0;
+    obsCtrlPrimDmg       = 0;
+    obsLaneBScreenDmg    = 0;
+    obsLaneBZealotPreDmg = 0;
+    obsLaneBZealotDmg    = 0;
+    obsActiveBullets     = dwread(BULLET_COUNT);
+
+    lookAt($L("Location 1"), camX, camY);
+}
+
+function updateShooters() {
+    if (isAlive(topLeftVult) == 1) {
+        if (topArmed == 0) {
+            bwrite(topLeftVult + 0x55, 240);
+        } else if (topLFired == 0 && bread(topLeftVult + 0x55) > 0) {
+            topLFired = 1;
+            topLShotTick = t;
+            bwrite(topLeftVult + 0x55, 240);
+        } else if (topLFired == 1) {
+            bwrite(topLeftVult + 0x55, 240);
+            if (t == topLShotTick + 4) holdUnit(topLeftVult);
+        }
+    }
+
+    if (isAlive(topRightRaynor) == 1) {
+        if (topArmed == 0) {
+            bwrite(topRightRaynor + 0x55, 240);
+        } else if (topRFired == 0 && bread(topRightRaynor + 0x55) > 0) {
+            topRFired = 1;
+            topRShotTick = t;
+            bwrite(topRightRaynor + 0x55, 240);
+        } else if (topRFired == 1) {
+            bwrite(topRightRaynor + 0x55, 240);
+            if (t == topRShotTick + 4) holdUnit(topRightRaynor);
+        }
+    }
+
+    if (isAlive(botVult) == 1) {
+        if (botArmed == 0) {
+            bwrite(botVult + 0x55, 240);
+        } else if (botFired == 0 && bread(botVult + 0x55) > 0) {
+            botFired = 1;
+            botShotTick = t;
+            bwrite(botVult + 0x55, 240);
+            // Begin southeast kiting curve on exact torpedo launch tick
+            moveUnit(botZealot, camX + 38, camY + 102);
+        } else if (botFired == 1) {
+            bwrite(botVult + 0x55, 240);
+            if (t == botShotTick + 4) holdUnit(botVult);
+            if (botZealotStop == 0 && isAlive(botZealot) == 1) {
+                if ((wread(botZealot + 0x28) >= camX + 34 && wread(botZealot + 0x2A) >= camY + 98) || t >= botShotTick + 54) {
+                    botZealotStop = 1;
+                    immobilizeInPlace(botZealot);
+                }
+            }
+        }
+    }
+}
+
+function trackTelemetry() {
+    obsActiveBullets = dwread(BULLET_COUNT);
+
+    // 1) Top-Left Lane A: capture Hit #1, Hit #2 aftershock delta, and exact frame gap
+    const curTopLSum = unitHp(topL_M0) + unitHp(topL_M1) + unitHp(topL_M2);
+    if (prevTopLSum > curTopLSum) {
+        const dropPts = (prevTopLSum - curTopLSum) / 256;
+        if (topLHit1Tick == 0) {
+            topLHit1Tick = t;
+            obsLaneAHit1Dmg += dropPts;
+        } else if (t < topLHit1Tick + 20) {
+            obsLaneAHit1Dmg += dropPts;
+        } else {
+            if (topLHit2Tick == 0) {
+                topLHit2Tick = t;
+                obsLaneAHit2Gap = t - topLHit1Tick;
+            }
+            obsLaneAHit2Dmg += dropPts;
+        }
+        prevTopLSum = curTopLSum;
+    }
+
+    // 2) Top-Right Control (Raynor W5): primary hit vs 2 adjacent Marines
+    const rPrimHp = unitHp(topR_M0);
+    if (MARINE_MAX_HP > rPrimHp) obsCtrlPrimDmg = (MARINE_MAX_HP - rPrimHp) / 256;
+    else obsCtrlPrimDmg = 0;
+
+    const rAdjSum = unitHp(topR_M1) + unitHp(topR_M2);
+    const rAdjMax = MARINE_MAX_HP * 2;
+    if (rAdjMax > rAdjSum) obsCtrlAdjDmg = (rAdjMax - rAdjSum) / 256;
+    else obsCtrlAdjDmg = 0;
+
+    // 3) Bottom Lane B: mid-air screening Zerglings damage (Airburst #1)
+    const zSum = unitHp(botZ0) + unitHp(botZ1);
+    const zMax = LING_MAX_HP * 2;
+    if (zMax > zSum) obsLaneBScreenDmg = (zMax - zSum) / 256;
+    else obsLaneBScreenDmg = 0;
+
+    // 4) Bottom Lane B: fleeing Zealot damage (distinguishes pre-morph <= +54f vs morph homing hit > +54f)
+    const curZealotTotal = unitHp(botZealot) + unitShields(botZealot);
+    if (prevZealotTotal > curZealotTotal) {
+        const zDrop = prevZealotTotal - curZealotTotal;
+        if (zDrop >= 512) {
+            const zPts = zDrop / 256;
+            if (botFired != 0 && t <= botShotTick + 54) {
+                obsLaneBZealotPreDmg += zPts;
+            } else {
+                obsLaneBZealotDmg += zPts;
+            }
+        }
+    }
+    prevZealotTotal = curZealotTotal;
+}
+
+// --- Stage control API called from main.eps ---
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // Disarm P2 dummy unit types and disable Zergling regen so HP telemetry is exact
+    bwrite(UNITS_GND_WEP + UID_MARINE, 130);
+    bwrite(UNITS_AIR_WEP + UID_MARINE, 130);
+    bwrite(UNITS_GND_WEP + UID_ZERGLING, 130);
+    bwrite(UNITS_AIR_WEP + UID_ZERGLING, 130);
+    dwwrite(UNITS_FLAGS + UID_ZERGLING * 4, dwread(UNITS_FLAGS + UID_ZERGLING * 4) & 0xFFFFFF7F);
+    bwrite(UNITS_GND_WEP + UID_ZEALOT, 130);
+    bwrite(UNITS_AIR_WEP + UID_ZEALOT, 130);
+
+    arenaSlot = 0;
+    pendingTopAt = 0;
+    pendingBotAt = 0;
+    spawnArena();
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function isPendingAutoTop() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (pendingTopAt > 0 && t == pendingTopAt) {
+        pendingTopAt = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function isPendingAutoBot() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (pendingBotAt > 0 && t == pendingBotAt) {
+        pendingBotAt = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedFireShort() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedFireLong() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function fireShortRangeVolley() {
+    if (isAlive(topLeftVult) == 0 || isAlive(topL_M0) == 0) return;
+    topArmed = 1;
+    topLFired = 0;
+    topRFired = 0;
+    fireSingleShot(topLeftVult, topL_M0);
+    if (isAlive(topRightRaynor) == 1 && isAlive(topR_M0) == 1) {
+        fireSingleShot(topRightRaynor, topR_M0);
+    }
+}
+
+function fireLongRangeVolley() {
+    if (isAlive(botVult) == 0 || isAlive(botZealot) == 0) return;
+    botArmed = 1;
+    botFired = 0;
+    botZealotStop = 0;
+    fireSingleShot(botVult, botZealot);
+}
+
+function resetArena() {
+    clearPublicUnits();
+    // Stay in place on clean reset (zero camera jump); rotate only if mid-flight bullets remain
+    if (dwread(BULLET_COUNT) > 0) {
+        arenaSlot = (arenaSlot + 1) & 3;
+    }
+    spawnArena();
+    pendingTopAt = t + 6;
+    pendingBotAt = t + 14;
+}
+
+// --- Internal stress & live ablation checks (Deaths P8 219 == 1 only) ---
+function tickStress() {
+    stTick += 1;
+
+    // Phase 0: clean public arena + validate all 6 technique safety/leak guards (bit 0)
+    if (stPhase == 0) {
+        clearPublicUnits();
+        if (dwread(BULLET_COUNT) > 0 && stTick < 120) return;
+
+        if (stRevealed == 0) {
+            boxLoc($L("Location 1"), ST_CAM_X - 140, ST_CAM_Y - 60, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            boxLoc($L("Location 1"), ST_CAM_X + 140, ST_CAM_Y - 60, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            boxLoc($L("Location 1"), ST_CAM_X,       ST_CAM_Y + 120, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            stRevealed = 1;
+        }
+        lookAt($L("Location 1"), ST_CAM_X, ST_CAM_Y);
+
+        stMask = 0;
+        if (
+            T.checkGuards() == 1 &&
+            T.setCraterScript(T.SCR_CRATER_EMP, 9) == 0 &&
+            T.setCraterScript(500, T.DRAW_WARPFLASH) == 0 &&
+            T.setCraterScript(T.SCR_CRATER_EMP, 18) == 0 &&
+            T.setSplashRadius(0) == 0 &&
+            T.setTorpedoSpeed(8533) == 0
+        ) {
+            stMask |= 1;
+        }
+        stPhase = 1;
+        stSub = 0;
+        stDrain1 = 0;
+        return;
+    }
+
+    // Phase 1: Live Ablation #1 — images.dat[1][541] = 1 (turn-reset delays mid-air airburst while curving, bit 1)
+    if (stPhase == 1) {
+        stSub += 1;
+        if (stDrain1 != 0) {
+            if (dwread(BULLET_COUNT) == 0 || stSub >= 180) {
+                stPhase = 2;
+                stSub = 0;
+            }
+            return;
+        }
+        if (stSub == 1) {
+            bwrite(T.IMAGES_TURNS + T.IMG_TORPEDO, 1);
+            stV1   = spawnPtr(UID_VULTURE, P1, ST_CAM_X - 110, ST_CAM_Y);
+            stTgt1 = spawnPtr(UID_ZEALOT, P2, ST_CAM_X + 60, ST_CAM_Y - 56);
+            stScr1 = spawnPtr(UID_ZERGLING, P2, ST_CAM_X + 4, ST_CAM_Y - 12);
+            stScr2 = spawnPtr(UID_ZERGLING, P2, ST_CAM_X + 4, ST_CAM_Y + 28);
+            if (isAlive(stV1) == 1) { holdUnit(stV1); bwrite(stV1 + 0x55, 240); }
+            if (isAlive(stTgt1) == 1) { holdUnit(stTgt1); }
+            immobilizeInPlace(stScr1);
+            immobilizeInPlace(stScr2);
+            stV1Fired = 0;
+            stLaunch1 = 0;
+        }
+        if (stSub == 4) {
+            fireSingleShot(stV1, stTgt1);
+        }
+        if (stSub >= 4 && isAlive(stV1) == 1) {
+            if (stV1Fired == 0 && bread(stV1 + 0x55) > 0) {
+                stV1Fired = 1;
+                stLaunch1 = stSub;
+                bwrite(stV1 + 0x55, 240);
+                // Run straight south across flight line so homing torpedo keeps turning
+                moveUnit(stTgt1, ST_CAM_X + 60, ST_CAM_Y + 136);
+            } else if (stV1Fired == 1) {
+                bwrite(stV1 + 0x55, 240);
+                if (stSub == stLaunch1 + 4) holdUnit(stV1);
+            }
+        }
+        if ((stV1Fired == 1 && stSub == stLaunch1 + 52) || stSub == 72) {
+            // Turn-reset postponed the 48f fuse past +52f -> screening Zerglings still at full HP
+            if (unitHp(stScr1) == LING_MAX_HP && unitHp(stScr2) == LING_MAX_HP) {
+                stMask |= 2;
+            }
+            bwrite(T.IMAGES_TURNS + T.IMG_TORPEDO, 0);
+            RemoveUnit(UID_VULTURE, P1);
+            RemoveUnit(UID_ZEALOT, P2);
+            RemoveUnit(UID_ZERGLING, P2);
+            stDrain1 = 1;
+        }
+        return;
+    }
+
+    // Phase 2: Live Ablation #2 — weapons.dat[10][4] = 1 (single-target: 0 splash & post-kill aftershock aborts, bit 2)
+    if (stPhase == 2) {
+        stSub += 1;
+        if (stSub == 1) {
+            bwrite(T.WEP_EXPLOSION + T.WEP_VULTURE, 1);
+            stV2 = spawnPtr(UID_VULTURE, P1, ST_CAM_X - 84, ST_CAM_Y);
+            stM0 = spawnPtr(UID_MARINE, P2, ST_CAM_X, ST_CAM_Y);
+            stM1 = spawnPtr(UID_MARINE, P2, ST_CAM_X, ST_CAM_Y - 32);
+            stM2 = spawnPtr(UID_MARINE, P2, ST_CAM_X, ST_CAM_Y + 32);
+            if (isAlive(stV2) == 1) { holdUnit(stV2); bwrite(stV2 + 0x55, 240); }
+            immobilizeInPlace(stM0);
+            immobilizeInPlace(stM1);
+            immobilizeInPlace(stM2);
+            // Set primary HP to 15 so Hit #1 kills it and clears bullet target pointer
+            if (isAlive(stM0) == 1) dwwrite(stM0 + 0x08, 15 * 256);
+            stV2Fired = 0;
+            stLaunch2 = 0;
+        }
+        if (stSub == 4) {
+            fireSingleShot(stV2, stM0);
+        }
+        if (stSub >= 4 && isAlive(stV2) == 1) {
+            if (stV2Fired == 0 && bread(stV2 + 0x55) > 0) {
+                stV2Fired = 1;
+                stLaunch2 = stSub;
+                bwrite(stV2 + 0x55, 240);
+            } else if (stV2Fired == 1) {
+                bwrite(stV2 + 0x55, 240);
+                if (stSub == stLaunch2 + 4) holdUnit(stV2);
+            }
+        }
+        if ((stV2Fired == 1 && stSub >= stLaunch2 + 95) || stSub >= 115) {
+            if (
+                isAlive(stM0) == 0 &&
+                unitHp(stM1) == MARINE_MAX_HP &&
+                unitHp(stM2) == MARINE_MAX_HP &&
+                dwread(BULLET_COUNT) == 0
+            ) {
+                stMask |= 4;
+            }
+            bwrite(T.WEP_EXPLOSION + T.WEP_VULTURE, 3);
+            RemoveUnit(UID_VULTURE, P1);
+            RemoveUnit(UID_MARINE, P2);
+            stPhase = 3;
+            stSub = 0;
+        }
+        return;
+    }
+
+    // Phase 3: Exact 9-address restoreAll() + 6-torpedo concurrent burst zero-leak verification (bit 3)
+    if (stPhase == 3) {
+        stSub += 1;
+        if (stSub == 1) {
+            T.restoreAll();
+            if (
+                dwread(T.WEP_FLINGY + T.WEP_VULTURE * 4) == 145 &&
+                bread(T.WEP_BEHAVIOR + T.WEP_VULTURE) == 0 &&
+                bread(T.WEP_LIFETIME + T.WEP_VULTURE) == 255 &&
+                bread(T.WEP_EXPLOSION + T.WEP_VULTURE) == 1 &&
+                wread(T.WEP_OUTER_SPL + T.WEP_VULTURE * 2) == 0 &&
+                dwread(T.FLINGY_TOPSPD + T.FLINGY_TORPEDO * 4) == 8533 &&
+                bread(T.IMAGES_TURNS + T.IMG_TORPEDO) == 1 &&
+                bread(T.IMAGES_DRAWFN + T.IMG_TORPEDO) == 0 &&
+                bread(T.IMAGES_DRAWFN + T.IMG_CRATER) == 9 &&
+                dwread(T.IMAGES_ISCRIPT + T.IMG_CRATER * 4) == 315
+            ) {
+                stRestoreOk = 1;
+            }
+        } else if (stSub == 4) {
+            T.initWarpFlashTorpedo(T.DEFAULT_SPEED, T.DEFAULT_SPLASH);
+            stPeakBullets = 0;
+            for (var i = 0; i < 6; i++) {
+                const ry = 1400 + i * 72;
+                stSalvoV[i] = spawnPtr(UID_VULTURE, P1, 1480, ry);
+                if (isAlive(stSalvoV[i]) == 1) {
+                    holdUnit(stSalvoV[i]);
+                    bwrite(stSalvoV[i] + 0x55, 240);
+                }
+                if (i < 3) {
+                    stSalvoT[i] = spawnPtr(UID_MARINE, P2, 1560, ry);
+                    immobilizeInPlace(stSalvoT[i]);
+                } else {
+                    stSalvoT[i] = spawnPtr(UID_ZEALOT, P2, 1640, ry);
+                    if (isAlive(stSalvoT[i]) == 1) holdUnit(stSalvoT[i]);
+                }
+                stSalvoFired[i] = 0;
+            }
+        } else if (stSub == 8) {
+            for (var i = 0; i < 6; i++) {
+                fireSingleShot(stSalvoV[i], stSalvoT[i]);
+            }
+        } else if (stSub > 8) {
+            for (var i = 0; i < 6; i++) {
+                const v = stSalvoV[i];
+                if (isAlive(v) == 1) {
+                    if (stSalvoFired[i] == 0 && bread(v + 0x55) > 0) {
+                        stSalvoFired[i] = 1;
+                        bwrite(v + 0x55, 240);
+                        if (i >= 3) {
+                            moveUnit(stSalvoT[i], 1740, 1400 + i * 72);
+                        }
+                    } else if (stSalvoFired[i] == 1) {
+                        bwrite(v + 0x55, 240);
+                    }
+                }
+            }
+            const curB = dwread(BULLET_COUNT);
+            if (curB > stPeakBullets) stPeakBullets = curB;
+
+            if ((stSub >= 145 && curB == 0) || stSub >= 185) {
+                stEndBullets = curB;
+                if (stRestoreOk == 1 && stPeakBullets >= 6 && stEndBullets == 0 && T.checkGuards() == 1) {
+                    stMask |= 8;
+                }
+                RemoveUnit(UID_VULTURE, P1);
+                RemoveUnit(UID_MARINE, P2);
+                RemoveUnit(UID_ZEALOT, P2);
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    updateShooters();
+    trackTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                    200);
+    SetDeaths(P8, SetTo, obsLaneAHit1Dmg,      201);
+    SetDeaths(P8, SetTo, obsLaneAHit2Dmg,      202);
+    SetDeaths(P8, SetTo, obsLaneAHit2Gap,      203);
+    SetDeaths(P8, SetTo, obsCtrlAdjDmg,        204);
+    SetDeaths(P8, SetTo, obsLaneBScreenDmg,    205);
+    SetDeaths(P8, SetTo, obsLaneBZealotDmg,    206);
+    SetDeaths(P8, SetTo, obsActiveBullets,     207);
+    SetDeaths(P8, SetTo, stMask,               208);
+    SetDeaths(P8, SetTo, obsCtrlPrimDmg,       209);
+    SetDeaths(P8, SetTo, obsLaneBZealotPreDmg, 210);
+    SetDeaths(P8, SetTo, stPeakBullets,        211);
+    SetDeaths(P8, SetTo, stEndBullets,         212);
+    SetDeaths(P8, SetTo, stRestoreOk,          213);
+    SetDeaths(P8, SetTo, stTick,               214);
+    SetDeaths(P8, SetTo, stDone,               215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (botArmed == 0) {
+            eprintf("\x03Top-L Crater Bomb: \x04{}+{} dmg ({}f gap)  \x04|  \x07Top-R Raynor Adj: \x04{} dmg", obsLaneAHit1Dmg, obsLaneAHit2Dmg, obsLaneAHit2Gap, obsCtrlAdjDmg);
+        } else {
+            eprintf("\x03Top Crater: \x04{}+{} ({}f)  \x04|  \x07Bot Airburst: \x04{} dmg  \x03Homing Target: \x04{} dmg", obsLaneAHit1Dmg, obsLaneAHit2Dmg, obsLaneAHit2Gap, obsLaneBScreenDmg, obsLaneBZealotDmg);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Short Crater\x04   [K] Long Airburst   [L] Reset Arena");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Short Crater   \x07[K] Long Airburst\x04   [L] Reset Arena");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Short Crater   [K] Long Airburst   \x07[L] Reset Arena");
+        else                        printAt(10, "\x04[J] Short Crater   [K] Long Airburst   [L] Reset Arena");
+        setcurpl(cp);
+    }
+    observe();
+}

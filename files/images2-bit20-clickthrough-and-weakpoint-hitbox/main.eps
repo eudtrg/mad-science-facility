@@ -1,0 +1,60 @@
+// images2-bit20-clickthrough-and-weakpoint-hitbox: 0-tick clickable bracket and 0x100 shieldgate demo
+// Stage choreography, [J]/[K]/[L] sandbox, English HUD, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const req = S.nextTick();
+
+    if (req == S.REQ_ACT1_SPAWN) {
+        T.setArchonCoreClickable(0);
+        T.setUnitOverlayFlag(T.UID_BC, 0);
+        S.spawnAct1Base();
+        if (T.beginClickThroughBc() == 1) {
+            S.spawnAct1ClickThroughBcs();
+            T.endClickableBracket();
+        }
+        S.onAct1Ready();
+    } else if (req == S.REQ_ACT2_SPAWN) {
+        T.setUnitOverlayFlag(T.UID_BC, 1);
+        T.setUnitOverlayFlag(T.UID_VESSEL, 1);
+        T.setUnitOverlayFlag(T.UID_ARCHON, 1);
+        S.spawnAct2Base();
+        if (T.beginVesselDomeBoss() == 1) { S.spawnAct2Vessel(); T.endClickableBracket(); }
+        if (T.beginBcShadowBoss() == 1)   { S.spawnAct2Bc();     T.endClickableBracket(); }
+        T.setArchonCoreClickable(1);
+        if (T.beginArchonCoreBoss() == 1) { S.spawnAct2Archon(); T.endClickableBracket(); }
+        S.onAct2Ready();
+    } else if (req == S.REQ_ARCHON_CORE_CLOSE) {
+        T.setArchonCoreClickable(0);
+        S.onArchonCoreWindowClosed();
+    } else if (req == S.REQ_ACT3_SPAWN) {
+        T.setArchonCoreClickable(0);
+        T.restoreUnitOverlayFlag(T.UID_BC, S.getSavedBcFlag());
+        T.restoreUnitOverlayFlag(T.UID_VESSEL, S.getSavedVesselFlag());
+        T.restoreUnitOverlayFlag(T.UID_ARCHON, S.getSavedArchonFlag());
+        S.onFlagsRestored();
+        T.setUnitOverlayFlag(T.UID_BC, 1);
+        S.spawnAct3Base();
+        if (T.beginBcShadowBoss() == 1) { S.spawnAct3Bc(); T.endClickableBracket(); }
+        S.onAct3Ready();
+    } else if (req == S.REQ_SHIELDGATE_ON) {
+        T.setUnitOverlayFlag(T.UID_BC, 0);
+        S.onShieldgateChanged(1);
+    } else if (req == S.REQ_SHIELDGATE_OFF) {
+        T.setUnitOverlayFlag(T.UID_BC, 1);
+        S.onShieldgateChanged(0);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

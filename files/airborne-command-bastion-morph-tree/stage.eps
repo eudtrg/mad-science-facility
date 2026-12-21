@@ -1,0 +1,579 @@
+// airborne-command-bastion-morph-tree: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const ALL_CNT    = 0x582324; // All Unit Counts Table: (uid * 12 + p) * 4
+const KILL_CNT   = 0x5878A4; // Killed Unit Counts Table: (uid * 12 + p) * 4
+const P1_ORE     = 0x57F0F0;
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 무대 구도 (64x64-badlands.scx, 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797)
+//   - 서쪽 비행 계통 허브 130:  (896, 1008)  -> screen (192, 211)  [4x3, 타일 x=26..29, y=30..32]
+//   - 동쪽 방어 계통 허브 130:  (1152, 1008) -> screen (448, 211)  [4x3, 타일 x=34..37, y=30..32]
+//   - 비행 시연 경유점:          (960, 912)   -> screen (256, 115)
+//   - P2 저글링 진입:            (1400, 1040) 부근 (화면 밖 동쪽 -> 동쪽 허브로 공격 이동)
+//   - P2 뮤탈리스크 진입:        (1400, 900)  부근
+//   - 명령 카드: pos1 (524, 376), pos4 (524, 416), pos7 (524, 456), pos8 (569, 456), pos9 (616, 456)
+const CAM_X      = 1024;
+const CAM_Y      = 988;
+const START_ORE  = 3000;
+const START_GAS  = 1500;
+
+const AIR_X      = 896;
+const AIR_Y      = 1008;
+const FORT_X     = 1152;
+const FORT_Y     = 1008;
+
+const ZERGLING_UID = 37;
+const MUTA_UID     = 43;
+const ZERG_X       = [1392, 1408, 1392];
+const ZERG_Y       = [1008, 1040, 1072];
+const MUTA_X       = [1400, 1424];
+const MUTA_Y       = [880, 920];
+
+var t            = 0;
+var hubAir       = 0;
+var hubFort      = 0;
+var resetPending = 0;
+
+// 관측 상태
+var prevAirUid   = 0;
+var prevAirDone  = 1;
+var prevOre      = 0;
+var cancelOk     = 0;
+var cancelWatch  = 0;
+var cancelOre    = 0;
+var fortSeq      = 0;
+var bounceOk     = 0;
+var integrity    = 0;
+
+// HUD 스냅샷
+var curAirUid    = 0;
+var curAirInAir  = 0;
+var curAirDone   = 0;
+var curFortUid   = 0;
+var curFortDone  = 0;
+var curKills     = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick   = 0;
+var stPhase  = 0;
+var stWait   = 0;
+var stMask   = 0;
+var stDone   = 0;
+var stUnit   = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    setloc($L("Location 1"), x - 64, y - 48, x + 64, y + 48);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function countAllP1(uid) {
+    return dwread(ALL_CNT + (uid * 12 + 0) * 4);
+}
+
+function countKillsP1() {
+    return dwread(KILL_CNT + (ZERGLING_UID * 12 + 0) * 4) + dwread(KILL_CNT + (MUTA_UID * 12 + 0) * 4);
+}
+
+function unitUid(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0x64);
+}
+
+function unitDone(u) {
+    if (isAlive(u) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 43 || ord == 45) return 0;
+    if ((dwread(u + 0xDC) & 0x01) != 0) return 1;
+    return 0;
+}
+
+function unitInAir(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x04) != 0) return 1;
+    return 0;
+}
+
+function removeTreeUnits() {
+    RemoveUnit(T.HUB_UID,    P1);
+    RemoveUnit(T.AIR1_UID,   P1);
+    RemoveUnit(T.AIR2_UID,   P1);
+    RemoveUnit(T.AIR3_UID,   P1);
+    RemoveUnit(T.SPORE_UID,  P1);
+    RemoveUnit(T.SUNKEN_UID, P1);
+}
+
+function removeEnemies() {
+    RemoveUnit(ZERGLING_UID, P2);
+    RemoveUnit(MUTA_UID,     P2);
+}
+
+function spawnHubs() {
+    hubAir  = spawnPtr(T.HUB_UID, P1, AIR_X,  AIR_Y);
+    hubFort = spawnPtr(T.HUB_UID, P1, FORT_X, FORT_Y);
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, START_GAS, Gas);
+    prevAirUid  = T.HUB_UID;
+    prevAirDone = 1;
+    prevOre     = START_ORE;
+    fortSeq     = 0;
+}
+
+// 11개 결합 주소 불변식 점검 (정상 = 11)
+function countIntegrity() {
+    var n = 0;
+    var ok = 1;
+
+    // 1) 가용성
+    if (bread(T.AVAIL_BASE + T.AIR1_UID) == 1 && bread(T.AVAIL_BASE + T.AIR2_UID) == 1
+        && bread(T.AVAIL_BASE + T.AIR3_UID) == 1 && bread(T.AVAIL_BASE + T.SPORE_UID) == 1
+        && bread(T.AVAIL_BASE + T.SUNKEN_UID) == 1) n += 1;
+
+    // 2) 요구조건 표
+    ok = 1;
+    if (wread(T.REQ_AIR1 + 4) != T.HUB_UID || wread(T.REQ_AIR1 + 6) != 0xFF05) ok = 0;
+    if (wread(T.REQ_AIR2 + 4) != T.AIR1_UID || wread(T.REQ_AIR3 + 4) != T.AIR2_UID) ok = 0;
+    if (wread(T.REQ_SPORE) != T.SPORE_UID || wread(T.REQ_SPORE + 10) != T.SUNKEN_UID) ok = 0;
+    if (wread(T.REQ_SUNKEN) != T.SUNKEN_UID || wread(T.REQ_SUNKEN + 10) != T.SPORE_UID) ok = 0;
+    if (wread(T.REQ_CREEP) != T.CREEP_UID || wread(T.REQ_CREEP + 8) != 0xFFFF) ok = 0;
+    n += ok;
+
+    // 3) 요구조건 색인
+    ok = 1;
+    if (wread(T.UNITS_REQ_IDX + T.AIR1_UID * 2) != T.reqIndexOf(T.REQ_AIR1)) ok = 0;
+    if (wread(T.UNITS_REQ_IDX + T.SPORE_UID * 2) != T.reqIndexOf(T.REQ_SPORE)) ok = 0;
+    if (wread(T.UNITS_REQ_IDX + T.SUNKEN_UID * 2) != T.reqIndexOf(T.REQ_SUNKEN)) ok = 0;
+    if (wread(T.UNITS_REQ_IDX + T.CREEP_UID * 2) != T.reqIndexOf(T.REQ_CREEP)) ok = 0;
+    if (wread(T.UNITS_REQ_IDX + T.NYDUS_UID * 2) != 0) ok = 0;
+    n += ok;
+
+    // 4) 130 건설 이미지, 5) 130 본체 iscript
+    if (dwread(T.UNITS_CONSTR + T.HUB_UID * 4) == T.IMG_MORPH) n += 1;
+    if (dwread(T.IMAGES_ISCRIPT + T.IMG_HUB * 4) == T.SCR_CC) n += 1;
+
+    // 6) flingy
+    if (bread(T.UNITS_FLINGY + T.AIR1_UID) == T.FLINGY_STARPORT && bread(T.UNITS_FLINGY + T.AIR2_UID) == T.FLINGY_FACTORY
+        && bread(T.UNITS_FLINGY + T.AIR3_UID) == T.FLINGY_SCIFAC) n += 1;
+
+    // 7) 특성 플래그
+    ok = 1;
+    if ((dwread(T.UNITS_FLAGS + T.AIR1_UID * 4) & (T.FLAG_FLYING_BLD | T.FLAG_LARVA_LINE)) != T.FLAG_FLYING_BLD) ok = 0;
+    if ((dwread(T.UNITS_FLAGS + T.AIR2_UID * 4) & (T.FLAG_FLYING_BLD | T.FLAG_LARVA_LINE)) != T.FLAG_FLYING_BLD) ok = 0;
+    if ((dwread(T.UNITS_FLAGS + T.AIR3_UID * 4) & (T.FLAG_FLYING_BLD | T.FLAG_REQ_CREEP)) != T.FLAG_FLYING_BLD) ok = 0;
+    if ((dwread(T.UNITS_FLAGS + T.SPORE_UID * 4) & T.FLAG_REQ_CREEP) != 0) ok = 0;
+    if ((dwread(T.UNITS_FLAGS + T.SUNKEN_UID * 4) & T.FLAG_REQ_CREEP) != 0) ok = 0;
+    n += ok;
+
+    // 8) 대기 오더, 우클릭
+    ok = 1;
+    if (bread(T.UNITS_HIDLE + T.AIR1_UID) != T.ORDER_NOTHING2 || bread(T.UNITS_HIDLE + T.AIR2_UID) != T.ORDER_NOTHING2) ok = 0;
+    if (bread(T.UNITS_HIDLE + T.SPORE_UID) != T.ORDER_TOWERGUARD || bread(T.UNITS_HIDLE + T.SUNKEN_UID) != T.ORDER_TOWERGUARD) ok = 0;
+    if (bread(T.UNITS_RCLICK + T.AIR3_UID) != T.RCLICK_MOVE) ok = 0;
+    n += ok;
+
+    // 9) 배치/충돌
+    ok = 1;
+    if (dwread(T.UNITS_PLACE_BOX + T.AIR3_UID * 4) != T.PLACE_4X3) ok = 0;
+    if (dwread(T.UNITS_PLACE_BOX + T.SPORE_UID * 4) != T.PLACE_4X3) ok = 0;
+    if (dwread(T.UNITS_PLACE_BOX + T.SUNKEN_UID * 4) != T.PLACE_4X3) ok = 0;
+    if (dwread(T.UNITS_COLL_BOX + T.SUNKEN_UID * 8) != T.COLL_HUB_LU) ok = 0;
+    n += ok;
+
+    // 10) 버튼셋 행
+    ok = 1;
+    if (dwread(T.S_BUTTON_BASE + T.HUB_UID * 12 + 4) != T.BTN_HUB) ok = 0;
+    if (dwread(T.S_BUTTON_BASE + T.AIR3_UID * 12 + 4) != T.BTN_AIR3) ok = 0;
+    if (dwread(T.S_BUTTON_BASE + T.SPORE_UID * 12 + 4) != T.BTN_SPORE) ok = 0;
+    if (dwread(T.S_BUTTON_BASE + T.SUNKEN_UID * 12 + 4) != T.BTN_SUNKEN) ok = 0;
+    if (dwread(T.BTN_HUB + 60 + 0x08) != T.FN_ACT_MORPH) ok = 0;
+    n += ok;
+
+    // 11) 명령 카드 갱신은 초기화가 끝까지 진행됐을 때만 발행된다
+    if (T.checkReqLayout() == 2) n += 1;
+    return n;
+}
+
+function zergGroupOk() {
+    if ((bread(T.UNITS_GROUP + T.HUB_UID) & 1) == 0) return 0;
+    if ((bread(T.UNITS_GROUP + T.AIR1_UID) & 1) == 0) return 0;
+    if ((bread(T.UNITS_GROUP + T.AIR2_UID) & 1) == 0) return 0;
+    if ((bread(T.UNITS_GROUP + T.AIR3_UID) & 1) == 0) return 0;
+    if ((bread(T.UNITS_GROUP + T.SPORE_UID) & 1) == 0) return 0;
+    if ((bread(T.UNITS_GROUP + T.SUNKEN_UID) & 1) == 0) return 0;
+    return 1;
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P12);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    boxLoc($L("Location 1"), 832,  880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1088, 880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1344, 880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 832,  1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1088, 1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1344, 1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    dwwrite(0x51CE98, 1);
+
+    spawnHubs();
+    integrity = countIntegrity();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedWave() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedRefill() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// [J] 동쪽 허브 상태에 맞춘 적 파도: 대공 성채(144)면 뮤탈리스크 2기, 그 밖에는 저글링 3기
+function spawnEnemyWave() {
+    boxLoc($L("Location 2"), FORT_X, FORT_Y, 24);
+    if (unitUid(hubFort) == T.SPORE_UID) {
+        for (var i = 0; i < 2; i++) {
+            spawnPtr(MUTA_UID, P2, MUTA_X[i], MUTA_Y[i]);
+        }
+        Order(MUTA_UID, P2, $L("Anywhere"), Attack, $L("Location 2"));
+    } else {
+        for (var j = 0; j < 3; j++) {
+            spawnPtr(ZERGLING_UID, P2, ZERG_X[j], ZERG_Y[j]);
+        }
+        Order(ZERGLING_UID, P2, $L("Anywhere"), Attack, $L("Location 2"));
+    }
+}
+
+// [K] 자원 보충 + 허브 수리
+function refillAndRepair() {
+    SetResources(P1, Add, 2000, Ore);
+    SetResources(P1, Add, 1000, Gas);
+    ModifyUnitHitPoints(All, T.HUB_UID,    P1, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.AIR1_UID,   P1, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.AIR2_UID,   P1, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.AIR3_UID,   P1, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.SPORE_UID,  P1, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.SUNKEN_UID, P1, $L("Anywhere"), 100);
+}
+
+// [L] 무대 전체 초기화 (다음 2프레임 뒤 허브 2기 재생성)
+function resetStage() {
+    removeTreeUnits();
+    removeEnemies();
+    hubAir  = 0;
+    hubFort = 0;
+    resetPending = 2;
+}
+
+// 스트레스 + 실시간 절제 검증 (Deaths P8 219 == 1 전용)
+// Bit 1: 11주소 불변식 + 가드 차단
+// Bit 2: 트리 6종 units.dat[44] Zerg 비트 유지 (취소 = 변태 복원 경로)
+// Bit 4: 130 -> 146 변태 도중 KillUnit 정리 (잔존 0)
+// Bit 8: 130 -> 144 -> 146 연속 제자리 변태 (맞변태 왕복)
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            if (countIntegrity() == 11
+                && T.initMorphTree(8) == 0
+                && T.setMorphBuildTimes(0) == 0
+                && T.orderBuildingMorph(0, T.AIR1_UID) == 0
+                && T.orderBuildingMorph(hubFort, 145) == 0
+                && T.orderBuildingMorph(hubFort, T.HUB_UID) == 0) {
+                stMask |= 1;
+            }
+            if (zergGroupOk() == 1) stMask |= 2;
+            removeTreeUnits();
+            removeEnemies();
+            hubAir = 0;
+            hubFort = 0;
+            SetResources(P1, SetTo, START_ORE, Ore);
+            SetResources(P1, SetTo, START_GAS, Gas);
+        } else if (stTick == 4) {
+            stUnit = spawnPtr(T.HUB_UID, P1, FORT_X, FORT_Y);
+            T.orderBuildingMorph(stUnit, T.SUNKEN_UID);
+            stPhase = 1;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // Phase 1: 130 -> 146 변태 진행 중(미완공) KillUnit -> 잔존 0 확인
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait >= 6 && stWait < 40 && unitUid(stUnit) == T.HUB_UID && unitDone(stUnit) == 0) {
+            boxLoc($L("Location 1"), FORT_X, FORT_Y, 64);
+            KillUnitAt(All, T.HUB_UID, $L("Location 1"), P1);
+            stPhase = 2;
+            stWait = 0;
+        } else if (stWait >= 48) {
+            removeTreeUnits();
+            stPhase = 3;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 24) {
+            if (countAllP1(T.SUNKEN_UID) == 0 && countAllP1(T.HUB_UID) == 0) stMask |= 4;
+            removeTreeUnits();
+            stPhase = 3;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // Phase 3: 130 -> 144 완공 -> 144 -> 146 완공
+    if (stPhase == 3) {
+        stWait += 1;
+        if (stWait == 3) {
+            SetResources(P1, SetTo, START_ORE, Ore);
+            stUnit = spawnPtr(T.HUB_UID, P1, FORT_X, FORT_Y);
+            T.orderBuildingMorph(stUnit, T.SPORE_UID);
+        } else if (stWait > 3) {
+            if (unitUid(stUnit) == T.SPORE_UID && unitDone(stUnit) == 1) {
+                T.orderBuildingMorph(stUnit, T.SUNKEN_UID);
+                stPhase = 4;
+                stWait = 0;
+            } else if (stWait >= 200) {
+                stPhase = 5;
+                stWait = 0;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 4) {
+        stWait += 1;
+        if (unitUid(stUnit) == T.SUNKEN_UID && unitDone(stUnit) == 1) {
+            stMask |= 8;
+            stPhase = 5;
+            stWait = 0;
+        } else if (stWait >= 200) {
+            stPhase = 5;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // Phase 5: 정리 후 무대 복구
+    if (stPhase == 5) {
+        stWait += 1;
+        if (stWait == 1) {
+            removeTreeUnits();
+            stUnit = 0;
+        } else if (stWait == 3) {
+            spawnHubs();
+            stDone = 1;
+            stPhase = 6;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) {
+            spawnHubs();
+        }
+        return;
+    }
+
+    if (t % 24 == 1) integrity = countIntegrity();
+}
+
+function observe() {
+    const aUid  = unitUid(hubAir);
+    const aDone = unitDone(hubAir);
+    const aAir  = unitInAir(hubAir);
+    const fUid  = unitUid(hubFort);
+    const fDone = unitDone(hubFort);
+    const ore   = dwread(P1_ORE);
+
+    // 130 변태 중(aDone==0, Order 43/45) -> 130 복귀(aDone==1) 뒤 광물 증가 = 취소 75% 환불 확인
+    if (prevAirDone == 0 && aDone == 1 && aUid == T.HUB_UID) {
+        cancelWatch = 6;
+        cancelOre = prevOre;
+    }
+    if (cancelWatch > 0) {
+        cancelWatch -= 1;
+        if (aUid == T.HUB_UID && ore > cancelOre) {
+            cancelOk = 1;
+            cancelWatch = 0;
+        }
+    }
+    prevAirUid  = aUid;
+    prevAirDone = aDone;
+    prevOre     = ore;
+
+    // 146 완공 -> 144 완공 -> 146 완공 = 맞변태 왕복 확인
+    if (fDone == 1) {
+        if (fortSeq == 0 && fUid == T.SUNKEN_UID) fortSeq = 1;
+        else if (fortSeq == 1 && fUid == T.SPORE_UID) fortSeq = 2;
+        else if (fortSeq == 2 && fUid == T.SUNKEN_UID) {
+            fortSeq = 3;
+            bounceOk = 1;
+        }
+    }
+
+    curAirUid   = aUid;
+    curAirInAir = aAir;
+    curAirDone  = aDone;
+    curFortUid  = fUid;
+    curFortDone = fDone;
+    curKills    = countKillsP1();
+
+    SetDeaths(P8, SetTo, t,         200);
+    SetDeaths(P8, SetTo, aUid,      201);
+    SetDeaths(P8, SetTo, aAir,      202);
+    SetDeaths(P8, SetTo, cancelOk,  203);
+    SetDeaths(P8, SetTo, fUid,      204);
+    SetDeaths(P8, SetTo, bounceOk,  205);
+    SetDeaths(P8, SetTo, curKills,  206);
+    SetDeaths(P8, SetTo, integrity, 207);
+    SetDeaths(P8, SetTo, stMask,    208);
+    SetDeaths(P8, SetTo, aDone,     209);
+    SetDeaths(P8, SetTo, fDone,     210);
+    SetDeaths(P8, SetTo, ore,       211);
+    SetDeaths(P8, SetTo, stDone,    215);
+}
+
+function drawAirLine() {
+    if (curAirUid == 0) {
+        printAt(0, "\x03[Air Tree] \x04Respawning...");
+    } else if (curAirDone == 0) {
+        printAt(0, "\x03[Air Tree] \x07Morphing in place \x04(Cancel = 75% refund)");
+    } else if (curAirUid == T.HUB_UID) {
+        if (curAirInAir == 1) printAt(0, "\x03[Air Tree] \x07Command Hub \x04airborne  |  Land to morph");
+        else                  printAt(0, "\x03[Air Tree] \x07Command Hub \x04landed  |  Morph to Flying Base or Lift Off");
+    } else if (curAirUid == T.AIR1_UID) {
+        if (curAirInAir == 1) printAt(0, "\x03[Air Tree] \x07Flying Base \x04airborne  |  Morph locked until landing");
+        else                  printAt(0, "\x03[Air Tree] \x07Flying Base \x04landed  |  Morph to Flying Citadel");
+    } else if (curAirUid == T.AIR2_UID) {
+        if (curAirInAir == 1) printAt(0, "\x03[Air Tree] \x07Flying Citadel \x04airborne  |  Morph locked until landing");
+        else                  printAt(0, "\x03[Air Tree] \x07Flying Citadel \x04landed  |  Morph to Flying Apex");
+    } else {
+        if (curAirInAir == 1) printAt(0, "\x03[Air Tree] \x07Flying Apex \x04airborne");
+        else                  printAt(0, "\x03[Air Tree] \x07Flying Apex \x04landed  |  Final tier");
+    }
+}
+
+function drawFortLine() {
+    if (curFortUid == 0) {
+        printAt(1, "\x03[Fortress] \x04Respawning...");
+    } else if (curFortDone == 0) {
+        printAt(1, "\x03[Fortress] \x07Morphing in place");
+    } else if (curFortUid == T.SUNKEN_UID) {
+        printAt(1, "\x03[Fortress] \x07Siege Bastion \x04(ground)  |  Kills: \x07{}  \x04|  Morph to AA Citadel", curKills);
+    } else if (curFortUid == T.SPORE_UID) {
+        printAt(1, "\x03[Fortress] \x07AA Citadel \x04(air)  |  Kills: \x07{}  \x04|  Morph back to Siege Bastion", curKills);
+    } else {
+        printAt(1, "\x03[Fortress] \x07Command Hub \x04|  Morph to Siege Bastion or AA Citadel");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawAirLine();
+        drawFortLine();
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Enemy Wave\x04   [K] Refill & Repair   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Enemy Wave   \x07[K] Refill & Repair\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Enemy Wave   [K] Refill & Repair   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Enemy Wave   [K] Refill & Repair   [L] Reset");
+        setcurpl(cp);
+    }
+}

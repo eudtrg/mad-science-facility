@@ -1,0 +1,387 @@
+// cross-chasm-satellite-addon-dock: 2P space-chasm stage, HUD, telemetry, and synced ablation stress
+import tech as T;
+
+const NEXT_UNIT       = 0x628438;
+const UNITS_BUILDTIME = 0x660428; // Optional demo pacing only (not part of the 5 core addresses)
+
+const UID_VULTURE     = 2;
+const UID_FACTORY     = 113;
+
+// Camera centered across the 1-tile deep-space chasm (tile x=32, px 1024..1056)
+// 640x480 SD classic: CenterView(1024, 996) -> origin_x = 704 (tile 22), origin_y = 805 (tile 25)
+const CAM_X           = 1024;
+const CAM_Y           = 996;
+
+// Exact 4x3 pad centers:
+// West-Bank CC docking pad: tiles (28..31, 30..32) -> center (960, 1008), screen (256, 203)
+// East-Bank Factory island: tiles (33..36, 30..32) -> center (1120, 1008), screen (416, 203)
+// P2 staging pad on West Bank: tiles (24..27, 30..32) -> center (832, 1008), hovering at (832, 966), screen (128, 161)
+const WEST_PAD_X      = 960;
+const WEST_PAD_Y      = 1008;
+const EAST_PAD_X      = 1120;
+const EAST_PAD_Y      = 1008;
+const P2_STAGE_X      = 832;
+const P2_STAGE_Y      = 1008;
+
+var t                 = 0;
+var reqPatched        = 0;
+
+var p1cc              = 0;
+var p2cc              = 0;
+var fac               = 0;
+
+var facExists         = 0;
+var facOwner          = 99;
+var p1Docked          = 0;
+var p2Docked          = 0;
+var facCompleted      = 0;
+var facNeutralSeen    = 0;
+var p2Vultures        = 0;
+
+// Synced live ablation & crash-guard stress state (Deaths P8 219 == 1 only)
+var stressState       = 0;
+var stressWait        = 0;
+var testFac           = 0;
+var testCC            = 0;
+var ablationBlocked   = 0;
+var stressMask        = 0;
+var stressDone        = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function setPadLoc(loc, cx, cy) {
+    setloc(loc, cx - 64, cy - 48, cx + 64, cy + 48);
+}
+
+function isAlive(u) {
+    return T.isUnitAlive(u);
+}
+
+function spawnPtrAtPad(uid, owner, cx, cy) {
+    setPadLoc($L("Location 1"), cx, cy);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnNeutralFactoryAtPad(cx, cy) {
+    setPadLoc($L("Location 1"), cx, cy);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Factory", $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, "Terran Factory", P1, $L("Location 1"), P12);
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnVisionRevealers() {
+    boxLoc($L("Location 1"), 832, 880, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1024, 880, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1216, 880, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+}
+
+function orderLiftOff(cc) {
+    if (isAlive(cc) == 0) return;
+    bwrite(cc + 0x4E, 0);
+    bwrite(cc + 0x4D, 72);
+}
+
+function orderLandAt(cc, x, y) {
+    if (isAlive(cc) == 0) return;
+    wwrite(cc + 0x58, x);
+    wwrite(cc + 0x5A, y);
+    dwwrite(cc + 0x5C, 0);
+    bwrite(cc + 0x4E, 0);
+    bwrite(cc + 0x4D, 71);
+}
+
+function isAirborneIdle(cc) {
+    if (isAlive(cc) == 0) return 0;
+    if ((dwread(cc + 0xDC) & 0x10000) == 0) return 0;
+    const ord = bread(cc + 0x4D);
+    if (ord == 72 || ord == 74) return 0;
+    return 1;
+}
+
+function isLandedIdle(cc) {
+    if (isAlive(cc) == 0) return 0;
+    if ((dwread(cc + 0xDC) & 0x2) == 0) return 0;
+    if (bread(cc + 0x4D) == 71) return 0;
+    return 1;
+}
+
+// --- Public stage API called from main.eps ---
+
+function initStage(reqOk) {
+    reqPatched = reqOk;
+
+    // Optional demo pacing: 2s Factory fabrication & Vulture training for a crisp 15s demo.
+    wwrite(UNITS_BUILDTIME + UID_FACTORY * 2, 48);
+    wwrite(UNITS_BUILDTIME + UID_VULTURE * 2, 48);
+
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    // Abundant resources and off-screen supply for both P1 and P2
+    SetResources(P1, SetTo, 1000, Ore);
+    SetResources(P1, SetTo, 500, Gas);
+    SetResources(P2, SetTo, 1000, Ore);
+    SetResources(P2, SetTo, 500, Gas);
+
+    boxLoc($L("Location 1"), 128, 128, 16);
+    CreateUnit(1, "Terran Supply Depot", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 256, 128, 16);
+    CreateUnit(1, "Terran Supply Depot", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 128, 256, 16);
+    CreateUnit(1, "Terran Supply Depot", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 256, 256, 16);
+    CreateUnit(1, "Terran Supply Depot", $L("Location 1"), P2);
+
+    spawnVisionRevealers();
+
+    // P1 Command Center landed on West-Bank docking pad (28, 30)
+    p1cc = spawnPtrAtPad(106, P1, WEST_PAD_X, WEST_PAD_Y);
+
+    // P2 Command Center staged on West Bank, lifted on tick 2 ready to swoop in and hijack
+    p2cc = spawnPtrAtPad(106, P2, P2_STAGE_X, P2_STAGE_Y);
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function launchP2CommandCenter() {
+    orderLiftOff(p2cc);
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return t;
+}
+
+// Synced multiplayer ablation trigger: after P2 hijacks Factory and produces a Vulture,
+// right-clicking the far top-left corner (<256, <256) with P1's flying CC enters stress mode
+// identically on both P1 and P2 clients with zero local memory reads.
+function checkSyncedAblationTrigger() {
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+    if (facCompleted == 0 || p2Docked == 0 || p2Vultures == 0) return;
+    if (isAlive(p1cc) == 0) return;
+    if (bread(p1cc + 0x4D) == 6) {
+        const tx = wread(p1cc + 0x58);
+        const ty = wread(p1cc + 0x5A);
+        if (tx < 256 && ty < 256) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+// Synced live ablation & kill-guard test (Deaths P8 219 == 1 only):
+// Verifies left=64 blocks re-docking (1px short), left=65 re-docks & hijacks to P2,
+// static AddonPos/Flags match, and killing docked CC + Factory causes zero crash.
+function tickStress() {
+    if (stressState == 0) {
+        if (dwread(T.UNITS_ADDONPOS + (UID_FACTORY - 106) * 4) == T.CHASM_ADDON_OFFSET_XY) {
+            stressMask |= 1;
+        }
+        if (dwread(T.UNITS_FLAGS + UID_FACTORY * 4) == T.FACTORY_FLAGS_SATELLITE) {
+            stressMask |= 2;
+        }
+        RemoveUnit("(any unit)", AllPlayers);
+        RemoveUnit("(any unit)", P12);
+        spawnVisionRevealers();
+        p1cc = 0; p2cc = 0; fac = 0;
+        testCC = 0; testFac = 0;
+        stressState = 1;
+        stressWait = 0;
+        return;
+    }
+
+    if (stressState == 1) {
+        stressWait += 1;
+        if (stressWait < 3) return;
+        // Ablation: 64px left extent (1px short of the +32px scan boundary -> strict < misses)
+        T.setSatelliteBridgeLeft(64);
+        testFac = spawnNeutralFactoryAtPad(EAST_PAD_X, EAST_PAD_Y);
+        testCC = spawnPtrAtPad(106, P1, WEST_PAD_X, WEST_PAD_Y);
+        stressState = 2;
+        stressWait = 0;
+        return;
+    }
+
+    if (stressState == 2) {
+        stressWait += 1;
+        if (stressWait == 2) {
+            orderLiftOff(testCC);
+            return;
+        }
+        if (stressWait >= 8 && isAirborneIdle(testCC) == 1) {
+            orderLandAt(testCC, WEST_PAD_X, WEST_PAD_Y);
+            stressState = 3;
+            stressWait = 0;
+        }
+        return;
+    }
+
+    if (stressState == 3) {
+        stressWait += 1;
+        if (stressWait >= 8 && isLandedIdle(testCC) == 1) {
+            if (T.getDockedAddon(testCC) == 0 && T.getUnitOwner(testFac) == 11) {
+                ablationBlocked = 1;
+            }
+            RemoveUnit("Terran Command Center", AllPlayers);
+            RemoveUnit("Terran Factory", AllPlayers);
+            RemoveUnit("Terran Factory", P12);
+            testCC = 0; testFac = 0;
+            stressState = 4;
+            stressWait = 0;
+        }
+        return;
+    }
+
+    if (stressState == 4) {
+        stressWait += 1;
+        if (stressWait < 3) return;
+        // Restore exact 65px 1-pixel bridge with zero Factory instances alive
+        T.setSatelliteBridgeLeft(T.BRIDGE_LEFT_PX);
+        testFac = spawnNeutralFactoryAtPad(EAST_PAD_X, EAST_PAD_Y);
+        testCC = spawnPtrAtPad(106, P2, WEST_PAD_X, WEST_PAD_Y);
+        stressState = 5;
+        stressWait = 0;
+        return;
+    }
+
+    if (stressState == 5) {
+        stressWait += 1;
+        if (stressWait == 2) {
+            orderLiftOff(testCC);
+            return;
+        }
+        if (stressWait >= 8 && isAirborneIdle(testCC) == 1) {
+            orderLandAt(testCC, WEST_PAD_X, WEST_PAD_Y);
+            stressState = 6;
+            stressWait = 0;
+        }
+        return;
+    }
+
+    if (stressState == 6) {
+        stressWait += 1;
+        if (stressWait >= 8 && isLandedIdle(testCC) == 1) {
+            if (T.getDockedAddon(testCC) == testFac && T.getUnitOwner(testFac) == 1) {
+                stressMask |= 4;
+            }
+            // Kill docked CC first, then Factory, confirming zero dangling pointer crash
+            KillUnit("Terran Command Center", P2);
+            stressState = 7;
+            stressWait = 0;
+        }
+        return;
+    }
+
+    if (stressState == 7) {
+        stressWait += 1;
+        if (stressWait == 8) {
+            KillUnit("Terran Factory", AllPlayers);
+            KillUnit("Terran Factory", P12);
+        }
+        if (stressWait >= 16) {
+            stressDone = 1;
+            stressState = 8;
+        }
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    // Track Satellite Factory pointer constructed natively by P1 Command Center
+    if (isAlive(fac) == 0) {
+        const b = T.getConstructingAddon(p1cc);
+        if (isAlive(b) == 1 && wread(b + 0x64) == UID_FACTORY) {
+            fac = b;
+        } else {
+            const a = T.getDockedAddon(p1cc);
+            if (isAlive(a) == 1 && wread(a + 0x64) == UID_FACTORY) {
+                fac = a;
+            }
+        }
+    }
+
+    facExists    = isAlive(fac);
+    facOwner     = T.getUnitOwner(fac);
+    facCompleted = T.isAddonCompleted(fac);
+    if (facExists == 1 && T.getDockedAddon(p1cc) == fac) p1Docked = 1; else p1Docked = 0;
+    if (facExists == 1 && T.getDockedAddon(p2cc) == fac) p2Docked = 1; else p2Docked = 0;
+    if (facCompleted == 1 && facOwner == 11) facNeutralSeen = 1;
+
+    // Confirm P2 Vulture spawned directly on the isolated East-Bank island (x >= 1056)
+    setloc($L("Location 3"), 1056, 864, 1344, 1152);
+    if (Bring(P2, AtLeast, 1, "Terran Vulture", $L("Location 3"))) {
+        p2Vultures = 1;
+    }
+
+    checkSyncedAblationTrigger();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,               200);
+    SetDeaths(P8, SetTo, facExists,       201);
+    SetDeaths(P8, SetTo, facOwner,        202);
+    SetDeaths(P8, SetTo, p1Docked,        203);
+    SetDeaths(P8, SetTo, p2Docked,        204);
+    SetDeaths(P8, SetTo, facCompleted,    205);
+    SetDeaths(P8, SetTo, ablationBlocked, 206);
+    SetDeaths(P8, SetTo, p2Vultures,      207);
+    SetDeaths(P8, SetTo, stressMask,      208);
+    SetDeaths(P8, SetTo, reqPatched,      209);
+    SetDeaths(P8, SetTo, facNeutralSeen,  210);
+    SetDeaths(P8, SetTo, stressDone,      215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (facExists == 0) {
+            printAt(0, "\x03[Cross-Chasm Satellite Dock]  \x04Select P1 CC -> \x07Press [F] Build Satellite Factory");
+            printAt(1, "\x04West Pad: \x07P1 CC   \x04|   Center: \x031-Tile Space Chasm   \x04|   East Island: \x04Empty");
+        } else if (facCompleted == 0) {
+            printAt(0, "\x03[Cross-Chasm Fabrication]  \x04Building Satellite Factory Across 1-Tile Space Void");
+            printAt(1, "\x04West Pad: \x07P1 CC   \x04|   East Island: \x07Constructing P1 Factory");
+        } else if (p1Docked == 1) {
+            printAt(0, "\x03[Docked: P1]  \x04Satellite Factory Linked Across Chasm -> \x07Press [L] Lift Off");
+            printAt(1, "\x04West Pad: \x07P1 CC (Linked)   \x04|   East Island: \x07P1 Factory Active");
+        } else if (facOwner == 11) {
+            printAt(0, "\x03[Detached: Neutral]  \x04East Factory Released -> \x07P2 Press [L] Land on West Pad");
+            printAt(1, "\x04West Pad: \x04Open   \x04|   East Island: \x03Neutral Factory (Unowned)");
+        } else if (p2Docked == 1) {
+            if (p2Vultures == 0) {
+                printAt(0, "\x03[Hijacked: P2]  \x041px Bridge Re-Docked East Factory -> \x07P2 Press [V] Train Vulture");
+                printAt(1, "\x04West Pad: \x07P2 CC (Linked)   \x04|   East Island: \x07P2 Factory Hijacked");
+            } else {
+                printAt(0, "\x03[Hijacked: P2]  \x04Satellite Factory Producing Units on Isolated East Island");
+                printAt(1, "\x04West Pad: \x07P2 CC (Linked)   \x04|   East Island: \x07P2 Factory + Vulture Deployed");
+            }
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

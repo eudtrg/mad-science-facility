@@ -1,0 +1,44 @@
+// chk-unit-cross-player-nydus-wormhole: 순수 0-EUD CHK 교차 소유 나이더스 웜홀 3막 시연
+// 무대 배치, 3막 흐름, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+var nA1 = 0;
+var nA2 = 0;
+var nB1 = 0;
+var nB2 = 0;
+var nC1 = 0;
+var nC2 = 0;
+
+function onPluginStart() {
+    nA1 = T.findNydusAt(896, 512);
+    nA2 = T.findNydusAt(1152, 512);
+    nB1 = T.findNydusAt(896, 1024);
+    nB2 = T.findNydusAt(1152, 1024);
+    nC1 = T.findNydusAt(896, 1536);
+    nC2 = T.findNydusAt(1152, 1536);
+
+    var contractOk = 1;
+    if (T.verifyCrossNydusPair(nA1, nA2, T.OWNER_P1, T.OWNER_P3, 0) == 0) contractOk = 0;
+    if (T.verifyCrossNydusPair(nB1, nB2, T.OWNER_P1, T.OWNER_P12, 1) == 0) contractOk = 0;
+    if (T.verifyCrossNydusPair(nC1, nC2, T.OWNER_P1, T.OWNER_P12, 0) == 0) contractOk = 0;
+
+    S.initStage(nA1, nA2, nB1, nB2, nC1, nC2, contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const pairAOk = T.isCrossOwnerPair(nA1, nA2);
+    const b1Alive = T.isAliveNydus(nB1);
+    const b2Alive = T.isAliveNydus(nB2);
+    const b2Invinc = T.isInvincible(nB2);
+    const c1Owner = T.readOwner(nC1);
+    const c2Owner = T.readOwner(nC2);
+    S.updateStage(pairAOk, b1Alive, b2Alive, b2Invinc, c1Owner, c2Owner);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

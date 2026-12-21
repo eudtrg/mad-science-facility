@@ -1,0 +1,139 @@
+// pulse-zones: behavior=3 7프레임 주기 마법 장판 4종과 EMP 반경 조절 핵심 기법
+// 호출 순서:
+//   1) 사격 전: enablePulseZone(w, EXP_STASIS, 78) 등으로 무기별 장판 활성화
+//               setPulseZoneTuning(w, 280, 200) // 선택: 사거리 및 재공격 대기 조절
+//               setEmpRadius(112)               // 선택: EMP(exp=8) 적용 반경 조절
+//   2) 원복 시: restorePulseZone(w) 또는 restoreAllPulseZones() (EMP 반경 포함 일괄 복원)
+const WEP_FLINGY      = 0x656CA8; // weapons.dat[1] 탄환 flingy 번호 (4B x 130)
+const WEP_MAXRANGE    = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+const WEP_BEHAVIOR    = 0x656670; // weapons.dat[8] 탄환 행동 (1B x 130, 3=7프레임 지속 장판)
+const WEP_LIFETIME    = 0x657040; // weapons.dat[9] 지속 시간 (1B x 130, 1..255)
+const WEP_EXPLOSION   = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130)
+const WEP_INNER_SPL   = 0x656888; // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEP_COOLDOWN    = 0x656FB8; // weapons.dat[16] 재공격 대기 (1B x 130)
+
+const FLINGY_PSI_STORM = 157;     // 사이오닉 스톰 그래픽 (Anim 14 루프 및 종료 스크립트 보유)
+const BEH_PULSE_ZONE   = 3;       // 7프레임 주기 지속 장판 탄환 행동
+const WEP_EMP_ID       = 33;      // EMP 충격파 고정 반경 참조 슬롯 (weapons.dat[11][33])
+const EMP_DEFAULT_RAD  = 64;      // 원판 EMP 기본 반경 (64px)
+const EMP_MAX_RAD      = 8192;    // 16비트 부호 넘침 방지 반경 상한
+
+// 안전 검증된 지속 장판 폭발 분류 4종
+const EXP_EMP          = 8;       // 광역 EMP (보호막, 에너지 0 + 환상 제거, 반경 w33 참조)
+const EXP_ENSNARE      = 10;      // 광역 인스네어 (이동 감속 + 은폐 탐지, 64px)
+const EXP_STASIS       = 12;      // 광역 스테이시스 (행동 정지 및 무적, 48px)
+const EXP_MAELSTROM    = 22;      // 광역 마엘스톰 (생체 마비 + 환상 제거, 48px)
+
+// 원복용 무기별 백업 배열 (최대 130개 무기 동시 백업 가능)
+const bakSaved   = EUDArray(130);
+const bakFlingy  = EUDArray(130);
+const bakMaxRng  = EUDArray(130);
+const bakBeh     = EUDArray(130);
+const bakLife    = EUDArray(130);
+const bakExp     = EUDArray(130);
+const bakCd      = EUDArray(130);
+
+var empSaved  = 0;
+var bakEmpRad = EMP_DEFAULT_RAD;
+
+// --- 내부 안전 가드 ---
+// 폭발 분류 크래시 번호(19, 20, 23, 25 이상) 차단
+function isSafeExplosion(exp) {
+    if (exp > 24 || exp == 19 || exp == 20 || exp == 23) return 0;
+    return 1;
+}
+
+// 7프레임 반복 발동 안전 가드: 크래시 번호 + 유닛 대량 생성 번호(7, 13, 17) 차단
+function isSafePulseExplosion(exp) {
+    if (isSafeExplosion(exp) == 0) return 0;
+    if (exp == 7 || exp == 13 || exp == 17) return 0;
+    return 1;
+}
+
+// 무기 w의 원본 DAT 값 1회 저장
+function backupWeaponIfNeeded(w) {
+    if (w >= 130) return 0;
+    if (bakSaved[w] == 0) {
+        bakFlingy[w] = dwread(WEP_FLINGY + w * 4);
+        bakMaxRng[w] = dwread(WEP_MAXRANGE + w * 4);
+        bakBeh[w]    = bread(WEP_BEHAVIOR + w);
+        bakLife[w]   = bread(WEP_LIFETIME + w);
+        bakExp[w]    = bread(WEP_EXPLOSION + w);
+        bakCd[w]     = bread(WEP_COOLDOWN + w);
+        bakSaved[w]  = 1;
+    }
+    return 1;
+}
+
+// --- 1) 평타 무기 지속 마법 장판 활성화 ---
+// lifetime(1..255): 총 발동 횟수 = floor((lifetime - 1) / 7) + 1 (예: 50->8회, 78->12회)
+// 주의: flingy 157을 고정 적용해 Anim 14 미선언 그래픽의 렌더링 손상을 차단함
+function enablePulseZone(w, expType, lifetime) {
+    if (w >= 130) return 0;
+    if (isSafePulseExplosion(expType) == 0) return 0;
+    var life = lifetime;
+    if (life < 1) { life = 1; }
+    if (life > 255) { life = 255; }
+
+    backupWeaponIfNeeded(w);
+    dwwrite(WEP_FLINGY + w * 4, FLINGY_PSI_STORM);
+    bwrite(WEP_BEHAVIOR + w, BEH_PULSE_ZONE);
+    bwrite(WEP_LIFETIME + w, life);
+    bwrite(WEP_EXPLOSION + w, expType);
+    return 1;
+}
+
+// 선택: 장판 무기의 최대 사거리와 재공격 대기 보정 (쿨다운 0 차단)
+function setPulseZoneTuning(w, maxRange, cooldown) {
+    if (w >= 130) return 0;
+    var cd = cooldown;
+    if (cd < 1) { cd = 1; }
+    if (cd > 255) { cd = 255; }
+
+    backupWeaponIfNeeded(w);
+    dwwrite(WEP_MAXRANGE + w * 4, maxRange);
+    bwrite(WEP_COOLDOWN + w, cd);
+    return 1;
+}
+
+// --- 2) EMP(exp=8) 전역 반경 조절 및 원복 ---
+// 모든 플레이어의 EMP 충격파(무기 33)와 exp=8 장판 사각 반경(+-radius)에 동시 반영
+function setEmpRadius(radius) {
+    var r = radius;
+    if (r > EMP_MAX_RAD) { r = EMP_MAX_RAD; }
+    if (empSaved == 0) {
+        bakEmpRad = wread(WEP_INNER_SPL + WEP_EMP_ID * 2);
+        empSaved = 1;
+    }
+    wwrite(WEP_INNER_SPL + WEP_EMP_ID * 2, r);
+    return 1;
+}
+
+function restoreEmpRadius() {
+    if (empSaved == 0) return 0;
+    wwrite(WEP_INNER_SPL + WEP_EMP_ID * 2, bakEmpRad);
+    empSaved = 0;
+    return 1;
+}
+
+// --- 3) 단일 무기 및 전체 원복 ---
+function restorePulseZone(w) {
+    if (w >= 130 || bakSaved[w] == 0) return 0;
+    dwwrite(WEP_FLINGY + w * 4, bakFlingy[w]);
+    dwwrite(WEP_MAXRANGE + w * 4, bakMaxRng[w]);
+    bwrite(WEP_BEHAVIOR + w, bakBeh[w]);
+    bwrite(WEP_LIFETIME + w, bakLife[w]);
+    bwrite(WEP_EXPLOSION + w, bakExp[w]);
+    bwrite(WEP_COOLDOWN + w, bakCd[w]);
+    bakSaved[w] = 0;
+    return 1;
+}
+
+function restoreAllPulseZones() {
+    for (var w = 0; w < 130; w++) {
+        if (bakSaved[w] != 0) {
+            restorePulseZone(w);
+        }
+    }
+    restoreEmpRadius();
+}

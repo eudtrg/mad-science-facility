@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-185","table":"orders","index":185,"name":"Use Ability (Optical Flare)","does":"대상(CUnit+0x5C)이나 대상 좌표에 orders.dat의 무기 · 기술로 기술을 씀. 사거리 밖이면 다가가고, 안이면 멈춰 방향을 맞춘 뒤 에너지를 쓰고 orders.dat iscript 동작을 걺","ends":"기술 동작이 끝나면 다음 오더로 넘어감. 대상이 맞지 않거나(오류 문구) 에너지가 모자라거나 다가갈 수 없으면 바로 다음 오더로 넘어감","runs":"9프레임마다"}

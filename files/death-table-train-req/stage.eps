@@ -1,0 +1,593 @@
+// death-table-train-req 시연 무대: 배럭과 보급고 생성, [J] [K] [L] 키 입력, HUD, P8 관측, 추가 점검
+import tech as T;
+
+// 데스 카운터로 쓰는 유닛 (테란 시연이라 실제로 죽지 않는다)
+const UID_PROBE = 64;
+const UID_ZEALOT = 65;
+const UID_DRAGOON = 66;
+
+const UID_MARINE = 0;
+const UID_FIREBAT = 32;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+
+const CAM_X = 992;
+const CAM_Y = 960;
+const BARRACKS_X = 992;
+const BARRACKS_Y = 912;
+
+const NEXT_UNIT = 0x628438;
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_STRIDE = 336;
+const SEL_P1 = 0x6284E8;
+const COMPLETED_P1 = 0x584DE4;
+const DEATHS_P1 = 0x58A364;
+const STIM_P1 = 0x58CF44;
+const BUILD_TIME = 0x660428;
+const REQ_INDEX = 0x660A70;
+const RULE_FLAGS = 0x6D5A6C;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const FAST_TIME = 14;
+const SLOW_TIME = 300;
+const QUEUE_EMPTY = 228;
+
+// [09 01 tag_lo tag_hi] 배럭 선택 + [1F uid_lo uid_hi] 훈련, [20 FE 00] 마지막 대기열 취소
+const PKT_TRAIN = Db(b"\x09\x01\x00\x00\x1F\x00\x00");
+const PKT_CANCEL = Db(b"\x09\x01\x00\x00\x20\xFE\x00");
+
+var t = 0;
+var act = 0;
+var step = 0;
+var barracksPtr = 0;
+var guardPreMask = 0;
+
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+var stStage = 0;
+var stProbe = 0;
+var stSub = 0;
+var stTimer = 0;
+var stResult = 0;
+var stBit = 1;
+var stDirtyOk = 0;
+var origNonMask = 0;
+var stressMask = 0;
+var restoreMask = 0;
+var probeMask = 0;
+var stressDone = 0;
+
+// 무대
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+// P1 유닛 하나를 만들고 포인터를 돌려준다(실패하면 0)
+function spawnPtr(uid, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnInvincible(uid, x, y) {
+    const u = spawnPtr(uid, x, y);
+    boxLoc($L("Location 1"), x, y, 40);
+    SetInvincibility(Enable, uid, P1, $L("Location 1"));
+    return u;
+}
+
+function centerCam() {
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function initStage() {
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    barracksPtr = spawnInvincible(UID_BARRACKS, BARRACKS_X, BARRACKS_Y);
+
+    // 화면 밖 보급고 3채 (보급 여유와 패배 방지)
+    spawnInvincible(UID_DEPOT, 176, 160);
+    spawnInvincible(UID_DEPOT, 288, 160);
+    spawnInvincible(UID_DEPOT, 400, 160);
+
+    boxLoc($L("Location 2"), CAM_X, CAM_Y, 8);
+    CreateUnit(1, UID_REVEALER, $L("Location 2"), P1);
+    // 기본 맵에 미리 놓인 마린, 파이어뱃을 치워 완성 수 0에서 시작한다
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_FIREBAT, P1);
+
+    bwrite(STIM_P1, 0);
+    SetDeaths(P1, SetTo, 0, UID_PROBE);
+    SetDeaths(P1, SetTo, 0, UID_ZEALOT);
+    SetDeaths(P1, SetTo, 0, UID_DRAGOON);
+    SetDeaths(P8, SetTo, 0, 219);
+
+    centerCam();
+}
+
+// 입력
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (keyPrev[slot] == 0) {
+            keyPrev[slot] = 1;
+            if (slot < 3) {
+                keyFlashSlot = slot;
+                keyFlashTimer = 18;
+            }
+            return 1;
+        }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stStage = 0;
+            stProbe = 0;
+            stSub = 0;
+            stTimer = 0;
+            stResult = 0;
+            stBit = 1;
+            stDirtyOk = 0;
+            stressMask = 0;
+            restoreMask = 0;
+            probeMask = 0;
+            stressDone = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+// 1: 원본 저장, 10..11: [J] 단계, 20..22: [K] 단계, 30..34: [L] 단계, 0: 할 일 없음
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    if (t == 1) return 1;
+    if (t < 6) return 0;
+    if (T.isReqIndexReady() == 0) return 0;
+
+    // 배럭을 처음 선택해 시작 색인이 채워지면 [J] 단계부터 연다
+    if (act == 0) {
+        act = 1;
+        step = 0;
+        return 10;
+    }
+    if (keyPressed(0, KEY_J) == 1) {
+        if (act != 1) {
+            act = 1;
+            step = 0;
+        } else {
+            step = (step + 1) % 2;
+        }
+        return 10 + step;
+    }
+    if (keyPressed(1, KEY_K) == 1) {
+        if (act != 2) {
+            act = 2;
+            step = 0;
+        } else {
+            step = (step + 1) % 3;
+        }
+        return 20 + step;
+    }
+    if (keyPressed(2, KEY_L) == 1) {
+        if (act != 3) {
+            act = 3;
+            step = 0;
+        } else {
+            step = (step + 1) % 5;
+        }
+        return 30 + step;
+    }
+    return 0;
+}
+
+// 색인이 채워지기 전 가드: 조기 종료 함수가 아무것도 쓰지 않아야 한다
+function checkPreGuard() {
+    var m = 0;
+    if (T.isReqIndexReady() == 0) m |= 1;
+    if (T.deathReqWord(0) == 456) {
+        if (T.deathReqWord(227) == 683) {
+            if (T.deathReqWord(228) == 0) m |= 2;
+        }
+    }
+    if (T.setMarineReqDeath(UID_PROBE) == 0) {
+        if (T.setMarineReqDeathSum(UID_ZEALOT, UID_DRAGOON) == 0) m |= 4;
+    }
+    if (T.setFirebatReqDeath(UID_PROBE) == 0) {
+        if (T.setFirebatReqDeathSum(UID_ZEALOT, UID_DRAGOON) == 0) m |= 8;
+    }
+    if (dwread(0x51417C) == 0x006FFF02) {
+        if (dwread(0x514180) == 0xFF05FF08) m |= 16;
+    }
+    if (dwread(0x51420C) == 0xFF020020) {
+        if (dwread(0x514210) == 0xFF08006F) {
+            if (dwread(0x514214) == 0x0070FF05) m |= 32;
+        }
+    }
+    if (barracksPtr != 0) {
+        if (wread(barracksPtr + 0x64) == UID_BARRACKS) m |= 64;
+    }
+    guardPreMask = m;
+}
+
+// 추가 점검: 훈련 명령 패킷으로 단추 판정과 명령 판정이 같은지 본다
+
+function queueHead() {
+    if (barracksPtr == 0) return QUEUE_EMPTY;
+    return wread(barracksPtr + 0x98 + (bread(barracksPtr + 0xA4) % 5) * 2);
+}
+
+function encodeUnitTag(u) {
+    if (u == 0) return 0;
+    return ((u - CUNIT_BASE) / CUNIT_STRIDE + 1) + (bread(u + 0xA5) & 0x1F) * 2048;
+}
+
+function sendTrain(uid) {
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 10) return 0;
+    const tag = encodeUnitTag(barracksPtr);
+    bwrite(PKT_TRAIN + 2, tag & 0xFF);
+    bwrite(PKT_TRAIN + 3, (tag / 256) & 0xFF);
+    bwrite(PKT_TRAIN + 5, uid & 0xFF);
+    bwrite(PKT_TRAIN + 6, 0);
+    QueueGameCommand(PKT_TRAIN, 7);
+    return 1;
+}
+
+function sendCancel() {
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 10) return 0;
+    const tag = encodeUnitTag(barracksPtr);
+    bwrite(PKT_CANCEL + 2, tag & 0xFF);
+    bwrite(PKT_CANCEL + 3, (tag / 256) & 0xFF);
+    QueueGameCommand(PKT_CANCEL, 7);
+    return 1;
+}
+
+// 범위 밖 인자는 0을 돌려주고 조건 표를 건드리지 않아야 한다
+function checkStressGuards() {
+    if (guardPreMask != 127) return 0;
+    if (wread(REQ_INDEX) != 2) return 0;
+    if (wread(REQ_INDEX + UID_FIREBAT * 2) != 75) return 0;
+
+    const m0 = dwread(0x51417C);
+    const m1 = dwread(0x514180);
+    const f0 = dwread(0x51420C);
+    const f1 = dwread(0x514210);
+    const f2 = dwread(0x514214);
+    var bad = 0;
+    if (T.deathReqWord(228) != 0) bad += 1;
+    if (T.setMarineReqDeath(228) != 0) bad += 1;
+    if (T.setMarineReqDeathSum(228, UID_DRAGOON) != 0) bad += 1;
+    if (T.setMarineReqDeathSum(UID_ZEALOT, 228) != 0) bad += 1;
+    if (T.setMarineReqTech(44) != 0) bad += 1;
+    if (T.setFirebatReqDeath(228) != 0) bad += 1;
+    if (T.setFirebatReqDeathSum(228, UID_DRAGOON) != 0) bad += 1;
+    if (T.setFirebatReqDeathSum(UID_ZEALOT, 228) != 0) bad += 1;
+    if (dwread(0x51417C) != m0) bad += 1;
+    if (dwread(0x514180) != m1) bad += 1;
+    if (dwread(0x51420C) != f0) bad += 1;
+    if (dwread(0x514210) != f1) bad += 1;
+    if (dwread(0x514214) != f2) bad += 1;
+    if (bad != 0) return 0;
+    return 1;
+}
+
+function flagsMatch(bits) {
+    const f = dwread(RULE_FLAGS);
+    if ((f & 0xFFFFCFFF) != origNonMask) return 0;
+    if ((f & 0x3000) != bits) return 0;
+    return 1;
+}
+
+// 규칙 플래그는 0x3000 두 비트만 바뀌고 나머지 비트는 그대로여야 한다
+function checkRuleFlagMask() {
+    origNonMask = dwread(RULE_FLAGS) & 0xFFFFCFFF;
+    var ok = 1;
+    T.setReqRuleFlags(0x1000);
+    if (flagsMatch(0x1000) == 0) ok = 0;
+    T.setReqRuleFlags(0x2000);
+    if (flagsMatch(0x2000) == 0) ok = 0;
+    T.setReqRuleFlags(0x3000);
+    if (flagsMatch(0x3000) == 0) ok = 0;
+    T.setReqRuleFlags(0xFFFF);
+    if (flagsMatch(0x3000) == 0) ok = 0;
+    T.setReqRuleFlags(0);
+    if (flagsMatch(0) == 0) ok = 0;
+    return ok;
+}
+
+function checkRestore() {
+    var m = 0;
+    if (dwread(0x51417C) == 0x006FFF02) m |= 1;
+    if (dwread(0x514180) == 0xFF05FF08) m |= 2;
+    if (dwread(0x51420C) == 0xFF020020) m |= 4;
+    if (dwread(0x514210) == 0xFF08006F) m |= 8;
+    if (dwread(0x514214) == 0x0070FF05) m |= 16;
+    if ((dwread(RULE_FLAGS) & 0x3000) == 0) m |= 32;
+    if ((dwread(RULE_FLAGS) & 0xFFFFCFFF) == origNonMask) m |= 64;
+    return m;
+}
+
+// 프로브 0..9 조건 설정 (매번 원본으로 되돌린 뒤 시작)
+function setupProbe(p) {
+    T.restoreBarracksReqs();
+    if (p <= 1) {
+        T.setMarineReqDeath(UID_PROBE);
+        SetDeaths(P1, SetTo, p, UID_PROBE);
+    } else if (p <= 3) {
+        T.setFirebatReqDeathSum(UID_ZEALOT, UID_DRAGOON);
+        SetDeaths(P1, SetTo, p + 1, UID_ZEALOT);
+        SetDeaths(P1, SetTo, 0xFFFFFFFD, UID_DRAGOON);
+    } else if (p <= 5) {
+        T.setMarineReqTech(0);
+        bwrite(STIM_P1, 0);
+        if (p == 4) {
+            T.setReqRuleFlags(0);
+        } else {
+            T.setReqRuleFlags(0x1000);
+        }
+    } else if (p <= 7) {
+        T.setMarineReqDeath(UID_PROBE);
+        SetDeaths(P1, SetTo, 0xFFFFFFFF, UID_PROBE);
+        if (p == 6) {
+            T.setReqRuleFlags(0);
+        } else {
+            T.setReqRuleFlags(0x2000);
+        }
+    } else if (p == 8) {
+        // 마린, 파이어뱃 조건과 두 플래그를 모두 바꾼 뒤 원복
+        T.setMarineReqDeathSum(UID_ZEALOT, UID_DRAGOON);
+        T.setFirebatReqDeathSum(UID_ZEALOT, UID_DRAGOON);
+        T.setReqRuleFlags(0x3000);
+        stDirtyOk = 0;
+        if (dwread(0x51417C) == 0xFF010209) {
+            if (dwread(0x514180) == 0xFFFF020A) {
+                if (dwread(0x51420C) == 0x02090020) {
+                    if (dwread(0x514210) == 0x020AFF01) {
+                        if (dwread(0x514214) == 0x0070FFFF) stDirtyOk = 1;
+                    }
+                }
+            }
+        }
+        if ((dwread(RULE_FLAGS) & 0x3000) != 0x3000) stDirtyOk = 0;
+        T.restoreBarracksReqs();
+        restoreMask = checkRestore();
+    }
+    T.refreshCommandCard();
+}
+
+function probeUid(p) {
+    if (p == 2 || p == 3 || p == 9) return UID_FIREBAT;
+    return UID_MARINE;
+}
+
+// 받아들이면 대기열 첫 칸 유닛 번호, 거부하면 228
+function probeExpect(p) {
+    if (p == 1 || p == 5 || p == 6 || p == 8) return UID_MARINE;
+    if (p == 3) return UID_FIREBAT;
+    return QUEUE_EMPTY;
+}
+
+function finishStress() {
+    if (probeMask == 1023) stressMask |= 4;
+    if (restoreMask == 127) stressMask |= 8;
+    wwrite(BUILD_TIME + UID_MARINE * 2, FAST_TIME);
+    wwrite(BUILD_TIME + UID_FIREBAT * 2, FAST_TIME);
+    T.refreshCommandCard();
+    stressDone = 1;
+    stStage = 3;
+}
+
+function tickProbe() {
+    if (stSub == 0) {
+        setupProbe(stProbe);
+        stSub = 1;
+        stTimer = 0;
+    } else if (stSub == 1) {
+        if (stTimer >= 2) {
+            if (sendTrain(probeUid(stProbe)) == 1) {
+                stSub = 2;
+                stTimer = 0;
+            }
+        }
+    } else if (stSub == 2) {
+        const head = queueHead();
+        if (head != QUEUE_EMPTY) {
+            stResult = head;
+            sendCancel();
+            stSub = 3;
+            stTimer = 0;
+        } else if (stTimer >= 18) {
+            stResult = QUEUE_EMPTY;
+            stSub = 4;
+            stTimer = 0;
+        }
+    } else if (stSub == 3) {
+        if (queueHead() == QUEUE_EMPTY) {
+            stSub = 4;
+            stTimer = 0;
+        } else if (stTimer % 16 == 0) {
+            sendCancel();
+        }
+    } else if (stSub == 4) {
+        if (stTimer >= 2) {
+            var okProbe = 0;
+            if (stResult == probeExpect(stProbe)) okProbe = 1;
+            if (stProbe == 8) {
+                if (restoreMask != 127) okProbe = 0;
+                if (stDirtyOk != 1) okProbe = 0;
+            }
+            if (okProbe == 1) probeMask |= stBit;
+            stBit = stBit * 2;
+            stProbe += 1;
+            stSub = 0;
+            stTimer = 0;
+            if (stProbe >= 10) finishStress();
+        }
+    }
+}
+
+function tickStress() {
+    if (stressDone == 1) return;
+    if (barracksPtr == 0) {
+        stressDone = 1;
+        return;
+    }
+    stTimer += 1;
+    if (stStage == 0) {
+        // 판정 도중 훈련이 끝나지 않게 생산 시간을 늘린다
+        wwrite(BUILD_TIME + UID_MARINE * 2, SLOW_TIME);
+        wwrite(BUILD_TIME + UID_FIREBAT * 2, SLOW_TIME);
+        if (checkStressGuards() == 1) stressMask |= 1;
+        if (checkRuleFlagMask() == 1) stressMask |= 2;
+        T.restoreBarracksReqs();
+        stStage = 1;
+        stTimer = 0;
+    } else if (stStage == 1) {
+        // 남은 생산 대기열부터 비운다
+        if (queueHead() == QUEUE_EMPTY) {
+            stStage = 2;
+            stProbe = 0;
+            stSub = 0;
+            stTimer = 0;
+            stBit = 1;
+        } else if (stTimer % 16 == 1) {
+            sendCancel();
+        }
+    } else if (stStage == 2) {
+        tickProbe();
+    }
+}
+
+function updateStage() {
+    if (t == 1) checkPreGuard();
+    if (t == 2) {
+        // 훈련이 영상 안에 끝나도록 마린, 파이어뱃 생산 시간을 14프레임으로 줄인다
+        wwrite(BUILD_TIME + UID_MARINE * 2, FAST_TIME);
+        wwrite(BUILD_TIME + UID_FIREBAT * 2, FAST_TIME);
+        // 배럭 단추를 앞 7칸만 남겨 [L] 이륙을 없앤다 ([M] [F] [G] [C] [R]은 원판 그대로)
+        dwwrite(0x5187E8 + 111 * 12, 7);
+        bwrite(STIM_P1, 0);
+        T.refreshCommandCard();
+    }
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) tickStress();
+}
+
+// 관측
+
+function observe() {
+    var sel = 0;
+    if (barracksPtr != 0) {
+        if (dwread(SEL_P1) == barracksPtr) sel = 1;
+    }
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, sel, 201);
+    SetDeaths(P8, SetTo, T.isReqIndexReady(), 202);
+    SetDeaths(P8, SetTo, wread(REQ_INDEX), 203);
+    SetDeaths(P8, SetTo, wread(REQ_INDEX + UID_FIREBAT * 2), 204);
+    SetDeaths(P8, SetTo, act, 205);
+    SetDeaths(P8, SetTo, step, 206);
+    SetDeaths(P8, SetTo, dwread(COMPLETED_P1 + UID_MARINE * 48), 207);
+    SetDeaths(P8, SetTo, dwread(COMPLETED_P1 + UID_FIREBAT * 48), 208);
+    SetDeaths(P8, SetTo, queueHead(), 209);
+    SetDeaths(P8, SetTo, dwread(RULE_FLAGS) & 0x3000, 210);
+    SetDeaths(P8, SetTo, dwread(DEATHS_P1 + UID_PROBE * 48), 211);
+    SetDeaths(P8, SetTo, guardPreMask, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, restoreMask, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, probeMask, 216);
+    SetDeaths(P8, SetTo, dwread(0x5187E8 + 111 * 12), 217);
+    SetDeaths(P8, SetTo, wread(BUILD_TIME + UID_MARINE * 2), 218);
+}
+
+// HUD
+
+function drawActLine() {
+    if (act == 1) {
+        if (step == 0) {
+            eprintf("\x03Single Death  \x04Marine needs Probe deaths  \x07Deaths 0  \x04Marine Locked");
+        } else {
+            eprintf("\x03Single Death  \x04Marine needs Probe deaths  \x07Deaths 1  \x04Marine \x07Open");
+        }
+    } else if (act == 2) {
+        if (step == 0) {
+            eprintf("\x03Death Sum  \x04Firebat needs Zealot + Dragoon deaths  \x07A 0  B 0  Sum 0  \x04Firebat Locked");
+        } else if (step == 1) {
+            eprintf("\x03Death Sum  \x04Firebat needs Zealot + Dragoon deaths  \x07A 3  B -3  Sum 0  \x04Firebat Locked");
+        } else {
+            eprintf("\x03Death Sum  \x04Firebat needs Zealot + Dragoon deaths  \x07A 4  B -3  Sum 1  \x04Firebat \x07Open");
+        }
+    } else if (act == 3) {
+        if (step == 0) {
+            eprintf("\x03Rule Flags  \x04Marine needs Stim Packs  \x07Tech Pass OFF  \x04Marine Locked");
+        } else if (step == 1) {
+            eprintf("\x03Rule Flags  \x04Marine needs Stim Packs  \x07Tech Pass ON  \x04Marine \x07Open");
+        } else if (step == 2) {
+            eprintf("\x03Rule Flags  \x04Marine needs Probe deaths  \x07Deaths -1  Plus One OFF  \x04Marine \x07Open");
+        } else if (step == 3) {
+            eprintf("\x03Rule Flags  \x07Deaths -1  Plus One ON  \x04-1 + 1 = 0  Marine Locked  Firebat skips Academy");
+        } else {
+            eprintf("\x03Rule Flags  \x07Deaths 0  Plus One ON  \x04 0 + 1 = 1  Marine \x07Open  \x04Firebat skips Academy");
+        }
+    } else {
+        eprintf("\x03Train Conditions From Deaths  \x04Click the Barracks to start");
+    }
+}
+
+function drawKeyHint() {
+    if (keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Single Death   \x04[K] Death Sum   [L] Rule Flags   |   [M] Marine  [F] Firebat");
+    } else if (keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Single Death   \x07[K] Death Sum   \x04[L] Rule Flags   |   [M] Marine  [F] Firebat");
+    } else if (keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Single Death   [K] Death Sum   \x07[L] Rule Flags   \x04|   [M] Marine  [F] Firebat");
+    } else if (act == 1) {
+        printAt(10, "\x03[J] Single Death   \x04[K] Death Sum   [L] Rule Flags   |   [M] Marine  [F] Firebat");
+    } else if (act == 2) {
+        printAt(10, "\x04[J] Single Death   \x03[K] Death Sum   \x04[L] Rule Flags   |   [M] Marine  [F] Firebat");
+    } else if (act == 3) {
+        printAt(10, "\x04[J] Single Death   [K] Death Sum   \x03[L] Rule Flags   \x04|   [M] Marine  [F] Firebat");
+    } else {
+        printAt(10, "\x04[J] Single Death   [K] Death Sum   [L] Rule Flags   |   [M] Marine  [F] Firebat");
+    }
+}
+
+function drawHud() {
+    observe();
+
+    if (keyFlashTimer >= 1) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawActLine();
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

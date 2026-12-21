@@ -1,0 +1,24 @@
+// targetfinder-movsx-ghost-hitbox-and-oneway-wall 진입점
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function afterTriggerExec() {
+    const tick = S.nextTick();
+    if (tick == 0) {
+        S.tickStress();
+        S.drawHud();
+        SetMemory(0x6509A0, SetTo, 0);
+        return;
+    }
+
+    const cmd = S.pollCommand();
+    if (cmd == 1) S.startPartA();
+    if (cmd == 2) S.startPartB();
+    if (cmd == 3) S.resetStage();
+
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

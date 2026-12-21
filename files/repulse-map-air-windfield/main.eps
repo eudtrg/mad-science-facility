@@ -1,0 +1,50 @@
+// 공중 반발 격자 비영 기류 결계와 O(1) 공중 밀도 센서 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+var windOn = 0;
+var windStrength = 192;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 좌측 4x4 기류 결계 ON/OFF (1회 가산/감산, 매 프레임 쓰기 0회)
+    if (S.pressedToggle() == 1) {
+        if (windOn == 0) {
+            T.addWindRect(S.WIND_CX1, S.WIND_CY1, S.WIND_CX2, S.WIND_CY2, windStrength);
+            windOn = 1;
+        } else {
+            T.removeWindRect(S.WIND_CX1, S.WIND_CY1, S.WIND_CX2, S.WIND_CY2, windStrength);
+            windOn = 0;
+        }
+    }
+
+    // [K] 바람 세기 전환 (강풍 192 <-> 약풍 32, ON 상태면 감산 후 새 세기로 교체)
+    if (S.pressedStrength() == 1) {
+        const nextStrength = (windStrength == 192) ? 32 : 192;
+        if (windOn == 1) {
+            T.removeWindRect(S.WIND_CX1, S.WIND_CY1, S.WIND_CX2, S.WIND_CY2, windStrength);
+            T.addWindRect(S.WIND_CX1, S.WIND_CY1, S.WIND_CX2, S.WIND_CY2, nextStrength);
+        }
+        windStrength = nextStrength;
+    }
+
+    // [L] 좌측 커세어 4기를 결계 중앙으로 재진입 호출
+    if (S.pressedRecall() == 1) {
+        S.recallZoneFlyers();
+    }
+
+    // 매 프레임 유닛 순회 없이 O(1) 격자 바이트 합산으로 좌측/우측 공중 수 측정
+    const bias = (windOn == 1) ? windStrength : 0;
+    const zoneAir   = T.readAirRect(S.WIND_CX1, S.WIND_CY1, S.WIND_CX2, S.WIND_CY2, bias);
+    const sensorAir = T.readAirRect(S.SENS_CX1, S.SENS_CY1, S.SENS_CX2, S.SENS_CY2, 0);
+
+    S.updateStage(windOn, windStrength, zoneAir, sensorAir);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

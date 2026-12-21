@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-66","table":"orders","index":66,"name":"Recharge Shields (Unit)","does":"대상 Shield Battery(CUnit+0x5C)로 가서 128 안에 들면 멈추고, 배터리 에너지를 써서 자기 실드를 프레임마다 5까지 채움(에너지는 그 절반씩 씀)","ends":"실드가 다 차거나 배터리 에너지가 떨어지거나 배터리가 행동 불가면 다음 오더로 넘어감. 충전을 시작할 때 Harvesting Interrupted - Recharge Shields(91)을 대기열 앞에 넣고 배터리 보조 오더를 68로 둠","runs":"프레임마다"}

@@ -1,0 +1,8 @@
+[main]
+input: orderqueuecount-gate-command-lock-and-undying-base.scx
+output: orderqueuecount-gate-command-lock-and-undying.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

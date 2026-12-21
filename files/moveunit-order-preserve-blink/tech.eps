@@ -1,0 +1,211 @@
+// moveunit-order-preserve-blink: MoveUnit 직전 0틱 동안 Completed 비트를 꺼 오더 초기화를 생략하는 점멸 라이브러리
+// 전역 DAT는 수정하지 않으며, 4대 안전 가드(비착지 0틱 원자 복원, 고스트 핵 은닉 시점, Patrol 큐, 시즈 사거리)를 내장한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+const LOC_TABLE = 0x58DC60;
+const DAT_UNIT_DIM = 0x6617C8;      // units.dat[38] 충돌 상자 (읽기 전용, 8B x 228)
+
+const FLAG_COMPLETED = 0x00000001;
+const FLAG_GROUNDED_BLDG = 0x00000002;
+const FLAG_IN_AIR = 0x00000004;
+const MASK_CLEAR_COMPLETED = 0xFFFFFFFE;
+
+const UID_GHOST = 1;
+const UID_NUKE = 14;
+const UID_SIEGE_MODE = 30;
+
+const ORDER_MOVE = 6;
+const ORDER_ATTACK_UNIT = 10;
+const ORDER_ATTACK_MOVE = 14;
+const ORDER_WATCH_TARGET = 100;
+const ORDER_YAMATO = 113;
+const ORDER_NUKE_LAUNCH = 125;
+const ORDER_NUKE_GROUND = 128;
+const ORDER_NUKE_TRACK = 129;
+const ORDER_PATROL = 152;
+
+const SIEGE_MIN_RANGE_SQ = 4096;    // 64 * 64
+const SIEGE_MAX_RANGE_SQ = 147456;  // 384 * 384
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+// 살아 있는 CUnit 슬롯 포인터인지 검사한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 가드 1: 완성된 비착지, 비탑승 활성 유닛(P1..P8, 핵미사일 제외)만 허용한다
+function canBlinkUnit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;
+    const flags = dwread(u + 0xDC);
+    if ((flags & (FLAG_COMPLETED | FLAG_GROUNDED_BLDG)) != FLAG_COMPLETED) return 0;
+    if ((flags & 0x60) != 0) return 0;
+    if (wread(u + 0x64) == UID_NUKE) return 0;
+    return 1;
+}
+
+// 가드 2: 고스트가 핵을 조준 중(오더 129)이면 핵미사일이 은닉 완료(오더 125, 상태 3 이상)된 뒤에만 허용한다
+function canBlinkGhostNuke(ghost) {
+    if (canBlinkUnit(ghost) == 0) return 0;
+    if (wread(ghost + 0x64) != UID_GHOST) return 1;
+    if (bread(ghost + 0x4D) != ORDER_NUKE_TRACK) return 1;
+    const nuke = dwread(ghost + 0x80);
+    if (isAliveUnit(nuke) == 0) return 0;
+    if (bread(nuke + 0x4D) != ORDER_NUKE_LAUNCH) return 0;
+    if (bread(nuke + 0x4E) < 3) return 0;
+    return 1;
+}
+
+// 가드 3: 점멸 뒤 재길찾기(+0x4E=0) 허용 판정
+// Move(6), AttackMove(14)는 항상 허용하고, Patrol(152)은 왕복 큐가 이미 형성된 상태(+0x4E==1, +0x84>=1)만 허용한다
+function canRepathAfterBlink(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == ORDER_MOVE || ord == ORDER_ATTACK_MOVE) return 1;
+    if (ord == ORDER_PATROL) {
+        if (bread(u + 0x4E) == 1 && bread(u + 0x84) >= 1) return 1;
+        return 0;
+    }
+    return 0;
+}
+
+// 가드 4: 시즈모드 탱크(30)가 점멸 목적지에서 표적과 64..384px(충돌 상자 경계 거리) 안에 있는지 검사한다
+function canBlinkSiegeLock(tank, target, dstX, dstY) {
+    if (canBlinkUnit(tank) == 0 || isAliveUnit(target) == 0) return 0;
+    if (wread(tank + 0x64) != UID_SIEGE_MODE) return 0;
+    const eUid = wread(target + 0x64);
+    if (eUid >= 228) return 0;
+    const tL = wread(DAT_UNIT_DIM + UID_SIEGE_MODE * 8 + 0);
+    const tU = wread(DAT_UNIT_DIM + UID_SIEGE_MODE * 8 + 2);
+    const tR = wread(DAT_UNIT_DIM + UID_SIEGE_MODE * 8 + 4);
+    const tD = wread(DAT_UNIT_DIM + UID_SIEGE_MODE * 8 + 6);
+    const eL = wread(DAT_UNIT_DIM + eUid * 8 + 0);
+    const eU = wread(DAT_UNIT_DIM + eUid * 8 + 2);
+    const eR = wread(DAT_UNIT_DIM + eUid * 8 + 4);
+    const eD = wread(DAT_UNIT_DIM + eUid * 8 + 6);
+    const tx = wread(target + 0x28);
+    const ty = wread(target + 0x2A);
+
+    var dx = 0;
+    if (dstX < tx) {
+        if (tx > dstX + tR + eL) dx = tx - dstX - tR - eL;
+    } else {
+        if (dstX > tx + eR + tL) dx = dstX - tx - eR - tL;
+    }
+    var dy = 0;
+    if (dstY < ty) {
+        if (ty > dstY + tD + eU) dy = ty - dstY - tD - eU;
+    } else {
+        if (dstY > ty + eD + tU) dy = dstY - ty - eD - tU;
+    }
+    const d2 = dx * dx + dy * dy;
+    if (d2 < SIEGE_MIN_RANGE_SQ || d2 > SIEGE_MAX_RANGE_SQ) return 0;
+    return 1;
+}
+
+function _setBox(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function _moveOneByOwner(owner, isAir, srcLoc, dstLoc) {
+    if (isAir != 0) {
+        if (owner == 0) MoveUnit(1, "(any unit)", P1, srcLoc, dstLoc);
+        else if (owner == 1) MoveUnit(1, "(any unit)", P2, srcLoc, dstLoc);
+        else if (owner == 2) MoveUnit(1, "(any unit)", P3, srcLoc, dstLoc);
+        else if (owner == 3) MoveUnit(1, "(any unit)", P4, srcLoc, dstLoc);
+        else if (owner == 4) MoveUnit(1, "(any unit)", P5, srcLoc, dstLoc);
+        else if (owner == 5) MoveUnit(1, "(any unit)", P6, srcLoc, dstLoc);
+        else if (owner == 6) MoveUnit(1, "(any unit)", P7, srcLoc, dstLoc);
+        else if (owner == 7) MoveUnit(1, "(any unit)", P8, srcLoc, dstLoc);
+    } else {
+        if (owner == 0) MoveUnit(1, "(men)", P1, srcLoc, dstLoc);
+        else if (owner == 1) MoveUnit(1, "(men)", P2, srcLoc, dstLoc);
+        else if (owner == 2) MoveUnit(1, "(men)", P3, srcLoc, dstLoc);
+        else if (owner == 3) MoveUnit(1, "(men)", P4, srcLoc, dstLoc);
+        else if (owner == 4) MoveUnit(1, "(men)", P5, srcLoc, dstLoc);
+        else if (owner == 5) MoveUnit(1, "(men)", P6, srcLoc, dstLoc);
+        else if (owner == 6) MoveUnit(1, "(men)", P7, srcLoc, dstLoc);
+        else if (owner == 7) MoveUnit(1, "(men)", P8, srcLoc, dstLoc);
+    }
+}
+
+// 대상 1기만 정밀 선택해 표준 MoveUnit을 실행한다 (지상/공중 고도 필터 분리)
+function _execRawMoveUnit(u, owner, isAir, dstX, dstY, srcLoc, dstLoc) {
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    _setBox(srcLoc, ux, uy, 2);
+    _setBox(dstLoc, dstX, dstY, 2);
+    if (isAir != 0) wwrite(LOC_TABLE + 20 * srcLoc - 2, 0x07);
+    else wwrite(LOC_TABLE + 20 * srcLoc - 2, 0x38);
+    wwrite(LOC_TABLE + 20 * dstLoc - 2, 0);
+    _moveOneByOwner(owner, isAir, srcLoc, dstLoc);
+    wwrite(LOC_TABLE + 20 * srcLoc - 2, 0);
+}
+
+// 대조용 원판 MoveUnit (Completed 비트를 건드리지 않아 오더가 초기화된다)
+function vanillaMoveUnit(u, dstX, dstY, srcLoc, dstLoc) {
+    if (canBlinkUnit(u) == 0) return 0;
+    const origX = wread(u + 0x28);
+    const origY = wread(u + 0x2A);
+    const owner = bread(u + 0x4C);
+    const isAir = ((dwread(u + 0xDC) & FLAG_IN_AIR) != 0) ? 1 : 0;
+    _execRawMoveUnit(u, owner, isAir, dstX, dstY, srcLoc, dstLoc);
+    if (wread(u + 0x28) != origX || wread(u + 0x2A) != origY) return 1;
+    return 0;
+}
+
+// 0틱 Completed 해제 점멸 본체 (배치 실패 시에도 Completed 비트를 무조건 복원한다)
+function blinkPreserveOrderRaw(u, dstX, dstY, srcLoc, dstLoc) {
+    if (canBlinkUnit(u) == 0) return 0;
+    const origX = wread(u + 0x28);
+    const origY = wread(u + 0x2A);
+    const owner = bread(u + 0x4C);
+    const origFlags = dwread(u + 0xDC);
+    const isAir = ((origFlags & FLAG_IN_AIR) != 0) ? 1 : 0;
+
+    dwwrite(u + 0xDC, origFlags & MASK_CLEAR_COMPLETED);
+    _execRawMoveUnit(u, owner, isAir, dstX, dstY, srcLoc, dstLoc);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_COMPLETED);
+
+    var moved = 0;
+    if (wread(u + 0x28) != origX || wread(u + 0x2A) != origY) moved = 1;
+    if (moved == 1 && canRepathAfterBlink(u) == 1) {
+        bwrite(u + 0x4E, 0);
+    }
+    return moved;
+}
+
+// 4대 안전 가드를 모두 적용한 공개 점멸 진입점 (성공 1, 가드 거부 또는 목적지 봉쇄 0)
+function blinkPreserveOrder(u, dstX, dstY, srcLoc, dstLoc) {
+    if (canBlinkUnit(u) == 0) return 0;
+    if (canBlinkGhostNuke(u) == 0) return 0;
+    if (wread(u + 0x64) == UID_SIEGE_MODE) {
+        const ord = bread(u + 0x4D);
+        var tgt = dwread(u + 0x5C);
+        if (tgt == 0) {
+            const sub = dwread(u + 0x70);
+            if (isAliveUnit(sub) == 1 && bread(sub + 0x4D) == 22) {
+                tgt = dwread(sub + 0x5C);
+            }
+        }
+        if ((ord == ORDER_WATCH_TARGET || ord == ORDER_ATTACK_UNIT) && tgt != 0) {
+            if (canBlinkSiegeLock(u, tgt, dstX, dstY) == 0) return 0;
+        }
+    }
+    return blinkPreserveOrderRaw(u, dstX, dstY, srcLoc, dstLoc);
+}

@@ -1,0 +1,773 @@
+// live-hologram-swap 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+
+const UID_MARINE   = 0;
+const UID_ZERGLING = 37;
+const UID_HYDRA    = 38;
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+var t = 0;
+
+// 공개 시연 유닛 포인터
+var mNorm = 0;
+var hero  = 0;
+var hero0 = 0;
+var d1    = 0;
+var d2    = 0;
+var d3    = 0;
+var curTarget = 0;
+
+// 공개 시연 재시도 게이트 상태기
+var pubStage   = 0; // 0=기준선, 1=홀로질럿, 2=3단+홀로울트라, 3=3단+홀로히드라, 4=불투명질럿, 5=불투명마린
+var subState   = 0; // 0=게이트/교체 T, 1=T+1 실전환 검증 및 원복, 2=연출/교전 대기
+var stageTick  = 0;
+var hudStage   = 0; // 실제 전환 성공(begin*==1) 뒤에만 갱신
+var swapDatT   = 0;
+
+// 공개 시연 날것 관측값 (P8 200..204, 209..211)
+var heroSameOk      = 1;
+var heroKills       = 0;
+var datRestoreCount = 0;
+var publicSwapsOk   = 0;
+var mNormOk         = 1;
+var swapExecMask    = 0; // bit0..4: 5단계 T+1 네이티브 오더 상태 전이 실실행 증명 (기대 31)
+var sig193Count     = 0; // T+19 script 193 sigorder 1 (+0x4F & 1) 도달 검증 (d3 + hero 히드라, 기대 2)
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase = 0;
+var stTick = 0;
+var stNobrkOk = 0;
+var stKillCount = 0;
+var stOobOk = 0;
+var stRoundTrips = 0;
+
+var sAtk = 0;
+var sTgt = 0;
+var s1GateBlocked = 0;
+var s1SwapTick = 0;
+var sK1 = 0;
+var sK2 = 0;
+var sK3 = 0;
+var sKillSubOk = 0;
+var sLoop = 0;
+var sLoop0 = 0;
+var sLoopCyc = 0;
+var sLoopSub = 0;
+var sLoopCycOk = 1;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnGroundTarget(uid, x, y, hp) {
+    const u = spawnPtr(uid, P2, x, y);
+    if (u == 0) return 0;
+    dwwrite(u + 0x08, hp * 256);
+    bwrite(u + 0x4D, T.ORDER_NOTHING2);
+    bwrite(u + 0x4E, 0);
+    return u;
+}
+
+function keepStationary(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    if (bread(u + 0x4D) != T.ORDER_NOTHING2) {
+        bwrite(u + 0x4D, T.ORDER_NOTHING2);
+        bwrite(u + 0x4E, 0);
+    }
+}
+
+function holdMarine(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    bwrite(u + 0x4D, 107);
+    bwrite(u + 0x4E, 0);
+}
+
+function wakeUnitAttack(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x55, 0);
+}
+
+function nudgeReadyAttack(u, tgt) {
+    if (T.isAliveUnit(u) == 0 || T.isAliveUnit(tgt) == 0) return;
+    if (bread(u + 0x55) == 0 && (dwread(u + 0xDC) & T.FLAG_NOBRK) == 0) {
+        bwrite(u + 0x85, 0);
+    }
+}
+
+function orderMarineMove(u, tx, ty) {
+    if (T.isAliveUnit(u) == 0) return;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), ux, uy, 12);
+    boxLoc($L("Location 2"), tx, ty, 8);
+    Order("Terran Marine", P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function isDatClean() {
+    if (wread(T.SPRITES_IMAGE_ID + T.SPR_MARINE * 2) != T.IMG_MARINE) return 0;
+    if (bread(T.IMAGES_FULL_ISCR + T.IMG_MARINE) != 1) return 0;
+    return 1;
+}
+
+function hasOrder48Exec(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) != T.ORDER_PROTOSS_BUILD) return 0;
+    if (bread(u + 0x4E) != 2) return 0;
+    if ((bread(u + 0x4F) & 1) != 0) return 0;
+    return 1;
+}
+
+function hasOrder174Exec(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) != T.ORDER_WARP_IN) return 0;
+    if (bread(u + 0x4E) != 1) return 0;
+    if ((bread(u + 0x4F) & 1) != 0) return 0;
+    return 1;
+}
+
+function hasOrder44Exec(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) != T.ORDER_TERRAN_BUILD) return 0;
+    if (bread(u + 0x4E) != 6) return 0;
+    return 1;
+}
+
+function hasMinimapMove(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function clearArenaP1P2() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit("(any unit)", P2);
+    mNorm = 0; hero = 0; d1 = 0; d2 = 0; d3 = 0; curTarget = 0;
+    sAtk = 0; sTgt = 0; sK1 = 0; sK2 = 0; sK3 = 0; sLoop = 0;
+}
+
+function onPluginStart() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832,  960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌측 대조군 일반 마린 mNorm(끝까지 불투명 유지) vs 중앙 선택 유지 영웅 마린 hero
+    // 상단 전시 열(Y=924)은 화면 Y=156에 배치해 124px 위 고인돌 검사 여백과 하단 HUD 모두 확보
+    mNorm = spawnPtr(UID_MARINE, P1, 864,  1016);
+    hero  = spawnPtr(UID_MARINE, P1, 1024, 1016);
+    hero0 = hero;
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+// 공개 시연 재시도 게이트 상태기: begin*==0이면 requestStopForSwap 후 다음 프레임 자동 재시도
+function tickPublicDemo() {
+    if (t == 1) {
+        holdMarine(mNorm);
+    }
+    if (T.isAliveUnit(mNorm) == 1 && bread(mNorm + 0x4D) != 107) {
+        holdMarine(mNorm);
+    }
+    keepStationary(curTarget);
+
+    // [장면 1A] 기준선 대조 (t = 1..27)
+    if (pubStage == 0) {
+        if (t >= 28) {
+            pubStage = 1;
+            subState = 0;
+            stageTick = 0;
+        }
+        return;
+    }
+
+    // [장면 1B] 시안 홀로그램 질럿(IMG_ZEALOT, k=9) 변신 + 마린 사거리 지상 처치 (Kills 0 -> 1)
+    if (pubStage == 1) {
+        if (subState == 0) {
+            if (T.beginHoloSwap(hero, T.SPR_MARINE, T.IMG_ZEALOT) == 0) {
+                T.requestStopForSwap(hero);
+                return;
+            }
+            swapDatT = 0;
+            if (wread(T.SPRITES_IMAGE_ID + T.SPR_MARINE * 2) == T.IMG_ZEALOT) swapDatT = 1;
+            publicSwapsOk += 1;
+            hudStage = 1;
+            subState = 1;
+        } else if (subState == 1) {
+            if (swapDatT == 1 && hasOrder48Exec(hero) == 1) swapExecMask |= 1;
+            T.stepHoloAfterRedirect(hero, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 1) datRestoreCount += 1;
+            stageTick = 1;
+            subState = 2;
+        } else {
+            stageTick += 1;
+            if (stageTick == T.HOLO_WAIT_CYAN) {
+                T.releaseHoloUnit(hero);
+                orderMarineMove(hero, 1036, 1016);
+            }
+            if (stageTick == 15) {
+                curTarget = spawnGroundTarget(UID_ZERGLING, 1128, 1016, 11);
+                wakeUnitAttack(hero);
+            }
+            if (stageTick >= 16 && stageTick < 54) {
+                nudgeReadyAttack(hero, curTarget);
+            }
+            if (stageTick == 54) {
+                RemoveUnit("(any unit)", P2);
+                curTarget = 0;
+                if (T.isSwapReady(hero) == 0) T.requestStopForSwap(hero);
+            }
+            if (stageTick == 56) {
+                d1 = spawnPtr(UID_MARINE, P1, 932,  924);
+                d2 = spawnPtr(UID_MARINE, P1, 1040, 924);
+                d3 = spawnPtr(UID_MARINE, P1, 1148, 924);
+                keepStationary(d1);
+                keepStationary(d2);
+                keepStationary(d3);
+            }
+            if (stageTick >= 60) {
+                pubStage = 2;
+                subState = 0;
+                stageTick = 0;
+            }
+        }
+        return;
+    }
+
+    // [장면 1C] 상단 3기 울트라 3단계 밝기 병렬(k=2/9/18) + 영웅 남청 울트라(k=2) 처치 (Kills 1 -> 2)
+    if (pubStage == 2) {
+        if (subState == 0) {
+            if (T.isSwapReady(hero) == 0 || T.isSwapReady(d1) == 0
+                || T.isSwapReady(d2) == 0 || T.isSwapReady(d3) == 0) {
+                if (T.isSwapReady(hero) == 0) T.requestStopForSwap(hero);
+                return;
+            }
+            if (T.beginHoloSwap(d1, T.SPR_MARINE, T.IMG_ULTRA) == 1) publicSwapsOk += 1;
+            if (T.beginHoloSwap(d2, T.SPR_MARINE, T.IMG_ULTRA) == 1) publicSwapsOk += 1;
+            if (T.beginHoloSwap(d3, T.SPR_MARINE, T.IMG_ULTRA) == 1) publicSwapsOk += 1;
+            if (T.beginHoloSwap(hero, T.SPR_MARINE, T.IMG_ULTRA) == 1) publicSwapsOk += 1;
+            swapDatT = 0;
+            if (wread(T.SPRITES_IMAGE_ID + T.SPR_MARINE * 2) == T.IMG_ULTRA) swapDatT = 1;
+            hudStage = 2;
+            subState = 1;
+        } else if (subState == 1) {
+            if (swapDatT == 1 && hasOrder48Exec(hero) == 1 && hasOrder48Exec(d1) == 1
+                && hasOrder48Exec(d2) == 1 && hasOrder48Exec(d3) == 1) {
+                swapExecMask |= 2;
+            }
+            T.endSwapRedirect(T.SPR_MARINE, T.IMG_MARINE);
+            T.holdHoloRamp(d1);
+            T.holdHoloRamp(d2);
+            T.holdHoloRamp(d3);
+            T.holdHoloRamp(hero);
+            if (isDatClean() == 1) datRestoreCount += 1;
+            stageTick = 1;
+            subState = 2;
+        } else {
+            stageTick += 1;
+            if (stageTick == T.HOLO_WAIT_DARK) {
+                T.releaseHoloUnit(d1);
+                orderMarineMove(d1, 944, 924);
+                T.releaseHoloUnit(hero);
+                orderMarineMove(hero, 1044, 1016);
+            }
+            if (stageTick == 8) {
+                keepStationary(d1);
+            }
+            if (stageTick == T.HOLO_WAIT_CYAN) {
+                T.releaseHoloUnit(d2);
+                orderMarineMove(d2, 1052, 924);
+            }
+            if (stageTick == 15) {
+                keepStationary(d2);
+            }
+            if (stageTick == T.HOLO_WAIT_BRIGHT + 1) {
+                if (T.isAliveUnit(d3) == 1 && (bread(d3 + 0x4F) & 1) != 0) sig193Count += 1;
+                T.releaseHoloUnit(d3);
+                orderMarineMove(d3, 1160, 924);
+            }
+            if (stageTick == 24) {
+                keepStationary(d1);
+                keepStationary(d2);
+                keepStationary(d3);
+                curTarget = spawnGroundTarget(UID_ZERGLING, 1132, 1016, 11);
+                wakeUnitAttack(hero);
+            }
+            if (stageTick >= 25 && stageTick < 62) {
+                keepStationary(d1);
+                keepStationary(d2);
+                keepStationary(d3);
+                nudgeReadyAttack(hero, curTarget);
+            }
+            if (stageTick == 62) {
+                RemoveUnit("(any unit)", P2);
+                curTarget = 0;
+                if (T.isSwapReady(hero) == 0) T.requestStopForSwap(hero);
+            }
+            if (stageTick >= 65) {
+                pubStage = 3;
+                subState = 0;
+                stageTick = 0;
+            }
+        }
+        return;
+    }
+
+    // [장면 1D] 영웅 청백 히드라(IMG_HYDRA, k=18) 변신 + 지상 처치 (Kills 2 -> 3)
+    if (pubStage == 3) {
+        keepStationary(d1);
+        keepStationary(d2);
+        keepStationary(d3);
+        if (subState == 0) {
+            if (T.beginHoloSwap(hero, T.SPR_MARINE, T.IMG_HYDRA) == 0) {
+                T.requestStopForSwap(hero);
+                return;
+            }
+            swapDatT = 0;
+            if (wread(T.SPRITES_IMAGE_ID + T.SPR_MARINE * 2) == T.IMG_HYDRA) swapDatT = 1;
+            publicSwapsOk += 1;
+            hudStage = 3;
+            subState = 1;
+        } else if (subState == 1) {
+            if (swapDatT == 1 && hasOrder48Exec(hero) == 1) swapExecMask |= 4;
+            T.stepHoloAfterRedirect(hero, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 1) datRestoreCount += 1;
+            stageTick = 1;
+            subState = 2;
+        } else {
+            stageTick += 1;
+            if (stageTick == T.HOLO_WAIT_BRIGHT + 1) {
+                if (T.isAliveUnit(hero) == 1 && (bread(hero + 0x4F) & 1) != 0) sig193Count += 1;
+                T.releaseHoloUnit(hero);
+                orderMarineMove(hero, 1028, 1016);
+            }
+            if (stageTick == 25) {
+                curTarget = spawnGroundTarget(UID_HYDRA, 1128, 1016, 11);
+                wakeUnitAttack(hero);
+            }
+            if (stageTick >= 26 && stageTick < 62) {
+                nudgeReadyAttack(hero, curTarget);
+            }
+            if (stageTick == 62) {
+                RemoveUnit("(any unit)", P2);
+                curTarget = 0;
+                setloc($L("Location 1"), 860, 880, 1240, 968);
+                RemoveUnitAt(All, "Terran Marine", $L("Location 1"), P1);
+                d1 = 0; d2 = 0; d3 = 0;
+                if (T.isSwapReady(hero) == 0) T.requestStopForSwap(hero);
+            }
+            if (stageTick >= 65) {
+                pubStage = 4;
+                subState = 0;
+                stageTick = 0;
+            }
+        }
+        return;
+    }
+
+    // [장면 2A] 경로 A(오더 174) 불투명 질럿(df=0, 전체 애니 유지) 복귀 및 처치 (Kills 3 -> 4)
+    if (pubStage == 4) {
+        if (subState == 0) {
+            if (T.beginOpaqueWarpIn(hero, T.SPR_MARINE, T.IMG_ZEALOT) == 0) {
+                T.requestStopForSwap(hero);
+                return;
+            }
+            swapDatT = 0;
+            if (wread(T.SPRITES_IMAGE_ID + T.SPR_MARINE * 2) == T.IMG_ZEALOT) swapDatT = 1;
+            publicSwapsOk += 1;
+            hudStage = 4;
+            subState = 1;
+        } else if (subState == 1) {
+            if (swapDatT == 1 && hasOrder174Exec(hero) == 1) swapExecMask |= 8;
+            T.endOpaqueWarpIn(hero, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 1) datRestoreCount += 1;
+            orderMarineMove(hero, 1040, 1016);
+            stageTick = 1;
+            subState = 2;
+        } else {
+            stageTick += 1;
+            if (stageTick == 12) {
+                curTarget = spawnGroundTarget(UID_ZERGLING, 1132, 1016, 11);
+                wakeUnitAttack(hero);
+            }
+            if (stageTick >= 13 && stageTick < 54) {
+                nudgeReadyAttack(hero, curTarget);
+            }
+            if (stageTick == 54) {
+                RemoveUnit("(any unit)", P2);
+                curTarget = 0;
+                if (T.isOrder44Ready(hero) == 0) T.requestStopForSwap(hero);
+            }
+            if (stageTick >= 57) {
+                pubStage = 5;
+                subState = 0;
+                stageTick = 0;
+            }
+        }
+        return;
+    }
+
+    // [장면 2B] 경로 B(오더 44 case 5) 불투명 마린(df=0) 원형 복귀 (Kills/CUnit/선택원 보존)
+    if (pubStage == 5) {
+        if (subState == 0) {
+            if (T.beginOpaqueBuildGuard(hero, T.SPR_MARINE, T.IMG_MARINE) == 0) {
+                T.requestStopForSwap(hero);
+                return;
+            }
+            swapDatT = 0;
+            if (wread(T.SPRITES_IMAGE_ID + T.SPR_MARINE * 2) == T.IMG_MARINE
+                && bread(T.IMAGES_FULL_ISCR + T.IMG_MARINE) == 0) {
+                swapDatT = 1;
+            }
+            publicSwapsOk += 1;
+            hudStage = 5;
+            subState = 1;
+        } else if (subState == 1) {
+            if (swapDatT == 1 && hasOrder44Exec(hero) == 1) swapExecMask |= 16;
+            T.endOpaqueBuildGuard(hero, T.SPR_MARINE, T.IMG_MARINE, T.IMG_MARINE, 1);
+            if (isDatClean() == 1) datRestoreCount += 1;
+            stageTick = 1;
+            subState = 2;
+        } else {
+            stageTick += 1;
+        }
+    }
+}
+
+// 스트레스 검증: 시연 종료(t >= 340) 후 테스트 동기 미니맵 입력으로만 진입
+function tickStress() {
+    if (t >= 340 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMove(mNorm) == 1 || hasMinimapMove(hero) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+            stPhase = 1;
+            stTick = 0;
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stTick += 1;
+
+    // 스트레스 1) 사격 중단 불가 구간(FLAG_NOBRK) 대기 게이트 차단 후 정상 교체 및 후속 처치 확인
+    if (stPhase == 1) {
+        if (stTick == 1) {
+            clearArenaP1P2();
+            s1GateBlocked = 0;
+            s1SwapTick = 0;
+            sAtk = spawnPtr(UID_MARINE, P1, 960, 1016);
+            sTgt = spawnGroundTarget(UID_ZERGLING, 1044, 1016, 80);
+            wakeUnitAttack(sAtk);
+        } else {
+            keepStationary(sTgt);
+            if (s1GateBlocked == 0 && T.isAliveUnit(sAtk) == 1) {
+                nudgeReadyAttack(sAtk, sTgt);
+                if ((dwread(sAtk + 0xDC) & T.FLAG_NOBRK) != 0) {
+                    const blocked = T.beginHoloSwap(sAtk, T.SPR_MARINE, T.IMG_ZEALOT);
+                    if (blocked == 0 && isDatClean() == 1) {
+                        s1GateBlocked = 1;
+                    }
+                }
+            } else if (s1GateBlocked == 1 && s1SwapTick == 0 && T.isSwapReady(sAtk) == 1) {
+                if (T.beginHoloSwap(sAtk, T.SPR_MARINE, T.IMG_ZEALOT) == 1) {
+                    s1SwapTick = stTick;
+                }
+            } else if (s1SwapTick > 0) {
+                if (stTick == s1SwapTick + 1) {
+                    T.stepHoloAfterRedirect(sAtk, T.SPR_MARINE, T.IMG_MARINE);
+                } else if (stTick == s1SwapTick + 3) {
+                    T.releaseHoloUnit(sAtk);
+                    orderMarineMove(sAtk, 972, 1016);
+                    RemoveUnit("(any unit)", P2);
+                    sTgt = 0;
+                } else if (stTick == s1SwapTick + 8) {
+                    sTgt = spawnGroundTarget(UID_ZERGLING, 1052, 1016, 5);
+                    wakeUnitAttack(sAtk);
+                } else if (stTick > s1SwapTick + 8 && T.isAliveUnit(sAtk) == 1) {
+                    nudgeReadyAttack(sAtk, sTgt);
+                    if (bread(sAtk + 0x8F) >= 1 && isDatClean() == 1) {
+                        stNobrkOk = 1;
+                        stPhase = 2;
+                        stTick = 0;
+                    }
+                }
+            }
+            if (stTick >= 90) {
+                stPhase = 2;
+                stTick = 0;
+            }
+        }
+        return;
+    }
+
+    // 스트레스 2a) 리다이렉트 프레임 T 즉사 -> T+1 전역 sprites.dat[0] 무조건 원복 및 무크래시
+    if (stPhase == 2) {
+        if (stTick == 1) {
+            clearArenaP1P2();
+            sKillSubOk = 1;
+            sK1 = spawnPtr(UID_MARINE, P1, 960, 1016);
+        } else if (stTick == 2) {
+            if (T.beginHoloSwap(sK1, T.SPR_MARINE, T.IMG_ZEALOT) == 0) sKillSubOk = 0;
+            KillUnit(UID_MARINE, P1);
+        } else if (stTick == 3) {
+            T.stepHoloAfterRedirect(sK1, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sKillSubOk = 0;
+        } else if (stTick == 10) {
+            if (sKillSubOk == 1 && T.isAliveUnit(sK1) == 0 && isDatClean() == 1) stKillCount += 1;
+            stPhase = 3;
+            stTick = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2b) 워프 텍스처 램프 진행 중(T+5) 즉사 무크래시
+    if (stPhase == 3) {
+        if (stTick == 1) {
+            clearArenaP1P2();
+            sKillSubOk = 1;
+            sK1 = spawnPtr(UID_MARINE, P1, 960, 1016);
+        } else if (stTick == 2) {
+            if (T.beginHoloSwap(sK1, T.SPR_MARINE, T.IMG_ULTRA) == 0) sKillSubOk = 0;
+        } else if (stTick == 3) {
+            if (hasOrder48Exec(sK1) == 0) sKillSubOk = 0;
+            T.stepHoloAfterRedirect(sK1, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sKillSubOk = 0;
+        } else if (stTick == 7) {
+            if (T.isAliveUnit(sK1) == 0) sKillSubOk = 0;
+            KillUnit(UID_MARINE, P1);
+        } else if (stTick == 15) {
+            if (sKillSubOk == 1 && T.isAliveUnit(sK1) == 0 && isDatClean() == 1) stKillCount += 1;
+            stPhase = 4;
+            stTick = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2c) 홀로그램 동결 완료(151/50/29) 3종 동시 즉사 무크래시 및 사망 정상 종료
+    if (stPhase == 4) {
+        if (stTick == 1) {
+            clearArenaP1P2();
+            sKillSubOk = 1;
+            sK1 = spawnPtr(UID_MARINE, P1, 900, 1016);
+            sK2 = spawnPtr(UID_MARINE, P1, 968, 1016);
+            sK3 = spawnPtr(UID_MARINE, P1, 1036, 1016);
+        } else if (stTick == 2) {
+            if (T.beginHoloSwap(sK1, T.SPR_MARINE, T.IMG_ZEALOT) == 0) sKillSubOk = 0;
+        } else if (stTick == 3) {
+            if (hasOrder48Exec(sK1) == 0) sKillSubOk = 0;
+            T.stepHoloAfterRedirect(sK1, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sKillSubOk = 0;
+        } else if (stTick == 4) {
+            if (T.beginHoloSwap(sK2, T.SPR_MARINE, T.IMG_ULTRA) == 0) sKillSubOk = 0;
+        } else if (stTick == 5) {
+            if (hasOrder48Exec(sK2) == 0) sKillSubOk = 0;
+            T.stepHoloAfterRedirect(sK2, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sKillSubOk = 0;
+            T.releaseHoloUnit(sK1);
+            orderMarineMove(sK1, 912, 1016);
+        } else if (stTick == 6) {
+            if (T.beginHoloSwap(sK3, T.SPR_MARINE, T.IMG_HYDRA) == 0) sKillSubOk = 0;
+        } else if (stTick == 7) {
+            if (hasOrder48Exec(sK3) == 0) sKillSubOk = 0;
+            T.stepHoloAfterRedirect(sK3, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sKillSubOk = 0;
+            T.releaseHoloUnit(sK2);
+            orderMarineMove(sK2, 980, 1016);
+        } else if (stTick == 9) {
+            T.releaseHoloUnit(sK3);
+            orderMarineMove(sK3, 1048, 1016);
+        } else if (stTick == 14) {
+            if (T.isAliveUnit(sK1) == 0 || T.isAliveUnit(sK2) == 0 || T.isAliveUnit(sK3) == 0) {
+                sKillSubOk = 0;
+            }
+            KillUnit(UID_MARINE, P1);
+        } else if (stTick == 24) {
+            if (sKillSubOk == 1 && T.isAliveUnit(sK1) == 0 && T.isAliveUnit(sK2) == 0
+                && T.isAliveUnit(sK3) == 0 && isDatClean() == 1) {
+                stKillCount += 1;
+            }
+            stPhase = 5;
+            stTick = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2d) 오더 44 T 즉사 원복 + 오더 44 복귀 완료(UseFullIscript=0) 상태 즉사 무크래시
+    if (stPhase == 5) {
+        if (stTick == 1) {
+            clearArenaP1P2();
+            sKillSubOk = 1;
+            sK1 = spawnPtr(UID_MARINE, P1, 932, 1016);
+            sK2 = spawnPtr(UID_MARINE, P1, 1012, 1016);
+        } else if (stTick == 2) {
+            if (T.beginOpaqueBuildGuard(sK1, T.SPR_MARINE, T.IMG_MARINE) == 0) sKillSubOk = 0;
+            boxLoc($L("Location 1"), 932, 1016, 20);
+            KillUnitAt(1, UID_MARINE, $L("Location 1"), P1);
+        } else if (stTick == 3) {
+            T.endOpaqueBuildGuard(sK1, T.SPR_MARINE, T.IMG_MARINE, T.IMG_MARINE, 1);
+            if (isDatClean() == 0) sKillSubOk = 0;
+        } else if (stTick == 5) {
+            if (T.beginOpaqueBuildGuard(sK2, T.SPR_MARINE, T.IMG_MARINE) == 0) sKillSubOk = 0;
+        } else if (stTick == 6) {
+            if (hasOrder44Exec(sK2) == 0) sKillSubOk = 0;
+            T.endOpaqueBuildGuard(sK2, T.SPR_MARINE, T.IMG_MARINE, T.IMG_MARINE, 1);
+            if (isDatClean() == 0) sKillSubOk = 0;
+        } else if (stTick == 8) {
+            if (T.isAliveUnit(sK2) == 0) sKillSubOk = 0;
+            KillUnit(UID_MARINE, P1);
+        } else if (stTick == 18) {
+            if (sKillSubOk == 1 && T.isAliveUnit(sK1) == 0 && T.isAliveUnit(sK2) == 0 && isDatClean() == 1) {
+                stKillCount += 1;
+            }
+            stPhase = 6;
+            stTick = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3) 경계 OOB 입력(img=999, spr=517, u=0) 거부 및 전역 DAT 무오염 확인
+    if (stPhase == 6) {
+        if (stTick == 1) {
+            clearArenaP1P2();
+            sLoop = spawnPtr(UID_MARINE, P1, 960, 1016);
+            sLoop0 = sLoop;
+        } else if (stTick == 2) {
+            const r1 = T.beginHoloSwap(sLoop, T.SPR_MARINE, 999);
+            const r2 = T.beginHoloSwap(sLoop, 517, T.IMG_ZEALOT);
+            const r3 = T.beginOpaqueWarpIn(sLoop, T.SPR_MARINE, 999);
+            const r4 = T.beginOpaqueWarpIn(sLoop, 517, T.IMG_ZEALOT);
+            const r5 = T.beginOpaqueBuildGuard(sLoop, T.SPR_MARINE, 999);
+            const r6 = T.beginOpaqueBuildGuard(sLoop, 517, T.IMG_MARINE);
+            const r7 = T.beginHoloSwap(0, T.SPR_MARINE, T.IMG_ZEALOT);
+            if (r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0 && r5 == 0 && r6 == 0 && r7 == 0
+                && isDatClean() == 1 && T.isAliveUnit(sLoop) == 1) {
+                stOobOk = 1;
+            }
+            sLoopCyc = 0;
+            sLoopSub = 0;
+            sLoopCycOk = 1;
+            stPhase = 7;
+            stTick = 0;
+        }
+        return;
+    }
+
+    // 스트레스 4) 홀로그램 <-> 오더 174 불투명 10회 연속 왕복 및 매 회 T+1 네이티브 전이 확인
+    if (stPhase == 7) {
+        if (sLoopCyc >= 10) {
+            stPhase = 8;
+            return;
+        }
+        if (sLoopSub == 0) {
+            sLoopCycOk = 1;
+            if (T.beginHoloSwap(sLoop, T.SPR_MARINE, T.IMG_ZEALOT) == 0) sLoopCycOk = 0;
+        } else if (sLoopSub == 1) {
+            if (hasOrder48Exec(sLoop) == 0) sLoopCycOk = 0;
+            T.stepHoloAfterRedirect(sLoop, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sLoopCycOk = 0;
+        } else if (sLoopSub == 3) {
+            T.releaseHoloUnit(sLoop);
+            orderMarineMove(sLoop, 976, 1016);
+        } else if (sLoopSub == 5) {
+            if (T.beginOpaqueWarpIn(sLoop, T.SPR_MARINE, T.IMG_ZEALOT) == 0) sLoopCycOk = 0;
+        } else if (sLoopSub == 6) {
+            if (hasOrder174Exec(sLoop) == 0) sLoopCycOk = 0;
+            T.endOpaqueWarpIn(sLoop, T.SPR_MARINE, T.IMG_MARINE);
+            if (isDatClean() == 0) sLoopCycOk = 0;
+            orderMarineMove(sLoop, 952, 1016);
+        } else if (sLoopSub == 8) {
+            if (sLoopCycOk == 1 && T.isAliveUnit(sLoop) == 1
+                && sLoop == sLoop0 && wread(sLoop + 0x64) == UID_MARINE && isDatClean() == 1) {
+                stRoundTrips += 1;
+            }
+            sLoopCyc += 1;
+            sLoopSub = 0;
+            return;
+        }
+        sLoopSub += 1;
+    }
+}
+
+// 맵은 날것 관측값만 P8 200..211에 기록하고 합격 판정은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, heroSameOk, 200);
+    SetDeaths(P8, SetTo, heroKills, 201);
+    SetDeaths(P8, SetTo, datRestoreCount, 202);
+    SetDeaths(P8, SetTo, publicSwapsOk, 203);
+    SetDeaths(P8, SetTo, mNormOk, 204);
+    SetDeaths(P8, SetTo, stNobrkOk, 205);
+    SetDeaths(P8, SetTo, stKillCount, 206);
+    SetDeaths(P8, SetTo, stOobOk, 207);
+    SetDeaths(P8, SetTo, stRoundTrips, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, swapExecMask, 210);
+    SetDeaths(P8, SetTo, sig193Count, 211);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // 공개 시연 구간 (t = 1..335, 총 13.75초)
+    if (Deaths(P8, Exactly, 0, 219) && t <= 335) {
+        tickPublicDemo();
+
+        // 공개 구간 날것 관측 갱신
+        if (T.isAliveUnit(hero) == 0 || hero != hero0 || wread(hero + 0x64) != UID_MARINE) {
+            heroSameOk = 0;
+        } else {
+            heroKills = bread(hero + 0x8F);
+        }
+        if (T.isAliveUnit(mNorm) == 0 || wread(mNorm + 0x64) != UID_MARINE || bread(mNorm + 0x8F) != 0) {
+            mNormOk = 0;
+        }
+
+        // 고대비 3색 하단 중앙 HUD (실제 전환 성공 후에만 단계 전진)
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (hudStage == 0) {
+            eprintf("\x03[1/2] \x04Baseline: Left Normal vs Right Hero  \x07df=0  \x04Kills: {}  \x07CUnit Fixed: {}", heroKills, heroSameOk);
+        } else if (hudStage == 1) {
+            eprintf("\x03[1/2] \x04Holo Zealot (k=9 Cyan)  \x07df=12  \x04Kills: {}  \x07CUnit Fixed: {}", heroKills, heroSameOk);
+        } else if (hudStage == 2) {
+            eprintf("\x03[1/2] \x04Top 3-Step (k=2/9/18) | Hero: Holo Ultra (k=2)  \x07df=12  \x04Kills: {}", heroKills);
+        } else if (hudStage == 3) {
+            eprintf("\x03[1/2] \x04Top 3-Step (k=2/9/18) | Hero: Holo Hydra (k=18)  \x07df=12  \x04Kills: {}", heroKills);
+        } else if (hudStage == 4) {
+            eprintf("\x03[2/2] \x04Return A (Order 174): Opaque Zealot  \x07df=0  \x04Kills: {}  \x07CUnit Fixed: {}", heroKills, heroSameOk);
+        } else {
+            eprintf("\x03[2/2] \x04Return B (Order 44): Opaque Marine  \x07df=0  \x04Kills: {}  \x07CUnit Fixed: {}", heroKills, heroSameOk);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

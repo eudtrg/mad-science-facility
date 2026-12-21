@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-18","table":"orders","index":18,"name":"Guard (Building)","does":"방어 건물의 경계. 행동 불가(Disable · Lockdown · Stasis Field · Maelstrom)가 아니면 오더 타이머(CUnit+0x54)가 0이 될 때마다 표적을 찾음","ends":"표적을 찾으면 Attack (Building)(19)로 넘어감","runs":"9프레임마다"}

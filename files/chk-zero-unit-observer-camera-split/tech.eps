@@ -1,0 +1,80 @@
+// 시작 위치 표를 (0, 0)으로 비운 맵에서 로컬 착지 지점을 읽는다. 메모리 쓰기는 없다.
+// 맵 준비는 append_empty_unit.py가 한다: scenario.chk 맨 끝에 빈 UNIT 청크 8바이트("UNIT" + 길이 0).
+// 앞쪽 UNIT이 본진 초기 화면을 정한 뒤 끝의 빈 UNIT이 8인 시작 위치 표만 (0, 0)으로 덮는다.
+// 플레이어는 본진 초기 화면을, 관전자와 리플레이는 시작 위치 표 0번 칸 (0, 0)을 읽어 착지한다.
+// 활성 슬롯 종족이 5(User Selectable)면 (0, 0)에 본진 건물이 생기므로 종족을 고정한다.
+
+const START_LOC_TABLE = 0x58D720; // 8인 시작 위치 표, 칸당 x u16 + y u16
+const SCREEN_TILE     = 0x57F1D0; // 초기 화면 타일 x u16, y u16
+const SAVED_CAM_BASE  = 0x57F270; // F2..F4 저장 화면 좌표 3칸, 칸당 x u16 + y u16
+const SCROLL_X        = 0x62848C; // 로컬 화면 왼쪽 위 x (픽셀)
+const SCROLL_Y        = 0x6284A8; // 로컬 화면 왼쪽 위 y (픽셀)
+const LOCAL_NATION_ID = 0x512684; // 로컬 플레이어 번호, 관전자는 0x80..0x83
+const LOCAL_HUMAN_ID  = 0x512688; // 로컬 사람 슬롯 번호, 관전자는 0x80..0x83
+const OBSERVER_MIN_ID = 0x80;
+const OBSERVER_MAX_ID = 0x83;
+
+function getStartLocX(playerId) {
+    if (playerId >= 8) return 0;
+    return wread(START_LOC_TABLE + playerId * 4);
+}
+
+function getStartLocY(playerId) {
+    if (playerId >= 8) return 0;
+    return wread(START_LOC_TABLE + playerId * 4 + 2);
+}
+
+function isStartLocTableZeroed() {
+    for (var p = 0; p < 8; p++) {
+        if (dwread(START_LOC_TABLE + p * 4) != 0) return 0;
+    }
+    return 1;
+}
+
+function getLocalPlayerId() {
+    return dwread(LOCAL_NATION_ID);
+}
+
+function isLocalObserver() {
+    const id = dwread(LOCAL_HUMAN_ID);
+    if (id >= OBSERVER_MIN_ID && id <= OBSERVER_MAX_ID) return 1;
+    return 0;
+}
+
+function getLocalScrollX() { return dwread(SCROLL_X); }
+function getLocalScrollY() { return dwread(SCROLL_Y); }
+
+function getScreenTileX() { return wread(SCREEN_TILE); }
+function getScreenTileY() { return wread(SCREEN_TILE + 2); }
+
+// slot 0, 1, 2 = F2, F3, F4
+function getSavedCamX(slot) {
+    if (slot >= 3) return 0;
+    return wread(SAVED_CAM_BASE + slot * 4);
+}
+
+function getSavedCamY(slot) {
+    if (slot >= 3) return 0;
+    return wread(SAVED_CAM_BASE + slot * 4 + 2);
+}
+
+// 프레임 0에 부른다. 표가 비었고, 관전자는 화면과 F2..F4가 전부 (0, 0),
+// 플레이어는 초기 타일, 화면, F2..F4가 전부 minBasePx 이상(본진 쪽)이면 1.
+function isLocalSplitLanding(minBasePx) {
+    if (isStartLocTableZeroed() == 0) return 0;
+
+    if (isLocalObserver() == 1) {
+        if (getLocalScrollX() != 0 || getLocalScrollY() != 0) return 0;
+        for (var s = 0; s < 3; s++) {
+            if (getSavedCamX(s) != 0 || getSavedCamY(s) != 0) return 0;
+        }
+        return 1;
+    }
+
+    if (getScreenTileX() * 32 < minBasePx || getScreenTileY() * 32 < minBasePx) return 0;
+    if (getLocalScrollX() < minBasePx || getLocalScrollY() < minBasePx) return 0;
+    for (var k = 0; k < 3; k++) {
+        if (getSavedCamX(k) < minBasePx || getSavedCamY(k) < minBasePx) return 0;
+    }
+    return 1;
+}

@@ -1,0 +1,363 @@
+// orderqueuecount-unlimited-shift-queue: 3-act showcase, [J]/[K]/[L] sandbox, English HUD, P8 telemetry
+import tech as T;
+
+const NEXT_UNIT, VK_ARRAY = 0x628438, 0x596A18;
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const LOC_WORK, LOC_CAM, LOC_ALL = $L("Location 1"), $L("Location 3"), $L("Anywhere");
+const CAM_X, CAM_Y = 1024, 960; // screen = world - (704, 768)
+
+const UID_VULTURE, UID_RAYNOR, UID_PROBE, UID_REVEALER, UID_CRYSTAL = 2, 20, 64, 101, 219;
+const ORDER_STOP, ORDER_GUARD, ORDER_PLAYER_GUARD, ORDER_NOTHING = 1, 2, 3, 23;
+
+const REQ_NONE, REQ_ACT1A_SPAWN, REQ_ACT1B_SPAWN, REQ_ACT2_SPAWN = 0, 1, 2, 3;
+const REQ_ACT3A_SPAWN, REQ_ACT3B_PREP, REQ_ACT3B_REQUEUE, REQ_SANDBOX_TOGGLE = 4, 5, 6, 7;
+
+// 5x4 serpentine circuit (20 waypoints, 52px grid; Crystals sit 22px above each click point)
+const wpX = [1128, 1076, 1024, 972, 920,  920, 972, 1024, 1076, 1128, 1128, 1076, 1024, 972, 920,  920, 972, 1024, 1076, 1128];
+const wpY = [ 836,  836,  836, 836, 836,  888, 888,  888,  888,  888,  940,  940,  940, 940, 940,  992, 992,  992,  992,  992];
+
+// 14 staggered flanking Probe targets (left/right alternating zig-zag indices 0..13)
+const prX = [ 932, 1116,  952, 1096,  932, 1116,  952, 1096,  932, 1116,  952, 1096,  932, 1116];
+const prY = [ 824,  824,  852,  852,  880,  880,  908,  908,  936,  936,  964,  964,  992,  992];
+
+const _keyPrev = EUDArray(3);
+const squad    = EUDArray(3);
+const probes   = EUDArray(14);
+
+var tick, act, actTick, subPhase, curScene, act3Done, cue = 0, 1, 0, 0, 1, 0, 0;
+var keyFlashSlot, keyFlashTick, unlockEnabled = 255, 0, 0;
+var hero, nextWp, wpLimit, idleFrames, killWait, killFired = 0, 0, 20, 0, 0, 0;
+var a2NextKill, a3CancelSwitched = 0, 0;
+
+// Telemetry state (Deaths P8 200..218)
+var guardMask, a1VanMaxQ, a1VanVisited, a1UnlResets, a1UnlVisited = 0, 0, 0, 0, 0;
+var a2Resets, a2OrderedKills, a2OutOfOrder, a2RallyOk = 0, 0, 0, 0;
+var a3CancelResets, a3CancelOk, a3KillPreResets, a3KillClean = 0, 0, 0, 0;
+var a3RequeueResets, a3RequeueVisited, underflowErr, sandboxKeyMask = 0, 0, 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function nearXY(x, y, tx, ty, tol) { return (absDiff(x, tx) <= tol && absDiff(y, ty) <= tol) ? 1 : 0; }
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    const u = dwread(NEXT_UNIT);
+    if (owner == 0) CreateUnit(1, uid, LOC_WORK, P1);
+    else CreateUnit(1, uid, LOC_WORK, P3);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+function spawnCrystal(x, y) {
+    boxLoc(LOC_WORK, x, y, 4);
+    const c = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_CRYSTAL, LOC_WORK, P1);
+    if (dwread(NEXT_UNIT) != c) dwwrite(c + 0xDC, dwread(c + 0xDC) | 0x200000);
+    GiveUnits(1, UID_CRYSTAL, P1, LOC_WORK, P12);
+}
+function removeCrystalAt(x, y) { boxLoc(LOC_WORK, x, y, 16); RemoveUnitAt(1, UID_CRYSTAL, LOC_WORK, P12); }
+
+function freezeUnit(u) {
+    if (T.isAliveUnit(u) == 0 || bread(u + 0x4D) == ORDER_NOTHING) return;
+    dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, ORDER_NOTHING);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; keyFlashSlot, keyFlashTick = slot, 18; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0; return 0;
+}
+
+function auditGuards() {
+    var ok = 1;
+    if (T.isValidUnitPtr(0) != 0 || T.isValidUnitPtr(T.CUNIT_BASE + 1) != 0) ok = 0;
+    if (T.isValidUnitPtr(T.CUNIT_END) != 0 || T.registerUnit(0) != 0) ok = 0;
+    if (T.unlockUnitQueueOnce(0) != 0 || T.unregisterUnit(0) != 0) ok = 0;
+    if (T.isManaged(0) != 0 || T.getManagedCount() != 0) ok = 0;
+    if (ok == 1) guardMask |= 1;
+}
+
+function clearArena() {
+    T.clearQueueCount(hero);
+    for (var s = 0; s < 3; s++) { T.clearQueueCount(squad[s]); squad[s] = 0; }
+    for (var p = 0; p < 14; p++) { probes[p] = 0; }
+    RemoveUnit(UID_VULTURE, P1); RemoveUnit(UID_RAYNOR, P1); RemoveUnit(UID_PROBE, P3);
+    RemoveUnit(UID_CRYSTAL, P12); RemoveUnit(UID_CRYSTAL, P1);
+    hero, nextWp, idleFrames, killWait, killFired = 0, 0, 0, 0, 0;
+    a2NextKill, a3CancelSwitched = 0, 0;
+}
+
+function getHeroUnit()     { return hero; }
+function getSquadUnit(i)   { return (i < 3) ? squad[i] : 0; }
+function isUnlockEnabled() { return unlockEnabled; }
+
+function registerActiveSquad() {
+    if (curScene == 2) { for (var i = 0; i < 3; i++) { T.registerUnit(squad[i]); } }
+    else if (hero != 0) T.registerUnit(hero);
+}
+
+function onUnlockToggled(enabled) {
+    unlockEnabled = enabled;
+    if (act3Done == 1) { if (enabled == 0) sandboxKeyMask |= 1; else sandboxKeyMask |= 2; }
+}
+
+function spawnCircuitCrystals(count) {
+    wpLimit = count;
+    for (var i = 0; i < count; i++) { spawnCrystal(wpX[i], wpY[i] - 22); }
+}
+
+function finishScene(sc, sp, unl) {
+    curScene, actTick, subPhase, unlockEnabled = sc, 0, sp, unl;
+    if (act3Done == 0) { act, cue = sc, 0; }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// --- Act 1 / 2 / 3 Spawn Hooks (invoked by main.eps around T.registerUnit/clearManagedUnits) ---
+function spawnAct1Vanilla()  { clearArena(); hero = spawnPtr(UID_VULTURE, 0, 748, 992); spawnCircuitCrystals(20); finishScene(1, 0, 0); }
+function spawnAct1Unlocked() { clearArena(); hero = spawnPtr(UID_VULTURE, 0, 748, 992); spawnCircuitCrystals(20); finishScene(1, 1, 1); }
+
+function spawnAct2Squad() {
+    clearArena();
+    squad[0] = spawnPtr(UID_RAYNOR, 0, 1008, 1052);
+    squad[1] = spawnPtr(UID_RAYNOR, 0, 1024, 1052);
+    squad[2] = spawnPtr(UID_RAYNOR, 0, 1040, 1052);
+    for (var m = 0; m < 3; m++) { freezeUnit(squad[m]); }
+    for (var i = 0; i < 14; i++) { probes[i] = spawnPtr(UID_PROBE, 2, prX[i], prY[i]); freezeUnit(probes[i]); }
+    spawnCrystal(1024, 802); // Victory rally marker for 15th queued order (world 1024, 824)
+    finishScene(2, 0, 1);
+}
+
+function spawnAct3Cancel()   { clearArena(); hero = spawnPtr(UID_VULTURE, 0, 760, 960); spawnCrystal(1200, 826); finishScene(3, 0, 1); }
+function spawnAct3KillPrep() { clearArena(); hero = spawnPtr(UID_VULTURE, 0, 760, 960); finishScene(3, 1, 1); }
+function spawnAct3Survivor() { clearArena(); hero = spawnPtr(UID_VULTURE, 0, 748, 992); spawnCircuitCrystals(14); finishScene(3, 2, 1); }
+
+// --- Stage Init, Scheduler, Update, Telemetry, English HUD ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    spawnPtr(UID_REVEALER, 0, 832, 860);  spawnPtr(UID_REVEALER, 0, 1024, 860);
+    spawnPtr(UID_REVEALER, 0, 1216, 860); spawnPtr(UID_REVEALER, 2, 1024, 860);
+    auditGuards();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    tick += 1; actTick += 1;
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 255;
+    }
+    if (tick == 1) return REQ_ACT1A_SPAWN;
+
+    if (keyPressed(0, KEY_J) == 1) {
+        if (act3Done == 1) { sandboxKeyMask |= 8; return REQ_ACT1B_SPAWN; }
+        return REQ_ACT1A_SPAWN;
+    }
+    if (keyPressed(1, KEY_K) == 1) {
+        if (act3Done == 1) sandboxKeyMask |= 4;
+        return REQ_ACT2_SPAWN;
+    }
+    if (keyPressed(2, KEY_L) == 1) {
+        if (act3Done == 1) return REQ_SANDBOX_TOGGLE;
+        return REQ_ACT3A_SPAWN;
+    }
+
+    if (act3Done == 0) {
+        if (act == 1) {
+            if (subPhase == 0) {
+                if (actTick == 4) cue = 1;
+                if (idleFrames >= 24) return REQ_ACT1B_SPAWN;
+            } else {
+                if (actTick == 4) cue = 2;
+            }
+        } else if (act == 2) {
+            if (actTick == 4) cue = 3;
+        } else if (act == 3) {
+            if (subPhase == 0) {
+                if (actTick == 4) cue = 5;
+                if (idleFrames >= 18) return REQ_ACT3B_PREP;
+            } else if (subPhase == 1) {
+                if (actTick == 4) cue = 6;
+                if (a3KillClean == 1 && idleFrames >= 14) return REQ_ACT3B_REQUEUE;
+            } else {
+                if (actTick == 4) cue = 7;
+                if (idleFrames >= 18) {
+                    act, act3Done, cue = 4, 1, 8;
+                    return REQ_ACT1B_SPAWN;
+                }
+            }
+        }
+    }
+    return REQ_NONE;
+}
+
+function checkUnderflow(u) { if (T.isAliveUnit(u) == 1 && T.readQueueCount(u) >= 200) underflowErr += 1; }
+
+function trackCircuitProgress() {
+    if (T.isAliveUnit(hero) == 0 || nextWp >= wpLimit) return;
+    if (nearXY(wread(hero + 0x28), wread(hero + 0x2A), wpX[nextWp], wpY[nextWp], 36) == 1) {
+        removeCrystalAt(wpX[nextWp], wpY[nextWp] - 22);
+        nextWp += 1;
+    }
+}
+
+function updateStage(resets) {
+    if (tick % 4 == 0) {
+        ModifyUnitHitPoints(All, UID_VULTURE, P1, LOC_ALL, 100);
+        ModifyUnitHitPoints(All, UID_RAYNOR, P1, LOC_ALL, 100);
+    }
+    checkUnderflow(hero);
+    for (var s = 0; s < 3; s++) { checkUnderflow(squad[s]); }
+
+    if (curScene == 1) {
+        trackCircuitProgress();
+        if (act3Done == 0 && act == 1 && subPhase == 0) {
+            const q = T.readQueueCount(hero);
+            if (q > a1VanMaxQ) a1VanMaxQ = q;
+            a1VanVisited = nextWp;
+            const ord = (T.isAliveUnit(hero) == 1) ? bread(hero + 0x4D) : 0;
+            if (a1VanVisited >= 9 && q == 0 && (ord == ORDER_GUARD || ord == ORDER_PLAYER_GUARD || ord == ORDER_STOP)) {
+                idleFrames += 1;
+            }
+        } else if (act3Done == 0 && act == 1 && subPhase == 1) {
+            a1UnlResets += resets;
+            a1UnlVisited = nextWp;
+            if (a1UnlVisited >= 20) idleFrames += 1;
+        }
+    } else if (curScene == 2) {
+        for (var i = 0; i < 14; i++) { freezeUnit(probes[i]); }
+        if (act3Done == 0 && act == 2) {
+            a2Resets += resets;
+            if (a2NextKill < 14 && T.isAliveUnit(probes[a2NextKill]) == 1) {
+                for (var k = a2NextKill + 1; k < 14; k++) {
+                    if (T.isAliveUnit(probes[k]) == 0) a2OutOfOrder += 1;
+                }
+            }
+            while (a2NextKill < 14 && T.isAliveUnit(probes[a2NextKill]) == 0) {
+                a2NextKill += 1;
+                a2OrderedKills = a2NextKill;
+            }
+            if (a2OrderedKills >= 14 && a2RallyOk == 0) {
+                for (var m = 0; m < 3; m++) {
+                    const u = squad[m];
+                    if (T.isAliveUnit(u) == 1 && nearXY(wread(u + 0x28), wread(u + 0x2A), 1024, 824, 36) == 1) {
+                        removeCrystalAt(1024, 802);
+                        a2RallyOk = 1;
+                    }
+                }
+            }
+            if (a2OrderedKills >= 14 && a2RallyOk == 1) idleFrames += 1;
+        }
+    } else if (curScene == 3 && act3Done == 0 && act == 3) {
+        if (subPhase == 0) {
+            a3CancelResets += resets;
+            if (T.isAliveUnit(hero) == 1 && a3CancelResets >= 3) {
+                if (nearXY(wread(hero + 0x58), wread(hero + 0x5A), 1200, 848, 28) == 1 && T.readQueueCount(hero) == 0) {
+                    a3CancelSwitched = 1;
+                }
+                if (a3CancelSwitched == 1 && nearXY(wread(hero + 0x28), wread(hero + 0x2A), 1200, 848, 32) == 1) {
+                    if (a3CancelOk == 0) removeCrystalAt(1200, 826);
+                    a3CancelOk = 1;
+                    idleFrames += 1;
+                }
+            }
+        } else if (subPhase == 1) {
+            a3KillPreResets += resets;
+            if (a3KillPreResets >= 3) killWait += 1;
+            if (killWait == 10 && killFired == 0) {
+                KillUnit(UID_VULTURE, P1);
+                killFired = 1;
+            }
+            if (killFired == 1 && T.isAliveUnit(hero) == 0 && T.getManagedCount() == 0) {
+                a3KillClean = 1;
+                idleFrames += 1;
+            }
+        } else {
+            a3RequeueResets += resets;
+            trackCircuitProgress();
+            a3RequeueVisited = nextWp;
+            if (a3RequeueVisited >= 14) idleFrames += 1;
+        }
+    }
+
+    if (a1UnlResets >= 2 && a2Resets >= 6) guardMask |= 2;
+    if (a3KillClean == 1 && underflowErr == 0) guardMask |= 4;
+    else if (underflowErr > 0) guardMask &= 0xFFFFFFFB;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick, 200);               SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, guardMask, 202);          SetDeaths(P8, SetTo, a1VanMaxQ, 203);
+    SetDeaths(P8, SetTo, a1VanVisited, 204);       SetDeaths(P8, SetTo, a1UnlResets, 205);
+    SetDeaths(P8, SetTo, a1UnlVisited, 206);       SetDeaths(P8, SetTo, a2Resets, 207);
+    SetDeaths(P8, SetTo, cue, 208);                SetDeaths(P8, SetTo, a2OrderedKills, 209);
+    SetDeaths(P8, SetTo, a2OutOfOrder, 210);       SetDeaths(P8, SetTo, a2RallyOk, 211);
+    SetDeaths(P8, SetTo, a3CancelResets, 212);     SetDeaths(P8, SetTo, a3CancelOk, 213);
+    SetDeaths(P8, SetTo, a3KillClean, 214);        SetDeaths(P8, SetTo, a3RequeueVisited, 215);
+    SetDeaths(P8, SetTo, T.getManagedCount(), 216);SetDeaths(P8, SetTo, underflowErr, 217);
+    SetDeaths(P8, SetTo, sandboxKeyMask, 218);
+}
+
+function drawKeyBar(slot) {
+    if (slot == 0) printAt(10, "\x07[J] 20-Point Circuit   \x04[K] 14-Target Focus-Fire   [L] Toggle Queue Unlock");
+    else if (slot == 1) printAt(10, "\x04[J] 20-Point Circuit   \x07[K] 14-Target Focus-Fire   \x04[L] Toggle Queue Unlock");
+    else printAt(10, "\x04[J] 20-Point Circuit   [K] 14-Target Focus-Fire   \x07[L] Toggle Queue Unlock");
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 1/3] \x04Vanilla Queue Cap   \x07Stops After 8 Queued Waypoints");
+            printAt(9, "\x04Fourteen Shift waypoints entered; vanilla Vulture halts at checkpoint 9");
+        } else {
+            printAt(8, "\x03[ACT 1/3] \x04Unlimited Shift Queue   \x07All 20 Circuit Waypoints Completed");
+            printAt(9, "\x04Threshold queue counter reset keeps all twenty Shift waypoints running");
+        }
+        drawKeyBar(0);
+    } else if (act == 2) {
+        printAt(8, "\x03[ACT 2/3] \x04Squad Focus-Fire Chain   \x0714 Zig-Zag Targets Plus Rally");
+        printAt(9, "\x04Three Marines execute fifteen queued orders in exact alternating sequence");
+        drawKeyBar(1);
+    } else if (act == 3) {
+        if (subPhase == 0) {
+            printAt(8, "\x03[ACT 3/3] \x04One-Click Bulk Cancel   \x0725 Queued Orders Cleared Instantly");
+            printAt(9, "\x04A single normal right-click purges all queued waypoints and turns sharply");
+        } else {
+            printAt(8, "\x03[ACT 3/3] \x04Unit Death Pool Cleanup   \x07Zero Order Leak After 25-Order Kill");
+            printAt(9, "\x04Destroying a 25-order unit frees all nodes; fresh Vulture queues 14 more");
+        }
+        drawKeyBar(2);
+    } else {
+        if (curScene == 1 && unlockEnabled == 1) {
+            printAt(8, "\x03[SANDBOX] \x0420-Waypoint Circuit   \x07Queue Unlock: ON (Unlimited)");
+            printAt(9, "\x04Hold Shift and right-click as many waypoints as you want across the grid");
+        } else if (curScene == 1) {
+            printAt(8, "\x03[SANDBOX] \x0420-Waypoint Circuit   \x07Queue Unlock: OFF (Vanilla Cap 8)");
+            printAt(9, "\x04Press [L] to re-enable unlimited Shift queueing for this Vulture");
+        } else if (unlockEnabled == 1) {
+            printAt(8, "\x03[SANDBOX] \x0414-Target Focus-Fire   \x07Queue Unlock: ON (Unlimited)");
+            printAt(9, "\x04Select Marines, hold Shift, and right-click Probes in any custom sequence");
+        } else {
+            printAt(8, "\x03[SANDBOX] \x0414-Target Focus-Fire   \x07Queue Unlock: OFF (Vanilla Cap 8)");
+            printAt(9, "\x04Press [L] to re-enable unlimited Shift targeting for the Marine squad");
+        }
+        drawKeyBar((keyFlashSlot <= 2) ? keyFlashSlot : ((unlockEnabled == 0) ? 2 : (curScene - 1)));
+    }
+    setcurpl(cp);
+}

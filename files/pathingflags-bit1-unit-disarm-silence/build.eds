@@ -1,0 +1,8 @@
+[main]
+input: pathingflags-bit1-unit-disarm-silence-base.scx
+output: pathingflags-bit1-unit-disarm-silence.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

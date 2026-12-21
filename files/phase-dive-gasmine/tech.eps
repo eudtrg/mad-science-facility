@@ -1,0 +1,43 @@
+// phase-dive-gasmine: Order 83(가스 채취 진입/탈출)로 비일꾼 전투 유닛과 포탑을 무적 위상 은신 및 원격 포털 이동.
+// 진입용 아군 완성 가스 건물 앵커로 Order 83을 시작하고, 은신 진입(+0x4E == 5) 직후
+// 매 프레임 폴링 가드로 +0x5C를 0(제자리 복귀) 또는 비자원 출구 유닛으로 1회 교체한다.
+
+const ORD_GAS_ENTER = 83;       // Order 83: Enter/Exit Gas Mine
+const STATE_PHASED  = 5;        // 은신 진입 완료 시 엔진이 기록하는 orderState(+0x4E)
+const FLAG_PHASED   = 0x800000; // 은신 중 엔진이 켜는 상태 플래그 비트(CUnit+0xDC)
+
+// 유닛이 Order 83 은신 상태인지 판별한다.
+function isPhased(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    if (bread(u + 0x4D) == ORD_GAS_ENTER && bread(u + 0x4E) == STATE_PHASED && (dwread(u + 0xDC) & FLAG_PHASED) != 0) return 1;
+    return 0;
+}
+
+// 유닛이 은신에서 완전히 복귀해 살아 있는지 판별한다.
+function isEmerged(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    if (bread(u + 0x4D) != ORD_GAS_ENTER && (dwread(u + 0xDC) & FLAG_PHASED) == 0 && dwread(u + 0x08) > 0) return 1;
+    return 0;
+}
+
+// 완성된 아군 가스 건물 앵커(gasAnchor)를 대상으로 위상 은신(Order 83)을 즉시 개시한다.
+function startPhaseDive(u, gasAnchor) {
+    if (u == 0 || gasAnchor == 0 || bread(u + 0x4D) == 0) return 0;
+    dwwrite(u + 0x5C, gasAnchor);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_GAS_ENTER);
+    return 1;
+}
+
+// 매 프레임 안전 폴링 가드: 은신 진입 직후 1회만 출구(+0x5C)와 은신 유지 시간(+0x54)을 교체한다.
+// exitAnchorOrZero: 0이면 제자리 나선 복귀(대형 유닛 권장), 비자원 유닛 포인터면 원격 출구(충돌폭 32px 이하 + 아군 본진 필요).
+function pollPhaseExit(u, gasAnchor, exitAnchorOrZero, holdTicks) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    if (bread(u + 0x4D) == ORD_GAS_ENTER && bread(u + 0x4E) == STATE_PHASED && dwread(u + 0x5C) == gasAnchor) {
+        dwwrite(u + 0x5C, exitAnchorOrZero);
+        bwrite(u + 0x54, holdTicks);
+        return 1;
+    }
+    return 0;
+}

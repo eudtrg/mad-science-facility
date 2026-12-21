@@ -1,0 +1,8 @@
+[main]
+input: minimap-ghost-and-spy-base.scx
+output: minimap-ghost-and-spy.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

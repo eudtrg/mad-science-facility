@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-36","table":"orders","index":36,"name":"Place Add-On","does":"건물이 애드온 자리에 내려앉은 뒤 애드온을 세움. 떠 있으면 먼저 내려앉고, 다른 자리에 앉아 있으면 떠올라 옮김","ends":"떠 있으면 Land (Building)(71), 자리가 다르면 Lift Off (Building)(72)로 바뀌고 이 오더가 예약됨. 세우면 건물은 units.dat 복귀 명령과 보조 오더 Build Add-On(37), 애드온은 Building Is Constructed (Terran)(44)를 받음","runs":"9프레임마다"}

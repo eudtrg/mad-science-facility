@@ -1,0 +1,51 @@
+// fog-gas-bypass-crossrace-extractor-geyser: 1틱 안개 펄스 익스트랙터 직공과 간헐천 합성 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 직전 프레임에 켠 1틱 안개 펄스를 다음 프레임 진입 즉시 원복한다
+    if (T.isPulseActive() == 1) {
+        T.endFogGasBypass();
+        S.onPulseEnded();
+    }
+
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1A 대조군: SCV 단독 시야 12 펄스(CC 시야 생존으로 착공 거부 확인)
+    if (S.wantsSingleSightPulse() == 1) {
+        T.beginFogGasBypassSingleUid(S.pulseScv(), S.pulseTargetX(), S.pulseTargetY(), T.UID_SCV);
+        S.onPulseStarted();
+    }
+
+    // 막 1B / 막 1C: 아군 전원 시야 12 펄스로 비건설 암석과 CC 정중앙에 익스트랙터 직공
+    if (S.wantsFullSightPulse() == 1) {
+        T.beginFogGasBypass(S.pulseScv(), S.pulseTargetX(), S.pulseTargetY());
+        S.onPulseStarted();
+    }
+
+    // 막 2: 완공 익스트랙터 가스 5000 주입 및 CC 중첩 0거리 +8 채취 투입
+    if (S.wantsGasInject() == 1) {
+        T.injectExtractorGas(S.gasTargetExt(), 5000);
+        T.orderHarvestExtractor(S.harvesterScv0(), S.gasTargetExt());
+        T.orderHarvestExtractor(S.harvesterScv1(), S.gasTargetExt());
+        S.onGasInjected();
+    }
+
+    // 막 3: 비건설 암석 위 익스트랙터 가스 5000 주입 후 파괴하여 중립 베스핀 간헐천 합성
+    if (S.wantsGeyserSynth() == 1) {
+        T.injectExtractorGas(S.rockExt(), 5000);
+        S.onGeyserSynthPrepared();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

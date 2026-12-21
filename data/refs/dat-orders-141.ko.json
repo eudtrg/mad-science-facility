@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-141","table":"orders","index":141,"name":"Use Ability (Defensive Matrix)","does":"대상(CUnit+0x5C)에게 다가가 에너지를 쓰고 Defensive Matrix(피해 250 흡수)를 씌움","ends":"씌우면 다음 오더로 넘어감. 대상이 없거나 맞지 않거나 에너지가 모자라면 오류 문구를 띄우고 다음 오더로 넘어감","runs":"9프레임마다"}

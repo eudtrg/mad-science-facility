@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-116","table":"orders","index":116,"name":"Burrow","does":"Stops in place, turns to a set direction, then plays the burrowing animation. When done, becomes burrowed · cloaked and the secondary order becomes Cloak(109)","ends":"Goes on to Idle (Burrowed)(117) when the burrowing animation ends","runs":"every 9 frames"}

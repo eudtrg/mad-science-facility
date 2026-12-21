@@ -1,0 +1,8 @@
+[main]
+input: human-ai-terran-pitstop-repair-loop-base.scx
+output: human-ai-terran-pitstop-repair-loop.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

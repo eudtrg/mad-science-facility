@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-130","table":"orders","index":130,"name":"Script (Cloak Nearby Units)","does":"보조 오더를 Cloak Nearby Units (Freezes the casting unit)(131)로 켜 주변 유닛을 가리게 함. 환상이면 켜지 않음","ends":"곧바로 다음 오더로 넘어감","runs":"프레임마다"}

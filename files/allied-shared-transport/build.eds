@@ -1,0 +1,8 @@
+[main]
+input: allied-shared-transport-base.scx
+output: allied-shared-transport.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

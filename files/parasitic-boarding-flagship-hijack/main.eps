@@ -1,0 +1,35 @@
+// parasitic-boarding-flagship-hijack: 다크 템플러 기생 탑승과 무장 기함 탈취 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const PLAYER_RAIDER = 0;
+
+function onPluginStart() {
+    // 1~10. 다크 템플러 감염 버튼, 감염 요구 바이트코드(기술 12, 오더 27~29), 감염 기술 해금,
+    //       기함(106) 외형과 HP, 탈취 기함(130) 오버레이와 레이저 무장을 유닛 생성 전에 1회 설정
+    T.initParasiticBoarding(PLAYER_RAIDER);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 접근, 60프레임 잠입, 형 변환, 소유 이관, 전체 회복, 사출은 원판 감염 오더(27 -> 29 -> 15)가 처리한다.
+    // 동기 체험 입력: [J] 2라운드 / [K] 기함 HP 전환 / [L] 무대 초기화
+    const cmd = S.pollCommand();
+    if (cmd == 1) {
+        S.startRound2();
+    } else if (cmd == 2) {
+        S.toggleFlagshipDamage();
+    } else if (cmd == 3) {
+        T.initParasiticBoarding(PLAYER_RAIDER);
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

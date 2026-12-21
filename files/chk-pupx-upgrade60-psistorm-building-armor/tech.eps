@@ -1,0 +1,118 @@
+// chk-pupx-upgrade60-psistorm-building-armor: 순수 0-EUD CHK PUPx #60 조회 및 검증 헬퍼
+// 전역 DAT·업그레이드·기술 메모리 쓰기 0B (모든 효과는 CHK PUPx/PTEx에서 로드)
+
+const BW_UPG_MAX_BASE = 0x58F278; // 브루드워 확장 업그레이드(46..60) 최대 단계 (15B x 12P)
+const BW_UPG_LVL_BASE = 0x58F32C; // 브루드워 확장 업그레이드(46..60) 현재 단계 (15B x 12P)
+const BW_UPG_STRIDE = 15;
+const UPG_HIDDEN_60 = 60;
+const UPG_60_SLOT = 14;           // 60 - 46
+
+const TECH_RES_BASE = 0x58CF44;   // 클래식 기술(0..23) 연구 완료 배열 (24B x 12P)
+const TECH_STRIDE = 24;
+const TECH_PSI_STORM = 19;        // 사이오닉 스톰
+
+const STORM_BASE_DMG = 14;        // 무기 84(사이오닉 스톰) 틱당 기본 피해
+const STORM_TICKS = 8;            // 정지 표적 기준 스톰 틱 수
+
+const OFF_HP = 0x08;              // CUnit+0x08 체력 고정소수점 (1/256, 4B)
+const OFF_SPRITE = 0x0C;          // CUnit+0x0C 스프라이트 포인터 (4B)
+const OFF_OWNER = 0x4C;           // CUnit+0x4C 소유 플레이어 (1B)
+const OFF_ORDER = 0x4D;           // CUnit+0x4D 현재 오더 ID (1B, 0=사망)
+const OFF_ENERGY = 0xA2;          // CUnit+0xA2 마나 고정소수점 (1/256, 2B)
+
+// 플레이어(0..11)의 숨은 업그레이드 #60 현재 단계를 읽는다 (0x58F33A + 15*p)
+function readUpgrade60Level(player) {
+    if (player >= 12) return 0;
+    return bread(BW_UPG_LVL_BASE + player * BW_UPG_STRIDE + UPG_60_SLOT);
+}
+
+// 플레이어(0..11)의 숨은 업그레이드 #60 최대 단계를 읽는다 (0x58F286 + 15*p)
+function readUpgrade60Max(player) {
+    if (player >= 12) return 0;
+    return bread(BW_UPG_MAX_BASE + player * BW_UPG_STRIDE + UPG_60_SLOT);
+}
+
+// 플레이어(0..11)의 사이오닉 스톰 연구 완료 여부를 읽는다 (0x58CF57 + 24*p)
+function isStormResearched(player) {
+    if (player >= 12) return 0;
+    return bread(TECH_RES_BASE + player * TECH_STRIDE + TECH_PSI_STORM);
+}
+
+// 단일 플레이어의 PUPx #60 적재와 선택적 PTEx 스톰 연구를 검증한다
+function verifyPupxPlayer(player, expectedLevel, needStorm) {
+    if (readUpgrade60Level(player) != expectedLevel) return 0;
+    if (readUpgrade60Max(player) != expectedLevel) return 0;
+    if (needStorm != 0 && isStormResearched(player) != 1) return 0;
+    return 1;
+}
+
+// 시연 플레이어 P1..P5의 CHK 적재 계약 전체를 읽기 전용으로 검증한다
+function verifyPupxContract(p1Lvl, p2Lvl, p3Lvl, p4Lvl, p5Lvl) {
+    if (verifyPupxPlayer(0, p1Lvl, 1) == 0) return 0;
+    if (verifyPupxPlayer(1, p2Lvl, 1) == 0) return 0;
+    if (verifyPupxPlayer(2, p3Lvl, 0) == 0) return 0;
+    if (verifyPupxPlayer(3, p4Lvl, 1) == 0) return 0;
+    if (verifyPupxPlayer(4, p5Lvl, 1) == 0) return 0;
+    return 1;
+}
+
+// 업그레이드 #60 단계 L에 따른 사이오닉 스톰 틱당 피해 (14 + L)
+function calcStormTickDamage(level) {
+    return STORM_BASE_DMG + level;
+}
+
+// 업그레이드 #60 단계 L에 따른 사이오닉 스톰 8틱 총 피해 ((14 + L) * 8)
+function calcStormTotalDamage(level) {
+    return (STORM_BASE_DMG + level) * STORM_TICKS;
+}
+
+// 업그레이드 #60 적용 건물(95종)의 유효 방어력 (기본 방어 + L)
+function calcBuildingArmor(baseArmor, level) {
+    return baseArmor + level;
+}
+
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0) return 0;
+    if (dwread(u + OFF_HP) == 0) return 0;
+    if (dwread(u + OFF_SPRITE) == 0) return 0;
+    return 1;
+}
+
+// 생존 유닛의 고정소수점 체력(1/256) 읽기 (사망 시 0)
+function readUnitHpFixed(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return dwread(u + OFF_HP);
+}
+
+// 생존 유닛의 정수 체력 읽기 (사망 시 0)
+function readUnitHp(u) {
+    const fixed = readUnitHpFixed(u);
+    if (fixed == 0) return 0;
+    return (fixed + 255) / 256;
+}
+
+// 최대 체력 대비 누적 피해량(정수 HP) 읽기
+function readUnitDamageTaken(u, maxHp) {
+    const maxFixed = maxHp * 256;
+    const curFixed = readUnitHpFixed(u);
+    if (curFixed >= maxFixed) return 0;
+    return (maxFixed - curFixed) / 256;
+}
+
+// 생존 유닛의 소유자, 현재 오더, 정수 마나 읽기
+function readUnitOwner(u) {
+    if (isUnitAlive(u) == 0) return 255;
+    return bread(u + OFF_OWNER);
+}
+
+function readUnitOrder(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return bread(u + OFF_ORDER);
+}
+
+function readUnitEnergy(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return wread(u + OFF_ENERGY) / 256;
+}

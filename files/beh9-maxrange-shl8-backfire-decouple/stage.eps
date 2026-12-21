@@ -1,0 +1,923 @@
+// beh9-maxrange-shl8-backfire-decouple 시연 무대: 장면 J K L 배치, 사격 관측, 키 입력, 추가 점검, HUD
+// 무기 설정은 main.eps가 tech.eps로 적용하고, 여기서는 장면을 요청하고 결과를 동기 CUnit 칸으로만 잰다.
+// 탄 구조체는 읽지 않는다. 발사는 지상 무기 쿨다운(+0x55)이 올라간 프레임, 명중은 HP(+0x08)와
+// 스테이시스 타이머(+0x119)로 본다. 장면 분기는 동기 상태 변수로만 움직인다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438;     // 다음 CreateUnit이 쓸 CUnit 칸
+const VK_ARRAY = 0x596A18;      // 로컬 키 상태 (1인 체험 키 감지 전용)
+
+const UID_MARINE = 0;
+const UID_ZERGLING = 37;
+const UID_HYDRA = 38;
+const UID_ULTRA = 39;
+const UID_FENIX = 78;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+const UID_P_BEACON = 196;
+
+const CAM_X = 992;
+const CAM_Y = 1024;
+const STAGE_Y = 944;            // 화면 위쪽 1/3 높이라 하단 HUD 3줄과 겹치지 않는다
+const SHOOT_X = 1024;           // 1막, 2막 사수
+const FRONT_X = 1152;           // 1막, 2막 전방 표적 (+128px)
+const BACK_X = 844;             // 1막, 2막 등 뒤 기폭 자리 (-180px)
+const SNIPE_X = 768;            // 3막 사수
+const FAR_X = 1216;             // 3막 전방 표적 (+448px)
+const AUX_X = 688;              // 3막 자유 조작 보조 적
+const EDGE_SHOOT_X = 64;        // 점검 5단계 사수 (등 뒤 -256px는 맵 밖)
+const EDGE_FRONT_X = 192;
+const EDGE_CLAMP_X = 16;        // 맵 왼쪽 경계로 당겨진 기폭 자리 옆
+const EDGE_EYE_X = 128;
+
+const L_WORK = $L("Location 1");
+
+// main.eps가 받는 무기 설정 요청 (장면 번호와 같다)
+const MODE_NONE = 0;
+const MODE_BACKBLAST = 1;
+const MODE_STASIS = 2;
+const MODE_SNIPE = 3;
+
+const FIRST_FLUSH = 8;          // 시작 직후에는 날아가는 탄이 없다
+const FLUSH = 36;               // 장면 전환 때 날아가던 탄(최대 약 32프레임)이 모두 터질 때까지 기다린다
+const HOLD = 12;                // 배치 직후 첫 발까지 무기를 묶어 두는 프레임
+const STRESS_HOLD = 6;
+const ACT1_SETTLE = 44;         // 두 번째 탄(선딜 8 + 비행 약 31)이 등 뒤에서 터질 때까지 더 본다
+const ACT2_WATCH = 16;          // 전방 동결 뒤 등 뒤 마린을 더 지켜본다
+const ACT_TIMEOUT = 240;
+const STRESS_LIMIT = 240;
+const SNIPE_MAX_DELAY = 12;     // 쿨다운 상승(공격 동작 시작)부터 첫 피해까지 허용 프레임
+const FREE_RESPAWN = 48;
+
+// 진행
+var t = 0;
+var stageReady = 0;
+var started = 0;
+var phase = 0;
+var flushTimer = 0;
+var pendingMode = 0;
+var curMode = 0;
+var modeWait = 0;
+var sceneLive = 0;
+var sceneHalt = 0;
+var sceneTick = 0;
+
+// 사수와 표적
+var shooter = 0;
+var frontBoss = 0;
+var backDecoy = 0;
+const backPack = EUDArray(5);
+const packDead = EUDArray(5);
+var packSize = 0;
+var startHp = 0;
+var startX = 0;
+var startY = 0;
+var maxWalk = 0;
+var prevCd = 0;
+var shots = 0;
+var fireTick = 0;
+var secondShotTick = 0;
+
+// 1막
+var act1Done = 0;
+var act1BackKills = 0;
+var act1FrontHpLost = 0;
+var act1WipeTick = 0;
+
+// 2막
+var act2Done = 0;
+var act2FrontFrozen = 0;
+var act2BackClear = 0;
+var act2BackHit = 0;
+var act2Delay = 0;
+var act2FreezeTick = 0;
+
+// 3막
+var act3Done = 0;
+var act3Hit = 0;
+var act3DmgDealt = 0;
+var act3Delay = 0;
+var act3KillOk = 0;
+var freeBoss = 0;
+var freeAux = 0;
+var freeTimer = 0;
+
+// 키 표시
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stWait = 0;
+var stEndTick = 0;
+var stDelay = 0;
+var stBackHit = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stEdgeShots = 0;
+var stEdgeClampHit = 0;
+var stRestore1 = 0;
+var stRestoreOk = 0;
+var edgeEyeMade = 0;
+
+// 시작 때 읽은 Fenix 무기와 야마토 탄 원판 값 (원복 확인용)
+var vanFlingy = 0;
+var vanRange = 0;
+var vanBehavior = 0;
+var vanRemove = 0;
+var vanExplosion = 0;
+var vanInner = 0;
+var vanMid = 0;
+var vanOuter = 0;
+var vanDamage = 0;
+var vanCooldown = 0;
+var vanAngle = 0;
+var vanTopSpeed = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// (x, y)에 1기를 만들고 그 CUnit 주소를 돌려준다. 실패하면 0 (유닛 종류와 소유자는 상수 분기로 넘긴다)
+function spawnAt(uid, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (uid == UID_FENIX) CreateUnit(1, UID_FENIX, L_WORK, P1);
+    else if (uid == UID_MARINE) CreateUnit(1, UID_MARINE, L_WORK, P1);
+    else if (uid == UID_REVEALER) CreateUnit(1, UID_REVEALER, L_WORK, P1);
+    else if (uid == UID_ULTRA) CreateUnit(1, UID_ULTRA, L_WORK, P2);
+    else if (uid == UID_ZERGLING) CreateUnit(1, UID_ZERGLING, L_WORK, P2);
+    else if (uid == UID_HYDRA) CreateUnit(1, UID_HYDRA, L_WORK, P2);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 패드 표지 Protoss Beacon을 P1로 만든 뒤 무적을 걸고 그 1기만 P12에게 넘긴다
+function spawnPadBeacon(x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, UID_P_BEACON, L_WORK, P1);
+    boxLoc(L_WORK, x, y, 24);
+    SetInvincibility(Enable, UID_P_BEACON, P1, L_WORK);
+    GiveUnits(1, UID_P_BEACON, P1, L_WORK, P12);
+}
+
+// 사수에게 전방 표적 공격 오더를 바로 넣는다
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return 0;
+    dwwrite(sh + 0x58, dwread(tgt + 0x28));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+    return 1;
+}
+
+// 사거리가 맵 전체라 대기 중인 사수가 다른 적을 먼저 겨눌 수 있으므로, 배치한 프레임에 공격 오더를 넣고
+// 쿨다운으로 첫 발만 hold 프레임 늦춘다
+function armShooter(hold) {
+    shots = 0;
+    fireTick = 0;
+    secondShotTick = 0;
+    maxWalk = 0;
+    startHp = 0;
+    if (isAlive(frontBoss) == 1) startHp = dwread(frontBoss + 0x08);
+    if (attackTarget(shooter, frontBoss) == 0) return 0;
+    bwrite(shooter + 0x55, hold);
+    prevCd = hold;
+    startX = wread(shooter + 0x28);
+    startY = wread(shooter + 0x2A);
+    return 1;
+}
+
+function stopShooter() {
+    if (isAlive(shooter) == 0) return;
+    dwwrite(shooter + 0x5C, 0);
+    bwrite(shooter + 0x4E, 0);
+    bwrite(shooter + 0x4D, 3);
+}
+
+// 등 뒤 마린을 제자리에 묶어 둔다 (Hold Position)
+function holdPosition(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x58, dwread(u + 0x28));
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+// 쿨다운이 올라간 프레임을 발사로 센다 (0을 거치지 않고 바로 다시 쏘는 프레임도 잡는다)
+function watchFire() {
+    if (isAlive(shooter) == 0) return;
+    var cd = bread(shooter + 0x55);
+    if (cd > prevCd) {
+        shots += 1;
+        if (shots == 1) fireTick = t;
+        if (shots == 2) secondShotTick = t;
+    }
+    prevCd = cd;
+}
+
+function trackWalk() {
+    if (isAlive(shooter) == 0) return;
+    var x = wread(shooter + 0x28);
+    var y = wread(shooter + 0x2A);
+    var d = 0;
+    if (x > startX) d = x - startX;
+    else d = startX - x;
+    if (y > startY) d += y - startY;
+    else d += startY - y;
+    if (d > maxWalk) maxWalk = d;
+}
+
+// 시작 HP(1/256 단위)에서 잃은 HP를 정수로 돌려준다
+function hpLost(u, start) {
+    if (start == 0) return 0;
+    if (isAlive(u) == 0) return start / 256;
+    var cur = dwread(u + 0x08);
+    if (cur >= start) return 0;
+    return (start - cur + 255) / 256;
+}
+
+function isFrozen(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + T.STASIS_TIMER_OFF) == 0) return 0;
+    return 1;
+}
+
+function resetPack(n) {
+    for (var i = 0; i < 5; i++) {
+        backPack[i] = 0;
+        packDead[i] = 0;
+    }
+    packSize = n;
+}
+
+function countPackKills() {
+    var n = 0;
+    for (var i = 0; i < packSize; i++) {
+        var u = backPack[i];
+        if (u != 0 && packDead[i] == 0) {
+            if (isAlive(u) == 0) packDead[i] = 1;
+        }
+        n += packDead[i];
+    }
+    return n;
+}
+
+function snapshotVanilla() {
+    vanFlingy = dwread(T.WEP_FLINGY + T.WEP_FENIX * 4);
+    vanRange = dwread(T.WEP_MAX_RNG + T.WEP_FENIX * 4);
+    vanBehavior = bread(T.WEP_BEHAVIOR + T.WEP_FENIX);
+    vanRemove = bread(T.WEP_REMOVE + T.WEP_FENIX);
+    vanExplosion = bread(T.WEP_EXPLOSION + T.WEP_FENIX);
+    vanInner = wread(T.WEP_INNER_SPL + T.WEP_FENIX * 2);
+    vanMid = wread(T.WEP_MID_SPL + T.WEP_FENIX * 2);
+    vanOuter = wread(T.WEP_OUTER_SPL + T.WEP_FENIX * 2);
+    vanDamage = wread(T.WEP_DAMAGE + T.WEP_FENIX * 2);
+    vanCooldown = bread(T.WEP_COOLDOWN + T.WEP_FENIX);
+    vanAngle = bread(T.WEP_ATK_ANGLE + T.WEP_FENIX);
+    vanTopSpeed = dwread(T.FLINGY_TOPSPD + T.FL_YAMATO * 4);
+}
+
+function isVanillaFenix() {
+    if (dwread(T.WEP_FLINGY + T.WEP_FENIX * 4) != vanFlingy) return 0;
+    if (dwread(T.WEP_MAX_RNG + T.WEP_FENIX * 4) != vanRange) return 0;
+    if (bread(T.WEP_BEHAVIOR + T.WEP_FENIX) != vanBehavior) return 0;
+    if (bread(T.WEP_REMOVE + T.WEP_FENIX) != vanRemove) return 0;
+    if (bread(T.WEP_EXPLOSION + T.WEP_FENIX) != vanExplosion) return 0;
+    if (wread(T.WEP_INNER_SPL + T.WEP_FENIX * 2) != vanInner) return 0;
+    if (wread(T.WEP_MID_SPL + T.WEP_FENIX * 2) != vanMid) return 0;
+    if (wread(T.WEP_OUTER_SPL + T.WEP_FENIX * 2) != vanOuter) return 0;
+    if (wread(T.WEP_DAMAGE + T.WEP_FENIX * 2) != vanDamage) return 0;
+    if (bread(T.WEP_COOLDOWN + T.WEP_FENIX) != vanCooldown) return 0;
+    if (bread(T.WEP_ATK_ANGLE + T.WEP_FENIX) != vanAngle) return 0;
+    if (dwread(T.FLINGY_TOPSPD + T.FL_YAMATO * 4) != vanTopSpeed) return 0;
+    return 1;
+}
+
+// --- 장면 정리 ---
+
+// 경기장 유닛과 패드 표지만 지운다 (앵커와 시야 유닛은 남긴다)
+function clearArena() {
+    RemoveUnit(UID_FENIX, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_ULTRA, P2);
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_HYDRA, P2);
+    RemoveUnit(UID_P_BEACON, P12);
+    shooter = 0;
+    frontBoss = 0;
+    backDecoy = 0;
+    freeBoss = 0;
+    freeAux = 0;
+    resetPack(0);
+    sceneLive = 0;
+    sceneHalt = 0;
+    pendingMode = MODE_NONE;
+    modeWait = 0;
+}
+
+// 장면을 비우고, 날아가던 탄이 모두 터진 뒤 새 무기 설정을 요청한다.
+// 탄은 기폭 순간의 폭발 분류를 읽으므로 설정을 먼저 바꾸면 이전 장면 탄이 새 분류로 터진다.
+function beginAct(n) {
+    clearArena();
+    phase = n;
+    flushTimer = FLUSH;
+    if (n == 1) {
+        act1Done = 0;
+        act1BackKills = 0;
+        act1FrontHpLost = 0;
+        act1WipeTick = 0;
+    } else if (n == 2) {
+        act2Done = 0;
+        act2FrontFrozen = 0;
+        act2BackClear = 0;
+        act2BackHit = 0;
+        act2Delay = 0;
+        act2FreezeTick = 0;
+    } else if (n == 3) {
+        act3Done = 0;
+        act3Hit = 0;
+        act3DmgDealt = 0;
+        act3Delay = 0;
+        act3KillOk = 0;
+        freeTimer = 0;
+    }
+}
+
+// --- 장면 1: 등 뒤 후폭풍 (D = 180px, 적 스플래시) ---
+
+function setupAct1() {
+    spawnPadBeacon(BACK_X, STAGE_Y);
+    spawnPadBeacon(SHOOT_X, STAGE_Y);
+    spawnPadBeacon(FRONT_X, STAGE_Y);
+    frontBoss = spawnAt(UID_ULTRA, FRONT_X, STAGE_Y);
+    resetPack(5);
+    backPack[0] = spawnAt(UID_ZERGLING, BACK_X, STAGE_Y);
+    backPack[1] = spawnAt(UID_ZERGLING, BACK_X - 16, STAGE_Y - 16);
+    backPack[2] = spawnAt(UID_ZERGLING, BACK_X + 16, STAGE_Y - 16);
+    backPack[3] = spawnAt(UID_ZERGLING, BACK_X - 16, STAGE_Y + 16);
+    backPack[4] = spawnAt(UID_ZERGLING, BACK_X + 16, STAGE_Y + 16);
+    shooter = spawnAt(UID_FENIX, SHOOT_X, STAGE_Y);
+    armShooter(HOLD);
+}
+
+function tickAct1() {
+    watchFire();
+    if (act1Done == 1) return;
+    act1BackKills = countPackKills();
+    act1FrontHpLost = hpLost(frontBoss, startHp);
+    if (act1WipeTick == 0 && act1BackKills == packSize) act1WipeTick = t;
+    if (act1WipeTick > 0 && secondShotTick > 0) {
+        if (t >= act1WipeTick + 18 && t >= secondShotTick + ACT1_SETTLE) act1Done = 1;
+    }
+    if (t > sceneTick + ACT_TIMEOUT) act1Done = 1;
+}
+
+// --- 장면 2: 등 뒤 시한 신관, 전방 원격 스테이시스 (D = 180px, 스테이시스) ---
+
+function setupAct2() {
+    spawnPadBeacon(BACK_X, STAGE_Y);
+    spawnPadBeacon(SHOOT_X, STAGE_Y);
+    spawnPadBeacon(FRONT_X, STAGE_Y);
+    frontBoss = spawnAt(UID_ULTRA, FRONT_X, STAGE_Y);
+    backDecoy = spawnAt(UID_MARINE, BACK_X, STAGE_Y);
+    holdPosition(backDecoy);
+    shooter = spawnAt(UID_FENIX, SHOOT_X, STAGE_Y);
+    armShooter(HOLD);
+}
+
+function tickAct2() {
+    watchFire();
+    if (act2Done == 1) return;
+    if (isFrozen(backDecoy) == 1) act2BackHit = 1;
+    if (act2FrontFrozen == 0) {
+        if (shots > 0 && isFrozen(frontBoss) == 1) {
+            act2FrontFrozen = 1;
+            act2Delay = t - fireTick;
+            act2FreezeTick = t;
+            stopShooter();
+        }
+    }
+    if (act2FrontFrozen == 1) {
+        act2BackClear = 0;
+        if (act2BackHit == 0 && isAlive(backDecoy) == 1) act2BackClear = 1;
+        if (t >= act2FreezeTick + ACT2_WATCH) act2Done = 1;
+    }
+    if (t > sceneTick + ACT_TIMEOUT) act2Done = 1;
+}
+
+// --- 장면 3: 발밑 0px 즉발 저격 (D = 0, 야마토 직격) + 자유 조작 ---
+
+function setupAct3() {
+    spawnPadBeacon(SNIPE_X, STAGE_Y);
+    spawnPadBeacon(FAR_X, STAGE_Y);
+    frontBoss = spawnAt(UID_ULTRA, FAR_X, STAGE_Y);
+    shooter = spawnAt(UID_FENIX, SNIPE_X, STAGE_Y);
+    armShooter(HOLD);
+}
+
+function spawnFreeTargets() {
+    freeBoss = spawnAt(UID_ULTRA, FAR_X, STAGE_Y);
+    freeAux = spawnAt(UID_HYDRA, AUX_X, STAGE_Y);
+    freeTimer = 0;
+}
+
+// 표적이 모두 쓰러지면 잠시 뒤 다시 세운다. Fenix는 유저가 조작한다
+function tickFreePlay() {
+    if (isAlive(freeBoss) == 1 || isAlive(freeAux) == 1) return;
+    freeTimer += 1;
+    if (freeTimer >= FREE_RESPAWN) spawnFreeTargets();
+}
+
+function finishAct3() {
+    act3Done = 1;
+    spawnFreeTargets();
+}
+
+function tickAct3() {
+    if (act3Done == 1) {
+        tickFreePlay();
+        return;
+    }
+    watchFire();
+    trackWalk();
+    if (shots > 0 && act3Hit == 0) {
+        var lost = hpLost(frontBoss, startHp);
+        if (lost > 0) {
+            act3Hit = 1;
+            act3Delay = t - fireTick;
+            act3DmgDealt = lost;
+        }
+    }
+    if (act3Hit == 1 && isAlive(frontBoss) == 0) {
+        if (maxWalk <= 2) act3KillOk = 1;
+        finishAct3();
+    } else if (t > sceneTick + ACT_TIMEOUT) {
+        finishAct3();
+    }
+}
+
+function tickScene() {
+    if (sceneLive == 0) return;
+    if (phase == 1) tickAct1();
+    else if (phase == 2) tickAct2();
+    else if (phase == 3) tickAct3();
+}
+
+// --- main.eps와 주고받는 요청 ---
+
+function pollModeRequest() {
+    curMode = pendingMode;
+    pendingMode = MODE_NONE;
+    if (curMode != MODE_NONE) modeWait = 1;
+    return curMode;
+}
+
+// main.eps가 무기 설정에 성공한 같은 프레임에 장면을 세운다
+function onModeApplied() {
+    modeWait = 0;
+    centerCam();
+    if (curMode == MODE_BACKBLAST) setupAct1();
+    else if (curMode == MODE_STASIS) setupAct2();
+    else if (curMode == MODE_SNIPE) setupAct3();
+    sceneTick = t;
+    sceneLive = 1;
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStressStage(n, wait) {
+    clearArena();
+    stStage = n;
+    stStep = 0;
+    stTimer = 0;
+    stWait = wait;
+    stEndTick = 0;
+}
+
+function finishStress() {
+    clearArena();
+    T.restoreAll();
+    if (stRestore1 == 1 && isVanillaFenix() == 1) stRestoreOk = 1;
+    stressDone = 1;
+    stStage = 6;
+}
+
+// 단계 1: 거리, 탄, 무기, 폭발 가드와 원판 복원
+function stressGuards() {
+    var ok = 1;
+    var arbW = bread(T.UNITS_AIR_WEP + T.UNIT_ARBITER);
+    if (T.isValidBackfireDist(0) != 1) ok = 0;
+    if (T.isValidBackfireDist(32) != 1) ok = 0;
+    if (T.isValidBackfireDist(180) != 1) ok = 0;
+    if (T.isValidBackfireDist(4096) != 1) ok = 0;
+    if (T.isValidBackfireDist(16) != 0) ok = 0;
+    if (T.isValidBackfireDist(31) != 0) ok = 0;
+    if (T.isValidBackfireDist(5000) != 0) ok = 0;
+    if (T.encodeBackfireRange(180) != 0x00FFFF38) ok = 0;
+    if (T.encodeBackfireRange(0) != 0x00FFFFEC) ok = 0;
+    if (T.isSafeBackfireWeapon(arbW) != 0) ok = 0;
+    if (T.isSafeBackfireWeapon(130) != 0) ok = 0;
+    if (T.isSafeBackfireFlingy(0) != 0) ok = 0;
+    if (T.isSafeBackfireExp(2) != 0) ok = 0;
+
+    // 거절된 적용은 아무 칸도 바꾸지 않는다
+    var arbRange = dwread(T.WEP_MAX_RNG + arbW * 4);
+    var fenixRange = dwread(T.WEP_MAX_RNG + T.WEP_FENIX * 4);
+    if (T.applyBackfireWeapon(arbW, 180, T.EXP_ENEMY_SPLASH, 120, 96, T.FL_YAMATO, 1536, 26) != 0) ok = 0;
+    if (T.applyBackfireWeapon(T.WEP_FENIX, 180, T.EXP_ENEMY_SPLASH, 120, 96, 0, 1536, 26) != 0) ok = 0;
+    if (T.applyBackfireWeapon(T.WEP_FENIX, 31, T.EXP_ENEMY_SPLASH, 120, 96, T.FL_YAMATO, 1536, 26) != 0) ok = 0;
+    if (T.applyBackfireWeapon(T.WEP_FENIX, 180, 2, 120, 96, T.FL_YAMATO, 1536, 26) != 0) ok = 0;
+    if (dwread(T.WEP_MAX_RNG + arbW * 4) != arbRange) ok = 0;
+    if (dwread(T.WEP_MAX_RNG + T.WEP_FENIX * 4) != fenixRange) ok = 0;
+
+    // 정상 적용 뒤 원판 복원
+    if (T.applyBackfireWeapon(T.WEP_FENIX, 180, T.EXP_ENEMY_SPLASH, 120, 96, T.FL_YAMATO, 1536, 26) != 1) ok = 0;
+    if (dwread(T.WEP_MAX_RNG + T.WEP_FENIX * 4) != 0x00FFFF38) ok = 0;
+    if (bread(T.WEP_BEHAVIOR + T.WEP_FENIX) != 9) ok = 0;
+    T.restoreAll();
+    stRestore1 = isVanillaFenix();
+    if (stRestore1 == 0) ok = 0;
+    if (ok == 1) stressMask = stressMask | 1;
+}
+
+// 단계 2: D = 180, 적 스플래시, 빠른 탄 -> 등 뒤 저글링 3기 전멸, 전방 무피해
+function stressBackblast() {
+    if (stStep == 0) {
+        if (T.applyBackfireWeapon(T.WEP_FENIX, 180, T.EXP_ENEMY_SPLASH, 120, 96, T.FL_YAMATO, 4096, 26) == 0) {
+            nextStressStage(3, FLUSH);
+            return;
+        }
+        frontBoss = spawnAt(UID_ULTRA, FRONT_X, STAGE_Y);
+        resetPack(3);
+        backPack[0] = spawnAt(UID_ZERGLING, BACK_X, STAGE_Y - 16);
+        backPack[1] = spawnAt(UID_ZERGLING, BACK_X, STAGE_Y);
+        backPack[2] = spawnAt(UID_ZERGLING, BACK_X, STAGE_Y + 16);
+        shooter = spawnAt(UID_FENIX, SHOOT_X, STAGE_Y);
+        armShooter(STRESS_HOLD);
+        stStep = 1;
+    } else if (stStep == 1) {
+        watchFire();
+        var kills = countPackKills();
+        if (kills == packSize && secondShotTick > 0 && t >= secondShotTick + 24) {
+            if (isAlive(frontBoss) == 1 && hpLost(frontBoss, startHp) == 0) stressMask = stressMask | 2;
+            nextStressStage(3, FLUSH);
+        }
+    }
+}
+
+// 단계 3: D = 180, 스테이시스 -> 전방 동결, 등 뒤 마린 미동결, 발사 뒤 10프레임 이상
+function stressStasis() {
+    if (stStep == 0) {
+        if (T.applyBackfireWeapon(T.WEP_FENIX, 180, T.EXP_STASIS, 0, 0, T.FL_YAMATO, 1536, 30) == 0) {
+            nextStressStage(4, FLUSH);
+            return;
+        }
+        frontBoss = spawnAt(UID_ULTRA, FRONT_X, STAGE_Y);
+        backDecoy = spawnAt(UID_MARINE, BACK_X, STAGE_Y);
+        holdPosition(backDecoy);
+        shooter = spawnAt(UID_FENIX, SHOOT_X, STAGE_Y);
+        armShooter(STRESS_HOLD);
+        stBackHit = 0;
+        stDelay = 0;
+        stStep = 1;
+    } else if (stStep == 1) {
+        watchFire();
+        if (isFrozen(backDecoy) == 1) stBackHit = 1;
+        if (shots > 0 && isFrozen(frontBoss) == 1) {
+            stDelay = t - fireTick;
+            stopShooter();
+            stEndTick = t + 12;
+            stStep = 2;
+        }
+    } else if (stStep == 2) {
+        if (isFrozen(backDecoy) == 1) stBackHit = 1;
+        if (t >= stEndTick) {
+            if (stBackHit == 0 && isAlive(backDecoy) == 1 && stDelay >= 10) stressMask = stressMask | 4;
+            nextStressStage(4, FLUSH);
+        }
+    }
+}
+
+// 단계 4: D = 0, 야마토 직격 -> 448px 밖 표적 즉시 피해, 사수 제자리
+function stressSnipe() {
+    if (stStep == 0) {
+        if (T.applyBackfireWeapon(T.WEP_FENIX, 0, T.EXP_DIRECT, 140, 0, T.FL_YAMATO, 8533, 20) == 0) {
+            nextStressStage(5, FLUSH);
+            return;
+        }
+        frontBoss = spawnAt(UID_ULTRA, FAR_X, STAGE_Y);
+        shooter = spawnAt(UID_FENIX, SNIPE_X, STAGE_Y);
+        armShooter(STRESS_HOLD);
+        stStep = 1;
+    } else if (stStep == 1) {
+        watchFire();
+        trackWalk();
+        var lost = hpLost(frontBoss, startHp);
+        if (shots > 0 && lost > 0) {
+            var delay = t - fireTick;
+            if (delay >= 1 && delay <= SNIPE_MAX_DELAY && lost >= 100 && maxWalk <= 2) stressMask = stressMask | 8;
+            nextStressStage(5, FLUSH);
+        }
+    }
+}
+
+// 단계 5: 맵 왼쪽 끝 x = 64에서 D = 256 -> 목적지 x = -192, 경계로 당겨진 기폭, 3발 연속, 원판 복원
+function stressEdge() {
+    if (stStep == 0) {
+        if (edgeEyeMade == 0) {
+            spawnAt(UID_REVEALER, EDGE_EYE_X, STAGE_Y);
+            edgeEyeMade = 1;
+        }
+        if (T.applyBackfireWeapon(T.WEP_FENIX, 256, T.EXP_ENEMY_SPLASH, 120, 48, T.FL_YAMATO, 4096, 14) == 0) {
+            finishStress();
+            return;
+        }
+        frontBoss = spawnAt(UID_ULTRA, EDGE_FRONT_X, STAGE_Y);
+        resetPack(1);
+        backPack[0] = spawnAt(UID_ZERGLING, EDGE_CLAMP_X, STAGE_Y);
+        shooter = spawnAt(UID_FENIX, EDGE_SHOOT_X, STAGE_Y);
+        armShooter(STRESS_HOLD);
+        stStep = 1;
+    } else if (stStep == 1) {
+        watchFire();
+        stEdgeShots = shots;
+        if (countPackKills() == 1) stEdgeClampHit = 1;
+        if (shots >= 3 && stEndTick == 0) stEndTick = t + 24;
+        if (stEndTick > 0 && t >= stEndTick) {
+            var frontOk = 0;
+            if (isAlive(frontBoss) == 1 && hpLost(frontBoss, startHp) == 0) frontOk = 1;
+            finishStress();
+            if (frontOk == 1 && stEdgeShots >= 2 && stEdgeClampHit == 1 && stRestoreOk == 1) stressMask = stressMask | 16;
+        }
+    }
+}
+
+function tickStress() {
+    if (stressDone == 1) return;
+    if (stWait > 0) {
+        stWait -= 1;
+        return;
+    }
+    stTimer += 1;
+    if (stStage == 1) {
+        stressGuards();
+        nextStressStage(2, 2);
+    } else if (stStage == 2) {
+        stressBackblast();
+    } else if (stStage == 3) {
+        stressStasis();
+    } else if (stStage == 4) {
+        stressSnipe();
+    } else if (stStage == 5) {
+        stressEdge();
+    }
+    if (stressDone == 0 && stTimer > STRESS_LIMIT) {
+        // 한 단계가 끝나지 않으면 그 단계 비트 없이 다음으로 넘어간다
+        if (stStage == 5) finishStress();
+        else nextStressStage(stStage + 1, FLUSH);
+    }
+}
+
+function startStress() {
+    SetDeaths(P8, SetTo, 1, 219);
+    stressOn = 1;
+    flushTimer = 0;
+    stressMask = 0;
+    stressDone = 0;
+    stEdgeShots = 0;
+    stEdgeClampHit = 0;
+    stRestore1 = 0;
+    stRestoreOk = 0;
+    nextStressStage(1, FLUSH);
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) res = 1;
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function pollStressKey() {
+    var f12 = keyPressed(3, 0x7B);
+    if (f12 == 1 && stageReady == 1 && stressOn == 0) startStress();
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, 0x4A);
+    var kK = keyPressed(1, 0x4B);
+    var kL = keyPressed(2, 0x4C);
+    if (stageReady == 0) return;
+    if (kJ == 1) {
+        stopStress();
+        beginAct(1);
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        beginAct(2);
+        flashKey(1);
+    } else if (kL == 1) {
+        stopStress();
+        beginAct(3);
+        flashKey(2);
+    }
+}
+
+// --- 무대 ---
+
+function initStage() {
+    // 맵에 미리 놓인 유닛(P12 비콘 포함)을 모두 지운다
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    // 패배 방지용 화면 밖 무적 앵커 (건물이 타일에 맞춰 밀려도 잡히게 넓은 상자로 무적을 건다)
+    boxLoc(L_WORK, 480, 384, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 480, 384, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    boxLoc(L_WORK, 544, 384, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    boxLoc(L_WORK, 544, 384, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // 경기장 시야
+    boxLoc(L_WORK, CAM_X, CAM_Y, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+
+    // P1은 P2를 적으로 보고 쏜다. P2는 P1을 동맹으로 봐서 맞아도 반격하거나 쫓아오지 않는다
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    snapshotVanilla();
+    centerCam();
+    stageReady = 1;
+}
+
+function stepFrame() {
+    t += 1;
+    if (modeWait == 1) {
+        // 지난 프레임 요청을 tech.eps 가드가 거절했다
+        modeWait = 0;
+        sceneHalt = 1;
+    }
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollKeys();
+    pollStressKey();
+    if (started == 0) {
+        started = 1;
+        beginAct(1);
+        flushTimer = FIRST_FLUSH;
+        flashKey(0);
+    }
+    if (stressOn == 1) {
+        tickStress();
+    } else if (flushTimer > 0) {
+        flushTimer -= 1;
+        if (flushTimer == 0) pendingMode = phase;
+    } else {
+        tickScene();
+    }
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, act1Done, 202);
+    SetDeaths(P8, SetTo, act1BackKills, 203);
+    SetDeaths(P8, SetTo, act1FrontHpLost, 204);
+    SetDeaths(P8, SetTo, act2Done, 205);
+    SetDeaths(P8, SetTo, act2FrontFrozen, 206);
+    SetDeaths(P8, SetTo, act2BackClear, 207);
+    SetDeaths(P8, SetTo, act2Delay, 208);
+    SetDeaths(P8, SetTo, act3Done, 209);
+    SetDeaths(P8, SetTo, act3DmgDealt, 210);
+    SetDeaths(P8, SetTo, act3Delay, 211);
+    SetDeaths(P8, SetTo, act3KillOk, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stEdgeShots, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stEdgeClampHit, 216);
+    SetDeaths(P8, SetTo, stRestoreOk, 217);
+    SetDeaths(P8, SetTo, stageReady, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+// --- HUD (하단 3줄 고정) ---
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Backblast   \x04[K] Rear Fuse Stasis   [L] Point-Blank Snipe");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Backblast   \x07[K] Rear Fuse Stasis   \x04[L] Point-Blank Snipe");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Backblast   [K] Rear Fuse Stasis   \x07[L] Point-Blank Snipe");
+    } else {
+        printAt(10, "\x04[J] Backblast   [K] Rear Fuse Stasis   [L] Point-Blank Snipe");
+    }
+}
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Backblast] \x04Aim: \x07front Ultralisk   \x04Blast: \x07180px behind");
+    if (sceneLive == 0) {
+        printAt(9, "\x04Setting up the field");
+    } else {
+        printAt(9, "\x04Shots: \x07{}   \x04Back Kills: \x07{}/5   \x04Front Damage: \x07{}", shots, act1BackKills, act1FrontHpLost);
+    }
+}
+
+function drawAct2() {
+    printAt(8, "\x03[2/3 Rear Fuse Stasis] \x04Fuse: \x07180px behind   \x04Stasis: \x07front target");
+    if (sceneLive == 0) {
+        printAt(9, "\x04Setting up the field");
+    } else if (act2FrontFrozen == 0) {
+        printAt(9, "\x04Front: \x07WAIT   \x04Back Marine: \x07FREE   \x04Shots: \x07{}", shots);
+    } else if (act2BackClear == 1) {
+        printAt(9, "\x04Front: \x07FROZEN   \x04Back Marine: \x07FREE   \x04Fuse: \x07{} frames", act2Delay);
+    } else {
+        printAt(9, "\x04Front: \x07FROZEN   \x04Back Marine: \x07FROZEN   \x04Fuse: \x07{} frames", act2Delay);
+    }
+}
+
+function drawAct3() {
+    printAt(8, "\x03[3/3 Point-Blank Snipe] \x04Blast: \x07at the feet   \x04Target: \x07448px away");
+    if (sceneLive == 0) {
+        printAt(9, "\x04Setting up the field");
+    } else if (act3Done == 1) {
+        printAt(9, "\x04Hit: \x07{} frames   \x04Damage: \x07{}   \x04Free play: \x07move Fenix and attack", act3Delay, act3DmgDealt);
+    } else if (act3Hit == 1) {
+        printAt(9, "\x04Hit: \x07{} frames   \x04Damage: \x07{}   \x04Shots: \x07{}", act3Delay, act3DmgDealt, shots);
+    } else {
+        printAt(9, "\x04Hit: \x07WAIT   \x04Shots: \x07{}", shots);
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (sceneHalt == 1) {
+            printAt(8, "\x03[Backfire] \x04Weapon setup refused");
+            printAt(9, "\x04Press a key to restart a scene");
+        } else if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

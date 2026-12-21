@@ -1,0 +1,1367 @@
+// completed-bit0-human-2tier-aggro-taunt: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT    = 0x628438;
+const SHARED_VIS   = 0x57F1EC;
+const FOG_TICK     = 0x51CE98;
+const SYNC_RNG     = 0x51CA14;
+const VK_ARRAY     = 0x596A18;
+const UPG_LVL_SC   = 0x58D2B0; // 플레이어별 SC 원판 업그레이드 단계 (46B x 12, 전역 DAT 아님)
+const DAT_WEP_DMG  = 0x656EB0; // weapons.dat[14] (2B x 130, 무변조 체크섬 읽기 전용)
+const DAT_ORD_ANIM = 0x664D40; // orders.dat[15] (1B x 189, 무변조 체크섬 읽기 전용)
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE    = 0;
+const UID_TANK      = 5;
+const UID_FIREBAT   = 32;
+const UID_ZERGLING  = 37;
+const UID_SCOURGE   = 47;
+const UID_ZEALOT    = 65;
+const UID_DRAGOON   = 66;
+const UID_FENIX_DRG = 78;
+const UID_REVEALER  = 101;
+const UID_BARRACKS  = 111;
+const UID_PYLON     = 156;
+const UID_CANNON    = 162;
+
+const UPG_U238_SHELLS = 16; // 마린 사거리 +1타일 (160px)
+const UPG_SINGULARITY = 33; // 드라군 사거리 +2타일 (192px)
+
+const ORD_MOVE         = 6;
+const ORD_ATTACK_UNIT  = 10;
+const ORD_ATTACK_MOVE  = 14;
+const ORD_TOWER_GUARD  = 18;
+const ORD_TOWER_ATTACK = 19;
+const ORD_HOLD_POS     = 107;
+
+const ST_INVINCIBLE  = 0x04000000;
+const ST_AUTO_TARGET = 0x08000000;
+
+const FRIENDLY_MASK = 0x03; // P1 | P2
+
+// 주 전투 무대 카메라 중심 (screen_x = x - 704, screen_y = y - 726)
+// 상단 HUD(printAt 0..2)는 y_scr 80..122, 전투 유닛은 y_scr 150..330 배치 (겹침 0)
+const CAM_X = 1024;
+const CAM_Y = 918;
+
+// [F12] 추가 점검 격리 구역 (북동쪽 평지)
+const ST_X = 1664;
+const ST_Y = 320;
+
+const P1_COUNT  = 10; // 0..1 캐논, 2..5 드라군, 6..9 마린
+const MOB_COUNT = 5;
+
+const _keyPrev  = EUDArray(4);
+const p1Units   = EUDArray(P1_COUNT);
+const p1MaxHp   = EUDArray(P1_COUNT);
+const p1MaxSh   = EUDArray(P1_COUNT);
+const mobUnits  = EUDArray(MOB_COUNT);
+const mobSpawnX = EUDArray(MOB_COUNT);
+const mobPrevHp = EUDArray(MOB_COUNT);
+
+// ---- 전역 무대 상태 ----
+var t               = 0;
+var act             = 1; // 1 Act1, 2 Act2, 3 Act3, 4 Sandbox
+var actT            = 0;
+var replay          = 0;
+var isMulti         = 0;
+var syncRng         = 0;
+var datBaseReady    = 0;
+var datBaseChecksum = 0;
+
+// ---- main.eps 연동 요청 슬롯 ----
+var bossPtr             = 0;
+var reqApplyMobLowAggro = 0;
+var reqBossCmd          = 0; // 0 없음, 1 어그로 드롭(setLowAggro), 2 도발(setHighAggroTaunt)
+
+// ---- Act 1 상태 및 관측 ----
+var a1Step          = 0;
+var a1BossPrevEhp   = 0;
+var a1BossDmgTaken  = 0;
+var a1MobDmgTaken   = 0;
+var a1MobMovedMax   = 0;
+var a1MobShotCount  = 0;
+var a1PeakBossFocus = 0;
+var a1Order3TypesOk = 0;
+var a1P1HitsTaken   = 0;
+var act1BossFocusOk = 0;
+
+// ---- Act 2 상태 및 관측 ----
+var a2Step           = 0;
+var a2BossInRange    = 0;
+var a2BossPrevEhp    = 0;
+var a2aMobDmgTaken   = 0;
+var a2aBossDmgTaken  = 0;
+var a2TauntStartT    = 0;
+var a2bBossDmgTaken  = 0;
+var a2bPeakBossFocus = 0;
+var a2bOrder3TypesOk = 0;
+var act2aDropMobOk   = 0;
+var act2bTauntSnapOk = 0;
+var act2bSnapTicks   = 0;
+
+// ---- Act 3 상태 및 관측 ----
+var a3Step                 = 0;
+var a3Ready                = 0; // 0 준비, 1 우클릭 대기, 2 완료
+var a3PreP3MarineCompleted = 0;
+var a3SawManualOrder       = 0;
+var a3ManualHijacked       = 0;
+var a3CannonsStayedOnBoss  = 0;
+var a3SettleT              = 0;
+var a3HoldT                = 0;
+var act3ManualOk           = 0;
+
+// ---- Sandbox 상태 ----
+var sbStep          = 0;
+var sbTauntOn       = 1;
+var allActsComplete = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressOn            = 0;
+var stressT             = 0;
+var stPhase             = 0;
+var stWait              = 0;
+var stSettle            = 0;
+var stBaseCnt           = 0;
+var stK0                = 0;
+var stK1                = 0;
+var stM0                = 0;
+var stM1                = 0;
+var stLeakA             = 0;
+var stLeakB             = 0;
+var stHpLeakA           = 0;
+var stHpLeakB           = 0;
+var stFbBase            = 0;
+var stMBase             = 0;
+var stBit0Ok            = 0;
+var stBit1Ok            = 0;
+var stBit2Ok            = 0;
+var stBit3Ok            = 0;
+var h1RangedOffLeak     = 0;
+var h1RangedT18Leak     = 0;
+var h1MeleeOffLeak      = 0;
+var h1MeleeT18Leak      = 0;
+var h1MeleeHpGuardLeak  = 0;
+var h1MeleeT18SplitMask = 0;
+var h3SafeRemoveOk      = 0;
+var stressMask          = 0;
+var stressDone          = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SRC, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl | ST_INVINCIBLE);
+}
+
+function issueOrder(u, ord, target, x, y) {
+    if (u == 0) return;
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function holdAtSelf(u) {
+    if (u == 0) return;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    issueOrder(u, ORD_HOLD_POS, 0, ux, uy);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (isMulti != 0) return;
+    if (stressOn == 0 && Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        stressOn = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    var slotType = bread(0x57EEE8 + player * 36);
+    return (slotType == 2) ? 1 : 0;
+}
+
+function isUnitUnlinked(u) {
+    if (u == 0) return 1;
+    if (dwread(u + 0x0C) == 0) return 1;
+    if (bread(u + 0x4D) == 0 && bread(u + 0x4E) != 0) return 1;
+    return 0;
+}
+
+function computeGlobalDatChecksum() {
+    var s = 0;
+    for (var i = 0; i < 228; i += 1) {
+        var v = dwread(T.DAT_UNIT_FLAGS + i * 4);
+        s += (v & 0xFFFF) * (i + 1);
+    }
+    for (var w = 0; w < 130; w += 1) {
+        var dm = wread(DAT_WEP_DMG + w * 2);
+        s += dm * (w + 3);
+    }
+    for (var o = 0; o < 189; o += 1) {
+        var an = bread(DAT_ORD_ANIM + o);
+        s += an * (o + 5);
+    }
+    return s;
+}
+
+function isGlobalDatIntact() {
+    if (datBaseReady == 0) return 0;
+    var cur = computeGlobalDatChecksum();
+    return (cur == datBaseChecksum) ? 1 : 0;
+}
+
+// ---- 무대 정리 및 P1/P3 배치 ----
+function clearCombatUnits() {
+    for (var i = 0; i < MOB_COUNT; i += 1) {
+        T.safeRemoveLowAggro(mobUnits[i]);
+        mobUnits[i] = 0;
+        mobSpawnX[i] = 0;
+        mobPrevHp[i] = 0;
+    }
+    T.safeRemoveLowAggro(bossPtr);
+    bossPtr = 0;
+
+    for (var j = 0; j < P1_COUNT; j += 1) {
+        p1Units[j] = 0;
+        p1MaxHp[j] = 0;
+        p1MaxSh[j] = 0;
+    }
+
+    RemoveUnit(UID_CANNON, P1);
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+
+    RemoveUnit(UID_MARINE, P3);
+    RemoveUnit(UID_FENIX_DRG, P3);
+}
+
+function clearStressUnits() {
+    T.safeRemoveLowAggro(stM0);
+    T.safeRemoveLowAggro(stM1);
+    stM0 = 0;
+    stM1 = 0;
+    stK0 = 0;
+    stK1 = 0;
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P4);
+    RemoveUnit(UID_TANK, P4);
+    RemoveUnit(UID_ZERGLING, P4);
+    RemoveUnit(UID_SCOURGE, P4);
+    RemoveUnit(UID_BARRACKS, P4);
+    RemoveUnit(UID_DRAGOON, P4);
+    RemoveUnit(UID_FIREBAT, P4);
+}
+
+function registerP1Slot(idx, u) {
+    p1Units[idx] = u;
+    if (u != 0) {
+        p1MaxHp[idx] = dwread(u + 0x08);
+        p1MaxSh[idx] = dwread(u + 0x60);
+    } else {
+        p1MaxHp[idx] = 0;
+        p1MaxSh[idx] = 0;
+    }
+}
+
+function spawnP1DefenseLine(marinesHold) {
+    // 포톤 캐논 2채 (Order 18 TowerGuard)
+    var c0 = spawnPtr(UID_CANNON, P1, 888, 916, 16);
+    var c1 = spawnPtr(UID_CANNON, P1, 888, 1020, 16);
+    registerP1Slot(0, c0);
+    registerP1Slot(1, c1);
+    if (c0 != 0) issueOrder(c0, ORD_TOWER_GUARD, 0, 888, 916);
+    if (c1 != 0) issueOrder(c1, ORD_TOWER_GUARD, 0, 888, 1020);
+
+    // 드라군 4기 (Order 107 Hold Position, 화면 x=228, y=108/168/228/288)
+    var d0 = spawnPtr(UID_DRAGOON, P1, 932, 876, 8);
+    var d1 = spawnPtr(UID_DRAGOON, P1, 932, 936, 8);
+    var d2 = spawnPtr(UID_DRAGOON, P1, 932, 996, 8);
+    var d3 = spawnPtr(UID_DRAGOON, P1, 932, 1056, 8);
+    registerP1Slot(2, d0);
+    registerP1Slot(3, d1);
+    registerP1Slot(4, d2);
+    registerP1Slot(5, d3);
+    holdAtSelf(d0);
+    holdAtSelf(d1);
+    holdAtSelf(d2);
+    holdAtSelf(d3);
+
+    // 마린 4기 (Act 1/2/Sandbox: Order 14 AttackMove, Act 3: Order 107 Hold)
+    var m0 = spawnPtr(UID_MARINE, P1, 972, 892, 6);
+    var m1 = spawnPtr(UID_MARINE, P1, 972, 944, 6);
+    var m2 = spawnPtr(UID_MARINE, P1, 972, 992, 6);
+    var m3 = spawnPtr(UID_MARINE, P1, 972, 1044, 6);
+    registerP1Slot(6, m0);
+    registerP1Slot(7, m1);
+    registerP1Slot(8, m2);
+    registerP1Slot(9, m3);
+    if (marinesHold == 1) {
+        holdAtSelf(m0);
+        holdAtSelf(m1);
+        holdAtSelf(m2);
+        holdAtSelf(m3);
+    } else {
+        issueOrder(m0, ORD_ATTACK_MOVE, 0, 1060, 892);
+        issueOrder(m1, ORD_ATTACK_MOVE, 0, 1060, 944);
+        issueOrder(m2, ORD_ATTACK_MOVE, 0, 1060, 992);
+        issueOrder(m3, ORD_ATTACK_MOVE, 0, 1060, 1044);
+    }
+}
+
+function spawnFrontMobs(x, mode) {
+    // mode: 0 = Order 6 서쪽 이동(Act 1), 1 = Order 14 공격이동(Act 2/Sandbox), 2 = Order 107 고정(Act 3)
+    var y0 = 884;
+    for (var i = 0; i < MOB_COUNT; i += 1) {
+        var my = y0 + i * 42;
+        var rad = (mode == 2) ? 4 : 6;
+        var m = spawnPtr(UID_MARINE, P3, x, my, rad);
+        mobUnits[i] = m;
+        if (m != 0) {
+            mobSpawnX[i] = wread(m + 0x28);
+            mobPrevHp[i] = dwread(m + 0x08);
+            if (mode == 0) {
+                issueOrder(m, ORD_MOVE, 0, 1036, my);
+            } else if (mode == 1) {
+                issueOrder(m, ORD_ATTACK_MOVE, 0, 972, my);
+            } else {
+                holdAtSelf(m);
+            }
+        } else {
+            mobSpawnX[i] = 0;
+            mobPrevHp[i] = 0;
+        }
+    }
+}
+
+function healP1DefenseLine() {
+    var hits = 0;
+    for (var i = 0; i < P1_COUNT; i += 1) {
+        var u = p1Units[i];
+        if (T.isAliveUnit(u) == 1) {
+            var curHp = dwread(u + 0x08);
+            var curSh = dwread(u + 0x60);
+            if (curHp < p1MaxHp[i] || curSh < p1MaxSh[i]) {
+                hits += 1;
+                dwwrite(u + 0x08, p1MaxHp[i]);
+                if (p1MaxSh[i] > 0) dwwrite(u + 0x60, p1MaxSh[i]);
+            }
+        }
+    }
+    return hits;
+}
+
+function countP1TargetingBoss() {
+    if (T.isAliveUnit(bossPtr) == 0) return 0;
+    var cnt = 0;
+    for (var i = 0; i < P1_COUNT; i += 1) {
+        var u = p1Units[i];
+        if (T.isAliveUnit(u) == 1 && dwread(u + 0x5C) == bossPtr) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function countP1TargetingMobs() {
+    var cnt = 0;
+    for (var i = 0; i < P1_COUNT; i += 1) {
+        var u = p1Units[i];
+        if (T.isAliveUnit(u) == 1) {
+            var tgt = dwread(u + 0x5C);
+            if (tgt != 0) {
+                for (var j = 0; j < MOB_COUNT; j += 1) {
+                    if (mobUnits[j] != 0 && tgt == mobUnits[j]) {
+                        cnt += 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return cnt;
+}
+
+function keepBossAliveCushion(minHpRaw) {
+    if (T.isAliveUnit(bossPtr) == 0) return;
+    var hp = dwread(bossPtr + 0x08);
+    if (hp < minHpRaw) {
+        dwwrite(bossPtr + 0x08, minHpRaw);
+    }
+}
+
+function measureBossDelta(prevEhp) {
+    if (T.isAliveUnit(bossPtr) == 0) return 0;
+    var cur = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+    if (prevEhp > cur) return (prevEhp - cur);
+    return 0;
+}
+
+function staggerP1Volley() {
+    if (p1Units[0] != 0) bwrite(p1Units[0] + 0x55, 3);
+    if (p1Units[1] != 0) bwrite(p1Units[1] + 0x55, 14);
+    if (p1Units[2] != 0) bwrite(p1Units[2] + 0x55, 0);
+    if (p1Units[3] != 0) bwrite(p1Units[3] + 0x55, 7);
+    if (p1Units[4] != 0) bwrite(p1Units[4] + 0x55, 14);
+    if (p1Units[5] != 0) bwrite(p1Units[5] + 0x55, 21);
+}
+
+function measureMobDamageAndKeepAlive(keepAlive) {
+    var delta = 0;
+    for (var i = 0; i < MOB_COUNT; i += 1) {
+        var m = mobUnits[i];
+        if (T.isAliveUnit(m) == 1) {
+            var hp = dwread(m + 0x08);
+            if (mobPrevHp[i] > hp) {
+                delta += (mobPrevHp[i] - hp);
+            }
+            if (keepAlive == 1 && hp < 36 * 256) {
+                dwwrite(m + 0x08, 40 * 256);
+                mobPrevHp[i] = 40 * 256;
+            } else {
+                mobPrevHp[i] = hp;
+            }
+        }
+    }
+    return delta;
+}
+
+// ---- 막 전환 및 샌드박스 ----
+function enterSandbox() {
+    clearCombatUnits();
+    act = 4;
+    actT = 0;
+    sbStep = 0;
+    sbTauntOn = 1;
+    reqApplyMobLowAggro = 0;
+    reqBossCmd = 0;
+    if (syncRng == 0) syncRng = dwread(SYNC_RNG);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    clearCombatUnits();
+    act = n;
+    actT = 0;
+    reqApplyMobLowAggro = 0;
+    reqBossCmd = 0;
+
+    if (n == 1) {
+        a1Step = 0;
+        a1BossPrevEhp = 0;
+        a1BossDmgTaken = 0;
+        a1MobDmgTaken = 0;
+        a1MobMovedMax = 0;
+        a1MobShotCount = 0;
+        a1PeakBossFocus = 0;
+        a1Order3TypesOk = 0;
+        a1P1HitsTaken = 0;
+    } else if (n == 2) {
+        a2Step = 0;
+        a2BossInRange = 0;
+        a2BossPrevEhp = 0;
+        a2aMobDmgTaken = 0;
+        a2aBossDmgTaken = 0;
+        a2TauntStartT = 0;
+        a2bBossDmgTaken = 0;
+        a2bPeakBossFocus = 0;
+        a2bOrder3TypesOk = 0;
+    } else if (n == 3) {
+        a3Step = 0;
+        a3Ready = 0;
+        a3PreP3MarineCompleted = 0;
+        a3SawManualOrder = 0;
+        a3ManualHijacked = 0;
+        a3CannonsStayedOnBoss = 0;
+        a3SettleT = 0;
+        a3HoldT = 0;
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 막 초기 스폰 (prepareActFrame에서 실행 -> 같은 틱 main.eps가 즉시 Completed=0 적용) ----
+function spawnAct1IfNeeded() {
+    if (a1Step != 0) return;
+    spawnP1DefenseLine(0);
+    staggerP1Volley();
+    spawnFrontMobs(1084, 0);
+    bossPtr = spawnPtr(UID_FENIX_DRG, P3, 1116, 968, 8);
+    holdAtSelf(bossPtr);
+    if (bossPtr != 0) {
+        a1BossPrevEhp = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+    }
+    reqApplyMobLowAggro = 1;
+    a1Step = 1;
+}
+
+function spawnAct2IfNeeded() {
+    if (a2Step != 0) return;
+    spawnP1DefenseLine(0);
+    staggerP1Volley();
+    spawnFrontMobs(1036, 1);
+    bossPtr = spawnPtr(UID_FENIX_DRG, P3, 1280, 968, 8);
+    if (bossPtr != 0) {
+        issueOrder(bossPtr, ORD_MOVE, 0, 1116, 968);
+        a2BossPrevEhp = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+    }
+    reqApplyMobLowAggro = 1;
+    reqBossCmd = 1; // 보스도 Completed=0 (어그로 드롭)
+    a2Step = 1;
+}
+
+function spawnAct3IfNeeded() {
+    if (a3Step != 0) return;
+    spawnP1DefenseLine(1);
+    spawnFrontMobs(1036, 2);
+    bossPtr = spawnPtr(UID_FENIX_DRG, P3, 1116, 968, 8);
+    holdAtSelf(bossPtr);
+    a3PreP3MarineCompleted = T.readCompletedCount(P3, UID_MARINE);
+    reqApplyMobLowAggro = 1;
+    a3Step = 1;
+}
+
+function spawnSandboxIfNeeded() {
+    if (sbStep != 0) return;
+    spawnP1DefenseLine(0);
+    staggerP1Volley();
+    spawnFrontMobs(1036, 1);
+    bossPtr = spawnPtr(UID_FENIX_DRG, P3, 1116, 968, 8);
+    holdAtSelf(bossPtr);
+    reqApplyMobLowAggro = 1;
+    sbStep = 1;
+}
+
+// ---- Act 1: 2단계 어그로 분리 (근접 사격 마린 5기 무시, 원거리 보스 전원 점사) ----
+function runAct1() {
+    if (a1Step == 0) return;
+
+    a1P1HitsTaken += healP1DefenseLine();
+
+    // 앞줄 Completed=0 마린 5기가 서쪽으로 정상 이동 후 사격 개시
+    if (actT == 14) {
+        for (var i = 0; i < MOB_COUNT; i += 1) {
+            var m = mobUnits[i];
+            if (T.isAliveUnit(m) == 1) {
+                var my = wread(m + 0x2A);
+                issueOrder(m, ORD_ATTACK_MOVE, 0, 972, my);
+            }
+        }
+    }
+
+    var moved = 0;
+    for (var j = 0; j < MOB_COUNT; j += 1) {
+        var u = mobUnits[j];
+        if (T.isAliveUnit(u) == 1) {
+            var ux = wread(u + 0x28);
+            if (ux + 16 <= mobSpawnX[j]) moved += 1;
+            if (bread(u + 0x55) > 0) a1MobShotCount += 1;
+        }
+    }
+    if (moved > a1MobMovedMax) a1MobMovedMax = moved;
+
+    var dmgB = measureBossDelta(a1BossPrevEhp);
+    a1BossDmgTaken += dmgB;
+    keepBossAliveCushion(48 * 256);
+    if (T.isAliveUnit(bossPtr) == 1) {
+        a1BossPrevEhp = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+    }
+
+    a1MobDmgTaken += measureMobDamageAndKeepAlive(0);
+
+    var focus = countP1TargetingBoss();
+    if (focus > a1PeakBossFocus) a1PeakBossFocus = focus;
+    if (focus == P1_COUNT) a1Order3TypesOk = 1;
+
+    if (actT >= 84) {
+        if (
+            a1Order3TypesOk == 1 &&
+            a1BossDmgTaken > 0 &&
+            a1MobDmgTaken == 0 &&
+            a1MobMovedMax >= MOB_COUNT &&
+            a1MobShotCount > 0
+        ) {
+            act1BossFocusOk = 1;
+        }
+        if (replay == 0) {
+            startAct(2);
+        } else if (actT >= 112) {
+            replay = 0;
+            enterSandbox();
+        }
+    }
+}
+
+// ---- Act 2: 어그로 드롭(2A) -> 교전 중 0-루프 즉발 도발 스냅(2B) ----
+function runAct2() {
+    if (a2Step == 0) return;
+
+    healP1DefenseLine();
+
+    // Act 2A: 보스 Completed=0 상태로 사거리 진입 -> 아군 전원이 가까운 앞줄 마린만 사격
+    if (a2Step == 1) {
+        if (T.isAliveUnit(bossPtr) == 1) {
+            var bx = wread(bossPtr + 0x28);
+            if (a2BossInRange == 0 && bx <= 1124) {
+                holdAtSelf(bossPtr);
+                a2BossInRange = 1;
+            }
+            a2aBossDmgTaken += measureBossDelta(a2BossPrevEhp);
+            a2BossPrevEhp = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+        }
+        a2aMobDmgTaken += measureMobDamageAndKeepAlive(1);
+
+        if ((a2BossInRange == 1 && actT >= 72) || actT >= 96) {
+            var bossTgts = countP1TargetingBoss();
+            var mobTgts = countP1TargetingMobs();
+            if (a2BossInRange == 1 && a2aMobDmgTaken > 0 && a2aBossDmgTaken == 0 && bossTgts == 0 && mobTgts >= 8) {
+                act2aDropMobOk = 1;
+            }
+            // Act 2B 점화: 보스 단 1기에 1줄 도발 요청 (아군 부대 루프 0줄)
+            reqBossCmd = 2;
+            a2TauntStartT = actT;
+            if (T.isAliveUnit(bossPtr) == 1) {
+                a2BossPrevEhp = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+            }
+            a2Step = 2;
+        }
+        return;
+    }
+
+    // Act 2B: 도발 1줄 직후 아군 10기(캐논/드라군/마린) 전원 보스로 즉발 타깃 스냅
+    if (a2Step == 2) {
+        if (reqBossCmd == 0) {
+            var focus2 = countP1TargetingBoss();
+            if (focus2 > a2bPeakBossFocus) a2bPeakBossFocus = focus2;
+            if (focus2 == P1_COUNT && a2bOrder3TypesOk == 0) {
+                a2bOrder3TypesOk = 1;
+                var dt = actT - a2TauntStartT;
+                act2bSnapTicks = (dt > 0) ? dt : 1;
+            }
+            a2bBossDmgTaken += measureBossDelta(a2BossPrevEhp);
+            keepBossAliveCushion(48 * 256);
+            if (T.isAliveUnit(bossPtr) == 1) {
+                a2BossPrevEhp = dwread(bossPtr + 0x08) + dwread(bossPtr + 0x60);
+            }
+        }
+        measureMobDamageAndKeepAlive(1);
+
+        if (actT >= a2TauntStartT + 72) {
+            if (a2bOrder3TypesOk == 1 && a2bBossDmgTaken > 0) {
+                act2bTauntSnapOk = 1;
+            }
+            if (replay == 0) {
+                startAct(3);
+            } else if (actT >= a2TauntStartT + 96) {
+                replay = 0;
+                enterSandbox();
+            }
+        }
+    }
+}
+
+// ---- Act 3: 플레이어 수동 우클릭 점사 보존 대조 + 사망 복원 가드 -> 샌드박스 ----
+function runAct3() {
+    if (a3Step == 0) return;
+
+    healP1DefenseLine();
+    keepBossAliveCushion(80 * 256);
+
+    // 18프레임 동안 아군 전체가 보스 자동 점사하는 모습을 보여 준 뒤 우클릭 대기 개방
+    if (a3Step == 1) {
+        if (actT >= 18) {
+            a3Ready = 1;
+            a3Step = 2;
+        }
+        return;
+    }
+
+    // 상단 드라군 2기(p1Units[2], p1Units[3])에 앞줄 중앙 마린(mobUnits[2]) 수동 우클릭 감지
+    var d0 = p1Units[2];
+    var d1 = p1Units[3];
+    var m2 = mobUnits[2];
+
+    if (a3Step == 2) {
+        var m0Ok = 0;
+        var m1Ok = 0;
+        if (T.isAliveUnit(d0) == 1 && bread(d0 + 0x4D) == ORD_ATTACK_UNIT && (dwread(d0 + 0xDC) & ST_AUTO_TARGET) == 0 && dwread(d0 + 0x5C) == m2) {
+            m0Ok = 1;
+        }
+        if (T.isAliveUnit(d1) == 1 && bread(d1 + 0x4D) == ORD_ATTACK_UNIT && (dwread(d1 + 0xDC) & ST_AUTO_TARGET) == 0 && dwread(d1 + 0x5C) == m2) {
+            m1Ok = 1;
+        }
+        if (m0Ok == 1 && m1Ok == 1) {
+            a3SawManualOrder = 1;
+            a3Step = 3;
+        }
+        return;
+    }
+
+    // 수동 점사 보존 + 캐논 보스 유지 + 마린 2번 사망 시 completedUnitsCount 무누수 검증
+    if (a3Step == 3) {
+        if (T.isAliveUnit(m2) == 1) {
+            if (T.isAliveUnit(d0) == 1 && dwread(d0 + 0x5C) != m2) a3ManualHijacked = 1;
+            if (T.isAliveUnit(d1) == 1 && dwread(d1 + 0x5C) != m2) a3ManualHijacked = 1;
+            var c0 = p1Units[0];
+            var c1 = p1Units[1];
+            if (T.isAliveUnit(c0) == 1 && T.isAliveUnit(c1) == 1 && dwread(c0 + 0x5C) == bossPtr && dwread(c1 + 0x5C) == bossPtr) {
+                a3CannonsStayedOnBoss = 1;
+            }
+        } else if (isUnitUnlinked(m2) == 1) {
+            a3SettleT += 1;
+            if (a3SettleT >= 6) {
+                var afterCnt = T.readCompletedCount(P3, UID_MARINE);
+                if (
+                    a3SawManualOrder == 1 &&
+                    a3ManualHijacked == 0 &&
+                    a3CannonsStayedOnBoss == 1 &&
+                    afterCnt + 1 == a3PreP3MarineCompleted
+                ) {
+                    act3ManualOk = 1;
+                }
+                if (
+                    act1BossFocusOk == 1 &&
+                    act2aDropMobOk == 1 &&
+                    act2bTauntSnapOk == 1 &&
+                    act3ManualOk == 1 &&
+                    isGlobalDatIntact() == 1
+                ) {
+                    allActsComplete = 1;
+                }
+                a3Ready = 2;
+                a3HoldT = 0;
+                a3Step = 4;
+            }
+        }
+        return;
+    }
+
+    if (a3Step == 4) {
+        a3HoldT += 1;
+        if (a3HoldT >= 20) {
+            replay = 0;
+            enterSandbox();
+        }
+    }
+}
+
+function runSandbox() {
+    healP1DefenseLine();
+    keepBossAliveCushion(80 * 256);
+    measureMobDamageAndKeepAlive(1);
+}
+
+// ---- 1인 체험 키 ([J]/[K]/[L], isMulti == 0 전용) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        if (act == 4) {
+            if (sbTauntOn == 1) {
+                sbTauntOn = 0;
+                reqBossCmd = 1;
+                // 어그로 드롭 시 아군이 가장 가까운 앞줄 마린부터 재포착하도록 오더 재발행
+                for (var i = 0; i < 2; i += 1) {
+                    var c = p1Units[i];
+                    if (T.isAliveUnit(c) == 1) issueOrder(c, ORD_TOWER_GUARD, 0, wread(c + 0x28), wread(c + 0x2A));
+                }
+                for (var d = 2; d < 6; d += 1) {
+                    var dr = p1Units[d];
+                    if (T.isAliveUnit(dr) == 1) holdAtSelf(dr);
+                }
+                for (var m = 6; m < 10; m += 1) {
+                    var mr = p1Units[m];
+                    if (T.isAliveUnit(mr) == 1) issueOrder(mr, ORD_ATTACK_MOVE, 0, 1060, wread(mr + 0x2A));
+                }
+            } else {
+                sbTauntOn = 1;
+                reqBossCmd = 2; // 0-루프 즉발 도발 (아군 부대 미접근)
+            }
+        } else {
+            replay = 1;
+            startAct(2);
+        }
+    } else if (keyPressed(2, KEY_L) == 1) {
+        if (act == 4) {
+            enterSandbox();
+        } else {
+            replay = 1;
+            startAct(3);
+        }
+    }
+}
+
+// ---- [F12] 추가 점검 4비트 (isMulti == 0 전용) ----
+function healStressKillers() {
+    if (T.isAliveUnit(stK0) == 1) {
+        var uid0 = wread(stK0 + 0x64);
+        dwwrite(stK0 + 0x08, 100 * 256);
+        if (uid0 == UID_DRAGOON) dwwrite(stK0 + 0x60, 80 * 256);
+        else if (uid0 == UID_ZEALOT) dwwrite(stK0 + 0x60, 60 * 256);
+    }
+    if (T.isAliveUnit(stK1) == 1) {
+        dwwrite(stK1 + 0x08, 100 * 256);
+        dwwrite(stK1 + 0x60, 80 * 256);
+    }
+}
+
+function runStressBit0Whitelist() {
+    var ok = 1;
+    if (allActsComplete != 1) ok = 0;
+    if (isGlobalDatIntact() != 1) ok = 0;
+
+    // 거부 대상 5종: 아군 마린, 적 탱크(포탑), 적 저글링(0x400), 적 스커지(0x400), 적 배럭(0x1)
+    var uAlly = spawnPtr(UID_MARINE, P1, ST_X, ST_Y, 8);
+    if (uAlly == 0 || T.canSetLowAggro(uAlly, FRIENDLY_MASK) != 0) ok = 0;
+    RemoveUnit(UID_MARINE, P1);
+
+    var uTank = spawnPtr(UID_TANK, P4, ST_X, ST_Y, 16);
+    if (uTank == 0 || T.canSetLowAggro(uTank, FRIENDLY_MASK) != 0) ok = 0;
+    RemoveUnit(UID_TANK, P4);
+
+    var uLing = spawnPtr(UID_ZERGLING, P4, ST_X, ST_Y, 8);
+    if (uLing == 0 || T.canSetLowAggro(uLing, FRIENDLY_MASK) != 0) ok = 0;
+    RemoveUnit(UID_ZERGLING, P4);
+
+    var uScg = spawnPtr(UID_SCOURGE, P4, ST_X, ST_Y, 8);
+    if (uScg == 0 || T.canSetLowAggro(uScg, FRIENDLY_MASK) != 0) ok = 0;
+    RemoveUnit(UID_SCOURGE, P4);
+
+    var uBldg = spawnPtr(UID_BARRACKS, P4, ST_X, ST_Y, 64);
+    if (uBldg == 0 || T.canSetLowAggro(uBldg, FRIENDLY_MASK) != 0) ok = 0;
+    RemoveUnit(UID_BARRACKS, P4);
+
+    // 허용 대상 3종: 적 마린, 적 드라군, 적 파이어뱃
+    var uMar = spawnPtr(UID_MARINE, P4, ST_X, ST_Y, 8);
+    if (uMar == 0 || T.canSetLowAggro(uMar, FRIENDLY_MASK) != 1) ok = 0;
+    RemoveUnit(UID_MARINE, P4);
+
+    var uDrg = spawnPtr(UID_DRAGOON, P4, ST_X, ST_Y, 12);
+    if (uDrg == 0 || T.canSetLowAggro(uDrg, FRIENDLY_MASK) != 1) ok = 0;
+    RemoveUnit(UID_DRAGOON, P4);
+
+    var uFbt = spawnPtr(UID_FIREBAT, P4, ST_X, ST_Y, 8);
+    if (uFbt == 0 || T.canSetLowAggro(uFbt, FRIENDLY_MASK) != 1) ok = 0;
+    RemoveUnit(UID_FIREBAT, P4);
+
+    stBit0Ok = ok;
+}
+
+function finalizeStress() {
+    clearStressUnits();
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1) m = m | 8;
+    stressMask = m;
+    stressDone = (m == 15) ? 1 : 2;
+    stPhase = 90;
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+    stressT += 1;
+
+    // Phase 0: 무대 정리 + Bit 0 화이트리스트/DAT 검증
+    if (stPhase == 0) {
+        clearCombatUnits();
+        clearStressUnits();
+        stBit0Ok = 0;
+        stBit1Ok = 0;
+        stBit2Ok = 0;
+        stBit3Ok = 0;
+        h1RangedOffLeak = 0;
+        h1RangedT18Leak = 0;
+        h1MeleeOffLeak = 0;
+        h1MeleeT18Leak = 0;
+        h1MeleeHpGuardLeak = 0;
+        h1MeleeT18SplitMask = 0;
+        h3SafeRemoveOk = 0;
+        runStressBit0Whitelist();
+        stPhase = 10;
+        return;
+    }
+
+    // H1-1: 원거리(드라군 투사체) Completed=0 적 2기 사살, 가드 OFF -> +2 누수 대조
+    if (stPhase == 10) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stK0 = spawnPtr(UID_DRAGOON, P1, ST_X - 96, ST_Y - 16, 8);
+        stK1 = spawnPtr(UID_DRAGOON, P1, ST_X - 96, ST_Y + 16, 8);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y - 16, 6);
+        stM1 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y + 16, 6);
+        T.setLowAggro(stM0);
+        T.setLowAggro(stM1);
+        holdAtSelf(stM0);
+        holdAtSelf(stM1);
+        issueOrder(stK0, ORD_ATTACK_MOVE, 0, ST_X, ST_Y);
+        issueOrder(stK1, ORD_ATTACK_MOVE, 0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 11;
+        return;
+    }
+    if (stPhase == 11) {
+        stWait += 1;
+        healStressKillers();
+        if ((isUnitUnlinked(stM0) == 1 && isUnitUnlinked(stM1) == 1) || stWait >= 240) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c1 = T.readCompletedCount(P4, UID_MARINE);
+                h1RangedOffLeak = (c1 >= stBaseCnt) ? (c1 - stBaseCnt) : 0;
+                stPhase = 20;
+            }
+        }
+        return;
+    }
+
+    // H1-2: 원거리(드라군 투사체) Completed=0 적 2기 사살, orderID==0 복원 가드 ON -> 0 누수 확인
+    if (stPhase == 20) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stK0 = spawnPtr(UID_DRAGOON, P1, ST_X - 96, ST_Y - 16, 8);
+        stK1 = spawnPtr(UID_DRAGOON, P1, ST_X - 96, ST_Y + 16, 8);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y - 16, 6);
+        stM1 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y + 16, 6);
+        T.setLowAggro(stM0);
+        T.setLowAggro(stM1);
+        holdAtSelf(stM0);
+        holdAtSelf(stM1);
+        issueOrder(stK0, ORD_ATTACK_MOVE, 0, ST_X, ST_Y);
+        issueOrder(stK1, ORD_ATTACK_MOVE, 0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 21;
+        return;
+    }
+    if (stPhase == 21) {
+        stWait += 1;
+        T.guardDeathRestore(stM0);
+        T.guardDeathRestore(stM1);
+        healStressKillers();
+        if ((isUnitUnlinked(stM0) == 1 && isUnitUnlinked(stM1) == 1) || stWait >= 240) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c2 = T.readCompletedCount(P4, UID_MARINE);
+                h1RangedT18Leak = (c2 >= stBaseCnt) ? (c2 - stBaseCnt) : 0;
+                stPhase = 30;
+            }
+        }
+        return;
+    }
+
+    // H1-3: 근접(질럿 즉타) Completed=0 적 2기(양쪽 스폰 순서) 사살, 가드 OFF -> +2 누수 대조
+    if (stPhase == 30) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y - 12, 6);
+        stK0 = spawnPtr(UID_ZEALOT, P1, ST_X - 28, ST_Y, 8);
+        stM1 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y + 12, 6);
+        T.setLowAggro(stM0);
+        T.setLowAggro(stM1);
+        holdAtSelf(stM0);
+        holdAtSelf(stM1);
+        issueOrder(stK0, ORD_ATTACK_MOVE, 0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 31;
+        return;
+    }
+    if (stPhase == 31) {
+        stWait += 1;
+        healStressKillers();
+        if ((isUnitUnlinked(stM0) == 1 && isUnitUnlinked(stM1) == 1) || stWait >= 240) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c3 = T.readCompletedCount(P4, UID_MARINE);
+                h1MeleeOffLeak = (c3 >= stBaseCnt) ? (c3 - stBaseCnt) : 0;
+                stPhase = 40;
+            }
+        }
+        return;
+    }
+
+    // H1-4a: 근접(질럿) 피격자 먼저 스폰 -> 질럿 나중 스폰, orderID==0 가드만 적용 실측
+    if (stPhase == 40) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y, 6);
+        stK0 = spawnPtr(UID_ZEALOT, P1, ST_X - 28, ST_Y, 8);
+        T.setLowAggro(stM0);
+        holdAtSelf(stM0);
+        issueOrder(stK0, ORD_ATTACK_UNIT, stM0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 41;
+        return;
+    }
+    if (stPhase == 41) {
+        stWait += 1;
+        T.guardDeathRestore(stM0);
+        healStressKillers();
+        if (isUnitUnlinked(stM0) == 1 || stWait >= 180) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c4a = T.readCompletedCount(P4, UID_MARINE);
+                stLeakA = (c4a >= stBaseCnt) ? (c4a - stBaseCnt) : 0;
+                if (stLeakA > 0) h1MeleeT18SplitMask = h1MeleeT18SplitMask | 1;
+                stPhase = 45;
+            }
+        }
+        return;
+    }
+
+    // H1-4b: 근접(질럿) 질럿 먼저 스폰 -> 피격자 나중 스폰, orderID==0 가드만 적용 실측
+    if (stPhase == 45) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stK0 = spawnPtr(UID_ZEALOT, P1, ST_X - 28, ST_Y, 8);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y, 6);
+        T.setLowAggro(stM0);
+        holdAtSelf(stM0);
+        issueOrder(stK0, ORD_ATTACK_UNIT, stM0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 46;
+        return;
+    }
+    if (stPhase == 46) {
+        stWait += 1;
+        T.guardDeathRestore(stM0);
+        healStressKillers();
+        if (isUnitUnlinked(stM0) == 1 || stWait >= 180) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c4b = T.readCompletedCount(P4, UID_MARINE);
+                stLeakB = (c4b >= stBaseCnt) ? (c4b - stBaseCnt) : 0;
+                if (stLeakB > 0) h1MeleeT18SplitMask = h1MeleeT18SplitMask | 2;
+                h1MeleeT18Leak = stLeakA + stLeakB;
+                stPhase = 50;
+            }
+        }
+        return;
+    }
+
+    // H1-5a: 근접(질럿) 피격자 먼저 스폰, HP 임계치(20 HP) 사전 복원 가드 ON
+    if (stPhase == 50) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y, 6);
+        stK0 = spawnPtr(UID_ZEALOT, P1, ST_X - 28, ST_Y, 8);
+        T.setLowAggro(stM0);
+        holdAtSelf(stM0);
+        issueOrder(stK0, ORD_ATTACK_UNIT, stM0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 51;
+        return;
+    }
+    if (stPhase == 51) {
+        stWait += 1;
+        T.guardDeathRestoreMelee(stM0, 20 * 256);
+        healStressKillers();
+        if (isUnitUnlinked(stM0) == 1 || stWait >= 180) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c5a = T.readCompletedCount(P4, UID_MARINE);
+                stHpLeakA = (c5a >= stBaseCnt) ? (c5a - stBaseCnt) : 0;
+                stPhase = 55;
+            }
+        }
+        return;
+    }
+
+    // H1-5b: 근접(질럿) 질럿 먼저 스폰, HP 임계치(20 HP) 사전 복원 가드 ON -> 양쪽 스폰 순서 모두 0 누수 확인
+    if (stPhase == 55) {
+        clearStressUnits();
+        stBaseCnt = T.readCompletedCount(P4, UID_MARINE);
+        stK0 = spawnPtr(UID_ZEALOT, P1, ST_X - 28, ST_Y, 8);
+        stM0 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y, 6);
+        T.setLowAggro(stM0);
+        holdAtSelf(stM0);
+        issueOrder(stK0, ORD_ATTACK_UNIT, stM0, ST_X, ST_Y);
+        stWait = 0;
+        stSettle = 0;
+        stPhase = 56;
+        return;
+    }
+    if (stPhase == 56) {
+        stWait += 1;
+        T.guardDeathRestoreMelee(stM0, 20 * 256);
+        healStressKillers();
+        if (isUnitUnlinked(stM0) == 1 || stWait >= 180) {
+            stSettle += 1;
+            if (stSettle >= 6) {
+                var c5b = T.readCompletedCount(P4, UID_MARINE);
+                stHpLeakB = (c5b >= stBaseCnt) ? (c5b - stBaseCnt) : 0;
+                h1MeleeHpGuardLeak = stHpLeakA + stHpLeakB;
+                if (
+                    h1RangedOffLeak == 2 &&
+                    h1RangedT18Leak == 0 &&
+                    h1MeleeOffLeak == 2 &&
+                    h1MeleeHpGuardLeak == 0
+                ) {
+                    stBit1Ok = 1;
+                }
+                stPhase = 60;
+            }
+        }
+        return;
+    }
+
+    // Phase 60: Bit 2 (H2 정상 이동·사격·Deaths 증가 + 3종 오더 + 수동 Order 10) & Bit 3 (safeRemoveLowAggro + RNG)
+    if (stPhase == 60) {
+        clearStressUnits();
+
+        var b2 = 1;
+        if (a1MobMovedMax < MOB_COUNT) b2 = 0;
+        if (a1MobShotCount == 0) b2 = 0;
+        if (a1Order3TypesOk != 1) b2 = 0;
+        if (a2bOrder3TypesOk != 1) b2 = 0;
+        if (act3ManualOk != 1) b2 = 0;
+        if (!Deaths(P3, AtLeast, 1, UID_MARINE)) b2 = 0;
+        if (!Deaths(P4, AtLeast, 10, UID_MARINE)) b2 = 0;
+        stBit2Ok = b2;
+
+        // Bit 3: RemoveUnit 직전 미복원(+1 누수 대조) vs safeRemoveLowAggro(0 누수 확인)
+        // RemoveUnit은 사망 오더를 걸어 다음 프레임에 완료 집계를 정산하므로 4틱 뒤 stPhase 61에서 측정한다.
+        stFbBase = T.readCompletedCount(P4, UID_FIREBAT);
+        var fb = spawnPtr(UID_FIREBAT, P4, ST_X, ST_Y, 8);
+        T.setLowAggro(fb);
+        RemoveUnit(UID_FIREBAT, P4);
+
+        stMBase = T.readCompletedCount(P4, UID_MARINE);
+        var r0 = spawnPtr(UID_MARINE, P4, ST_X - 16, ST_Y, 6);
+        var r1 = spawnPtr(UID_MARINE, P4, ST_X, ST_Y, 6);
+        var r2 = spawnPtr(UID_MARINE, P4, ST_X + 16, ST_Y, 6);
+        T.setLowAggro(r0);
+        T.setLowAggro(r1);
+        T.setLowAggro(r2);
+        T.safeRemoveLowAggro(r0);
+        T.safeRemoveLowAggro(r1);
+        T.safeRemoveLowAggro(r2);
+        RemoveUnit(UID_MARINE, P4);
+
+        stWait = 0;
+        stPhase = 61;
+        return;
+    }
+
+    if (stPhase == 61) {
+        stWait += 1;
+        if (stWait >= 4) {
+            var fbAfter = T.readCompletedCount(P4, UID_FIREBAT);
+            var rawRemLeak = (fbAfter >= stFbBase) ? (fbAfter - stFbBase) : 0;
+            var mAfter = T.readCompletedCount(P4, UID_MARINE);
+            var safeRemLeak = (mAfter >= stMBase) ? (mAfter - stMBase) : 0;
+            if (rawRemLeak == 1 && safeRemLeak == 0 && syncRng != 0 && isGlobalDatIntact() == 1) {
+                h3SafeRemoveOk = 1;
+                stBit3Ok = 1;
+            }
+            finalizeStress();
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function initStage() {
+    isMulti = (isHumanSlot(P2) != 0) ? 1 : 0;
+
+    // 동맹 설정: P1/P2 아군, P3/P4 적군
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P4, Ally);
+    setcurpl(P4);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Ally);
+    setcurpl(0);
+
+    // P1/P2 시야 공유 및 무대/점검 구역 영구 시야 확보
+    dwwrite(SHARED_VIS + 0 * 4, 0x03);
+    dwwrite(SHARED_VIS + 1 * 4, 0x03);
+    bwrite(FOG_TICK, 0);
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P1, ST_X, ST_Y, 16);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y, 16);
+
+    // P1 마린(160px)/드라군(192px) 원판 사거리 업그레이드 (플레이어 단계만 설정, 전역 DAT 0B)
+    bwrite(UPG_LVL_SC + 0 * 46 + UPG_U238_SHELLS, 1);
+    bwrite(UPG_LVL_SC + 0 * 46 + UPG_SINGULARITY, 1);
+
+    // 포톤 캐논 2채 전원 공급용 파일런 1채 (무적 고정)
+    var pyl = spawnPtr(UID_PYLON, P1, 820, 968, 16);
+    makeInvincible(pyl);
+
+    datBaseChecksum = computeGlobalDatChecksum();
+    datBaseReady = 1;
+
+    startAct(1);
+}
+
+function nextTick() {
+    t += 1;
+    if (stressOn == 0 && Deaths(P8, Exactly, 0, 219)) {
+        actT += 1;
+    }
+    return t;
+}
+
+function prepareActFrame() {
+    if (isMulti == 0) pollStressKey();
+    if (stressOn != 0 || Deaths(P8, AtLeast, 1, 219)) {
+        stressOn = 1;
+        return;
+    }
+    pollReplayKeys();
+    if (act == 1) spawnAct1IfNeeded();
+    else if (act == 2) spawnAct2IfNeeded();
+    else if (act == 3) spawnAct3IfNeeded();
+    else spawnSandboxIfNeeded();
+}
+
+function friendlyPlayerMask() { return FRIENDLY_MASK; }
+function mobCount() { return (stressOn != 0) ? 0 : MOB_COUNT; }
+function mobUnit(i) { return mobUnits[i]; }
+function bossUnit() { return (stressOn != 0) ? 0 : bossPtr; }
+
+function wantsApplyMobLowAggro() { return (stressOn != 0) ? 0 : reqApplyMobLowAggro; }
+function onMobLowAggroApplied() { reqApplyMobLowAggro = 0; }
+function pendingBossCommand() { return (stressOn != 0) ? 0 : reqBossCmd; }
+function onBossCommandApplied() { reqBossCmd = 0; }
+
+function updateStage() {
+    if (stressOn != 0 || Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else runSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1BossFocusOk, 202);
+    SetDeaths(P8, SetTo, act2aDropMobOk, 203);
+    SetDeaths(P8, SetTo, act2bTauntSnapOk, 204);
+    SetDeaths(P8, SetTo, act2bSnapTicks, 205);
+    SetDeaths(P8, SetTo, a3Ready, 206);
+    SetDeaths(P8, SetTo, act3ManualOk, 207);
+    SetDeaths(P8, SetTo, h1RangedOffLeak, 208);
+    SetDeaths(P8, SetTo, h1RangedT18Leak, 209);
+    SetDeaths(P8, SetTo, h1MeleeOffLeak, 210);
+    SetDeaths(P8, SetTo, h1MeleeT18Leak, 211);
+    SetDeaths(P8, SetTo, h1MeleeHpGuardLeak, 212);
+    SetDeaths(P8, SetTo, h1MeleeT18SplitMask, 213);
+    SetDeaths(P8, SetTo, h3SafeRemoveOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (stressOn != 0) {
+        printAt(0, "\x03[Check] \x04Whitelist, Death Restore Timing, Combat, Safe Remove  \x07Mask: {}", stressMask);
+        printAt(1, "\x04Ranged OFF:{} ON:{}   Melee OFF:{} T18:{} HP:{}   Split:{}", h1RangedOffLeak, h1RangedT18Leak, h1MeleeOffLeak, h1MeleeT18Leak, h1MeleeHpGuardLeak, h1MeleeT18SplitMask);
+        printAt(2, "\x04Safe Remove: {}   Done: {}", h3SafeRemoveOk, stressDone);
+    } else if (act == 1) {
+        var f1 = countP1TargetingBoss();
+        printAt(0, "\x03[Act 1/3] \x04Two-Tier Aggro Split  \x07Boss Focus: {}/10   Mob Dmg: {}", f1, a1MobDmgTaken / 256);
+        printAt(1, "\x04Front Marines shoot freely at Tier 1 while all allies focus the rear Boss");
+        printAt(2, "\x07[J] 2-Tier Aggro   \x04[K] Taunt Snap   [L] Manual Focus");
+    } else if (act == 2) {
+        var f2 = countP1TargetingBoss();
+        var tauntLabel = T.isTaunting(bossPtr);
+        if (tauntLabel == 0) {
+            printAt(0, "\x03[Act 2/3] \x04Aggro Drop -> Instant Taunt  \x07Boss Taunt: OFF   On Boss: {}/10", f2);
+            printAt(1, "\x04Boss enters at Tier 1 so all allies fire on the closer front Marines");
+        } else {
+            printAt(0, "\x03[Act 2/3] \x04Aggro Drop -> Instant Taunt  \x07Boss Taunt: ON    On Boss: {}/10", f2);
+            printAt(1, "\x04One flag write on Boss snaps every Dragoon, Marine, and Cannon onto Boss");
+        }
+        printAt(2, "\x04[J] 2-Tier Aggro   \x07[K] Taunt Snap   \x04[L] Manual Focus");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Manual Right-Click Focus & Death Restore  \x07Preserved: {}", act3ManualOk);
+        printAt(1, "\x04Top 2 Dragoons right-click center Marine; Cannons stay locked on rear Boss");
+        printAt(2, "\x04[J] 2-Tier Aggro   [K] Taunt Snap   \x07[L] Manual Focus");
+    } else {
+        var f4 = countP1TargetingBoss();
+        if (sbTauntOn == 1) {
+            printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Boss Taunt: ON   On Boss: {}/10", f4);
+        } else {
+            printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Boss Taunt: OFF  On Boss: {}/10", f4);
+        }
+        printAt(1, "\x04Press K to toggle Boss Taunt live, or right-click any front Marine");
+        printAt(2, "\x07[J] Boss Priority   \x04[K] Toggle Taunt   [L] Reset Arena");
+    }
+    setcurpl(cp);
+}

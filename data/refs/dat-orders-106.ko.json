@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-106","table":"orders","index":106,"name":"Completing Archon Summon","does":"Archon 합체 마무리. 타이머가 다 되면 소환 동작을 하고, 동작이 끝나면 유닛을 다 만든 것으로 처리함","ends":"동작이 끝나면 units.dat 사람 기본 명령을 예약하고 다음 오더로 넘어감","runs":"프레임마다"}

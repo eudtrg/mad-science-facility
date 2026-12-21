@@ -1,0 +1,388 @@
+// orders9-cc-order-resume: 3막 순차 시연, 샌드박스([J]/[K]/[L]), HUD 및 P8 자동 판정 관측
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const LOC_A      = $L("Location 1");
+const LOC_B      = $L("Location 2");
+const LOC_CAM    = $L("Location 3");
+const INIT_TECHS = [1, 2, 7, 8, 12, 14, 19, 22, 31];
+const _keyPrev   = EUDArray(4);
+const _pass      = EUDArray(14); // 0..13 -> Deaths P8 202..215
+
+var totalTick = 0; var act = 1; var phase = 0; var pTick = 0; var techOn = 0; var wlReq = 0;
+var act1Done = 0; var act2Done = 0;
+var uDragoon = 0; var uCarrier = 0; var uZealot = 0; var uVulture = 0;
+var uTarget1 = 0; var uTarget2 = 0; var uTarget3 = 0;
+var uCaster1 = 0; var uCaster2 = 0; var uCaster3 = 0; var uCaster4 = 0;
+var uBC = 0; var uHT = 0; var uGhost = 0; var uSCV = 0; var uQueen = 0; var uMineral = 0; var uCC = 0;
+var c1Hit = 0; var c2Hit = 0; var c3Hit = 0; var c4Hit = 0; var zMaxX = 0; var c2Launched = 0;
+var bcHit = 0; var htHit = 0; var ghHit = 0; var bcOrdSent = 0; var htOrdSent = 0; var ghOrdSent = 0;
+var bcRefund = 0; var htRefund = 0; var ghSig = 0; var bcDmg = 0;
+var scvHit = 0; var qnHit = 0; var act3Reordered = 0; var act3RemoteBad = 0; var act3InfestBad = 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnNeutral(loc, uid, x, y) {
+    const u = spawnPtr(loc, uid, P1, x, y);
+    if (u == 0) return 0;
+    GiveUnits(1, uid, P1, loc, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+    return u;
+}
+
+function moveTo(uid, owner, x1, y1, x2, y2) {
+    boxLoc(LOC_A, x1, y1, 20); boxLoc(LOC_B, x2, y2, 12);
+    Order(uid, owner, LOC_A, Move, LOC_B);
+}
+
+function spawnCaster(uid, x, y) {
+    const u = spawnPtr(LOC_A, uid, P3, x, y);
+    if (u != 0) { SetInvincibility(Enable, uid, P3, LOC_A); wwrite(u + 0xA2, 0); }
+    return u;
+}
+
+function spawnMoveActor(uid, owner, x1, y1, x2, y2, energy) {
+    const u = spawnPtr(LOC_A, uid, owner, x1, y1);
+    if (u != 0 && energy > 0) wwrite(u + 0xA2, energy);
+    moveTo(uid, owner, x1, y1, x2, y2);
+    return u;
+}
+
+function setP3Hp(u, uid, pct, fullShield) {
+    if (isAlive(u) == 0) return;
+    boxLoc(LOC_A, wread(u + 0x28), wread(u + 0x2A), 24);
+    ModifyUnitHitPoints(1, uid, P3, LOC_A, pct);
+    if (fullShield != 0) ModifyUnitShields(1, uid, P3, LOC_A, 100);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setUnitOrder(u, ord, st, tx, ty, tgt) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4D, ord); bwrite(u + 0x4E, st);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    bwrite(u + 0x85, 0);
+    wwrite(u + 0x58, tx); wwrite(u + 0x5A, ty); dwwrite(u + 0x5C, tgt);
+}
+
+function clampCC(u, off, cap) {
+    if (isAlive(u) == 0) return 0;
+    const v = bread(u + off);
+    if (v > cap) bwrite(u + off, cap);
+    if (v > 0) return 1;
+    return 0;
+}
+
+function killPtr(u) {
+    if (isAlive(u) == 0) return;
+    const owner = bread(u + 0x4C);
+    const uid = wread(u + 0x64);
+    boxLoc(LOC_A, wread(u + 0x28), wread(u + 0x2A), 16);
+    if (owner == 0) RemoveUnitAt(1, uid, LOC_A, P1);
+    else if (owner == 2) RemoveUnitAt(1, uid, LOC_A, P3);
+    else if (owner == 11) RemoveUnitAt(1, uid, LOC_A, P12);
+}
+
+function clearStage(on) {
+    RemoveUnit("(any unit)", P1); RemoveUnit("(any unit)", P3); RemoveUnit("(any unit)", P12);
+    spawnPtr(LOC_A, 101, P1, 820, 945); spawnPtr(LOC_A, 101, P1, 1024, 945); spawnPtr(LOC_A, 101, P1, 1228, 945);
+    spawnPtr(LOC_A, 101, P3, 820, 945); spawnPtr(LOC_A, 101, P3, 1024, 945); spawnPtr(LOC_A, 101, P3, 1228, 945);
+    techOn = on;
+    if (on != 0) wlReq = 1; else wlReq = 2;
+    pTick = 0; lookAt(1024, 945);
+    uDragoon = 0; uCarrier = 0; uZealot = 0; uVulture = 0; uTarget1 = 0; uTarget2 = 0; uTarget3 = 0;
+    uCaster1 = 0; uCaster2 = 0; uCaster3 = 0; uCaster4 = 0;
+    uBC = 0; uHT = 0; uGhost = 0; uSCV = 0; uQueen = 0; uMineral = 0; uCC = 0;
+    c1Hit = 0; c2Hit = 0; c3Hit = 0; c4Hit = 0; zMaxX = 0; c2Launched = 0;
+    bcHit = 0; htHit = 0; ghHit = 0; bcOrdSent = 0; htOrdSent = 0; ghOrdSent = 0;
+    bcRefund = 0; htRefund = 0; ghSig = 0; bcDmg = 0;
+    scvHit = 0; qnHit = 0; act3Reordered = 0; act3RemoteBad = 0; act3InfestBad = 0;
+}
+
+// --- 막별 무대 세팅 ---
+function setupAct1(on) {
+    clearStage(on);
+    if (on == 0) act1Done = 0;
+    uTarget1 = spawnPtr(LOC_A, 156, P3, 1280, 815);
+    uTarget2 = spawnPtr(LOC_A, 156, P3, 1340, 900);
+    uDragoon = spawnPtr(LOC_A, 66, P1, 800, 815);
+    uCarrier = spawnPtr(LOC_A, 72, P1, 800, 900);
+    boxLoc(LOC_A, 800, 900, 24);
+    ModifyUnitHangarCount(4, 1, 72, P1, LOC_A);
+    uZealot  = spawnPtr(LOC_A, 65, P1, 800, 990);
+    uVulture = spawnPtr(LOC_A, 2, P1, 770, 1070);
+    setUnitOrder(uDragoon, 10, 0, 1280, 815, uTarget1);
+    setUnitOrder(uCarrier, 53, 0, 1340, 900, uTarget2);
+    boxLoc(LOC_A, 800, 990, 24); boxLoc(LOC_B, 1140, 990, 16);
+    Order(65, P1, LOC_A, Patrol, LOC_B);
+    moveTo(2, P1, 770, 1070, 1200, 1070);
+}
+
+function setupAct2(on) {
+    clearStage(on);
+    if (on == 0) act2Done = 0;
+    // Lane 1: Battlecruiser Yamato (180 energy, cost 150) -> P3 Pylon (310px: 야마토 사거리 안, 평타 사거리 밖)
+    uTarget1 = spawnPtr(LOC_A, 156, P3, 1190, 840);
+    uCaster1 = spawnCaster(1, 880, 800);
+    uBC = spawnMoveActor(12, P1, 856, 840, 880, 840, 180 * 256);
+    // Lane 2: High Templar Psi Storm (Order 142, cost 75, start 140; 초기 마나 0으로 DA 피드백 차단)
+    uTarget2 = spawnPtr(LOC_A, 42, P3, 1085, 945); bwrite(uTarget2 + 0x4D, 107);
+    uCaster2 = spawnCaster(63, 880, 990);
+    uHT = spawnMoveActor(67, P1, 856, 945, 880, 945, 0);
+    // Lane 3: Ghost Lockdown (초기 마나 0, DA는 pTick==14 스폰으로 평타 반격 차단)
+    uTarget3 = spawnPtr(LOC_A, 69, P3, 1080, 1045); bwrite(uTarget3 + 0x4D, 107);
+    uGhost = spawnMoveActor(1, P1, 856, 1045, 880, 1045, 0);
+}
+
+function setupAct3() {
+    clearStage(1);
+    _pass[13] = 0;
+    uMineral = spawnNeutral(LOC_A, 176, 1200, 875);
+    if (uMineral != 0) wwrite(uMineral + 0xD0, 1500);
+    uCC = spawnPtr(LOC_A, 106, P3, 1200, 1015);
+    setP3Hp(uCC, 106, 40, 0);
+    uSCV = spawnPtr(LOC_A, 7, P1, 830, 875);
+    uQueen = spawnPtr(LOC_A, 45, P1, 830, 1015);
+    setUnitOrder(uSCV, 85, 0, 1200, 875, uMineral);
+    setUnitOrder(uQueen, 27, 0, 1200, 1015, uCC);
+}
+
+// --- Act 1 틱: 3종 CC 실사격 및 OFF vs ON 판정 ---
+function tickAct1() {
+    if ((pTick & 7) == 0) { setP3Hp(uTarget1, 156, 100, 1); setP3Hp(uTarget2, 156, 100, 1); }
+    if (pTick == 8) {
+        uCaster4 = spawnCaster(1, 830, 1095);
+        wwrite(uCaster4 + 0xA2, 51200);
+        setUnitOrder(uCaster4, 115, 0, wread(uVulture + 0x28), 1070, uVulture);
+    }
+    if (pTick == 12) {
+        uCaster1 = spawnCaster(1, 845, 780);
+        wwrite(uCaster1 + 0xA2, 51200);
+        setUnitOrder(uCaster1, 115, 0, wread(uDragoon + 0x28), 815, uDragoon);
+        const cx = wread(uCarrier + 0x28);
+        uCaster2 = spawnCaster(71, cx + 64, 900);
+        wwrite(uCaster2 + 0xA2, 51200);
+        setUnitOrder(uCaster2, 147, 0, cx + 28, 900, uCarrier);
+        const zx = wread(uZealot + 0x28);
+        uCaster3 = spawnCaster(63, zx + 16, 950);
+        bwrite(uCaster3 + 0x21, 128);
+        wwrite(uCaster3 + 0xA2, 51200);
+        setUnitOrder(uCaster3, 186, 0, zx + 16, 990, uZealot);
+    }
+    if (pTick == 28) {
+        if (c2Hit == 0 && isAlive(uCaster2) != 0) { wwrite(uCaster2 + 0xA2, 51200); setUnitOrder(uCaster2, 147, 0, wread(uCarrier + 0x28), 900, uCarrier); }
+        if (c3Hit == 0 && isAlive(uCaster3) != 0) { wwrite(uCaster3 + 0xA2, 51200); setUnitOrder(uCaster3, 186, 0, wread(uZealot + 0x28), 990, uZealot); }
+    }
+    if (clampCC(uDragoon, 0x117, 7) != 0 && c1Hit == 0) { c1Hit = 1; killPtr(uCaster1); uCaster1 = 0; }
+    if (clampCC(uCarrier, 0x119, 7) != 0 && c2Hit == 0) { c2Hit = 1; killPtr(uCaster2); uCaster2 = 0; }
+    if (clampCC(uZealot,  0x124, 7) != 0 && c3Hit == 0) { c3Hit = 1; killPtr(uCaster3); uCaster3 = 0; }
+    if (clampCC(uVulture, 0x117, 7) != 0 && c4Hit == 0) { c4Hit = 1; killPtr(uCaster4); uCaster4 = 0; }
+    if (c2Hit != 0 && isAlive(uCarrier) != 0 && bread(uCarrier + 0x119) == 0 && bread(uCarrier + 0xC9) >= 1) c2Launched = 1;
+    if (c3Hit != 0 && isAlive(uZealot) != 0 && bread(uZealot + 0x124) == 0) {
+        const zx = wread(uZealot + 0x28);
+        if (zx > zMaxX) zMaxX = zx;
+    }
+    if (pTick == 165) {
+        if (phase == 0) {
+            if (c1Hit != 0 && c2Hit != 0 && dwread(uDragoon + 0x5C) == 0 && dwread(uCarrier + 0x5C) == 0 && wread(uVulture + 0x28) < 1050) _pass[0] = 1;
+            if (bread(0x6651C0 + 10) == 0 && bread(0x6651C0 + 53) == 0) _pass[12] = 1;
+        } else {
+            if (c1Hit != 0 && wread(uDragoon + 0x28) >= 1000) _pass[1] = 1;
+            if (c2Hit != 0 && (wread(uCarrier + 0x28) >= 940 || c2Launched != 0)) _pass[2] = 1;
+            if (c3Hit != 0 && bread(uZealot + 0x4D) == 152 && zMaxX >= 1020) _pass[3] = 1;
+            if (c4Hit != 0 && wread(uVulture + 0x28) >= 1080) _pass[4] = 1;
+        }
+    }
+    if (pTick == 175) {
+        if (phase == 0) { phase = 1; setupAct1(1); } else { act1Done = 1; }
+    }
+}
+
+// --- Act 2 틱: CastSpell state 2 소프트락 vs 환급·재발사 ---
+function tickAct2() {
+    if (isAlive(uTarget1) != 0) {
+        if (dwread(uTarget1 + 0x60) < 100 * 256) bcDmg = 1;
+        if (dwread(uTarget1 + 0x08) < 120 * 256) setP3Hp(uTarget1, 156, 100, 0);
+    }
+    if (isAlive(uTarget2) != 0 && dwread(uTarget2 + 0x08) < 80 * 256) setP3Hp(uTarget2, 42, 100, 0);
+    if (pTick == 14) {
+        uCaster3 = spawnCaster(63, 880, 1088);
+    }
+    if (pTick == 15) {
+        bwrite(uCaster2 + 0x21, 0); bwrite(uCaster3 + 0x21, 0);
+        wwrite(uCaster2 + 0xA2, 51200); wwrite(uCaster3 + 0xA2, 51200);
+        setUnitOrder(uCaster2, 186, 0, wread(uHT + 0x28), wread(uHT + 0x2A), uHT);
+        setUnitOrder(uCaster3, 186, 0, wread(uGhost + 0x28), wread(uGhost + 0x2A), uGhost);
+        bwrite(uHT + 0x21, 64); wwrite(uHT + 0xA2, 140 * 256);
+        setUnitOrder(uHT, 142, 1, 1085, 945, 0);
+        htOrdSent = 1;
+    }
+    if (pTick == 16) {
+        wwrite(uCaster1 + 0xA2, 51200);
+        setUnitOrder(uBC, 113, 0, 1190, 840, uTarget1);
+        bwrite(uGhost + 0x21, 64); wwrite(uGhost + 0xA2, 160 * 256);
+        setUnitOrder(uGhost, 115, 1, 1080, 1045, uTarget3);
+        ghOrdSent = 1;
+    }
+    if (bcOrdSent == 0 && isAlive(uBC) != 0 && bread(uBC + 0x4D) == 113 && bread(uBC + 0x4E) == 2) {
+        bcOrdSent = 1; setUnitOrder(uCaster1, 115, 0, wread(uBC + 0x28), wread(uBC + 0x2A), uBC);
+    }
+    if (clampCC(uBC, 0x117, 7) != 0) {
+        if (bcHit == 0) { bcHit = 1; killPtr(uCaster1); uCaster1 = 0; }
+        if (wread(uBC + 0xA2) >= 170 * 256) bcRefund = 1;
+    }
+    if (clampCC(uHT, 0x124, 7) != 0) {
+        if (htHit == 0) { htHit = 1; killPtr(uCaster2); uCaster2 = 0; }
+        if (wread(uHT + 0xA2) >= 130 * 256) htRefund = 1;
+    }
+    if (clampCC(uGhost, 0x124, 7) != 0) {
+        if (ghHit == 0) { ghHit = 1; killPtr(uCaster3); uCaster3 = 0; }
+        if ((bread(uGhost + 0x4F) & 2) != 0) ghSig = 1;
+    }
+    if (pTick == 180) {
+        if (phase == 0) {
+            if (bcHit != 0 && htHit != 0 && ghHit != 0 && bcDmg == 0 && wread(uBC + 0xA2) < 60 * 256) _pass[5] = 1;
+        } else {
+            const bcE = wread(uBC + 0xA2); const htE = wread(uHT + 0xA2);
+            if (bcHit != 0 && bcRefund != 0 && bcDmg != 0 && bcE >= 20 * 256 && bcE <= 70 * 256) _pass[6] = 1;
+            if (htHit != 0 && htRefund != 0 && bread(uHT + 0x4D) != 142 && htE >= 50 * 256 && htE <= 90 * 256) _pass[7] = 1;
+            if (ghHit != 0 && ghSig != 0 && bread(uGhost + 0x4D) != 115 && bread(uGhost + 0x4E) != 2) _pass[8] = 1;
+        }
+    }
+    if (pTick == 190) {
+        if (phase == 0) { phase = 1; setupAct2(1); } else { act2Done = 1; }
+    }
+}
+
+// --- Act 3 틱: 원격 채굴·감염 차단 확인 + 정상 근접 수행 ---
+function tickAct3() {
+    if (isAlive(uCC) != 0 && bread(uCC + 0x4C) == 2 && (pTick & 15) == 0) setP3Hp(uCC, 106, 40, 0);
+    if (pTick == 4) {
+        uCaster1 = spawnCaster(1, 780, 875);
+        wwrite(uCaster1 + 0xA2, 51200);
+        setUnitOrder(uCaster1, 115, 0, wread(uSCV + 0x28), 875, uSCV);
+        const qx = wread(uQueen + 0x28);
+        uCaster2 = spawnCaster(63, qx + 20, 1055);
+        bwrite(uCaster2 + 0x21, 0);
+        wwrite(uCaster2 + 0xA2, 51200);
+        setUnitOrder(uCaster2, 186, 0, qx + 20, 1015, uQueen);
+    }
+    if (pTick == 20 && qnHit == 0 && isAlive(uCaster2) != 0) {
+        wwrite(uCaster2 + 0xA2, 51200);
+        setUnitOrder(uCaster2, 186, 0, wread(uQueen + 0x28), 1015, uQueen);
+    }
+    if (clampCC(uSCV, 0x117, 7) != 0 && scvHit == 0) { scvHit = 1; killPtr(uCaster1); uCaster1 = 0; }
+    if (clampCC(uQueen, 0x124, 7) != 0 && qnHit == 0) { qnHit = 1; killPtr(uCaster2); uCaster2 = 0; }
+    if (pTick >= 20 && pTick < 115) {
+        if (isAlive(uSCV) != 0) {
+            const so = bread(uSCV + 0x4D);
+            if (wread(uSCV + 0x28) < 1050 && (so == 86 || so == 87 || so == 88 || bread(uSCV + 0xCE) != 0)) act3RemoteBad = 1;
+        }
+        if (isAlive(uQueen) != 0 && isAlive(uCC) != 0) {
+            if (wread(uQueen + 0x28) < 1050 && (bread(uCC + 0x4C) != 2 || bread(uQueen + 0x4D) == 28 || bread(uQueen + 0x4D) == 29)) act3InfestBad = 1;
+        }
+    }
+    if (pTick == 115 && act3Reordered == 0) {
+        act3Reordered = 1;
+        if (T.checkWhitelistState() != 0 && scvHit != 0 && act3RemoteBad == 0 && wread(uSCV + 0x28) < 1020) _pass[9] = 1;
+        if (qnHit != 0 && act3InfestBad == 0 && wread(uQueen + 0x28) < 1020 && bread(uCC + 0x4C) == 2) _pass[10] = 1;
+        setUnitOrder(uSCV, 85, 0, 1200, 875, uMineral);
+        setUnitOrder(uQueen, 27, 0, 1200, 1015, uCC);
+    }
+    if (pTick == 225) {
+        var scvOk = 0; var qnOk = 0;
+        if (isAlive(uSCV) != 0 && wread(uSCV + 0x28) >= 1100) scvOk = 1;
+        if (isAlive(uQueen) == 0 || wread(uQueen + 0x28) >= 1060 || (isAlive(uCC) != 0 && bread(uCC + 0x4C) == 0)) qnOk = 1;
+        if (scvOk != 0 && qnOk != 0) _pass[11] = 1;
+        _pass[13] = 1;
+    }
+}
+
+function initStage() {
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(P1);
+    for (var i = 0; i < 9; i++) {
+        const tid = INIT_TECHS[i];
+        if (tid < 24) { bwrite(0x58CF44 + tid, 1); bwrite(0x58CF44 + 48 + tid, 1); }
+        else { bwrite(0x58F140 + (tid - 24), 1); bwrite(0x58F140 + 40 + (tid - 24), 1); }
+    }
+    act = 1; phase = 0; setupAct1(0);
+}
+
+function nextTick() {
+    totalTick += 1; pTick += 1;
+}
+
+function updateStage() {
+    if (keyPressed(0, KEY_J) != 0) { act = 1; phase = 0; setupAct1(0); return; }
+    if (keyPressed(1, KEY_K) != 0) { act = 2; phase = 0; setupAct2(0); return; }
+    if (keyPressed(2, KEY_L) != 0) { act = 3; phase = 0; setupAct3();  return; }
+    if (act == 1) tickAct1();
+    else if (act == 2) tickAct2();
+    else if (act == 3) tickAct3();
+}
+
+function takeWhitelistReq() { var r = wlReq; wlReq = 0; return r; }
+function isTechEnabled() { return techOn; }
+
+function observe() {
+    SetDeaths(P8, SetTo, totalTick, 200); SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, _pass[0],  202); SetDeaths(P8, SetTo, _pass[1],  203);
+    SetDeaths(P8, SetTo, _pass[2],  204); SetDeaths(P8, SetTo, _pass[3],  205);
+    SetDeaths(P8, SetTo, _pass[4],  206); SetDeaths(P8, SetTo, _pass[5],  207);
+    SetDeaths(P8, SetTo, _pass[6],  208); SetDeaths(P8, SetTo, _pass[7],  209);
+    SetDeaths(P8, SetTo, _pass[8],  210); SetDeaths(P8, SetTo, _pass[9],  211);
+    SetDeaths(P8, SetTo, _pass[10], 212); SetDeaths(P8, SetTo, _pass[11], 213);
+    SetDeaths(P8, SetTo, _pass[12], 214); SetDeaths(P8, SetTo, _pass[13], 215);
+    SetDeaths(P8, SetTo, act1Done,  216); SetDeaths(P8, SetTo, act2Done,  217);
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1 && phase == 0)      eprintf("\x03[Act 1/3 - Vanilla OFF] \x04CC clears target and stalls Move/Patrol");
+    else if (act == 1 && phase == 1) eprintf("\x07[Act 1/3 - Resume ON] \x04After Lockdown/Stasis/Maelstrom, all 4 units resume");
+    else if (act == 2 && phase == 0) eprintf("\x03[Act 2/3 - Vanilla OFF] \x04CC during spell windup cancels Yamato and wastes 150 mana");
+    else if (act == 2 && phase == 1) eprintf("\x07[Act 2/3 - Guard ON] \x04Mana refunded once, Yamato & Storm fire cleanly on thaw");
+    else                             eprintf("\x07[Act 3/3 - Exploit Guard] \x04Remote Harvest/Infest blocked, normal approach intact");
+
+    if (act == 1)      printAt(10, "\x07[J] Act 1 CC Resume   \x04[K] Act 2 Spell Guard   \x04[L] Act 3 Exploit Guard");
+    else if (act == 2) printAt(10, "\x04[J] Act 1 CC Resume   \x07[K] Act 2 Spell Guard   \x04[L] Act 3 Exploit Guard");
+    else               printAt(10, "\x04[J] Act 1 CC Resume   \x04[K] Act 2 Spell Guard   \x07[L] Act 3 Exploit Guard");
+
+    setcurpl(cp);
+    observe();
+}

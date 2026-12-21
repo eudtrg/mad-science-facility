@@ -1,0 +1,1119 @@
+// flagship-outhangar-armada-relay: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT     = 0x628438;
+const SHARED_VIS    = 0x57F1EC;
+const FOG_TICK      = 0x51CE98;
+const VK_ARRAY      = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE        = 0;
+const UID_SCV           = 7;
+const UID_WRAITH        = 8;
+const UID_BATTLECRUISER = 12;
+const UID_HYPERION      = 28;
+const UID_OVERLORD      = 42;
+const UID_VALKYRIE      = 58;
+const UID_CORSAIR       = 60;
+const UID_SCOUT         = 70;
+const UID_ARBITER       = 71;
+const UID_CARRIER       = 72;
+const UID_TASSADAR      = 79;
+const UID_GANTRITHOR    = 82;
+const UID_REAVER        = 83;
+const UID_REVEALER      = 101;
+const UID_DEPOT         = 109;
+const UID_BEACON        = 195;
+
+const ST_INVINCIBLE       = 0x04000000;
+const ST_CLEAR_INVINCIBLE = 0xFBFFFFFF;
+const ORD_PLAYER_GUARD    = 3;
+
+// 64x64 Badlands 지형 기준 좌표 (수로 x=192..383, 동쪽 해안선 x=384, 본토 x=384..2047)
+const ISLAND_X    = 96;
+const SHORE_MAR_X = 448;
+const STAGE_X     = 768;
+const FLAGSHIP_X  = 1040;
+const ENEMY_X     = 1232;
+const STAGE_Y     = 944;
+
+const _keyPrev = EUDArray(4);
+const a1Ships  = EUDArray(24);
+const a1Tgts   = EUDArray(3);
+const a2Hyp    = EUDArray(4);
+const a2Tas    = EUDArray(4);
+const a3Ships  = EUDArray(24);
+const a3Tgts   = EUDArray(2);
+const stWraith = EUDArray(4);
+const stB3Unit = EUDArray(10);
+
+// ---- 전역 무대 상태 ----
+var t       = 0;
+var act     = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT    = 0;
+var replay  = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- main.eps 기법 요청 슬롯 ----
+var reqAttackTarget = 0;
+var reqAutoChain    = 0;
+
+// ---- 불변식 감시 ----
+var datDirty = 0;
+
+// ---- 막 1 상태 및 관측 ----
+var a1Step             = 0;
+var a1WaitT            = 0;
+var a1PrevTgt          = 0;
+var a1AutoSnaps        = 0;
+var a1SawOrd56         = 0;
+var act1LinkedCount    = 0;
+var act1Tick1RelayCount = 0;
+var act1ChainKills     = 0;
+
+// ---- 막 2 상태 및 관측 ----
+var a2Step             = 0;
+var a2WaitT            = 0;
+var a2Boss             = 0;
+var a2SawYamOrd        = 0;
+var a2SawStmOrd        = 0;
+var a2SawYamCast       = 0;
+var a2SawStmCast       = 0;
+var act2UnresearchedOk = 0;
+var act2SpellCastOk    = 0;
+
+// ---- 막 3 상태 및 관측 ----
+var a3Step                = 0;
+var a3WaitT               = 0;
+var a3Head                = 0;
+var a3PostDeadT           = 0;
+var act3MidPruneOk        = 0;
+var act3FlagshipSurviveOk = 0;
+var allActsComplete       = 0;
+
+// ---- [F12] 추가 점검 상태 (Bit 0..3) ----
+var stressMask           = 0;
+var stressDone           = 0;
+var stPhase              = 0;
+var stWaitT              = 0;
+var stBit0Ok             = 0;
+var stBit1Ok             = 0;
+var stBit2Ok             = 0;
+var stBit3Ok             = 0;
+var h1ElevContrastOk     = 0;
+var h2AutoChainContrastOk = 0;
+var h3GuardApiOk         = 0;
+var h3MidKillAndDeadOk   = 0;
+var h3GiveDetachOk       = 0;
+
+var stH1Tgt        = 0;
+var stH1Mar        = 0;
+var stH1SawAir     = 0;
+var stH1Crossed    = 0;
+var stH1BStayGnd   = 1;
+var stH1BStayLand  = 1;
+
+var stH2E1         = 0;
+var stH2E2         = 0;
+var stH2E3         = 0;
+var stH2Second     = 0;
+var stH2Third      = 0;
+var stH2AClean     = 1;
+var stH2BSnap2     = 0;
+var stH2BSnap3     = 0;
+
+var stB3Enemy      = 0;
+var stB3Head       = 0;
+var stB3PostT      = 0;
+var stGw0          = 0;
+var stGw1          = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnEmptyCarrier(owner, uid, x, y, hpVal, shVal) {
+    var u = spawnPtr(uid, owner, x, y);
+    if (u == 0) return 0;
+    dwwrite(u + 0xC0, 0);
+    dwwrite(u + 0xC4, 0);
+    bwrite(u + 0xC8, 0);
+    bwrite(u + 0xC9, 0);
+    T.clearCarrierBuildQueue(u);
+    if (hpVal > 0) dwwrite(u + 0x08, hpVal * 256);
+    if (shVal > 0) dwwrite(u + 0x60, shVal * 256);
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function killSpecificUnit(u, owner) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    var uid = wread(u + 0x64);
+    boxLoc(LOC_SRC, ux, uy, 24);
+    KillUnitAt(1, uid, LOC_SRC, owner);
+    return 1;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    return (bread(0x57EEE8 + player * 36) == 2) ? 1 : 0;
+}
+
+function checkInvariants() {
+    if (datDirty == 1) return 0;
+    if (isHumanSlot(P1) == 0) return 0;
+    if (T.isElevRestored() == 0) return 0;
+    if (T.isC9InvariantOk() == 0) return 0;
+    if (act != 2) {
+        if (bread(T.DAT_ATTACK_ORDER + UID_HYPERION) != 10) return 0;
+        if (bread(T.DAT_ATTACK_ORDER + UID_TASSADAR) != 10) return 0;
+    }
+    if (bread(T.DAT_ATTACK_ORDER + UID_BATTLECRUISER) != 10) return 0;
+    return 1;
+}
+
+function queueArmadaAttack(target, autoChain) {
+    reqAttackTarget = target;
+    reqAutoChain = autoChain;
+}
+
+// ---- 무대 정리 ----
+function clearCombatUnits() {
+    T.clearArmada();
+    T.restoreAllHeroSpellOrders();
+    reqAttackTarget = 0;
+    reqAutoChain = 0;
+
+    RemoveUnit(UID_CARRIER, P1);
+    RemoveUnit(UID_CARRIER, P2);
+    RemoveUnit(UID_CARRIER, P3);
+    RemoveUnit(UID_GANTRITHOR, P3);
+    RemoveUnit(UID_OVERLORD, P3);
+    RemoveUnit(UID_BATTLECRUISER, P1);
+    RemoveUnit(UID_WRAITH, P1);
+    RemoveUnit(UID_SCOUT, P1);
+    RemoveUnit(UID_CORSAIR, P1);
+    RemoveUnit(UID_VALKYRIE, P1);
+    RemoveUnit(UID_ARBITER, P1);
+    RemoveUnit(UID_HYPERION, P1);
+    RemoveUnit(UID_TASSADAR, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_SCV, P1);
+    RemoveUnit(UID_REAVER, P1);
+
+    for (var i = 0; i < 24; i++) {
+        a1Ships[i] = 0;
+        a3Ships[i] = 0;
+    }
+    for (var j = 0; j < 3; j++) a1Tgts[j] = 0;
+    for (var k = 0; k < 4; k++) {
+        a2Hyp[k] = 0;
+        a2Tas[k] = 0;
+        stWraith[k] = 0;
+    }
+    a3Tgts[0] = 0;
+    a3Tgts[1] = 0;
+    a2Boss = 0;
+    a3Head = 0;
+}
+
+function spawnSandboxFleet() {
+    clearCombatUnits();
+    SetResources(P3, SetTo, 0, OreAndGas);
+    boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+    var m = T.spawnFlagship(LOC_SRC, P1, 0);
+    T.bindFlagship(m);
+    for (var row = 0; row < 4; row++) {
+        var sy = 848 + row * 64;
+        T.enrollFollower(spawnPtr(UID_BATTLECRUISER, P1, 720, sy));
+        T.enrollFollower(spawnPtr(UID_WRAITH, P1, 776, sy));
+        T.enrollFollower(spawnPtr(UID_SCOUT, P1, 832, sy));
+        T.enrollFollower(spawnPtr(UID_CORSAIR, P1, 888, sy));
+    }
+    spawnEmptyCarrier(P3, UID_CARRIER, 1216, 848, 300, 150);
+    spawnEmptyCarrier(P3, UID_CARRIER, 1248, 944, 300, 150);
+    spawnEmptyCarrier(P3, UID_CARRIER, 1216, 1040, 300, 150);
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    spawnSandboxFleet();
+    lookAt(FLAGSHIP_X, STAGE_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P3, SetTo, 0, OreAndGas);
+    clearCombatUnits();
+
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1PrevTgt = 0;
+        a1AutoSnaps = 0;
+        a1SawOrd56 = 0;
+        if (replay == 1) {
+            act1LinkedCount = 0;
+            act1Tick1RelayCount = 0;
+            act1ChainKills = 0;
+        }
+        lookAt(FLAGSHIP_X, STAGE_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2SawYamOrd = 0;
+        a2SawStmOrd = 0;
+        a2SawYamCast = 0;
+        a2SawStmCast = 0;
+        if (replay == 1) {
+            act2UnresearchedOk = 0;
+            act2SpellCastOk = 0;
+        }
+        lookAt(FLAGSHIP_X, STAGE_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3WaitT = 0;
+        a3PostDeadT = 0;
+        if (replay == 1) {
+            act3MidPruneOk = 0;
+            act3FlagshipSurviveOk = 0;
+        }
+        lookAt(FLAGSHIP_X, STAGE_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P3, SetTo, 0, OreAndGas);
+
+    // 북동쪽 원거리 승패 방지 무적 건물 (모든 교전 무대에서 900px 이상 격리)
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P1, 1600, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 1728, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P3, 1856, 160));
+
+    // P1/P2 공용 시야 확보 (서쪽 섬 + 수로 + 본토 무대 전체)
+    spawnPtr(UID_REVEALER, P1, 160, 944);
+    spawnPtr(UID_REVEALER, P1, 512, 944);
+    spawnPtr(UID_REVEALER, P1, 864, 944);
+    spawnPtr(UID_REVEALER, P1, 1216, 944);
+    spawnPtr(UID_REVEALER, P1, 1040, 688);
+    spawnPtr(UID_REVEALER, P1, 1040, 1200);
+
+    spawnPtr(UID_REVEALER, P2, 160, 944);
+    spawnPtr(UID_REVEALER, P2, 512, 944);
+    spawnPtr(UID_REVEALER, P2, 864, 944);
+    spawnPtr(UID_REVEALER, P2, 1216, 944);
+    spawnPtr(UID_REVEALER, P2, 1040, 688);
+    spawnPtr(UID_REVEALER, P2, 1040, 1200);
+
+    // 중립(P12) 기함 지휘 패드 표식
+    var bFlag = spawnBldgPtr(UID_BEACON, P1, FLAGSHIP_X, STAGE_Y);
+    makeInvincible(bFlag);
+    boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 48);
+    GiveUnits(1, UID_BEACON, P1, LOC_SRC, P12);
+
+    act = 0;
+    actT = 0;
+    lookAt(FLAGSHIP_X, STAGE_Y);
+}
+
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1 ([J]): 24기 혼성 공중 함대 1틱 일점사 + 0-APM 3연쇄 섬멸 ----
+function runAct1() {
+    if (a1Step == 0) {
+        boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+        var m = T.spawnFlagship(LOC_SRC, P1, 0);
+        T.bindFlagship(m);
+
+        var idx = 0;
+        for (var r = 0; r < 6; r++) {
+            var y = 784 + r * 64;
+            var u0 = spawnPtr(UID_BATTLECRUISER, P1, 688, y);
+            var u1 = spawnPtr((r < 2) ? UID_ARBITER : UID_SCOUT, P1, 740, y);
+            var u2 = spawnPtr((r < 2) ? UID_VALKYRIE : UID_CORSAIR, P1, 792, y);
+            var u3 = spawnPtr(UID_WRAITH, P1, 844, y);
+            a1Ships[idx]     = u0; T.enrollFollower(u0);
+            a1Ships[idx + 1] = u1; T.enrollFollower(u1);
+            a1Ships[idx + 2] = u2; T.enrollFollower(u2);
+            a1Ships[idx + 3] = u3; T.enrollFollower(u3);
+            idx += 4;
+        }
+        act1LinkedCount = T.getMemberCount();
+
+        // 3기 표적 모두 기함 외곽 거리 256px 이내(중심 거리 192..243px) + 서로 거리 이격
+        a1Tgts[0] = spawnEmptyCarrier(P3, UID_CARRIER, 1216, 848, 220, 80);
+        a1Tgts[1] = spawnEmptyCarrier(P3, UID_CARRIER, 1232, 944, 220, 80);
+        a1Tgts[2] = spawnEmptyCarrier(P3, UID_CARRIER, 1264, 1040, 220, 80);
+        a1WaitT = 0;
+        a1Step = 1;
+        return;
+    }
+    if (a1Step == 1) {
+        a1WaitT += 1;
+        if (a1WaitT >= 16) {
+            a1PrevTgt = a1Tgts[0];
+            queueArmadaAttack(a1Tgts[0], 1);
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+    if (a1Step == 2) {
+        a1WaitT += 1;
+        var m = T.getFlagship();
+        if (a1WaitT >= 1 && a1WaitT <= 4) {
+            var snapped = 0;
+            for (var i = 0; i < 24; i++) {
+                var u = a1Ships[i];
+                if (T.isAliveUnit(u) == 1 && bread(u + 0x4D) == T.ORDER_ATTACK_UNIT && dwread(u + 0x5C) == a1Tgts[0]) {
+                    snapped += 1;
+                }
+            }
+            if (snapped > act1Tick1RelayCount) act1Tick1RelayCount = snapped;
+        }
+        if (T.isAliveUnit(m) == 1) {
+            if (bread(m + 0x4D) == T.ORDER_CARRIER_FIGHT) a1SawOrd56 = 1;
+            var curT = dwread(m + 0x5C);
+            if (curT != 0 && curT != a1PrevTgt && (curT == a1Tgts[1] || curT == a1Tgts[2])) {
+                a1PrevTgt = curT;
+                a1AutoSnaps += 1;
+            }
+        }
+        var deadCnt = 0;
+        for (var j = 0; j < 3; j++) {
+            if (T.isAliveUnit(a1Tgts[j]) == 0) deadCnt += 1;
+        }
+        if (deadCnt > act1ChainKills) act1ChainKills = deadCnt;
+        if (deadCnt >= 3 || a1WaitT >= 360) {
+            if (deadCnt >= 3 && a1SawOrd56 == 1) act1ChainKills = 3;
+            a1WaitT = 0;
+            a1Step = 3;
+        }
+        return;
+    }
+    if (a1Step == 3) {
+        a1WaitT += 1;
+        if (a1WaitT >= 32) {
+            if (isMulti != 0 && replay == 0) {
+                startAct(2);
+            } else {
+                a1Step = 4;
+            }
+        }
+    }
+}
+
+// ---- 막 2 ([K]): 미연구 야마토(113) + 사이오닉 스톰(142) 1클릭 합동 알파 스트라이크 ----
+function runAct2() {
+    if (a2Step == 0) {
+        var yamUnres = T.isTechUnresearched(P1, T.TECH_YAMATO);
+        var stmUnres = T.isTechUnresearched(P1, T.TECH_PSI_STORM);
+        if (yamUnres == 1 && stmUnres == 1) act2UnresearchedOk = 1;
+
+        T.setHeroSpellOrder(UID_HYPERION, T.ORDER_YAMATO);
+        T.setHeroSpellOrder(UID_TASSADAR, T.ORDER_PSI_STORM);
+
+        boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+        var m = T.spawnFlagship(LOC_SRC, P1, 0);
+        T.bindFlagship(m);
+
+        for (var i = 0; i < 4; i++) {
+            var hy = 832 + i * 74;
+            var h = spawnPtr(UID_HYPERION, P1, 904, hy);
+            wwrite(h + 0xA2, 220 * 256);
+            a2Hyp[i] = h;
+            T.enrollFollower(h);
+
+            var ty = 864 + i * 54;
+            var s = spawnPtr(UID_TASSADAR, P1, 968, ty);
+            wwrite(s + 0xA2, 220 * 256);
+            a2Tas[i] = s;
+            T.enrollFollower(s);
+        }
+
+        // Gantrithor 보스(인터셉터 0, 700HP + 400Sh): 스톰을 버티고 야마토 4발 착탄 시 폭파
+        a2Boss = spawnEmptyCarrier(P3, UID_GANTRITHOR, 1184, STAGE_Y, 700, 400);
+        a2WaitT = 0;
+        a2Step = 1;
+        return;
+    }
+    if (a2Step == 1) {
+        a2WaitT += 1;
+        if (a2WaitT >= 16) {
+            queueArmadaAttack(a2Boss, 0);
+            a2WaitT = 0;
+            a2Step = 2;
+        }
+        return;
+    }
+    if (a2Step == 2) {
+        a2WaitT += 1;
+        for (var i = 0; i < 4; i++) {
+            var h = a2Hyp[i];
+            if (T.isAliveUnit(h) == 1) {
+                if (bread(h + 0x4D) == T.ORDER_YAMATO && dwread(h + 0x5C) == a2Boss) a2SawYamOrd = 1;
+                if (wread(h + 0xA2) <= 100 * 256) a2SawYamCast = 1;
+            }
+            var s = a2Tas[i];
+            if (T.isAliveUnit(s) == 1) {
+                if (bread(s + 0x4D) == T.ORDER_PSI_STORM && dwread(s + 0x5C) == a2Boss) a2SawStmOrd = 1;
+                if (wread(s + 0xA2) <= 160 * 256) a2SawStmCast = 1;
+            }
+        }
+        if (a2SawYamOrd == 1 && a2SawStmOrd == 1 && a2SawYamCast == 1 && a2SawStmCast == 1) {
+            act2SpellCastOk = 1;
+            a2WaitT = 0;
+            a2Step = 3;
+        } else if (a2WaitT >= 180) {
+            a2WaitT = 0;
+            a2Step = 3;
+        }
+        return;
+    }
+    if (a2Step == 3) {
+        a2WaitT += 1;
+        // 야마토 4발 착탄 및 보스 폭파 연출을 충분히 보여 준 뒤 DAT 원복 후 막 3 전환
+        if ((T.isAliveUnit(a2Boss) == 0 && a2WaitT >= 28) || a2WaitT >= 96) {
+            T.restoreAllHeroSpellOrders();
+            if (T.isAllOrder15Restored() == 0) datDirty = 1;
+            if (isMulti != 0 && replay == 0) {
+                startAct(3);
+            } else {
+                a2Step = 4;
+            }
+        }
+    }
+}
+
+// ---- 막 3 ([L]): 교전 중 중간 팔로워 5기 격추 재발령 + 기함 폭사 U_0 자폭 타이머 소거 60f+ 생존 ----
+function runAct3() {
+    if (a3Step == 0) {
+        boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+        var m = T.spawnFlagship(LOC_SRC, P1, 0);
+        T.bindFlagship(m);
+
+        // 선두(U_0)는 배틀크루저로 고정해 중간 노드 레이스 5기 격추와 종류가 겹치지 않게 보장
+        var idx = 0;
+        for (var r = 0; r < 6; r++) {
+            var y = 784 + r * 64;
+            var u0 = spawnPtr(UID_BATTLECRUISER, P1, 704, y);
+            var u1 = spawnPtr(UID_WRAITH, P1, 756, y);
+            var u2 = spawnPtr(UID_SCOUT, P1, 808, y);
+            var u3 = spawnPtr(UID_WRAITH, P1, 860, y);
+            a3Ships[idx]     = u0; T.enrollFollower(u0);
+            a3Ships[idx + 1] = u1; T.enrollFollower(u1);
+            a3Ships[idx + 2] = u2; T.enrollFollower(u2);
+            a3Ships[idx + 3] = u3; T.enrollFollower(u3);
+            idx += 4;
+        }
+        a3Head = a3Ships[0];
+        a3Tgts[0] = spawnEmptyCarrier(P3, UID_CARRIER, 1232, 864, 450, 250);
+        a3Tgts[1] = spawnEmptyCarrier(P3, UID_CARRIER, 1232, 1024, 450, 250);
+        a3WaitT = 0;
+        a3Step = 1;
+        return;
+    }
+    if (a3Step == 1) {
+        a3WaitT += 1;
+        if (a3WaitT >= 12) {
+            queueArmadaAttack(a3Tgts[0], 1);
+            a3WaitT = 0;
+            a3Step = 2;
+        }
+        return;
+    }
+    if (a3Step == 2) {
+        a3WaitT += 1;
+        if (a3WaitT >= 16) {
+            // 중간 노드 레이스 5기(인덱스 3, 7, 11, 15, 19) 연쇄 격추
+            killSpecificUnit(a3Ships[3], P1);
+            killSpecificUnit(a3Ships[7], P1);
+            killSpecificUnit(a3Ships[11], P1);
+            killSpecificUnit(a3Ships[15], P1);
+            killSpecificUnit(a3Ships[19], P1);
+            a3WaitT = 0;
+            a3Step = 3;
+        }
+        return;
+    }
+    if (a3Step == 3) {
+        a3WaitT += 1;
+        // 다음 프레임에 pruneArmadaChain이 5기 언링크를 완료하므로 2틱 뒤 표적 #2로 재발령
+        if (a3WaitT == 2) {
+            if (T.getMemberCount() == 19) {
+                queueArmadaAttack(a3Tgts[1], 1);
+            }
+        } else if (a3WaitT == 4) {
+            var snapped = 0;
+            for (var i = 0; i < 24; i++) {
+                var u = a3Ships[i];
+                if (T.isAliveUnit(u) == 1 && dwread(u + 0x5C) == a3Tgts[1]) {
+                    snapped += 1;
+                }
+            }
+            if (T.getMemberCount() == 19 && snapped == 19) {
+                act3MidPruneOk = 1;
+            }
+            a3WaitT = 0;
+            a3Step = 4;
+        }
+        return;
+    }
+    if (a3Step == 4) {
+        a3WaitT += 1;
+        if (a3WaitT >= 18) {
+            // 기함 캐리어 자체를 폭파 -> 다음 프레임 T.pruneArmadaChain -> T.onFlagshipDead가 U_0+0x110 소거
+            T.resetRescueDiag();
+            var m = T.getFlagship();
+            killSpecificUnit(m, P1);
+            a3PostDeadT = 0;
+            a3Step = 5;
+        }
+        return;
+    }
+    if (a3Step == 5) {
+        a3PostDeadT += 1;
+        if (a3PostDeadT >= 66) {
+            var aliveCnt = 0;
+            for (var i = 0; i < 24; i++) {
+                if (T.isAliveUnit(a3Ships[i]) == 1) aliveCnt += 1;
+            }
+            if (T.isAliveUnit(a3Head) == 1 && wread(a3Head + 0x110) == 0 && aliveCnt == 19) {
+                act3FlagshipSurviveOk = 1;
+            }
+            allActsComplete = 1;
+            if (isMulti != 0 && replay == 0) {
+                enterSandbox();
+            } else {
+                a3Step = 6;
+            }
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 체험 키 (1인 전용 게이트) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) { replay = 1; startAct(1); }
+    else if (keyPressed(1, KEY_K) == 1) { replay = 1; startAct(2); }
+    else if (keyPressed(2, KEY_L) == 1) { replay = 1; startAct(3); }
+}
+
+// ---- [F12] 추가 점검 (Bit 0..3) ----
+function finalizeStress() {
+    T.restoreAllHeroSpellOrders();
+    if (T.isAllOrder15Restored() == 0 || T.isElevRestored() == 0) datDirty = 1;
+    stressMask = stBit0Ok | (stBit1Ok * 2) | (stBit2Ok * 4) | (stBit3Ok * 8);
+    if (stressMask == 15 && checkInvariants() == 1) {
+        stressDone = 1;
+    } else {
+        stressDone = 2;
+    }
+    spawnSandboxFleet();
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+
+    // Phase 0 -> Bit 0: 3막 통과 + 공용체 충돌 편입 거부 + 영웅 전용 units.dat[15] 가드 및 복원 검증
+    if (stPhase == 0) {
+        clearCombatUnits();
+        var guardOk = 1;
+        if (allActsComplete != 1 || checkInvariants() != 1) guardOk = 0;
+        if (T.isAllOrder15Restored() == 0 || T.isElevRestored() == 0) guardOk = 0;
+
+        boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+        var m = T.spawnFlagship(LOC_SRC, P1, 0);
+        T.bindFlagship(m);
+
+        var tScv = spawnPtr(UID_SCV, P1, 864, STAGE_Y);
+        var tDep = spawnBldgPtr(UID_DEPOT, P1, 864, STAGE_Y + 96);
+        var tCar = spawnEmptyCarrier(P1, UID_CARRIER, 864, STAGE_Y - 96, 300, 150);
+        var tRev = spawnPtr(UID_REAVER, P1, 800, STAGE_Y);
+        if (T.enrollFollower(tScv) != 0) guardOk = 0;
+        if (T.enrollFollower(tDep) != 0) guardOk = 0;
+        if (T.enrollFollower(tCar) != 0) guardOk = 0;
+        if (T.enrollFollower(tRev) != 0) guardOk = 0;
+        if (T.enrollFollower(m) != 0) guardOk = 0;
+        if (T.getMemberCount() != 0) guardOk = 0;
+
+        // 비영웅 배틀크루저(12) 거부 + 영웅 하이페리온(28) 배정 및 즉시 복원
+        if (T.setHeroSpellOrder(UID_BATTLECRUISER, T.ORDER_YAMATO) != 0) guardOk = 0;
+        if (bread(T.DAT_ATTACK_ORDER + UID_BATTLECRUISER) != 10) guardOk = 0;
+        if (T.setHeroSpellOrder(UID_HYPERION, T.ORDER_YAMATO) != 1) guardOk = 0;
+        if (bread(T.DAT_ATTACK_ORDER + UID_HYPERION) != T.ORDER_YAMATO) guardOk = 0;
+        T.restoreHeroSpellOrder(UID_HYPERION);
+        if (T.isAllOrder15Restored() != 1) guardOk = 0;
+
+        // 임시 건물 정리
+        boxLoc(LOC_SRC, 864, STAGE_Y + 96, 64);
+        RemoveUnitAt(1, UID_DEPOT, LOC_SRC, P1);
+        clearCombatUnits();
+
+        if (guardOk == 1) {
+            h3GuardApiOk = 1;
+            stBit0Ok = 1;
+        }
+
+        // Bit 1A (H1 원판 elev=16 캐리어 -> 마린 mstate==7 공중화 및 수로 횡단) 준비
+        stH1Tgt = spawnEmptyCarrier(P3, UID_CARRIER, ISLAND_X, STAGE_Y, 500, 500);
+        boxLoc(LOC_SRC, 608, STAGE_Y, 16);
+        var mA = T.spawnFlagship(LOC_SRC, P1, 0);
+        T.bindFlagship(mA);
+        stH1Mar = spawnPtr(UID_MARINE, P1, SHORE_MAR_X, STAGE_Y);
+        T.enrollFollower(stH1Mar);
+        T.issueArmadaAttack(stH1Tgt, 0);
+        stH1SawAir = 0;
+        stH1Crossed = 0;
+        stWaitT = 0;
+        lookAt(384, STAGE_Y);
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1A: 3틱 뒤 MoveUnit으로 이동 상태 재계산 유발 -> 2틱 뒤 재발령 -> mstate==7 및 수로 횡단(x<368) 관측
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (stWaitT == 3) {
+            if (T.isAliveUnit(stH1Mar) == 1) {
+                boxLoc(LOC_SRC, wread(stH1Mar + 0x28), wread(stH1Mar + 0x2A), 64);
+                boxLoc(LOC_DST, SHORE_MAR_X, STAGE_Y, 16);
+                MoveUnit(1, UID_MARINE, P1, LOC_SRC, LOC_DST);
+            }
+        } else if (stWaitT == 5) {
+            T.issueArmadaAttack(stH1Tgt, 0);
+            stWaitT = 0;
+            stPhase = 11;
+        }
+        return;
+    }
+    if (stPhase == 11) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stH1Mar) == 1) {
+            if (bread(stH1Mar + 0x97) == 7) stH1SawAir = 1;
+            if (wread(stH1Mar + 0x28) < 368) stH1Crossed = 1;
+        }
+        if ((stH1SawAir == 1 && stH1Crossed == 1) || stWaitT >= 56) {
+            // Bit 1B (H1 지상 가드 elev=5 캐리어 -> 마린 mstate!=7 지상 유지 및 수로 차단) 준비
+            T.clearArmada();
+            RemoveUnit(UID_CARRIER, P1);
+            RemoveUnit(UID_MARINE, P1);
+            boxLoc(LOC_SRC, 608, STAGE_Y, 16);
+            var mB = T.spawnFlagship(LOC_SRC, P1, 1);
+            if (T.isElevRestored() == 0) datDirty = 1;
+            T.bindFlagship(mB);
+            stH1Mar = spawnPtr(UID_MARINE, P1, SHORE_MAR_X, STAGE_Y);
+            T.enrollFollower(stH1Mar);
+            T.issueArmadaAttack(stH1Tgt, 0);
+            stH1BStayGnd = 1;
+            stH1BStayLand = 1;
+            stWaitT = 0;
+            stPhase = 12;
+        }
+        return;
+    }
+    if (stPhase == 12) {
+        stWaitT += 1;
+        if (stWaitT == 3) {
+            if (T.isAliveUnit(stH1Mar) == 1) {
+                boxLoc(LOC_SRC, wread(stH1Mar + 0x28), wread(stH1Mar + 0x2A), 64);
+                boxLoc(LOC_DST, SHORE_MAR_X, STAGE_Y, 16);
+                MoveUnit(1, UID_MARINE, P1, LOC_SRC, LOC_DST);
+            }
+        } else if (stWaitT == 5) {
+            T.issueArmadaAttack(stH1Tgt, 0);
+            stWaitT = 0;
+            stPhase = 13;
+        }
+        return;
+    }
+    if (stPhase == 13) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stH1Mar) == 1) {
+            if (bread(stH1Mar + 0x97) == 7) stH1BStayGnd = 0;
+            if (wread(stH1Mar + 0x28) < 384) stH1BStayLand = 0;
+        }
+        if (stWaitT >= 36) {
+            if (stH1SawAir == 1 && stH1Crossed == 1 && stH1BStayGnd == 1 && stH1BStayLand == 1) {
+                h1ElevContrastOk = 1;
+                stBit1Ok = 1;
+            }
+            // Bit 2A (H2 순수 우클릭 0x08000000=0 대조: 1차 사망 후 표적 #2 연쇄 미발동) 준비
+            clearCombatUnits();
+            boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+            var m2A = T.spawnFlagship(LOC_SRC, P1, 0);
+            T.bindFlagship(m2A);
+            for (var i = 0; i < 4; i++) {
+                var w = spawnPtr(UID_WRAITH, P1, 480, 880 + i * 42);
+                stWraith[i] = w;
+                T.enrollFollower(w);
+            }
+            stH2E1 = spawnPtr(UID_OVERLORD, P3, 1200, 880);
+            stH2E2 = spawnPtr(UID_OVERLORD, P3, 1200, 1008);
+            T.issueArmadaAttack(stH2E1, 0);
+            stH2AClean = 1;
+            stWaitT = 0;
+            lookAt(FLAGSHIP_X, STAGE_Y);
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Bit 2A 관측
+    if (stPhase == 20) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            var s1 = 0;
+            for (var i = 0; i < 4; i++) {
+                if (dwread(stWraith[i] + 0x5C) == stH2E1) s1 += 1;
+            }
+            if (s1 != 4) stH2AClean = 0;
+            killSpecificUnit(stH2E1, P3);
+            stWaitT = 0;
+            stPhase = 21;
+        }
+        return;
+    }
+    if (stPhase == 21) {
+        stWaitT += 1;
+        for (var i = 0; i < 4; i++) {
+            if (T.isAliveUnit(stWraith[i]) == 1 && dwread(stWraith[i] + 0x5C) == stH2E2) {
+                stH2AClean = 0;
+            }
+        }
+        if (stWaitT >= 24) {
+            // Bit 2B (H2 자동 연쇄 0x08000000=1: 표적 #1 -> #2 -> #3 0-APM 자동 스냅) 준비
+            clearCombatUnits();
+            boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+            var m2B = T.spawnFlagship(LOC_SRC, P1, 0);
+            T.bindFlagship(m2B);
+            for (var j = 0; j < 4; j++) {
+                var w2 = spawnPtr(UID_WRAITH, P1, 480, 880 + j * 42);
+                stWraith[j] = w2;
+                T.enrollFollower(w2);
+            }
+            stH2E1 = spawnPtr(UID_OVERLORD, P3, 1200, 864);
+            stH2E2 = spawnPtr(UID_OVERLORD, P3, 1216, 944);
+            stH2E3 = spawnPtr(UID_OVERLORD, P3, 1248, 1024);
+            T.issueArmadaAttack(stH2E1, 1);
+            stH2Second = 0;
+            stH2Third = 0;
+            stH2BSnap2 = 0;
+            stH2BSnap3 = 0;
+            stWaitT = 0;
+            stPhase = 22;
+        }
+        return;
+    }
+    if (stPhase == 22) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            killSpecificUnit(stH2E1, P3);
+            stWaitT = 0;
+            stPhase = 23;
+        }
+        return;
+    }
+    if (stPhase == 23) {
+        stWaitT += 1;
+        var c2 = 0;
+        var c3 = 0;
+        for (var i = 0; i < 4; i++) {
+            var tgt = dwread(stWraith[i] + 0x5C);
+            if (tgt == stH2E2) c2 += 1;
+            else if (tgt == stH2E3) c3 += 1;
+        }
+        if (c2 == 4) {
+            stH2BSnap2 = 1;
+            stH2Second = stH2E2;
+            stH2Third = stH2E3;
+        } else if (c3 == 4) {
+            stH2BSnap2 = 1;
+            stH2Second = stH2E3;
+            stH2Third = stH2E2;
+        }
+        if (stH2BSnap2 == 1 || stWaitT >= 16) {
+            if (stH2Second != 0) killSpecificUnit(stH2Second, P3);
+            stWaitT = 0;
+            stPhase = 24;
+        }
+        return;
+    }
+    if (stPhase == 24) {
+        stWaitT += 1;
+        if (stH2Third != 0) {
+            var ct = 0;
+            for (var i = 0; i < 4; i++) {
+                if (dwread(stWraith[i] + 0x5C) == stH2Third) ct += 1;
+            }
+            if (ct == 4) stH2BSnap3 = 1;
+        }
+        if (stH2BSnap3 == 1 || stWaitT >= 16) {
+            if (stH2AClean == 1 && stH2BSnap2 == 1 && stH2BSnap3 == 1) {
+                h2AutoChainContrastOk = 1;
+                stBit2Ok = 1;
+            }
+            // Bit 3A: 중간 노드 5기 격추 재발령 + 기함 폭사 U_0 자폭 타이머 무장 확인 및 66f 구명
+            clearCombatUnits();
+            boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+            var m3 = T.spawnFlagship(LOC_SRC, P1, 0);
+            T.bindFlagship(m3);
+            stB3Head = spawnPtr(UID_BATTLECRUISER, P1, 768, STAGE_Y);
+            stB3Unit[0] = stB3Head;
+            T.enrollFollower(stB3Head);
+            for (var k = 1; k < 10; k++) {
+                var wk = spawnPtr(UID_WRAITH, P1, 720 + (k % 3) * 48, 848 + (k / 3) * 64);
+                stB3Unit[k] = wk;
+                T.enrollFollower(wk);
+            }
+            stB3Enemy = spawnPtr(UID_OVERLORD, P3, 1216, STAGE_Y);
+            T.issueArmadaAttack(stB3Enemy, 1);
+            stWaitT = 0;
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 3A 실행
+    if (stPhase == 30) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            killSpecificUnit(stB3Unit[2], P1);
+            killSpecificUnit(stB3Unit[3], P1);
+            killSpecificUnit(stB3Unit[5], P1);
+            killSpecificUnit(stB3Unit[6], P1);
+            killSpecificUnit(stB3Unit[8], P1);
+            stWaitT = 0;
+            stPhase = 31;
+        }
+        return;
+    }
+    if (stPhase == 31) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            if (T.getMemberCount() == 5) {
+                T.issueArmadaAttack(stB3Enemy, 1);
+            }
+        } else if (stWaitT == 4) {
+            var snapped = 0;
+            for (var i = 0; i < 10; i++) {
+                var u = stB3Unit[i];
+                if (T.isAliveUnit(u) == 1 && dwread(u + 0x5C) == stB3Enemy) snapped += 1;
+            }
+            if (snapped == 5 && T.getMemberCount() == 5) {
+                T.resetRescueDiag();
+                killSpecificUnit(T.getFlagship(), P1);
+                stB3PostT = 0;
+                stPhase = 32;
+            } else {
+                finalizeStress();
+                stPhase = 40;
+            }
+        }
+        return;
+    }
+    if (stPhase == 32) {
+        stB3PostT += 1;
+        if (stB3PostT >= 66) {
+            var surv = 0;
+            for (var i = 0; i < 10; i++) {
+                if (T.isAliveUnit(stB3Unit[i]) == 1) surv += 1;
+            }
+            if (T.getLastRescuedTimer() > 0 && T.isAliveUnit(stB3Head) == 1 && wread(stB3Head + 0x110) == 0 && surv == 5) {
+                h3MidKillAndDeadOk = 1;
+            }
+            // Bit 3B: 기함 GiveUnits 전 detachBeforeGive 가드 무오염 검증
+            clearCombatUnits();
+            boxLoc(LOC_SRC, FLAGSHIP_X, STAGE_Y, 16);
+            var mG = T.spawnFlagship(LOC_SRC, P1, 0);
+            T.bindFlagship(mG);
+            stGw0 = spawnPtr(UID_WRAITH, P1, 832, 912);
+            stGw1 = spawnPtr(UID_WRAITH, P1, 832, 976);
+            T.enrollFollower(stGw0);
+            T.enrollFollower(stGw1);
+            T.detachBeforeGive(mG);
+
+            boxLoc(LOC_SRC, wread(mG + 0x28), wread(mG + 0x2A), 48);
+            GiveUnits(1, UID_CARRIER, P1, LOC_SRC, P2);
+            var giveOk = 1;
+            if (bread(mG + 0x4C) != P2) giveOk = 0;
+            if (bread(stGw0 + 0x4C) != P1 || bread(stGw1 + 0x4C) != P1) giveOk = 0;
+
+            boxLoc(LOC_SRC, wread(mG + 0x28), wread(mG + 0x2A), 48);
+            GiveUnits(1, UID_CARRIER, P2, LOC_SRC, P1);
+            if (bread(mG + 0x4C) != P1) giveOk = 0;
+            if (giveOk == 1) h3GiveDetachOk = 1;
+            if (h3MidKillAndDeadOk == 1 && h3GiveDetachOk == 1) stBit3Ok = 1;
+
+            finalizeStress();
+            stPhase = 40;
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingAttackTarget() { return reqAttackTarget; }
+function pendingAutoChain() { return reqAutoChain; }
+function onAttackIssued(ok) {
+    reqAttackTarget = 0;
+    reqAutoChain = 0;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1LinkedCount, 202);
+    SetDeaths(P8, SetTo, act1Tick1RelayCount, 203);
+    SetDeaths(P8, SetTo, act1ChainKills, 204);
+    SetDeaths(P8, SetTo, act2UnresearchedOk, 205);
+    SetDeaths(P8, SetTo, act2SpellCastOk, 206);
+    SetDeaths(P8, SetTo, act3MidPruneOk, 207);
+    SetDeaths(P8, SetTo, act3FlagshipSurviveOk, 208);
+    SetDeaths(P8, SetTo, checkInvariants(), 209);
+    SetDeaths(P8, SetTo, h1ElevContrastOk, 210);
+    SetDeaths(P8, SetTo, h2AutoChainContrastOk, 211);
+    SetDeaths(P8, SetTo, h3GuardApiOk, 212);
+    SetDeaths(P8, SetTo, h3MidKillAndDeadOk, 213);
+    SetDeaths(P8, SetTo, h3GiveDetachOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Elevation, auto-chain, mid-kill, death rescue, GiveUnits  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Testing ground height 16 vs 5, auto-target flag 0 vs 1, and chain guards");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing flagship out-hangar armada relay");
+        printAt(9, "\x04One flagship click relays unlimited chained followers in a single tick");
+        printAt(10, "\x07[J] 24-Ship Chain   \x04[K] Unresearched Spells   [L] Mid-Kill & Rescue");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x0424-Ship Air Armada 0-APM Chain  \x07Linked:{}  Tick1:{}/24  Kills:{}/3", act1LinkedCount, act1Tick1RelayCount, act1ChainKills);
+        printAt(9, "\x04Single flagship click relays all 24 ships and auto-chains across 3 targets");
+        printAt(10, "\x07[J] 24-Ship Chain   \x04[K] Unresearched Spells   [L] Mid-Kill & Rescue");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Unresearched Yamato & Psi Storm Alpha Strike  \x07Unres:{}  Cast:{}", act2UnresearchedOk, act2SpellCastOk);
+        printAt(9, "\x04Hero slots fire Yamato and Psi Storm together on one flagship click without tech");
+        printAt(10, "\x04[J] 24-Ship Chain   \x07[K] Unresearched Spells   \x04[L] Mid-Kill & Rescue");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Mid-Chain 5 Kills & Flagship Loss Rescue  \x07Prune:{}  Survive:{}", act3MidPruneOk, act3FlagshipSurviveOk);
+        printAt(9, "\x045 middle followers fall, re-relay runs safely, then flagship explodes with fleet intact");
+        printAt(10, "\x04[J] 24-Ship Chain   [K] Unresearched Spells   \x07[L] Mid-Kill & Rescue");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Select Carrier or press J, K, L to replay");
+        printAt(9, "\x04Right-click or attack-move with the flagship Carrier to command the linked fleet");
+        printAt(10, "\x07[J] 24-Ship Chain   \x04[K] Unresearched Spells   [L] Mid-Kill & Rescue");
+    }
+    setcurpl(cp);
+}

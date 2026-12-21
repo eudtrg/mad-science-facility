@@ -1,0 +1,8 @@
+[main]
+input: order32-zeroloc-warpgate-unit-factory-base.scx
+output: order32-zeroloc-warpgate-unit-factory.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

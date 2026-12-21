@@ -1,0 +1,860 @@
+// 시연 무대: 1막 비무장 센서 안개 관통 스캔, 2막 인간 분대 자동 소탕, 키 입력, HUD, P8 관측, F12 자가 점검
+import tech as T;
+
+// --- 공용 상수 ---
+const NEXT_UNIT = 0x628438;
+const SYNC_SEL_P1 = 0x6284E8;     // P1 공유 선택 배열 (12 x 4B)
+const PLAYER_TYPE_P1 = 0x57EEE8;  // P1 슬롯 종류 (2 = 인간)
+const SHARED_VIS = 0x57F1EC;      // 플레이어별 공유 시야 마스크
+const FOG_TICK = 0x51CE98;        // 안개 즉시 재계산 카운터
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;   // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// --- 카메라와 배치 좌표 (CenterView(1024, 960) -> screen = (x - 704, y - 768)) ---
+const CAM_X = 1024;
+const CAM_Y = 960;
+const CANNON_X = 768;
+const CANNON_Y = 960;
+const PYLON_X = 672;             // 화면 밖(screen_x = -32) 캐논 전원 공급
+const COMSAT_X = 288;            // 화면 밖 컴샛 (2x2 스냅 x 256..320, 보급고 x 128..224와 1칸 띄움)
+const COMSAT_Y = 160;
+const OBS_X = 848;               // 26*32 + 16 (타일 중심)
+const OBS_Y = 976;               // 30*32 + 16 (타일 중심)
+const DT_X = 1168;
+const DT_Y = 880;
+const LURKER_X = 1200;
+const LURKER_Y = 1024;
+const WRAITH_X = 1232;
+const WRAITH_Y = 912;
+const LOAD_X = 1136;
+const LOAD_Y = 976;
+const DROP_FAR_X = 1296;
+const DROP_FAR_Y = 864;
+const ST_NEAR_X = 944;
+const ST_FAR_X = 1488;
+const ST_Y = 976;
+
+// --- 유닛 번호 ---
+const UID_MARINE = 0;
+const UID_TANK = 5;
+const UID_TURRET = 6;
+const UID_WRAITH = 8;
+const UID_DROPSHIP = 11;
+const UID_TANK_SIEGE = 30;
+const UID_SWEEP = 33;
+const UID_DT = 61;
+const UID_ZEALOT = 65;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_LURKER = 103;
+const UID_COMSAT = 107;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+const UID_CANNON = 162;
+
+// --- 오더 번호 ---
+const ORDER_CAST_SCAN = 139;
+const ORDER_NOTHING = 23;
+
+// --- 1막 표적 준비 상태 ---
+const PREP_IDLE = 0;
+const PREP_READY = 1;
+const PREP_BURROW = 2;
+const PREP_LOAD = 3;
+const PREP_MOVED = 4;
+
+var t = 0;
+var actMode = 1;
+var resetCount = 0;
+
+// 1막 상태
+var uCannon = 0;
+var uObs = 0;
+var obsHomeX = OBS_X;   // 생성 직후 실제 좌표 (MoveUnit 타일 스냅 기준)
+var obsHomeY = OBS_Y;
+var curTarget = 0;
+var curTargetStep = 0;
+var uDrop = 0;
+var uMarine = 0;
+var act1Step = 0;
+var prepState = 0;
+var prepTimer = 0;
+var scanPending = 0;
+var scanDiscard = 0;
+var scanStep = 0;
+var scanCount = 0;
+var lastErr = 0;
+var act1TargetMask = 0;
+var boardGap = 0;
+var sensorGuardOk = 0;
+var uComsat = 0;        // 스캔 결과 좌표에 진짜 스캐너 스윕을 쏘는 화면 밖 P1 컴샛
+
+// 2막 상태 (마린 3기 + 시즈 탱크 2기)
+const sq = EUDArray(5);
+const sqInitX = EUDArray(5);
+var act2HuntFired = 0;
+var act2AttackCount = 0;
+var act2Live = 0;
+var act2Latch = 0;
+var liveSel = 0;
+
+// 불변 검사 기준값
+const allyBase = EUDArray(32);
+var dat0 = 0;
+var dat1 = 0;
+var dat2 = 0;
+var dat3 = 0;
+var pb3fEverBad = 0;
+var invEverBad = 0;
+
+// F12 자가 점검 상태
+var stTick = 0;
+var stPhase = 0;
+var stObs = 0;
+var stNear = 0;
+var stFar = 0;
+var stPending = 0;
+var stReqPhase = 0;
+var stReqTarget = 0;
+var stGuardOk = 0;
+var stRngCount = 0;
+var stP3Hits = 0;
+var stMaskIter = 0;
+var stMaskOk = 0;
+var stFastCount = 0;
+var stFastGuard = 0;
+var stFastGuardOk = 0;
+var stDone = 0;
+
+// --- 공용 유틸 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setAlly(src, dst, v) {
+    bwrite(T.ALLIANCE_BASE + src * 12 + dst, v);
+}
+
+// 시즈 탱크는 포탑이 먼저 잡힐 수 있으므로 본체 포인터로 정리
+function bodyOf(u) {
+    if (u == 0) return 0;
+    if (wread(u + 0x64) == UID_TURRET) return dwread(u + 0x70);
+    return u;
+}
+
+// MoveUnit은 옵저버를 타일 중심으로 스냅하므로 생성 직후 실제 좌표를 원위치로 기억
+function saveObsHome(u) {
+    obsHomeX = OBS_X;
+    obsHomeY = OBS_Y;
+    if (u == 0) return;
+    obsHomeX = wread(u + 0x28);
+    obsHomeY = wread(u + 0x2A);
+}
+
+// 스캔 뒤 남은 관성 이동을 끊고 센서를 원위치에 고정 (무대 연출 전용)
+function anchorSensor(u) {
+    if (isAlive(u) == 0) return;
+    if (absDiff(wread(u + 0x28), obsHomeX) + absDiff(wread(u + 0x2A), obsHomeY) <= 4) return;
+    boxLoc($L("Location 1"), obsHomeX, obsHomeY, 8);
+    MoveUnit(1, UID_OBSERVER, P4, $L("Anywhere"), $L("Location 1"));
+    bwrite(u + 0x4D, T.ORDER_GUARD);
+    bwrite(u + 0x4E, 0);
+}
+
+// --- 불변 검사 ---
+function captureAllyBase() {
+    for (var r = 0; r < 4; r++) {
+        for (var c = 0; c < 8; c++) {
+            allyBase[r * 8 + c] = bread(T.ALLIANCE_BASE + r * 12 + c);
+        }
+    }
+}
+
+function allyBaselineOk() {
+    for (var r = 0; r < 4; r++) {
+        for (var c = 0; c < 8; c++) {
+            if (bread(T.ALLIANCE_BASE + r * 12 + c) != allyBase[r * 8 + c]) return 0;
+        }
+    }
+    return 1;
+}
+
+function datSnapshotOk() {
+    if (dwread(0x662EF4) != dat0) return 0;   // units.dat[12][84..87]
+    if (dwread(0x6636B8) != dat1) return 0;   // units.dat[17][0..3]
+    if (dwread(0x656EB0) != dat2) return 0;   // weapons.dat[14][0..1]
+    if (dwread(0x664B08) != dat3) return 0;   // orders.dat[1][8..11]
+    return 1;
+}
+
+// --- 장면 정리 ---
+// P1 스윕과 P1 옵저버 마커만 지운다 (P4 센서는 건드리지 않음)
+function clearSweep() {
+    RemoveUnit(UID_SWEEP, P1);
+    RemoveUnit(UID_OBSERVER, P1);
+    if (isAlive(uComsat) == 1) {
+        if (bread(uComsat + 0x4D) == ORDER_CAST_SCAN) bwrite(uComsat + 0x4D, ORDER_NOTHING);
+    }
+}
+
+function clearTargets() {
+    RemoveUnit("(any unit)", P2);
+    curTarget = 0;
+    curTargetStep = 0;
+    uDrop = 0;
+    uMarine = 0;
+}
+
+function clearScene() {
+    if (scanPending == 1) scanDiscard = 1;
+    clearSweep();
+    RemoveUnit(UID_CANNON, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_TANK_SIEGE, P1);
+    RemoveUnit(UID_REVEALER, P1);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    clearTargets();
+    uCannon = 0;
+    uObs = 0;
+    for (var i = 0; i < 5; i++) {
+        sq[i] = 0;
+    }
+    prepState = PREP_IDLE;
+    prepTimer = 0;
+}
+
+// --- 1막: 비무장 센서 안개 관통 스캔 ---
+function enterAct1() {
+    clearScene();
+    actMode = 1;
+    act1Step = 0;
+    act1TargetMask = 0;
+    lastErr = 0;
+    boardGap = 0;
+    sensorGuardOk = 0;
+
+    // 좌측 캐논이 x >= 1120을 검은 안개로 남기고 P4 옵저버를 탐지해 보여 준다
+    uCannon = spawnPtr(UID_CANNON, P1, CANNON_X, CANNON_Y);
+    uObs = spawnPtr(UID_OBSERVER, P4, OBS_X, OBS_Y);
+    saveObsHome(uObs);
+    curTarget = spawnPtr(UID_DT, P2, DT_X, DT_Y);
+    curTargetStep = 1;
+    dwwrite(FOG_TICK, 1);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function prepareNextAct1Target() {
+    if (actMode != 1) {
+        enterAct1();
+        return;
+    }
+    if (scanPending == 1) return;
+    if (prepState != PREP_IDLE) return;
+
+    clearSweep();
+    act1Step += 1;
+    if (act1Step > 4) act1Step = 1;
+
+    if (act1Step == 1) {
+        // 은폐 다크 템플러
+        if (curTargetStep != 1 || isAlive(curTarget) == 0) {
+            clearTargets();
+            curTarget = spawnPtr(UID_DT, P2, DT_X, DT_Y);
+            curTargetStep = 1;
+        }
+        prepState = PREP_READY;
+    } else if (act1Step == 2) {
+        // 버로우 럴커: 자연 버로우가 끝난 프레임에 스캔
+        clearTargets();
+        curTarget = spawnPtr(UID_LURKER, P2, LURKER_X, LURKER_Y);
+        curTargetStep = 2;
+        if (curTarget != 0) {
+            bwrite(curTarget + 0x4D, 116);
+            bwrite(curTarget + 0x4E, 0);
+        }
+        prepState = PREP_BURROW;
+        prepTimer = 0;
+    } else if (act1Step == 3) {
+        // 무적 공중 레이스
+        clearTargets();
+        curTarget = spawnPtr(UID_WRAITH, P2, WRAITH_X, WRAITH_Y);
+        curTargetStep = 3;
+        boxLoc($L("Location 1"), WRAITH_X, WRAITH_Y, 32);
+        SetInvincibility(Enable, UID_WRAITH, P2, $L("Location 1"));
+        prepState = PREP_READY;
+    } else {
+        // 적 드랍십 탑승 은닉 마린: 탑승 뒤 드랍십만 더 먼 곳으로 옮긴다
+        clearTargets();
+        uDrop = spawnPtr(UID_DROPSHIP, P2, LOAD_X, LOAD_Y);
+        uMarine = spawnPtr(UID_MARINE, P2, LOAD_X, LOAD_Y);
+        curTarget = uMarine;
+        curTargetStep = 4;
+        if (uDrop != 0 && uMarine != 0) {
+            dwwrite(uMarine + 0x5C, uDrop);
+            bwrite(uMarine + 0x4E, 0);
+            bwrite(uMarine + 0x4D, 92);
+        }
+        prepState = PREP_LOAD;
+        prepTimer = 0;
+    }
+    dwwrite(FOG_TICK, 1);
+}
+
+function tickPrep() {
+    if (prepState == PREP_BURROW) {
+        prepTimer += 1;
+        if (isAlive(curTarget) == 1) {
+            if ((dwread(curTarget + 0xDC) & 0x310) == 0x310) prepState = PREP_READY;
+        }
+        if (prepTimer >= 45) prepState = PREP_READY;
+    } else if (prepState == PREP_LOAD) {
+        prepTimer += 1;
+        var loaded = 0;
+        if (isAlive(uMarine) == 1) {
+            if ((dwread(uMarine + 0xDC) & 0x40) != 0) loaded = 1;
+        }
+        if (loaded == 1) {
+            boxLoc($L("Location 1"), DROP_FAR_X, DROP_FAR_Y, 16);
+            MoveUnit(1, UID_DROPSHIP, P2, $L("Anywhere"), $L("Location 1"));
+            prepState = PREP_MOVED;
+        } else if (prepTimer >= 60) {
+            prepState = PREP_READY;
+        }
+    } else if (prepState == PREP_MOVED) {
+        prepState = PREP_READY;
+    }
+}
+
+function hasPendingScan() {
+    return scanPending;
+}
+
+function getSensorPlayer() {
+    return P4;
+}
+
+function getSensorUnit() {
+    return uObs;
+}
+
+function getScanTargetEnemy() {
+    return P2;
+}
+
+function shouldFireSensorScan() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (actMode != 1) return 0;
+    if (scanPending == 1) return 0;
+    if (prepState != PREP_READY) return 0;
+    if (isAlive(uObs) == 0) return 0;
+    // 결과가 오지 않은 경우를 (0, 0)으로 구분하기 위해 이전 이동 목표 좌표를 비운다
+    dwwrite(uObs + 0x58, 0);
+    return 1;
+}
+
+function onScanRequested() {
+    scanPending = 1;
+    scanStep = act1Step;
+    prepState = PREP_IDLE;
+}
+
+function onScanResult(sx, sy) {
+    scanPending = 0;
+    if (scanDiscard == 1) {
+        scanDiscard = 0;
+        return;
+    }
+    scanCount += 1;
+
+    sensorGuardOk = 0;
+    if (isAlive(uObs) == 1) {
+        if (bread(uObs + 0x4D) == T.ORDER_GUARD && dwread(uObs + 0x5C) == 0 && T.isAllyMaskActive() == 0) {
+            sensorGuardOk = 1;
+        }
+    }
+
+    lastErr = 9999;
+    if (isAlive(curTarget) == 1) {
+        lastErr = absDiff(sx, wread(curTarget + 0x28)) + absDiff(sy, wread(curTarget + 0x2A));
+        if (lastErr <= 4) {
+            const flags = dwread(curTarget + 0xDC);
+            if (scanStep == 1 && (flags & 0x300) != 0) act1TargetMask |= 1;
+            if (scanStep == 2 && (flags & 0x310) == 0x310) act1TargetMask |= 2;
+            if (scanStep == 3 && (flags & 0x04000000) != 0) act1TargetMask |= 4;
+            if (scanStep == 4 && (flags & 0x40) != 0) act1TargetMask |= 8;
+            if (scanStep == 4 && isAlive(uDrop) == 1) {
+                boardGap = absDiff(sx, wread(uDrop + 0x28)) + absDiff(sy, wread(uDrop + 0x2A));
+            }
+        }
+    }
+
+    // 좌표 회수 뒤에만 폭로: 컴샛 진짜 스캐너 스윕 + 무적 P1 옵저버 마커 + 미니맵 핑
+    clearSweep();
+    if (sx != 0 || sy != 0) {
+        if (isAlive(uComsat) == 1) {
+            wwrite(uComsat + 0xA2, 200 * 256);
+            wwrite(uComsat + 0x58, sx);
+            wwrite(uComsat + 0x5A, sy);
+            bwrite(uComsat + 0x4E, 0);
+            bwrite(uComsat + 0x4D, ORDER_CAST_SCAN);
+        }
+        var mk = spawnPtr(UID_OBSERVER, P1, sx, sy);
+        if (mk != 0) {
+            boxLoc($L("Location 1"), sx, sy, 32);
+            SetInvincibility(Enable, UID_OBSERVER, P1, $L("Location 1"));
+        }
+        dwwrite(FOG_TICK, 1);
+        boxLoc($L("Location 1"), sx, sy, 16);
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        MinimapPing($L("Location 1"));
+        setcurpl(cp);
+    }
+}
+
+// --- 2막: 인간 P1 전군 자동 소탕과 즉시 수동 개입 ---
+function enterAct2() {
+    clearScene();
+    actMode = 2;
+    act2HuntFired = 0;
+    act2AttackCount = 0;
+    act2Live = 0;
+    act2Latch = 0;
+
+    // 전투선 한가운데를 가리지 않도록 카메라 중심보다 128px 위(y = 832)에 둔다
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y - 128);
+
+    sq[0] = spawnPtr(UID_MARINE, P1, 832, 920);
+    sq[1] = spawnPtr(UID_MARINE, P1, 832, 960);
+    sq[2] = spawnPtr(UID_MARINE, P1, 832, 1000);
+    sq[3] = bodyOf(spawnPtr(UID_TANK, P1, 784, 936));
+    sq[4] = bodyOf(spawnPtr(UID_TANK, P1, 784, 984));
+    for (var i = 0; i < 5; i++) {
+        sqInitX[i] = 0;
+        if (isAlive(sq[i]) == 1) sqInitX[i] = wread(sq[i] + 0x28);
+    }
+
+    // 자동 어그로 사거리 밖(약 420px) 유휴 대치
+    spawnPtr(UID_ZEALOT, P2, 1248, 912);
+    spawnPtr(UID_ZEALOT, P2, 1248, 952);
+    spawnPtr(UID_ZEALOT, P2, 1248, 992);
+    spawnPtr(UID_ZEALOT, P2, 1280, 952);
+
+    dwwrite(FOG_TICK, 1);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function isAct2() {
+    if (actMode == 2) return 1;
+    return 0;
+}
+
+function onHumanHuntFired() {
+    act2HuntFired += 1;
+}
+
+function tickAct2() {
+    var alive = 0;
+    var cnt = 0;
+    var noAutoSiege = 1;
+    for (var i = 0; i < 5; i++) {
+        var u = sq[i];
+        if (isAlive(u) == 1) {
+            alive += 1;
+            // 시즈 탱크(sq[3], sq[4])가 AI 자동 시즈모드(오더 99, 유닛 30)로 바뀌지 않고 본체 5를 유지하는지
+            if (i >= 3) {
+                if (wread(u + 0x64) != UID_TANK || bread(u + 0x4D) == 99) noAutoSiege = 0;
+            }
+            if (bread(u + 0x4D) == 10) {
+                cnt += 1;
+            } else if (wread(u + 0x28) >= sqInitX[i] + 8) {
+                cnt += 1;
+            }
+            var tur = dwread(u + 0x70);
+            if (tur != 0) {
+                if (act2HuntFired >= 1) {
+                    if (dwread(tur + 0x5C) != 0) act2Latch |= 4;
+                    if (bread(tur + 0x4D) == 10) act2Latch |= 4;
+                    if (bread(tur + 0x4D) == 11) act2Latch |= 4;
+                }
+            }
+        }
+    }
+    act2Live = 0;
+    if (bread(PLAYER_TYPE_P1) == 2) act2Live |= 1;
+    if (alive >= 1 && noAutoSiege == 1) act2Live |= 2;
+    if (act2HuntFired >= 1 && cnt > act2AttackCount) act2AttackCount = cnt;
+}
+
+// P1 공유 선택 배열 집계 + 소탕 뒤 유저 우클릭 서쪽 이동이 AI 저항 없이 먹혔는지 래치
+function scanSelection() {
+    liveSel = 0;
+    for (var s = 0; s < 12; s++) {
+        var p = dwread(SYNC_SEL_P1 + s * 4);
+        if (p == 0) break;
+        if (isAlive(p) == 1) {
+            liveSel += 1;
+            if (actMode == 2 && act2HuntFired >= 1 && bread(p + 0x4C) == 0) {
+                if (bread(p + 0x4D) == 6 && wread(p + 0x58) < 880) {
+                    act2Latch |= 8;
+                }
+            }
+        }
+    }
+}
+
+// --- 키 입력과 리셋 ---
+function pressedAct1Scan() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedAct2Hunt() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function resetCurrentAct() {
+    resetCount += 1;
+    if (actMode == 2) {
+        enterAct2();
+    } else {
+        enterAct1();
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+    RemoveUnit("(any unit)", P12);
+
+    // 기본 세력의 공유 시야를 끄고 각자 자기 시야만 남긴다
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(SHARED_VIS + 8, 4);
+    dwwrite(SHARED_VIS + 12, 8);
+
+    // 동맹 행렬: P1 <-> P2, P3 적 / P1 <-> P4 동맹 / P2 <-> P3 동맹 / P2, P3 -> P4 동맹
+    setAlly(0, 1, 0);
+    setAlly(0, 2, 0);
+    setAlly(0, 3, 1);
+    setAlly(1, 0, 0);
+    setAlly(1, 2, 1);
+    setAlly(1, 3, 1);
+    setAlly(2, 0, 0);
+    setAlly(2, 1, 1);
+    setAlly(2, 3, 1);
+    for (var c = 0; c < 8; c++) {
+        setAlly(3, c, 1);
+    }
+    setAlly(3, 1, 0);
+    setAlly(3, 2, 0);
+    captureAllyBase();
+
+    // 승패 방지용 화면 밖 무적 보급고
+    spawnPtr(UID_DEPOT, P1, 176, 160);
+    boxLoc($L("Location 1"), 176, 160, 32);
+    SetInvincibility(Enable, UID_DEPOT, P1, $L("Location 1"));
+
+    // 캐논 탐지가 꺼지지 않도록 화면 밖 파일런으로 전원 공급
+    spawnPtr(UID_PYLON, P1, PYLON_X, CANNON_Y);
+
+    // 1막 스캔 결과 좌표에 진짜 스캐너 스윕을 쏠 화면 밖 무적 컴샛 (건물이라 triggerHunt가 건너뜀)
+    uComsat = spawnPtr(UID_COMSAT, P1, COMSAT_X, COMSAT_Y);
+    boxLoc($L("Location 1"), COMSAT_X, COMSAT_Y, 32);
+    SetInvincibility(Enable, UID_COMSAT, P1, $L("Location 1"));
+
+    dat0 = dwread(0x662EF4);
+    dat1 = dwread(0x6636B8);
+    dat2 = dwread(0x656EB0);
+    dat3 = dwread(0x664B08);
+
+    enterAct1();
+}
+
+// --- F12 자가 점검: 가드 5종, 적 2명 난수 편향 24회, 단일 적 마스크 12회, 연속 스캔 20회 ---
+function stressSetup() {
+    clearScene();
+    stObs = spawnPtr(UID_OBSERVER, P4, OBS_X, OBS_Y);
+    saveObsHome(stObs);
+    stNear = spawnPtr(UID_MARINE, P2, ST_NEAR_X, ST_Y);
+    stFar = spawnPtr(UID_MARINE, P3, ST_FAR_X, ST_Y);
+
+    var g = 1;
+    if (T.triggerHunt(8) != 0) g = 0;
+    if (T.triggerHunt(11) != 0) g = 0;
+    if (T.requestSensorScan(8, stObs, P2) != 0) g = 0;
+    if (T.requestSensorScan(P4, 0, P2) != 0) g = 0;
+    if (T.requestSensorScan(P4, stObs, 8) != 0) g = 0;
+    if (T.isAllyMaskActive() != 0) g = 0;
+    if (T.isPb3fRestored() != 1) g = 0;
+    if (isAlive(stObs) == 0 || isAlive(stNear) == 0 || isAlive(stFar) == 0) g = 0;
+    stGuardOk = g;
+    stPhase = 1;
+}
+
+function stressExpectErr(sx, sy, u) {
+    if (isAlive(u) == 0) return 9999;
+    return absDiff(sx, wread(u + 0x28)) + absDiff(sy, wread(u + 0x2A));
+}
+
+function stressEvaluate(sx, sy) {
+    if (stReqPhase == 1) {
+        stRngCount += 1;
+        if (stressExpectErr(sx, sy, stFar) <= 4) stP3Hits += 1;
+        if (stRngCount >= 24) stPhase = 2;
+    } else if (stReqPhase == 2) {
+        stMaskIter += 1;
+        var expU = stNear;
+        if (stReqTarget == P3) expU = stFar;
+        if (stressExpectErr(sx, sy, expU) <= 4) {
+            if (T.isAllyMaskActive() == 0 && allyBaselineOk() == 1 && T.isPb3fRestored() == 1) {
+                stMaskOk += 1;
+            }
+        }
+        if (stMaskIter >= 12) stPhase = 3;
+    } else if (stReqPhase == 3) {
+        stFastCount += 1;
+        if (isAlive(stObs) == 1) {
+            if (bread(stObs + 0x4D) == T.ORDER_GUARD && dwread(stObs + 0x5C) == 0 && T.isAllyMaskActive() == 0) {
+                stFastGuard += 1;
+            }
+        }
+        if (stFastCount >= 20) stPhase = 4;
+    }
+}
+
+function tickStress() {
+    stTick += 1;
+    if (stTick == 1) {
+        stressSetup();
+        return;
+    }
+    if (scanPending == 1) return;
+    if (stDone != 0) return;
+
+    // 직전 프레임 요청 회수 (1프레임 1스캔)
+    if (stPending == 1) {
+        T.finishSensorScan(stObs);
+        stPending = 0;
+        stressEvaluate(T.getLastScanX(), T.getLastScanY());
+    }
+
+    if (stPhase >= 4 || isAlive(stObs) == 0) {
+        if (stFastGuard == 20) stFastGuardOk = 1;
+        stDone = 2;
+        if (stFastGuardOk == 1 && datSnapshotOk() == 1 && allyBaselineOk() == 1 && T.isPb3fRestored() == 1) {
+            stDone = 1;
+        }
+        return;
+    }
+
+    anchorSensor(stObs);
+    dwwrite(stObs + 0x58, 0);
+    stReqPhase = stPhase;
+    stReqTarget = T.NO_TARGET_MASK;
+    if (stPhase == 2) {
+        stReqTarget = P2;
+        if ((stMaskIter & 1) == 1) stReqTarget = P3;
+    } else if (stPhase == 3) {
+        stReqTarget = P2;
+        if ((stFastCount & 1) == 1) stReqTarget = P3;
+    }
+    if (T.requestSensorScan(P4, stObs, stReqTarget) == 1) stPending = 1;
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (actMode == 1) {
+        tickPrep();
+        if (scanPending == 0) anchorSensor(uObs);
+    } else {
+        tickAct2();
+    }
+}
+
+// --- 관측값을 P8 사망 수(200..222)에 기록 ---
+function observe() {
+    t += 1;
+
+    var readyNow = T.isReady();
+    if (readyNow == 1 && T.isPb3fRestored() == 0) pb3fEverBad = 1;
+    var pb3fOk = 0;
+    if (readyNow == 1 && pb3fEverBad == 0) pb3fOk = 1;
+
+    if (datSnapshotOk() == 0) invEverBad = 1;
+    if (T.isAllyMaskActive() == 0) {
+        if (allyBaselineOk() == 0) invEverBad = 1;
+    }
+    var invOk = 0;
+    if (invEverBad == 0) invOk = 1;
+
+    var stageOk = 0;
+    if (actMode == 1) {
+        if (isAlive(uCannon) == 1 && isAlive(uObs) == 1) stageOk = 1;
+    } else {
+        for (var i = 0; i < 5; i++) {
+            if (isAlive(sq[i]) == 1) stageOk = 1;
+        }
+    }
+
+    scanSelection();
+
+    var act2Flag = 0;
+    var act2Bits = 0;
+    if (actMode == 2) {
+        act2Flag = 1;
+        if (act2HuntFired >= 1) act2Bits = act2Live | act2Latch;
+    }
+
+    SetDeaths(P8, SetTo, readyNow, 200);
+    SetDeaths(P8, SetTo, stageOk, 201);
+    SetDeaths(P8, SetTo, pb3fOk, 202);
+    SetDeaths(P8, SetTo, invOk, 203);
+    SetDeaths(P8, SetTo, scanCount, 204);
+    SetDeaths(P8, SetTo, act1TargetMask, 205);
+    SetDeaths(P8, SetTo, lastErr, 206);
+    SetDeaths(P8, SetTo, boardGap, 207);
+    SetDeaths(P8, SetTo, sensorGuardOk, 208);
+    SetDeaths(P8, SetTo, act2Flag, 209);
+    SetDeaths(P8, SetTo, act2HuntFired, 210);
+    SetDeaths(P8, SetTo, act2AttackCount, 211);
+    SetDeaths(P8, SetTo, act2Bits, 212);
+    SetDeaths(P8, SetTo, liveSel, 213);
+    SetDeaths(P8, SetTo, resetCount, 214);
+    SetDeaths(P8, SetTo, stGuardOk, 215);
+    SetDeaths(P8, SetTo, stRngCount, 216);
+    SetDeaths(P8, SetTo, stP3Hits, 217);
+    SetDeaths(P8, SetTo, stMaskOk, 218);
+    SetDeaths(P8, SetTo, stFastCount, 220);
+    SetDeaths(P8, SetTo, stFastGuardOk, 221);
+    SetDeaths(P8, SetTo, stDone, 222);
+}
+
+// --- 3색 안내 HUD ---
+function drawHud() {
+    observe();
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (actMode == 1) {
+        if (act1Step == 0) {
+            eprintf("\x03[Fog Sensor]   \x04Next: \x07Cloaked Dark Templar   \x04Scans: \x07{}", scanCount);
+        } else if (act1Step == 1) {
+            eprintf("\x03[Fog Sensor]   \x04Target: \x07Cloaked Dark Templar   \x04Scans: \x07{}", scanCount);
+        } else if (act1Step == 2) {
+            eprintf("\x03[Fog Sensor]   \x04Target: \x07Burrowed Lurker   \x04Scans: \x07{}", scanCount);
+        } else if (act1Step == 3) {
+            eprintf("\x03[Fog Sensor]   \x04Target: \x07Invincible Wraith   \x04Scans: \x07{}", scanCount);
+        } else {
+            eprintf("\x03[Fog Sensor]   \x04Target: \x07Marine Inside Dropship   \x04Scans: \x07{}", scanCount);
+        }
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Next Hidden Target   \x04[K] Auto Hunt Scene   [L] Reset");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Next Hidden Target   \x07[K] Auto Hunt Scene   \x04[L] Reset");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Next Hidden Target   [K] Auto Hunt Scene   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Next Hidden Target   [K] Auto Hunt Scene   [L] Reset");
+        }
+    } else {
+        if (act2HuntFired == 0) {
+            eprintf("\x03[Auto Hunt]   \x04Human Squad: \x07Idle   \x04AI Control: \x07None   \x04Selected: \x07{}", liveSel);
+        } else if ((act2Live & 2) != 0) {
+            eprintf("\x03[Auto Hunt]   \x04Human Squad: \x07Hunting {}/5   \x04AI Control: \x07None   \x04Selected: \x07{}", act2AttackCount, liveSel);
+        } else {
+            eprintf("\x03[Auto Hunt]   \x04Human Squad: \x07Hunting {}/5   \x04AI Control: \x03Taken   \x04Selected: \x07{}", act2AttackCount, liveSel);
+        }
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Sensor Scene   \x04[K] Hunt All   [L] Reset   Drag and Right-Click to Take Over");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Sensor Scene   \x07[K] Hunt All   \x04[L] Reset   Drag and Right-Click to Take Over");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Sensor Scene   [K] Hunt All   \x07[L] Reset   \x04Drag and Right-Click to Take Over");
+        } else {
+            printAt(10, "\x04[J] Sensor Scene   [K] Hunt All   [L] Reset   Drag and Right-Click to Take Over");
+        }
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,31 @@
+// chain-glaive: weapons.dat[8]=7(3연쇄 바운스) + flingy 165 + 마법·무감쇠 폭발(4/7/18) 시연 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+
+    // [1/3] 뮤탈리스크 무기(48)를 생체 포함 3연쇄 락다운 탄으로 설정
+    T.setupChainWeapon(S.WEP_MUTALISK, T.EXP_LOCKDOWN, 0, 320, 240);
+    S.setupAct1();
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    var t = S.nextTick();
+
+    // [2/3] 쿠쿨자 무기(49)를 바닐라 브루들링 면역(아콘·리버) 3연쇄 즉사 탄으로 설정
+    if (t == 120) {
+        T.setupChainWeapon(S.WEP_KUKULZA, T.EXP_BROODLING, 0, 320, 240);
+        S.setupAct2();
+    }
+
+    // [3/3] 공격력 150 동시 비교: 상단 일반 바운스(감쇠) vs 하단 산성 포자 바운스(100% 무감쇠)
+    if (t == 248) {
+        T.setupChainWeapon(S.WEP_MUTALISK, T.EXP_NORMAL, 150, 320, 240);
+        T.setupChainWeapon(S.WEP_KUKULZA, T.EXP_ACID_100, 150, 320, 240);
+        S.setupAct3();
+    }
+
+    S.updateStage();
+}

@@ -1,0 +1,47 @@
+// living-mineral-titan-airborne-harvest: 무적 광물 타이탄을 배틀크루저가 강 건너 채굴해 날아다니는 셔틀 기지로 반환 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const TITAN_AMOUNT = 80; // 8씩 10번 채굴하면 타이탄이 엔진 처리로 쓰러진다
+
+function spawnActors() {
+    T.armMineralTitan(S.spawnTitan(), TITAN_AMOUNT);
+    T.armAirborneDepot(S.spawnDepot());
+    S.spawnHarvesters();
+}
+
+function onPluginStart() {
+    // 12주소 결합 체인 1회 초기화 (타이탄 DAT, 배틀크루저 일꾼화, 셔틀 기지화, Move/Patrol 요구조건)
+    T.initLivingTitan(0);
+    S.initStage();
+    spawnActors();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // [J] 광물 타이탄 재소환 (장갑량 80)
+    if (S.pressedRespawnTitan() == 1) {
+        T.armMineralTitan(S.spawnTitan(), TITAN_AMOUNT);
+    }
+
+    // [K] 셔틀 기지를 반대편 순찰 지점으로 비행
+    if (S.pressedSteerDepot() == 1) {
+        S.steerDepot();
+    }
+
+    // [L] 전장 전체 초기화 (정리 2프레임 뒤 재배치)
+    if (S.pressedReset() == 1) {
+        S.clearArena();
+    }
+    if (S.respawnDue() == 1) {
+        spawnActors();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

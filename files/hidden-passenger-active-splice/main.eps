@@ -1,0 +1,53 @@
+// hidden-passenger-active-splice: 수송선, 벙커 안 승객을 활성 목록 선두로 옮겨 숨은 채 싸우고 고치게 하는 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 활성 센티널 2기(목록 머리, 꼬리) 생성 → 숨김 센티널 2기를 벙커에 차례로 태워 숨김 머리, 꼬리 고정
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();            // 막 전환, 스폰, 탑승 지시, 강제 하차, 격추 연출
+
+    // 리버는 셔틀에 타기 전에 정식 스캐럽 3기를 채운다
+    const reaver = S.reaverToArm();
+    if (reaver != 0) {
+        if (S.isFirstArmFrame()) T.queueReaverScarabs(reaver, 3);
+        T.tickReaverScarabAccel(reaver);
+    }
+
+    const head = S.activeHead();  // 맨 처음 만든 유닛 = 활성 목록 머리 (읽기만 함)
+    for (var i = 0; i < 16; i++) {
+        const u = S.passenger(i);
+        if (u == 0) continue;
+
+        // 1) 막 탑승한 승객: 숨김 목록 안쪽 노드를 활성 목록 머리 바로 뒤로 옮긴다
+        if (S.waitingSplice(i)) T.spliceHiddenToActiveHead(u, head);
+
+        // 2) 하차했거나 하차시키는 중이면 이동 칸을 units.dat, flingy.dat 원값으로 되돌린다
+        if (S.wantsRestore(i)) T.restoreOnUnload(u);
+        if (S.isSpliced(i) == 0) continue;
+
+        // 3) 벙커 안: SCV는 자기 벙커 수리, 메딕은 제자리에 묶인 채 바깥 부상병 치료
+        const box = S.carrierOf(i);
+        if (S.isBunker(box)) {
+            if (S.isRepairer(u)) T.orderBunkerSelfRepair(u, box);
+            else T.orderBunkerSafeHeal(u, box, S.patientNear(box));
+            continue;
+        }
+
+        // 4) 셔틀 안: 좌표를 셔틀에 붙이고 제자리 공격, 하이 템플러는 도착 뒤 스톰
+        T.keepGunshipPassengerSync(u, box);
+        if (S.stormTargetReady(u, box)) T.orderHiddenStorm(u, S.stormX(), S.stormY());
+        else T.keepPassengerHold(u);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);  // 매 프레임 트리거 실행
+}

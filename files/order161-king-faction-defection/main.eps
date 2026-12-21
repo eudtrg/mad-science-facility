@@ -1,0 +1,50 @@
+// Order 161과 자원기지 플래그로 적 세력 전군과 기지를 1틱에 일괄 전향 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const UID_FENIX = 77;
+const PLAYER_P1 = 0;
+
+function onPluginStart() {
+    S.initStage();
+    T.armFactionDefection(S.king);
+}
+
+function beforeTriggerExec() {
+    // [J] 좌측 대조군(단독 Order 161 마린)에 접근해 1기만 전향되는지 비교한다.
+    if (S.pressedLeftControl() == 1) {
+        S.sendScoutToControl();
+    }
+
+    // [K] 우측 적 왕(피닉스) 64px 안에 접근해 P2 전군과 기지를 1틱에 일괄 전향시킨다.
+    if (S.pressedRightKing() == 1) {
+        S.sendScoutToKing();
+    }
+
+    // [L] 양측 세력을 초기 적군 배치로 되돌리고 새 왕 유닛에 일괄 전향을 다시 무장한다.
+    if (S.pressedReset() == 1) {
+        S.beginReset();
+    }
+    if (S.readyToArmKing() == 1) {
+        T.armFactionDefection(S.king);
+    }
+
+    // 좌측 단독 대조군 마린 1기가 전향되면 그 1기의 팀색만 아군(P1)으로 동기화한다.
+    if (S.needsControlColorSync() == 1) {
+        T.syncFactionColors(PLAYER_P1);
+    }
+
+    // 왕 피닉스가 아군으로 전향되면 전역 플래그·이동 제한을 원복하고 전군·기지 팀색을 1틱에 동기화한다.
+    if (S.needsKingRestore() == 1) {
+        T.restoreKingAfterDefection(S.king, UID_FENIX, S.kingOrigDatFlags, 1);
+        T.syncFactionColors(PLAYER_P1);
+        S.advanceRestoredKing();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

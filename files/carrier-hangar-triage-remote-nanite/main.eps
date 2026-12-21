@@ -1,0 +1,57 @@
+// carrier-hangar-triage-remote-nanite:
+// 삼중 잠금 캐리어 격납고 체인과 임계치 다이얼로 테란 건물 원격 소화, 프로토스 응급 선별 회복, 숨김 목록 무중단 수리를 시연한다
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initTriageDial();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 트리아지 임계치(units.dat[8][73]) 갱신 또는 원복 요청 반영
+    var wantHp = S.pendingThresholdHp();
+    if (wantHp > 0) {
+        T.setTriageThresholdHp(wantHp);
+        S.onThresholdApplied();
+    } else if (S.wantsThresholdRestore() == 1) {
+        T.restoreTriageThreshold();
+        S.onThresholdRestored();
+    }
+
+    // 숨김 목록 은닉 개시 및 완료 정리 (오더 69 격납 경로)
+    var hideC = S.pendingHideCarrier();
+    if (hideC != 0) {
+        var hostC = S.pendingHideHost();
+        T.beginHideCarrier(hideC, hostC);
+        S.onHideBegun();
+    }
+    var finC = S.pendingFinishHideCarrier();
+    if (finC != 0) {
+        var finHost = S.pendingFinishHideHost();
+        if (T.finishHideCarrier(finC, finHost, S.tempLocation()) == 1) {
+            S.onHideFinished();
+        }
+    }
+
+    // 매 프레임 격납고 수리 체인 동기화 (사망 자식 언링크, 완치 기아 차단, 인터셉터 생산 차단)
+    if (S.hasActiveChain() == 1) {
+        T.syncTriageChain(
+            S.chainCarriers(),
+            S.chainCarrierCount(),
+            S.chainNodes(),
+            S.chainNodeCount(),
+            S.chainAutoUnlink()
+        );
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

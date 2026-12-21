@@ -1,0 +1,27 @@
+// danmaku-sweeper: behavior=9 + launch_spin 1바이트 가산 + 쌍발 대칭 360도 탄막 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+var spin = 0;
+
+function onPluginStart() {
+    // 유휴 flingy 174에 경로 스플래시 스프라이트(510), 발광 외형(332), 감속 물리값(6 px/f) 설정
+    T.setupDanmakuFlingy(T.DEFAULT_FLINGY, T.IMG_FIRE_TRAIL, 1536, 1536, 127);
+
+    // 드라군 무기(66)를 사거리 300, 스플래시 22, 공격력 20, 연사 5f 쌍발 직선 관통 탄막으로 설정
+    T.setupDanmakuWeapon(S.WEP_DEMO, T.DEFAULT_FLINGY, 300, 22, 20, 5);
+
+    S.initStage();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    var f = S.nextTick();
+
+    // 매 프레임 발사각 1바이트 가산으로 나비형(+7/f) -> 360도 이중 나선(+15/f) 전환
+    var step = (f < 180) ? T.STEP_TWIN_FAN : T.STEP_DOUBLE_SPIRAL;
+    spin = T.stepLaunchSpin(S.WEP_DEMO, spin, step);
+
+    S.updateStage();
+    S.drawHud(spin);
+}

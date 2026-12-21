@@ -1,0 +1,8 @@
+[main]
+input: carpet-emp-base.scx
+output: carpet-emp.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

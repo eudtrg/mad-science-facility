@@ -1,0 +1,29 @@
+// creep-highway: 전역 DAT 수정 0바이트로 이동 유닛에 보조 오더 102(Spread Creep)와
+// 확산 타이머 0 두 바이트만 매 프레임 주입해 비행 경로 아래로 실시간 점막 고속도로를 개설한다.
+// 주의: 유닛 사망(+0x4D == 0) 시 0을 반환하므로 호출부 포인터를 즉시 비워 재할당 슬롯(+0xCC) 오염을 방지한다.
+
+const ORD_NOTHING      = 23;  // 보조 오더 대기 (점막 분사 해제)
+const ORD_SPREAD_CREEP = 102; // 보조 오더 Spread Creep (건물 여부 미검사)
+
+// 매 프레임 호출: 살아 있는 유닛에 보조 오더 102와 쿨타임 0을 주입한다.
+// 사망 시 0을 반환해 호출부 포인터 변수를 즉시 비운다.
+function sprayCreepOrClear(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    bwrite(u + 0xA6, ORD_SPREAD_CREEP);
+    bwrite(u + 0xCC, 0);
+    return u;
+}
+
+// 점막 분사 해제: 살아 있는 유닛의 보조 오더를 23(Nothing)으로 되돌린다.
+function stopCreepSpray(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    bwrite(u + 0xA6, ORD_NOTHING);
+    return 1;
+}
+
+// 대상 유닛의 보조 오더가 102(Spread Creep) 활성 상태인지 판별한다.
+function isCreepSpraying(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    if (bread(u + 0xA6) == ORD_SPREAD_CREEP) return 1;
+    return 0;
+}

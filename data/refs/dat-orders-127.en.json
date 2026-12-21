@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-127","table":"orders","index":127,"name":"Attack Unit (Nuke)","does":"Takes the position of the target unit (CUnit+0x5C) as the target position and fires a nuke like Attack Ground (Nuke)(128)","ends":"Stops and goes on to the next order if there is no target. Otherwise the same as Attack Ground (Nuke)(128)","runs":"every 9 frames"}

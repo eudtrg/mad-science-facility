@@ -1,0 +1,31 @@
+// 동고도 겹침 유닛 Z오더와 클릭 우선순위 즉석 역전 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 좌측 배틀크루저의 CSprite+0x10을 0으로 강등해 캐리어 뒤로 넘긴다.
+    if (S.pressedFlipLeft() == 1) {
+        T.demoteZOrder(S.bcA);
+    }
+
+    // [K] 우측 대조 쌍도 직접 뒤집어 볼 수 있다.
+    if (S.pressedFlipRight() == 1) {
+        T.demoteZOrder(S.bcB);
+    }
+
+    // [L] 강등된 쌍을 치우고 새 비영 원소 번호 쌍으로 초기화한다.
+    if (S.pressedReset() == 1) {
+        S.resetPairs();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

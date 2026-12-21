@@ -1,0 +1,27 @@
+// instant-modeswitch-6order-suite:
+// 시즈(98/99), 버로우(116/118), 테란 건물 이착륙(72/71) 6종 전환을
+// 전역 DAT 수정 없이 무상태 1함수로 즉발 완료하는 3막 좌우 대조 흐름
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 즉발 ON 대상 유닛에만 무상태 단일 디스패처를 매 프레임 적용 (좌측 바닐라 대조군은 무개입)
+    var cnt = S.getInstantCount();
+    for (var i = 0; i < cnt; i++) {
+        T.instantSwitchTick(S.getInstantUnit(i));
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

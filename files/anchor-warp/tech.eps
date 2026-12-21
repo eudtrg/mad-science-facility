@@ -1,0 +1,129 @@
+// 앵커 워프 공용 라이브러리: 승객 단방향 연결과 0x29 하차 패킷
+// 전역 유닛 데이터를 고치지 않고 spaceProvided == 0 앵커 주위로 안전하게 워프한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// 로컬 플레이어 번호와 송신 명령 버퍼
+const LOCAL_PLAYER_ID = 0x512684;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+
+// units.dat[48] spaceProvided (1바이트 x 228)
+const DAT_SPACE_PROVIDED = 0x660988;
+
+// CUnit+0xDC 상태 비트
+const FLAG_GROUNDED_BLDG = 0x00000002;
+const FLAG_IN_TRANSPORT = 0x00000040;
+const FLAG_DISABLED = 0x00000400;
+const MASK_CLEAR_IN_TRANSPORT = 0xFFFFFFBF;
+
+// 3바이트 하차 명령 패킷 [0x29, id16_lo, id16_hi]
+const PKT_UNLOAD_29 = Db(b"\x29\x00\x00\x00");
+
+// 살아 있는 CUnit 포인터인지 확인한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 앵커가 정전, 락다운, 스테이시스, 마엘스트롬 상태인지 확인한다
+function isAnchorDisabled(anchor) {
+    if (isAliveUnit(anchor) == 0) return 1;
+    if ((dwread(anchor + 0xDC) & FLAG_DISABLED) != 0) return 1;
+    if (bread(anchor + 0x117) != 0) return 1;
+    if (bread(anchor + 0x119) != 0) return 1;
+    if (bread(anchor + 0x124) != 0) return 1;
+    return 0;
+}
+
+// 지상 건물 앵커인지 확인한다 (지상 건물은 15프레임 간격과 30프레임 쿨다운을 건너뜀)
+function isBuildingAnchor(anchor) {
+    if (isAliveUnit(anchor) == 0) return 0;
+    if ((dwread(anchor + 0xDC) & FLAG_GROUNDED_BLDG) != 0) return 1;
+    return 0;
+}
+
+// 워프 앵커로 안전한지 확인한다 (spaceProvided == 0 필수)
+function isAnchorSafe(anchor) {
+    if (isAliveUnit(anchor) == 0) return 0;
+    if (bread(DAT_SPACE_PROVIDED + wread(anchor + 0x64)) != 0) return 0;
+    if (isAnchorDisabled(anchor) != 0) return 0;
+    return 1;
+}
+
+// 이번 프레임에 u를 anchor 주위로 워프할 수 있는지 검사한다
+function canAnchorWarp(u, anchor) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (u == anchor) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;
+    if ((dwread(u + 0xDC) & FLAG_GROUNDED_BLDG) != 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) != 0) return 0;
+    if (isAnchorSafe(anchor) == 0) return 0;
+    if (isBuildingAnchor(anchor) == 1) return 1;
+    if (bread(anchor + 0x54) != 0) return 0;
+    return 1;
+}
+
+// 16비트 네트워크 유닛 핸들 조립 ((슬롯 + 1) + 세대 * 2048)
+function encodeUnitTag(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const index = (u - CUNIT_BASE) / CUNIT_STRIDE + 1;
+    const gen = bread(u + 0xA5) & 0x1F;
+    return (index + gen * 2048) & 0xFFFF;
+}
+
+// 송신 명령 버퍼에 남은 바이트 수
+function getQueueFreeBytes() {
+    const maxB = dwread(NET_BUF_MAX);
+    const used = dwread(NET_BUF_USED);
+    if (maxB > used + 2) return maxB - used - 2;
+    return 0;
+}
+
+// 소유 플레이어 클라이언트 분기에서만 0x29 하차 패킷을 적재한다
+function sendUnload29(u) {
+    if (isAliveUnit(u) == 0) return;
+    if ((dwread(LOCAL_PLAYER_ID) & 0xFF) == bread(u + 0x4C)) {
+        if (getQueueFreeBytes() >= 3) {
+            const tag = encodeUnitTag(u);
+            if (tag != 0) {
+                bwrite(PKT_UNLOAD_29 + 1, tag & 0xFF);
+                bwrite(PKT_UNLOAD_29 + 2, (tag / 256) & 0xFF);
+                QueueGameCommand(PKT_UNLOAD_29, 3);
+            }
+        }
+    }
+}
+
+// 승객 한쪽만 단방향 연결하고 0x29 하차 패킷을 보낸다
+function anchorWarp(u, anchor) {
+    if (canAnchorWarp(u, anchor) == 0) return 0;
+    dwwrite(u + 0x80, anchor);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_IN_TRANSPORT);
+    sendUnload29(u);
+    return 1;
+}
+
+// 워프 패킷 도착 대기 중인지 확인한다
+function isWarpInFlight(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (dwread(u + 0x80) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) == 0) return 0;
+    return 1;
+}
+
+// 패킷 비행 중 앵커가 파괴되면 승객 연결을 정리해 댕글링 참조를 막는다
+function cancelWarpIfAnchorDead(u) {
+    if (isWarpInFlight(u) == 1 && isAliveUnit(dwread(u + 0x80)) == 0) {
+        dwwrite(u + 0x80, 0);
+        dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_CLEAR_IN_TRANSPORT);
+        return 1;
+    }
+    return 0;
+}

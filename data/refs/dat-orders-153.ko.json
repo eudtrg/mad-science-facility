@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-153","table":"orders","index":153,"name":"CTF COP (Initialize)","does":"게임 시간이 600초 이상이 되면 이 자리에 Flag(215)를 만듦","ends":"Flag를 만들면 Idle (CTF COP)(154)로 넘어감. 600초 전에는 머묾","runs":"9프레임마다"}

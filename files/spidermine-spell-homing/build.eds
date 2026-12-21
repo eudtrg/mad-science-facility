@@ -1,0 +1,8 @@
+[main]
+input: spidermine-spell-homing-base.scx
+output: spidermine-spell-homing.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

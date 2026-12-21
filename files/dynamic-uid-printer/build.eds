@@ -1,0 +1,8 @@
+[main]
+input: dynamic-uid-printer-base.scx
+output: dynamic-uid-printer.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,157 @@
+// 파일런 전력장 이미지(584..587) 4바이트 정렬 그리기 방식 일괄 각인 기반 이동형 전력장 전개.
+// images.dat[5][584..587] 단일 DWORD(0x66A070)를 1틱 동안만 안전 모드로 교체한 뒤,
+// 오더 15 일시 감염 경로로 이미지 584를 부착해 4사분면(584..587)이 동일 모드를 상속하게 하고,
+// 다음 프레임 시작에 전역 표와 유닛 상태를 원판 값으로 즉시 원복한다.
+
+const DRAW_PYLON4   = 0x66A070;   // images.dat[5][584..587] 4B 정렬 DWORD (원판 0x09090909)
+const PSI_FADE_48   = 0x11111111; // df=17: 원본 청록 48틱 페이드아웃 + 자동 소멸
+const PSI_HALF_CYAN = 0x06060606; // df=6:  영구 50% 반투명 청록 전력장
+const PSI_FULL_CYAN = 0x09090909; // df=9:  영구 100% 선명 청록 전력장 (원판)
+const PSI_ECLIPSE   = 0x0A0A0A0A; // df=10: 504x308 암흑 일식 그림자 장판
+const PSI_HD_ALPHA  = 0x0C0C0C0C; // df=12: HD 정밀 알파 모드
+
+var pendingUnit      = 0;
+var savedUid         = 0;
+var savedImgId       = 0;
+var savedHp          = 0;
+var savedHallucBit   = 0;
+var savedAc          = 0;
+var savedInfest      = 0;
+var savedConstr      = 0;
+var savedFullIscript = 0;
+
+var psiPending       = 0;
+var savedDraw4       = 0x09090909;
+
+// 오더 15 일시 감염 경로를 안전하게 통과하고 공용 포인터, 보조유닛, 착지 건물 함정을 피하는 유닛만 허용한다.
+function canAttachOverlay(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 76) return 0;                 // 죽는 중, 업그레이드 중 제외
+    if ((dwread(u + 0xDC) & 0x463) != 0x001) return 0;       // 완성된 비착지, 비탑승 활성 유닛만 허용
+    if (bread(u + 0x117) != 0) return 0;                     // 락다운 제외
+    if (bread(u + 0x119) != 0) return 0;                     // 스테이시스 제외
+    if (bread(u + 0x124) != 0) return 0;                     // 마엘스트롬 제외
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if ((dwread(0x664080 + uid * 4) & 0x10) != 0) return 0;  // 포탑 보조유닛 제외
+    if (dwread(u + 0xC0) != 0) return 0;                     // 마인, 격납고, 운반체 공용 포인터 보호
+    if (wread(u + 0x98) != 228) return 0;                    // 생산, 변태 큐 진행 중 제외
+    return 1;
+}
+
+// 대상 유닛 u 위에 imgId(0..998) 오버레이 1겹 부착을 예약한다. 성공 시 1, 불가 시 0.
+function attachOverlay(u, imgId) {
+    if (pendingUnit != 0 || imgId >= 999) return 0;
+    if (canAttachOverlay(u) == 0) return 0;
+    const ccMaxHp = dwread(0x662350 + 106 * 4);
+    if (ccMaxHp < 768) return 0;
+
+    const uid = wread(u + 0x64);
+    const hp = dwread(u + 0x08);
+    const dc = dwread(u + 0xDC);
+
+    pendingUnit = u;
+    savedUid = uid;
+    savedImgId = imgId;
+    savedHp = hp;
+    savedHallucBit = dc & 0x40000000;
+    savedAc = wread(u + 0xAC);
+    savedInfest = wread(0x664980);
+    savedConstr = dwread(0x6610B0 + uid * 4);
+    savedFullIscript = bread(0x66D4D8 + imgId);
+
+    wwrite(0x664980, uid);                  // units.dat[3][0]: 감염 완료 시 원래 종류로 복귀
+    dwwrite(0x6610B0 + uid * 4, imgId);     // units.dat[4][uid]: 부착할 바닐라 오버레이 이미지
+    bwrite(0x66D4D8 + imgId, 0);            // images.dat[3][imgId]: 전체 스크립트 비활성 각인
+
+    wwrite(u + 0x64, 106);                  // 1틱 커맨드 센터 위장
+    if (hp + 512 >= ccMaxHp / 2) {
+        var tempHp = ccMaxHp / 4;
+        if (tempHp < 256) tempHp = 256;
+        dwwrite(u + 0x08, tempHp);          // 체력 50% 미만 조건 통과용 임시 감산
+    }
+    dwwrite(u + 0xDC, dc | 0x40000000);     // 환영 비트 방패: 보급, 점수, 유닛수 집계 경로 차단
+    dwwrite(u + 0x5C, u);                   // 자기 자신 표적: 소유권, 색상 변경 경로 즉시 반환
+    wwrite(u + 0xAC, 0);                    // 감염 카운트다운 0: 같은 프레임 즉시 완료
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x85, 0);                    // 9프레임 주기 대기 생략
+    bwrite(u + 0x4D, 15);
+    return 1;
+}
+
+// attachOverlay() 다음 프레임에 전역 DAT 3칸과 유닛 상태를 원복한다.
+function finishAttachOverlay() {
+    if (pendingUnit == 0) return 0;
+    var u = pendingUnit;
+    pendingUnit = 0;
+
+    wwrite(0x664980, savedInfest);
+    dwwrite(0x6610B0 + savedUid * 4, savedConstr);
+    bwrite(0x66D4D8 + savedImgId, savedFullIscript);
+
+    if (dwread(u + 0x0C) != 0 && bread(u + 0x4D) != 0) {
+        wwrite(u + 0x64, savedUid);
+        dwwrite(u + 0x08, savedHp);
+        dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xBFFFFFFF) | savedHallucBit);
+        wwrite(u + 0xAC, savedAc);
+        if (bread(u + 0x4D) == 15) {
+            dwwrite(u + 0x5C, 0);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, bread(0x664898 + savedUid));
+        }
+    }
+    return 1;
+}
+
+// 허용된 안전 4바이트 전력장 모드만 통과시키고 위험 클로킹 모드(2, 4, 5, 7)를 차단한다.
+function isSafePsiMode(mode4) {
+    if (mode4 == PSI_FADE_48)   return 1;
+    if (mode4 == PSI_HALF_CYAN) return 1;
+    if (mode4 == PSI_FULL_CYAN) return 1;
+    if (mode4 == PSI_ECLIPSE)   return 1;
+    if (mode4 == PSI_HD_ALPHA)  return 1;
+    return 0;
+}
+
+// df=17 만료 시 orderSignal 비트 0을 설정하므로 sigorder 1 대기 오더 중인 유닛을 제외한다.
+function isSigOrder1Wait(order) {
+    if (order == 0x26 || order == 0x29 || order == 0x30) return 1;
+    if (order == 0x47 || order == 0x48 || order == 0x4A) return 1;
+    if (order == 0x62 || order == 0x63 || order == 0x69) return 1;
+    if (order == 0x74 || order == 0x76 || order == 0xB7) return 1;
+    return 0;
+}
+
+// 대상 기동 유닛 u 위에 4사분면(584..587) 전력장을 안전 mode4로 전개한다. 성공 시 1, 거부 시 0.
+// 반드시 다음 프레임 beforeTriggerExec 첫 줄에서 finishPsiField()를 호출해야 한다.
+function spawnPsiField(u, mode4) {
+    if (psiPending != 0 || pendingUnit != 0) return 0;
+    if (isSafePsiMode(mode4) == 0) return 0;
+    if (canAttachOverlay(u) == 0) return 0;
+    if (mode4 == PSI_FADE_48 && isSigOrder1Wait(bread(u + 0x4D)) != 0) return 0;
+
+    savedDraw4 = dwread(DRAW_PYLON4);
+    dwwrite(DRAW_PYLON4, mode4);            // 584..587 4사분면 그리기 방식 동시 각인
+    if (attachOverlay(u, 584) == 0) {
+        dwwrite(DRAW_PYLON4, savedDraw4);
+        return 0;
+    }
+    psiPending = 1;
+    return 1;
+}
+
+// 다음 프레임 원복 대기 중이면 1, 유휴 상태면 0을 반환한다.
+function isPending() {
+    if (psiPending != 0 || pendingUnit != 0) return 1;
+    return 0;
+}
+
+// 직전 프레임 spawnPsiField()를 마무리하고 오더 15 임시 상태와 0x66A070을 원판 값으로 원복한다.
+function finishPsiField() {
+    if (psiPending == 0) return 0;
+    finishAttachOverlay();
+    dwwrite(DRAW_PYLON4, savedDraw4);       // 584..587 원판 df=9(0x09090909) 즉시 원복
+    psiPending = 0;
+    return 1;
+}

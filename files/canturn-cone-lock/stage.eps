@@ -1,0 +1,1113 @@
+// canturn-cone-lock: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 격리 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const TECH_RESEARCHED = 0x58CF44;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_GOLIATH = 3;
+const UID_TANK = 5;
+const UID_WRAITH = 8;
+const UID_SIEGE_MODE = 30;
+const UID_ZERGLING = 37;
+const UID_SCOURGE = 47;
+const UID_VALKYRIE = 58;
+const UID_CORSAIR = 60;
+const UID_DEVOURER = 62;
+const UID_ZEALOT = 65;
+const UID_REVEALER = 101;
+const UID_LURKER = 103;
+const UID_DEPOT = 109;
+const UID_TURRET = 124;
+const UID_SUNKEN = 146;
+const UID_PYLON = 156;
+const UID_CANNON = 162;
+
+const ST_INVINCIBLE = 0x04000000;
+const ST_CLEAR_CAN_MOVE = 0xFFFDFFFF;
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 무대 전역 상태 ----
+var t = 0;
+var act = 0;                // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- weapons.dat[18] 무수정 및 원복 감시 ----
+var wepAngleBase = 0;
+var origWep80 = 0;
+var origWep81 = 0;
+var dat02Bad = 0;
+
+// ---- Act 1 (0-DAT 스텔스 경비 마린) ----
+var a1Step = 0;
+var a1SpawnT = 0;
+var a1EndHold = 0;
+var a1WantArm = 0;
+var a1Sentry = 0;
+var a1Patrol = 0;
+var a1Sneak1 = 0;
+var a1Sneak1Hp = 0;
+var a1Sneak2 = 0;
+var a1Sneak2Hp = 0;
+var a1Front2 = 0;
+var a1Front2Hp = 0;
+var a1Lane1 = 0;
+var a1Lane2 = 0;
+var a1Lane1Fail = 0;
+var a1Lane2Fail = 0;
+var a1PatrolPassT = 0;
+var a1BlindHoldOk = 0;
+var a1BlindPatrolOk = 0;
+var a1FrontHoldOk = 0;
+var a1FrontPatrolOk = 0;
+var act1BlindOk = 0;
+var act1FrontOk = 0;
+
+// ---- Act 2 (고정포탑 돌격포 + 단독 실패 대조 + 오더 22 교착 해소) ----
+var a2Step = 0;
+var a2SpawnT = 0;
+var a2EndHold = 0;
+var a2TankBad = 0;
+var a2SubBad = 0;
+var a2TankGood = 0;
+var a2SubGood = 0;
+var a2BadEnemy = 0;
+var a2BadHp0 = 0;
+var a2GoodEnemy = 0;
+var a2GoodHp0 = 0;
+var a2StallT1 = 0;
+var a2FrontT2 = 0;
+var a2FrontT2Hp0 = 0;
+var a2WantLock = 0;
+var a2WantReset = 0;
+var a2ResetMode = 0;
+var a2ContrastT = 0;
+var a2GoodDrifted = 0;
+var a2GoodHeld = 0;
+var a2StallPhaseT = 0;
+var a2StallHold = 0;
+var a2StallObserved = 0;
+var a2ResetFreed = 0;
+var act2BadDrift = 0;
+var act2GoodFire = 0;
+var act2StallReset = 0;
+
+// ---- Act 3 (일방향 포톤 캐논) ----
+var a3Step = 0;
+var a3SpawnT = 0;
+var a3EndHold = 0;
+var a3Cannon = 0;
+var a3RearGnd = 0;
+var a3RearGndHp = 0;
+var a3RearAir = 0;
+var a3RearAirHp = 0;
+var a3FrontGnd = 0;
+var a3FrontGndHp = 0;
+var a3FrontAir = 0;
+var a3FrontAirHp = 0;
+var a3WantArm = 0;
+var a3WantRestore = 0;
+var a3SavedTok = 0;
+var a3ArmedDat = 0;
+var a3RearT = 0;
+var a3RearFail = 0;
+var a3FrontGndHit = 0;
+var a3FrontAirHit = 0;
+var act3RearBlind = 0;
+var act3FrontHits = 0;
+
+// ---- Act 4 샌드박스 ----
+var sbTank = 0;
+var sbSentry = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stressActs = 0;
+
+var b1Done = 0;
+var stGuardRejAllOk = 0;
+
+var b2Phase = 0;
+var b2T = 0;
+var stTurret = 0;
+var stAirTgt = 0;
+var stAirHp0 = 0;
+var stGol = 0;
+var stSiege = 0;
+var stOobBlindOk = 0;
+var stGolLockOk = 0;
+var stSiegeRelockOk = 0;
+
+var b3Phase = 0;
+var b3T = 0;
+var stTank = 0;
+var stTankSub = 0;
+var stE1 = 0;
+var stE2 = 0;
+var stE2Hp0 = 0;
+var stStallWait = 0;
+var stStallDetected = 0;
+var stStallFreed = 0;
+var stStallBitOk = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function freezeMove(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & ST_CLEAR_CAN_MOVE);
+}
+
+function issueOrder(u, ord, target, x, y) {
+    if (u == 0) return;
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function holdHere(u) {
+    if (u == 0) return;
+    issueOrder(u, T.ORDER_HOLD_POS, 0, wread(u + 0x28), wread(u + 0x2A));
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- weapons.dat[18] 체크섬 및 무수정/원복 판정 ----
+function wepAngleSum() {
+    var s = 0;
+    for (var i = 0; i < 130; i++) {
+        s += bread(T.DAT_WEP_ANGLE + i) * (i + 1);
+    }
+    return s;
+}
+
+function checkDatClean() {
+    if (t <= 4) return 0;
+    if (dat02Bad == 1) return 0;
+    if (a3ArmedDat == 1) return 0;
+    if (wepAngleSum() != wepAngleBase) return 0;
+    if (bread(T.DAT_WEP_ANGLE + T.WEP_CANNON_GND) != origWep80) return 0;
+    if (bread(T.DAT_WEP_ANGLE + T.WEP_CANNON_AIR) != origWep81) return 0;
+    return 1;
+}
+
+function ensureCannonRestored() {
+    if (a3ArmedDat == 1 && a3SavedTok != 0) {
+        T.restoreCannonConeAngles(a3SavedTok);
+        a3ArmedDat = 0;
+    }
+}
+
+// ---- 무대 정리 및 전환 ----
+function clearArenaUnits() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_GOLIATH, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_SIEGE_MODE, P1);
+    RemoveUnit(UID_CANNON, P1);
+    RemoveUnit(UID_PYLON, P1);
+    RemoveUnit(UID_ZERGLING, P3);
+    RemoveUnit(UID_ZEALOT, P3);
+    RemoveUnit(UID_WRAITH, P3);
+    sbTank = 0;
+    sbSentry = 0;
+}
+
+function enterSandbox() {
+    clearArenaUnits();
+    act = 4;
+    actT = 0;
+    sbSentry = spawnPtr(UID_MARINE, P1, 912, 912);
+    makeInvincible(sbSentry);
+    holdHere(sbSentry);
+    T.setStaticFacing(sbSentry, 64);
+    T.lockMobileCone(sbSentry);
+
+    sbTank = spawnPtr(UID_TANK, P1, 1056, 944);
+    makeInvincible(sbTank);
+    T.setStaticFacing(sbTank, 64);
+    T.lockTurretCone(sbTank);
+
+    const dRear = spawnPtr(UID_ZERGLING, P3, 864, 912);
+    const dFlank = spawnPtr(UID_ZERGLING, P3, 1056, 1072);
+    const dFront = spawnPtr(UID_ZERGLING, P3, 1216, 944);
+    freezeMove(dRear); holdHere(dRear);
+    freezeMove(dFlank); holdHere(dFlank);
+    freezeMove(dFront); holdHere(dFront);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    if (n != 3) ensureCannonRestored();
+    clearArenaUnits();
+    act = n;
+    actT = 0;
+    if (n == 1) {
+        a1Step = 0;
+        a1SpawnT = 0;
+        a1EndHold = 0;
+        a1WantArm = 0;
+        a1Sentry = 0;
+        a1Patrol = 0;
+        a1Sneak1 = 0;
+        a1Sneak1Hp = 0;
+        a1Sneak2 = 0;
+        a1Sneak2Hp = 0;
+        a1Front2 = 0;
+        a1Front2Hp = 0;
+        a1Lane1 = 0;
+        a1Lane2 = 0;
+        a1Lane1Fail = 0;
+        a1Lane2Fail = 0;
+        a1PatrolPassT = 0;
+        a1BlindHoldOk = 0;
+        a1BlindPatrolOk = 0;
+        a1FrontHoldOk = 0;
+        a1FrontPatrolOk = 0;
+        if (replay == 1) {
+            act1BlindOk = 0;
+            act1FrontOk = 0;
+        }
+    } else if (n == 2) {
+        a2Step = 0;
+        a2SpawnT = 0;
+        a2EndHold = 0;
+        a2TankBad = 0;
+        a2SubBad = 0;
+        a2TankGood = 0;
+        a2SubGood = 0;
+        a2BadEnemy = 0;
+        a2BadHp0 = 0;
+        a2GoodEnemy = 0;
+        a2GoodHp0 = 0;
+        a2StallT1 = 0;
+        a2FrontT2 = 0;
+        a2FrontT2Hp0 = 0;
+        a2WantLock = 0;
+        a2WantReset = 0;
+        a2ResetMode = 0;
+        a2ContrastT = 0;
+        a2GoodDrifted = 0;
+        a2GoodHeld = 0;
+        a2StallPhaseT = 0;
+        a2StallHold = 0;
+        a2StallObserved = 0;
+        a2ResetFreed = 0;
+        if (replay == 1) {
+            act2BadDrift = 0;
+            act2GoodFire = 0;
+            act2StallReset = 0;
+        }
+    } else if (n == 3) {
+        a3Step = 0;
+        a3SpawnT = 0;
+        a3EndHold = 0;
+        a3Cannon = 0;
+        a3RearGnd = 0;
+        a3RearGndHp = 0;
+        a3RearAir = 0;
+        a3RearAirHp = 0;
+        a3FrontGnd = 0;
+        a3FrontGndHp = 0;
+        a3FrontAir = 0;
+        a3FrontAirHp = 0;
+        a3WantArm = 0;
+        a3WantRestore = 0;
+        a3RearT = 0;
+        a3RearFail = 0;
+        a3FrontGndHit = 0;
+        a3FrontAirHit = 0;
+        if (replay == 1) {
+            act3RearBlind = 0;
+            act3FrontHits = 0;
+        }
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+    bwrite(TECH_RESEARCHED + 0 * 24 + 5, 1);   // P1 시즈 모드 연구 완료 (플레이어 상태)
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 승패 방지 및 인구 확보 보급고
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 192, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 288, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 192, 192));
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 96, 192));
+
+    // 메인 무대 및 독립 4분면 스트레스 구역 상시 시야
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P3, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P1, 1600, 384);
+    spawnPtr(UID_REVEALER, P1, 448, 1600);
+    spawnPtr(UID_REVEALER, P1, 1568, 1664);
+
+    wepAngleBase = wepAngleSum();
+    origWep80 = bread(T.DAT_WEP_ANGLE + T.WEP_CANNON_GND);
+    origWep81 = bread(T.DAT_WEP_ANGLE + T.WEP_CANNON_AIR);
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 막 0: 시작 ----
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1: 0-DAT 스텔스 경비병 (상단 Y=832 보초, 하단 Y=1008 순찰 — 상호 사거리 밖 분리) ----
+function runAct1() {
+    if (a1Step == 0) {
+        a1Sentry = spawnPtr(UID_MARINE, P1, 960, 832);
+        a1Patrol = spawnPtr(UID_MARINE, P1, 864, 1008);
+        a1Front2 = spawnPtr(UID_ZERGLING, P3, 1184, 1008);
+        makeInvincible(a1Sentry);
+        makeInvincible(a1Patrol);
+        holdHere(a1Sentry);
+        issueOrder(a1Patrol, T.ORDER_PATROL, 0, 1200, 1008);
+        freezeMove(a1Front2);
+        holdHere(a1Front2);
+        if (a1Front2 != 0) a1Front2Hp = dwread(a1Front2 + 0x08);
+        a1SpawnT = actT;
+        a1Step = 1;
+    } else if (a1Step == 1) {
+        if (actT >= a1SpawnT + 2) {
+            a1WantArm = 1;
+        }
+    } else if (a1Step == 2) {
+        if (actT >= a1SpawnT + 5) {
+            a1Sneak1 = spawnPtr(UID_ZERGLING, P3, 928, 784);
+            if (a1Sneak1 != 0) {
+                a1Sneak1Hp = dwread(a1Sneak1 + 0x08);
+                issueOrder(a1Sneak1, 6, 0, 912, 832);
+            }
+            a1Lane1 = 1;
+            a1Lane2 = 1;
+            a1Step = 3;
+        }
+    } else if (a1Step == 3) {
+        // 상단 레인: 보초 마린 후방/측면 통과 -> 전방 45도 원뿔 진입
+        if (a1Lane1 == 1) {
+            if (dwread(a1Sentry + 0x5C) != 0 || bread(a1Sentry + 0x55) != 0) a1Lane1Fail = 1;
+            if (T.isAliveUnit(a1Sneak1) == 0 || dwread(a1Sneak1 + 0x08) < a1Sneak1Hp) a1Lane1Fail = 1;
+            if (T.isAliveUnit(a1Sneak1) == 1) {
+                if ((absDiff(wread(a1Sneak1 + 0x28), 912) <= 18 && absDiff(wread(a1Sneak1 + 0x2A), 832) <= 18) || actT >= a1SpawnT + 34) {
+                    issueOrder(a1Sneak1, 6, 0, 960, 880);
+                    a1Lane1 = 2;
+                }
+            }
+        } else if (a1Lane1 == 2) {
+            if (dwread(a1Sentry + 0x5C) != 0 || bread(a1Sentry + 0x55) != 0) a1Lane1Fail = 1;
+            if (T.isAliveUnit(a1Sneak1) == 0 || dwread(a1Sneak1 + 0x08) < a1Sneak1Hp) a1Lane1Fail = 1;
+            if (T.isAliveUnit(a1Sneak1) == 1) {
+                if ((absDiff(wread(a1Sneak1 + 0x28), 960) <= 18 && absDiff(wread(a1Sneak1 + 0x2A), 880) <= 18) || actT >= a1SpawnT + 58) {
+                    if (a1Lane1Fail == 0 && dwread(a1Sentry + 0x5C) == 0 && bread(a1Sentry + 0x55) == 0) {
+                        a1BlindHoldOk = 1;
+                    }
+                    issueOrder(a1Sneak1, 6, 0, 1040, 832);
+                    a1Lane1 = 3;
+                }
+            }
+        } else if (a1Lane1 == 3) {
+            if (T.isAliveUnit(a1Sneak1) == 0 || dwread(a1Sneak1 + 0x08) < a1Sneak1Hp) {
+                a1FrontHoldOk = 1;
+                a1Lane1 = 4;
+            }
+        }
+
+        // 하단 레인: 순찰 마린 후방 통과 -> 전방 표적 즉발 포착 사격
+        if (a1Lane2 == 1) {
+            if (T.isAliveUnit(a1Patrol) == 1 && wread(a1Patrol + 0x28) >= 928) {
+                a1Sneak2 = spawnPtr(UID_ZERGLING, P3, 864, 1008);
+                if (a1Sneak2 != 0) {
+                    a1Sneak2Hp = dwread(a1Sneak2 + 0x08);
+                    issueOrder(a1Sneak2, 6, 0, 888, 1036);
+                }
+                a1PatrolPassT = 0;
+                a1Lane2 = 2;
+            }
+        } else if (a1Lane2 == 2) {
+            a1PatrolPassT += 1;
+            if (dwread(a1Patrol + 0x5C) == a1Sneak2 || bread(a1Patrol + 0x55) != 0) a1Lane2Fail = 1;
+            if (T.isAliveUnit(a1Sneak2) == 0 || dwread(a1Sneak2 + 0x08) < a1Sneak2Hp) a1Lane2Fail = 1;
+            if (T.isAliveUnit(a1Patrol) == 1 && (wread(a1Patrol + 0x28) >= 1004 || a1PatrolPassT >= 18)) {
+                freezeMove(a1Sneak2);
+                holdHere(a1Sneak2);
+                if (a1Lane2Fail == 0 && a1PatrolPassT >= 10) {
+                    a1BlindPatrolOk = 1;
+                }
+                a1Lane2 = 3;
+            }
+        } else if (a1Lane2 == 3) {
+            if (T.isAliveUnit(a1Front2) == 0 || dwread(a1Front2 + 0x08) < a1Front2Hp) {
+                a1FrontPatrolOk = 1;
+                a1Lane2 = 4;
+            }
+        }
+
+        act1BlindOk = a1BlindHoldOk + a1BlindPatrolOk;
+        act1FrontOk = a1FrontHoldOk + a1FrontPatrolOk;
+
+        if (a1Lane1 == 4 && a1Lane2 == 4) {
+            a1EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a1EndHold >= 30) startAct(2);
+        } else if (isMulti != 0 && replay == 0 && actT > 240) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2: 탱크 고정포탑 돌격포 + 단독 쓰기 실패 대조 + 오더 22 교착 해소 ----
+function runAct2() {
+    if (a2Step == 0) {
+        a2TankBad = spawnPtr(UID_TANK, P1, 848, 864);
+        a2TankGood = spawnPtr(UID_TANK, P1, 1120, 864);
+        makeInvincible(a2TankBad);
+        makeInvincible(a2TankGood);
+        a2SubBad = T.getTurretSubunit(a2TankBad);
+        a2SubGood = T.getTurretSubunit(a2TankGood);
+        a2SpawnT = actT;
+        a2Step = 1;
+    } else if (a2Step == 1) {
+        if (actT >= a2SpawnT + 1) {
+            T.setStaticFacing(a2TankBad, 64);
+            T.setStaticFacing(a2TankGood, 64);
+            a2Step = 2;
+        }
+    } else if (a2Step == 2) {
+        if (actT >= a2SpawnT + 5) {
+            // 2A 대조: CanTurn만 단독 해제 (+0x97=3 유지 -> 360도 회전 드리프트 실패 실증)
+            if (a2SubBad != 0) {
+                dwwrite(a2SubBad + 0xDC, dwread(a2SubBad + 0xDC) & T.MASK_CLEAR_CAN_TURN);
+            }
+            // 2B 본체: main.eps를 통해 CanTurn 해제 + +0x97=0 이중 쓰기 잠금
+            a2WantLock = 1;
+        }
+    } else if (a2Step == 3) {
+        if (actT >= a2SpawnT + 8 && a2SubGood != 0 && bread(a2SubGood + 0x97) == 2) {
+            a2BadEnemy = spawnPtr(UID_ZERGLING, P3, 848, 992);
+            a2GoodEnemy = spawnPtr(UID_ZERGLING, P3, 1120, 992);
+            freezeMove(a2BadEnemy);
+            holdHere(a2BadEnemy);
+            freezeMove(a2GoodEnemy);
+            holdHere(a2GoodEnemy);
+            if (a2BadEnemy != 0) a2BadHp0 = dwread(a2BadEnemy + 0x08);
+            if (a2GoodEnemy != 0) a2GoodHp0 = dwread(a2GoodEnemy + 0x08);
+            issueOrder(a2SubBad, T.ORDER_TURRET_ATTACK, a2BadEnemy, 848, 992);
+            issueOrder(a2SubGood, T.ORDER_TURRET_ATTACK, a2GoodEnemy, 1120, 992);
+            a2ContrastT = 0;
+            a2GoodDrifted = 0;
+            a2Step = 4;
+        }
+    } else if (a2Step == 4) {
+        a2ContrastT += 1;
+        if (a2SubBad != 0 && T.shortAngleDiff(bread(a2SubBad + 0x21), 64) >= 32) {
+            if (T.isAliveUnit(a2BadEnemy) == 0 || dwread(a2BadEnemy + 0x08) < a2BadHp0) {
+                act2BadDrift = 1;
+            }
+        }
+        if (a2SubGood != 0) {
+            if (bread(a2SubGood + 0x21) != 64 || bread(a2SubGood + 0x97) != 2) a2GoodDrifted = 1;
+            if (T.isAliveUnit(a2GoodEnemy) == 0 || dwread(a2GoodEnemy + 0x08) < a2GoodHp0) a2GoodDrifted = 1;
+        }
+        if ((a2ContrastT >= 28 && act2BadDrift == 1) || a2ContrastT >= 48) {
+            if (a2GoodDrifted == 0) a2GoodHeld = 1;
+            a2ResetMode = 1;
+            a2WantReset = 1;
+        }
+    } else if (a2Step == 5) {
+        // 2B: 차체 선회 완료 후 남쪽 전방 표적 직사 처치 확인
+        if (T.isAliveUnit(a2GoodEnemy) == 0) {
+            if (a2GoodHeld == 1) act2GoodFire = 1;
+            a2StallT1 = spawnPtr(UID_ZEALOT, P3, 1120, 1024);
+            holdHere(a2StallT1);
+            a2StallPhaseT = 0;
+            a2Step = 6;
+        } else if (actT > 180) {
+            if (a2GoodHeld == 1 && dwread(a2GoodEnemy + 0x08) < a2GoodHp0) act2GoodFire = 1;
+            a2StallT1 = spawnPtr(UID_ZEALOT, P3, 1120, 1024);
+            holdHere(a2StallT1);
+            a2StallPhaseT = 0;
+            a2Step = 6;
+        }
+    } else if (a2Step == 6) {
+        a2StallPhaseT += 1;
+        if (a2SubGood != 0 && bread(a2SubGood + 0x4D) == T.ORDER_TURRET_ATTACK && dwread(a2SubGood + 0x5C) == a2StallT1) {
+            issueOrder(a2StallT1, 6, 0, 1248, 928);
+            a2FrontT2 = spawnPtr(UID_ZERGLING, P3, 1120, 1040);
+            freezeMove(a2FrontT2);
+            holdHere(a2FrontT2);
+            if (a2FrontT2 != 0) a2FrontT2Hp0 = dwread(a2FrontT2 + 0x08);
+            a2StallHold = 0;
+            a2Step = 7;
+        } else if (a2StallPhaseT > 40 && a2SubGood != 0 && a2StallT1 != 0) {
+            issueOrder(a2SubGood, T.ORDER_TURRET_ATTACK, a2StallT1, wread(a2StallT1 + 0x28), wread(a2StallT1 + 0x2A));
+        }
+    } else if (a2Step == 7) {
+        if (T.isAliveUnit(a2StallT1) == 1) {
+            if (absDiff(wread(a2StallT1 + 0x28), 1248) <= 24 && absDiff(wread(a2StallT1 + 0x2A), 928) <= 24) {
+                freezeMove(a2StallT1);
+                holdHere(a2StallT1);
+            }
+            if (T.isOutsideCone(a2SubGood, a2StallT1) == 1 && bread(a2SubGood + 0x55) == 0) {
+                a2StallHold += 1;
+                if (a2StallHold >= 15) {
+                    if (bread(a2SubGood + 0x4D) == T.ORDER_TURRET_ATTACK && dwread(a2SubGood + 0x5C) == a2StallT1) {
+                        if (T.isAliveUnit(a2FrontT2) == 1 && dwread(a2FrontT2 + 0x08) == a2FrontT2Hp0) {
+                            a2StallObserved = 1;
+                        }
+                    }
+                    a2ResetMode = 2;
+                    a2WantReset = 1;
+                }
+            }
+        }
+        if (isMulti != 0 && replay == 0 && actT > 320) startAct(3);
+    } else if (a2Step == 8) {
+        if (T.isAliveUnit(a2FrontT2) == 0 || dwread(a2FrontT2 + 0x08) < a2FrontT2Hp0) {
+            if (a2StallObserved == 1 && a2ResetFreed == 1) act2StallReset = 1;
+            a2EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a2EndHold >= 24) startAct(3);
+        } else if (isMulti != 0 && replay == 0 && actT > 360) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3: 일방향 포톤 캐논 (지상/공중 각도 16 축소 + +0x97=2 고정 + 원복) ----
+function runAct3() {
+    if (a3Step == 0) {
+        makeInvincible(spawnPtr(UID_PYLON, P1, 1024, 848));
+        a3Cannon = spawnPtr(UID_CANNON, P1, 1024, 944);
+        makeInvincible(a3Cannon);
+        a3SpawnT = actT;
+        a3Step = 1;
+    } else if (a3Step == 1) {
+        if (actT >= a3SpawnT + 2 && a3Cannon != 0 && (dwread(a3Cannon + 0xDC) & 0x400) == 0) {
+            a3WantArm = 1;
+        }
+    } else if (a3Step == 2) {
+        a3RearGnd = spawnPtr(UID_ZERGLING, P3, 864, 944);
+        a3RearAir = spawnPtr(UID_WRAITH, P3, 864, 912);
+        if (a3RearGnd != 0) {
+            a3RearGndHp = dwread(a3RearGnd + 0x08);
+            issueOrder(a3RearGnd, 10, a3Cannon, 1024, 944);
+        }
+        if (a3RearAir != 0) {
+            a3RearAirHp = dwread(a3RearAir + 0x08);
+            issueOrder(a3RearAir, 6, 0, 936, 912);
+        }
+        a3RearT = 0;
+        a3RearFail = 0;
+        a3Step = 3;
+    } else if (a3Step == 3) {
+        a3RearT += 1;
+        if (T.isAliveUnit(a3RearAir) == 1) {
+            if (absDiff(wread(a3RearAir + 0x28), 936) <= 20 && absDiff(wread(a3RearAir + 0x2A), 912) <= 20) {
+                freezeMove(a3RearAir);
+                holdHere(a3RearAir);
+            }
+        }
+        if (a3Cannon != 0) {
+            if (bread(a3Cannon + 0x21) != 64 || bread(a3Cannon + 0x97) != 2) a3RearFail = 1;
+            if (dwread(a3Cannon + 0x5C) != 0 || bread(a3Cannon + 0x55) != 0 || bread(a3Cannon + 0x56) != 0) a3RearFail = 1;
+        }
+        if (T.isAliveUnit(a3RearGnd) == 0 || dwread(a3RearGnd + 0x08) < a3RearGndHp) a3RearFail = 1;
+        if (T.isAliveUnit(a3RearAir) == 0 || dwread(a3RearAir + 0x08) < a3RearAirHp) a3RearFail = 1;
+        if (a3RearT >= 52) {
+            if (a3RearFail == 0) act3RearBlind = 1;
+            a3FrontGnd = spawnPtr(UID_ZERGLING, P3, 1168, 944);
+            a3FrontAir = spawnPtr(UID_WRAITH, P3, 1184, 928);
+            freezeMove(a3FrontGnd);
+            holdHere(a3FrontGnd);
+            freezeMove(a3FrontAir);
+            holdHere(a3FrontAir);
+            if (a3FrontGnd != 0) a3FrontGndHp = dwread(a3FrontGnd + 0x08);
+            if (a3FrontAir != 0) a3FrontAirHp = dwread(a3FrontAir + 0x08);
+            a3FrontGndHit = 0;
+            a3FrontAirHit = 0;
+            a3Step = 4;
+        }
+    } else if (a3Step == 4) {
+        if (a3FrontGndHit == 0 && (T.isAliveUnit(a3FrontGnd) == 0 || dwread(a3FrontGnd + 0x08) < a3FrontGndHp)) {
+            a3FrontGndHit = 1;
+        }
+        if (a3FrontAirHit == 0 && (T.isAliveUnit(a3FrontAir) == 0 || dwread(a3FrontAir + 0x08) < a3FrontAirHp)) {
+            a3FrontAirHit = 1;
+        }
+        act3FrontHits = a3FrontGndHit + a3FrontAirHit;
+        if (act3FrontHits == 2) {
+            a3EndHold += 1;
+            if (a3EndHold >= 24) {
+                a3WantRestore = 1;
+                a3Step = 5;
+            }
+        } else if (actT > 260) {
+            a3WantRestore = 1;
+            a3Step = 5;
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 (Deaths P8 219 == 1, 1인 전용, 독립 4분면 격리) ----
+function actsPassed() {
+    if (act1BlindOk != 2 || act1FrontOk != 2) return 0;
+    if (act2BadDrift != 1 || act2GoodFire != 1 || act2StallReset != 1) return 0;
+    if (act3RearBlind != 1 || act3FrontHits != 2) return 0;
+    return 1;
+}
+
+function stressSetup() {
+    ensureCannonRestored();
+    clearArenaUnits();
+    b1Done = 0;
+    stGuardRejAllOk = 0;
+
+    b2Phase = 1;
+    b2T = 0;
+    stTurret = 0;
+    stAirTgt = 0;
+    stAirHp0 = 0;
+    stGol = 0;
+    stSiege = 0;
+    stOobBlindOk = 0;
+    stGolLockOk = 0;
+    stSiegeRelockOk = 0;
+
+    b3Phase = 1;
+    b3T = 0;
+    stTank = 0;
+    stTankSub = 0;
+    stE1 = 0;
+    stE2 = 0;
+    stE2Hp0 = 0;
+    stStallWait = 0;
+    stStallDetected = 0;
+    stStallFreed = 0;
+    stStallBitOk = 0;
+}
+
+// Bit 1 (북부 640..992, 384): 가드 2 금지 목록 6종 거부 및 허용 2종 수락 확인 뒤 즉시 정리
+function tickStressBit1() {
+    if (b1Done == 1) return;
+    const uTur = spawnPtr(UID_TURRET, P1, 640, 384);
+    const uVal = spawnPtr(UID_VALKYRIE, P1, 688, 384);
+    const uCor = spawnPtr(UID_CORSAIR, P1, 736, 384);
+    const uSco = spawnPtr(UID_SCOURGE, P1, 784, 384);
+    const uDev = spawnPtr(UID_DEVOURER, P1, 832, 384);
+    const uLur = spawnPtr(UID_LURKER, P1, 880, 384);
+    const uMar = spawnPtr(UID_MARINE, P1, 928, 384);
+    const uTnk = spawnPtr(UID_TANK, P1, 976, 384);
+
+    var rej = 0;
+    if (uTur != 0) { const d = dwread(uTur + 0xDC); if (T.canApplyConeLock(uTur) == 0 && T.lockTowerCone(uTur, 64) == 0 && dwread(uTur + 0xDC) == d) rej += 1; }
+    if (uVal != 0) { const d = dwread(uVal + 0xDC); if (T.canApplyConeLock(uVal) == 0 && T.lockMobileCone(uVal) == 0 && dwread(uVal + 0xDC) == d) rej += 1; }
+    if (uCor != 0) { const d = dwread(uCor + 0xDC); if (T.canApplyConeLock(uCor) == 0 && T.lockMobileCone(uCor) == 0 && dwread(uCor + 0xDC) == d) rej += 1; }
+    if (uSco != 0) { const d = dwread(uSco + 0xDC); if (T.canApplyConeLock(uSco) == 0 && T.lockMobileCone(uSco) == 0 && dwread(uSco + 0xDC) == d) rej += 1; }
+    if (uDev != 0) { const d = dwread(uDev + 0xDC); if (T.canApplyConeLock(uDev) == 0 && T.lockMobileCone(uDev) == 0 && dwread(uDev + 0xDC) == d) rej += 1; }
+    if (uLur != 0) { const d = dwread(uLur + 0xDC); if (T.canApplyConeLock(uLur) == 0 && T.lockMobileCone(uLur) == 0 && dwread(uLur + 0xDC) == d) rej += 1; }
+
+    var acc = 0;
+    if (uMar != 0 && T.canApplyConeLock(uMar) == 1) acc += 1;
+    if (uTnk != 0 && T.canApplyConeLock(uTnk) == 1) acc += 1;
+
+    if (rej == 6 && acc == 2) stGuardRejAllOk = 1;
+
+    setloc(LOC_SRC, 576, 320, 1056, 448);
+    RemoveUnitAt(All, "(any unit)", LOC_SRC, P1);
+    b1Done = 1;
+}
+
+// Bit 2: 북동(1568, 384) 미사일 터렛 OOB 음성 대조 + 남서(384..512, 1600) 골리앗 고정포탑 및 시즈 변신 재잠금
+function tickStressBit2() {
+    b2T += 1;
+    if (b2Phase == 1) {
+        stTurret = spawnPtr(UID_TURRET, P1, 1568, 384);
+        makeInvincible(stTurret);
+        if (stTurret != 0) {
+            const tx = wread(stTurret + 0x28);
+            const ty = wread(stTurret + 0x2A);
+            bwrite(stTurret + 0x21, 64);
+            bwrite(stTurret + 0x23, 64);
+            bwrite(stTurret + 0x4A, 64);
+            bwrite(stTurret + 0x4B, 64);
+            wwrite(stTurret + 0x1C, tx);
+            wwrite(stTurret + 0x1E, ty);
+            dwwrite(stTurret + 0xDC, dwread(stTurret + 0xDC) & T.MASK_CLEAR_CAN_TURN);
+            bwrite(stTurret + 0x97, 2);
+        }
+        stAirTgt = spawnPtr(UID_WRAITH, P3, 1664, 400);
+        freezeMove(stAirTgt);
+        holdHere(stAirTgt);
+        if (stAirTgt != 0) stAirHp0 = dwread(stAirTgt + 0x08);
+
+        stGol = spawnPtr(UID_GOLIATH, P1, 384, 1600);
+        stSiege = spawnPtr(UID_TANK, P1, 512, 1600);
+        makeInvincible(stGol);
+        makeInvincible(stSiege);
+        T.setStaticFacing(stGol, 64);
+        T.setStaticFacing(stSiege, 64);
+        b2T = 0;
+        b2Phase = 2;
+    } else if (b2Phase == 2) {
+        if (b2T >= 3) {
+            T.lockTurretCone(stGol);
+            T.lockTurretCone(stSiege);
+            b2T = 0;
+            b2Phase = 3;
+        }
+    } else if (b2Phase == 3) {
+        if (b2T >= 3) {
+            const gSub = T.getTurretSubunit(stGol);
+            if (gSub != 0 && (dwread(gSub + 0xDC) & T.FLAG_CAN_TURN) == 0 && bread(gSub + 0x97) == 2) {
+                stGolLockOk = 1;
+            }
+            if (stSiege != 0) {
+                issueOrder(stSiege, T.ORDER_SIEGE_MODE, 0, wread(stSiege + 0x28), wread(stSiege + 0x2A));
+            }
+            b2T = 0;
+            b2Phase = 4;
+        }
+    } else if (b2Phase == 4) {
+        T.maintainSiegeConeLock(stSiege);
+        if (b2T == 32 && stTurret != 0 && T.isAliveUnit(stAirTgt) == 1) {
+            if (dwread(stTurret + 0x5C) == 0 && bread(stTurret + 0x56) == 0 && dwread(stAirTgt + 0x08) == stAirHp0) {
+                stOobBlindOk = 1;
+            }
+        }
+        if (stSiege != 0 && wread(stSiege + 0x64) == UID_SIEGE_MODE && bread(stSiege + 0x4D) != T.ORDER_SIEGE_MODE) {
+            const sSub = T.getTurretSubunit(stSiege);
+            if (sSub != 0 && (dwread(sSub + 0xDC) & T.FLAG_CAN_TURN) == 0 && bread(sSub + 0x97) == 2) {
+                stSiegeRelockOk = 1;
+                if (stOobBlindOk == 1 || b2T >= 36) b2Phase = 5;
+            }
+        }
+        if (b2T > 160) b2Phase = 5;
+    }
+}
+
+// Bit 3 (남동 1504..1616, 1584..1696): 가드 4 오더 22 원뿔 이탈 교착 감지 및 즉시 해방 + 새 전방 표적 재포착
+function tickStressBit3() {
+    b3T += 1;
+    if (b3Phase == 1) {
+        stTank = spawnPtr(UID_TANK, P1, 1504, 1696);
+        makeInvincible(stTank);
+        stTankSub = T.getTurretSubunit(stTank);
+        T.setStaticFacing(stTank, 64);
+        b3T = 0;
+        b3Phase = 2;
+    } else if (b3Phase == 2) {
+        if (b3T >= 3) {
+            T.lockTurretCone(stTank);
+            b3T = 0;
+            b3Phase = 3;
+        }
+    } else if (b3Phase == 3) {
+        if (b3T >= 3 && stTankSub != 0 && bread(stTankSub + 0x97) == 2) {
+            stE1 = spawnPtr(UID_ZEALOT, P3, 1616, 1696);
+            holdHere(stE1);
+            b3T = 0;
+            b3Phase = 4;
+        }
+    } else if (b3Phase == 4) {
+        if (stTankSub != 0 && bread(stTankSub + 0x4D) == T.ORDER_TURRET_ATTACK && dwread(stTankSub + 0x5C) == stE1) {
+            issueOrder(stE1, 6, 0, 1504, 1584);
+            stE2 = spawnPtr(UID_ZERGLING, P3, 1616, 1696);
+            freezeMove(stE2);
+            holdHere(stE2);
+            if (stE2 != 0) stE2Hp0 = dwread(stE2 + 0x08);
+            stStallWait = 0;
+            b3T = 0;
+            b3Phase = 5;
+        } else if (b3T > 35 && stTankSub != 0 && stE1 != 0) {
+            issueOrder(stTankSub, T.ORDER_TURRET_ATTACK, stE1, wread(stE1 + 0x28), wread(stE1 + 0x2A));
+        }
+    } else if (b3Phase == 5) {
+        if (T.isAliveUnit(stE1) == 1) {
+            if (absDiff(wread(stE1 + 0x28), 1504) <= 24 && absDiff(wread(stE1 + 0x2A), 1584) <= 24) {
+                freezeMove(stE1);
+                holdHere(stE1);
+            }
+            if (T.isOutsideCone(stTankSub, stE1) == 1 && bread(stTankSub + 0x55) == 0) {
+                stStallWait += 1;
+                if (stStallWait >= 15) {
+                    if (bread(stTankSub + 0x4D) == T.ORDER_TURRET_ATTACK && dwread(stTankSub + 0x5C) == stE1) {
+                        if (T.isAliveUnit(stE2) == 1 && dwread(stE2 + 0x08) == stE2Hp0) {
+                            stStallDetected = 1;
+                        }
+                    }
+                    const freed = T.resetStalledTurret(stTank);
+                    if (freed == 1 && bread(stTankSub + 0x4D) == T.ORDER_TURRET_GUARD && dwread(stTankSub + 0x5C) == 0) {
+                        stStallFreed = 1;
+                    }
+                    b3T = 0;
+                    b3Phase = 6;
+                }
+            }
+        }
+        if (b3T > 160) b3Phase = 7;
+    } else if (b3Phase == 6) {
+        if (T.isAliveUnit(stE2) == 0 || dwread(stE2 + 0x08) < stE2Hp0) {
+            if (stStallDetected == 1 && stStallFreed == 1) stStallBitOk = 1;
+            b3Phase = 7;
+        } else if (b3T > 64) {
+            b3Phase = 7;
+        }
+    }
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stressActs == 1 && checkDatClean() == 1) m = m | 1;
+    if (stGuardRejAllOk == 1) m = m | 2;
+    if (stOobBlindOk == 1 && stGolLockOk == 1 && stSiegeRelockOk == 1) m = m | 4;
+    if (stStallBitOk == 1) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressPass = 1;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    if (stressT == 1) {
+        stressActs = actsPassed();
+        stressSetup();
+    }
+    tickStressBit1();
+    tickStressBit2();
+    tickStressBit3();
+    if (b1Done == 1 && b2Phase >= 5 && b3Phase >= 7) finalizeStress();
+    else if (stressT > 420) finalizeStress();
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function wantsAct1Arm() { return a1WantArm; }
+function act1Sentry() { return a1Sentry; }
+function act1Patrol() { return a1Patrol; }
+function onAct1Armed() {
+    a1WantArm = 0;
+    a1Step = 2;
+}
+
+function wantsAct2Lock() { return a2WantLock; }
+function act2GoodTank() { return a2TankGood; }
+function onAct2Locked(ok) {
+    a2WantLock = 0;
+    if (ok == 1) a2Step = 3;
+}
+
+function wantsAct2Reset() { return a2WantReset; }
+function onAct2Reset(freed) {
+    a2WantReset = 0;
+    if (a2ResetMode == 1) {
+        issueOrder(a2TankGood, 6, 0, 1120, 896);
+        a2Step = 5;
+    } else if (a2ResetMode == 2) {
+        if (freed == 1 && a2SubGood != 0 && bread(a2SubGood + 0x4D) == T.ORDER_TURRET_GUARD && dwread(a2SubGood + 0x5C) == 0) {
+            a2ResetFreed = 1;
+        }
+        a2Step = 8;
+    }
+}
+
+function wantsAct3Arm() { return a3WantArm; }
+function act3Cannon() { return a3Cannon; }
+function onAct3Armed(tok, ok) {
+    a3WantArm = 0;
+    a3SavedTok = tok;
+    a3ArmedDat = 1;
+    if (ok == 1) a3Step = 2;
+}
+
+function wantsAct3Restore() { return a3WantRestore; }
+function act3SavedToken() { return a3SavedTok; }
+function onAct3Restored() {
+    a3WantRestore = 0;
+    a3ArmedDat = 0;
+    if (syncRng == 0) syncRng = dwread(0x51CA14);
+    if (isMulti != 0) enterSandbox();
+}
+
+function isSandboxActive() {
+    if (act == 4 && Deaths(P8, Exactly, 0, 219)) return 1;
+    return 0;
+}
+function sandboxTank() { return sbTank; }
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if ((act == 1 || act == 2) && a3ArmedDat == 0 && t > 2) {
+        if (wepAngleSum() != wepAngleBase) dat02Bad = 1;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1BlindOk, 202);
+    SetDeaths(P8, SetTo, act1FrontOk, 203);
+    SetDeaths(P8, SetTo, act2BadDrift, 204);
+    SetDeaths(P8, SetTo, act2GoodFire, 205);
+    SetDeaths(P8, SetTo, act2StallReset, 206);
+    SetDeaths(P8, SetTo, act3RearBlind, 207);
+    SetDeaths(P8, SetTo, act3FrontHits, 208);
+    SetDeaths(P8, SetTo, checkDatClean(), 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(0x51CA14);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Guard and recovery checks  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Air-only block, turret relock, and cone-exit stall reset running");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing native attack-cone lock demonstration");
+        printAt(9, "\x04Stealth guards, fixed-turret assault gun, and one-way cannon");
+        printAt(10, "\x07[J] Stealth Guards   \x04[K] Assault Gun   [L] One-Way Cannon");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Stealth Sentry 45-Deg Cone  \x07Blind: {}/2  Alert: {}/2", act1BlindOk, act1FrontOk);
+        printAt(9, "\x04Hold and patrol guards ignore rear intruders and fire inside front cone");
+        printAt(10, "\x07[J] Stealth Guards   \x04[K] Assault Gun   [L] One-Way Cannon");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Fixed-Turret Assault Gun  \x07Drift:{}  HullAim:{}  Reset:{}", act2BadDrift, act2GoodFire, act2StallReset);
+        printAt(9, "\x04Left tank drifts without state lock; right tank aims strictly by hull turn");
+        printAt(10, "\x04[J] Stealth Guards   \x07[K] Assault Gun   \x04[L] One-Way Cannon");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04One-Way Photon Cannon  \x07Rear Safe:{}  Front Hits:{}/2", act3RearBlind, act3FrontHits);
+        printAt(9, "\x04West rear attackers go ignored while East ground and air targets get hit");
+        printAt(10, "\x04[J] Stealth Guards   [K] Assault Gun   \x07[L] One-Way Cannon");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Pivot the assault gun hull to aim, or sneak behind the east-facing sentry");
+        printAt(10, "\x07[J] Stealth Guards   [K] Assault Gun   [L] One-Way Cannon");
+    }
+    setcurpl(cp);
+}

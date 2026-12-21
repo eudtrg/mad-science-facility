@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-175","table":"orders","index":175,"name":"Idle (Medic)","does":"Medic의 대기. 치료할 유닛을 찾으면 그쪽으로 감","ends":"치료할 유닛을 찾으면 Use Ability (Heal)(176)으로 넘어감. AI 유닛은 경우에 따라 Script (Computer)(156)이나 Return To Base (Computer)(163)으로 넘어감","runs":"9프레임마다"}

@@ -1,0 +1,8 @@
+[main]
+input: charon-sprol505-projectile-fx-split-base.scx
+output: charon-sprol505-projectile-fx-split.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

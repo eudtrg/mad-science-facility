@@ -1,0 +1,8 @@
+[main]
+input: aiscript-areatown-human-shield-recall-base.scx
+output: aiscript-areatown-human-shield-recall.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

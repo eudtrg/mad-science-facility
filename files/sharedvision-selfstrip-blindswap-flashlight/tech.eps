@@ -1,0 +1,118 @@
+// sharedvision-selfstrip-blindswap-flashlight: 전역 DAT 0B · 빈 슬롯 0개 시야 교차 스왑 · 완전 암전 · 개체 손전등
+// 핵심 주소:
+//   - Game+0xFC (0x57F1EC + p*4, 4B): 플레이어별 공유 시야 마스크 (항상 < 0x100 마스크)
+//   - CUnit+0x121 (1B): 패러사이트 플래그 기반 0-슬롯 화이트리스트 손전등
+//   - 0x51CE98 (4B): 안개 갱신 카운터 (1 기록으로 다음 프레임 즉시 반영)
+
+const SHARED_VIS_BASE = 0x57F1EC;
+const FOG_TICK        = 0x51CE98;
+const CUNIT_BASE      = 0x59CCA8;
+const CUNIT_END       = 0x6283E8;
+const CUNIT_STRIDE    = 336;
+
+const MAX_PLAYERS     = 8;
+const VIS_MASK_LIMIT  = 0xFF;
+
+// 살아 있는 정상 CUnit 포인터인지 경계·정렬·오더·HP·스프라이트로 검증한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 동기 구간에서 다음 프레임 앞단 안개 재계산을 즉시 예약한다
+function commitFog() {
+    dwwrite(FOG_TICK, 1);
+}
+
+// 플레이어(0..7)의 현재 공유 시야 마스크를 읽는다
+function readSharedVision(player) {
+    if (player >= MAX_PLAYERS) return 0;
+    return dwread(SHARED_VIS_BASE + player * 4);
+}
+
+// 플레이어(0..7)의 공유 시야 마스크를 < 0x100 가드로 기록한다 (묶음 변경 후 commitFog 별도 호출용)
+function setSharedVisionRaw(player, mask) {
+    if (player >= MAX_PLAYERS) return 0;
+    dwwrite(SHARED_VIS_BASE + player * 4, mask & VIS_MASK_LIMIT);
+    return 1;
+}
+
+// 플레이어(0..7)의 공유 시야 마스크를 기록하고 1틱 안개 커밋까지 한 번에 수행한다
+function setSharedVision(player, mask) {
+    if (setSharedVisionRaw(player, mask) == 0) return 0;
+    commitFog();
+    return 1;
+}
+
+// 멀티플레이 외교 창(F11) 덮어쓰기를 막기 위해 값이 어긋났을 때만 재기록 후 안개를 커밋한다
+function maintainSharedVision(player, mask) {
+    if (player >= MAX_PLAYERS) return 0;
+    const safeMask = mask & VIS_MASK_LIMIT;
+    const addr = SHARED_VIS_BASE + player * 4;
+    if (dwread(addr) != safeMask) {
+        dwwrite(addr, safeMask);
+        commitFog();
+        return 1;
+    }
+    return 0;
+}
+
+// 두 플레이어의 자기 시야 비트를 제거하고 상대 비트만 교차 배정한다
+function applyCrossSwap(playerA, playerB) {
+    if (playerA >= MAX_PLAYERS || playerB >= MAX_PLAYERS) return 0;
+    const maskForA = (1 << playerB) & VIS_MASK_LIMIT;
+    const maskForB = (1 << playerA) & VIS_MASK_LIMIT;
+    dwwrite(SHARED_VIS_BASE + playerA * 4, maskForA);
+    dwwrite(SHARED_VIS_BASE + playerB * 4, maskForB);
+    commitFog();
+    return 1;
+}
+
+// 대상 플레이어의 공유 시야 마스크를 0으로 내려 전 유닛 지형 시야를 0으로 만든다
+function applyBlackout(player) {
+    if (player >= MAX_PLAYERS) return 0;
+    dwwrite(SHARED_VIS_BASE + player * 4, 0);
+    commitFog();
+    return 1;
+}
+
+// 지정한 플레이어의 자기 시야 비트만 정상 복구한다
+function restoreOwnVision(player) {
+    if (player >= MAX_PLAYERS) return 0;
+    dwwrite(SHARED_VIS_BASE + player * 4, (1 << player) & VIS_MASK_LIMIT);
+    commitFog();
+    return 1;
+}
+
+// 완전 암전 상태에서 특정 유닛 1기에만 viewerMask 대상 화이트리스트 시야(손전등)를 켠다
+function setFlashlight(u, viewerMask) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x121, viewerMask & VIS_MASK_LIMIT);
+    commitFog();
+    return 1;
+}
+
+// 유닛의 화이트리스트 손전등 플래그를 끄고 안개를 즉시 재계산한다
+function clearFlashlight(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x121, 0);
+    commitFog();
+    return 1;
+}
+
+// 유닛의 현재 손전등(패러사이트) 비트마스크를 읽는다
+function readFlashlight(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return bread(u + 0x121);
+}
+
+// 은폐 대상 유닛이 지정 플레이어(0..7)의 디텍터에 탐지되었는지 CUnit+0xE4 비트로 확인한다
+function isDetectedBy(u, player) {
+    if (isAliveUnit(u) == 0 || player >= MAX_PLAYERS) return 0;
+    if ((dwread(u + 0xE4) & (1 << player)) != 0) return 1;
+    return 0;
+}

@@ -1,0 +1,75 @@
+// 방향 0x00 또는 0xFC 하나로 땅에 앉은 건물을 좌우 반전한다. 프레임이 1장뿐인 건물도 GRP 범위 안에서 뒤집힌다.
+// images.dat[1](회전 그래픽 표지, 이미지 번호당 1B)은 이미지가 생길 때 한 번만 이미지 쪽 표지로 복사된다.
+// 표지가 켜진 이미지는 방향을 (dir + 4) >> 3 칸(0..32)으로 나눠 16칸을 넘으면 (32 - 칸) 프레임을 좌우 반전해 그리므로,
+// 방향 0xFC..0xFF(32칸)는 프레임 0 + 반전, 0x00..0x03(0칸)은 프레임 0 그대로다.
+// 건물 Init은 그림자 이미지도 함께 만들므로 본체와 그림자 표지를 생성 직전에 켜고 생성 직후 같은 트리거에서 끈다.
+
+const IMAGES_TURNS = 0x66E860;      // images.dat[1], 1B x 999
+const MAX_IMAGE_ID = 999;
+const NO_SHADOW_IMG = 0xFFFF;       // 그림자 이미지가 없을 때 넘기는 값
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_LAST = 0x628298;
+const DIR_NORMAL = 0x00;
+const DIR_MIRROR = 0xFC;
+const MOVE_STATE_COMMIT = 5;        // CUnit+0x97: 이번 프레임 방향을 스프라이트 전 이미지에 반영
+const MOVE_STATE_RESTORE = 2;       // 정지 건물 휴면 상태 2를 직접 써서 CanTurn=1 건물(포톤 캐논)의 0->5 복귀를 차단한다
+
+// 땅에 내려앉아 멈춰 있는 건물이면 1
+function isLandedBuilding(u) {
+    if (u < CUNIT_BASE || u > CUNIT_LAST) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x06) != 0x02) return 0;   // 착지 건물 비트 켜짐, 공중 비트 꺼짐
+    if ((bread(u + 0x20) & 2) != 0) return 0;          // 이동 중인 유닛 제외
+    return 1;
+}
+
+// 프레임 0을 쓰는 방향(0x00, 0xFC..0xFF)만 그대로 돌려주고, 나머지는 거부 표지 0xFFFF
+function sanitizeMirrorDir(dir) {
+    if (dir == DIR_NORMAL) return dir;
+    if (dir >= DIR_MIRROR && dir <= 0xFF) return dir;
+    return 0xFFFF;
+}
+
+// CreateUnit 직전: 본체와 그림자 이미지의 회전 그래픽 표지를 켠다
+function beginTurnsBracket(mainImg, shadowImg) {
+    if (mainImg >= MAX_IMAGE_ID) return 0;
+    if (shadowImg != NO_SHADOW_IMG && shadowImg >= MAX_IMAGE_ID) return 0;
+    bwrite(IMAGES_TURNS + mainImg, 1);
+    if (shadowImg < MAX_IMAGE_ID) bwrite(IMAGES_TURNS + shadowImg, 1);
+    return 1;
+}
+
+// CreateUnit 직후 같은 트리거: 원판 값 0으로 되돌린다
+function endTurnsBracket(mainImg, shadowImg) {
+    if (mainImg >= MAX_IMAGE_ID) return 0;
+    if (shadowImg != NO_SHADOW_IMG && shadowImg >= MAX_IMAGE_ID) return 0;
+    bwrite(IMAGES_TURNS + mainImg, 0);
+    if (shadowImg < MAX_IMAGE_ID) bwrite(IMAGES_TURNS + shadowImg, 0);
+    return 1;
+}
+
+// 방향을 쓰고 이동 상태 5로 이번 프레임에 반영한다. 다음 프레임 finishBuildingMirror를 반드시 부른다
+function commitBuildingMirror(u, dir) {
+    if (isLandedBuilding(u) == 0) return 0;
+    if (sanitizeMirrorDir(dir) > 0xFF) return 0;
+    bwrite(u + 0x21, dir);
+    bwrite(u + 0x97, MOVE_STATE_COMMIT);
+    return 1;
+}
+
+// 커밋 다음 프레임: 이동 상태를 0으로 돌려 공격 표적 쪽으로 방향이 다시 계산되지 않게 한다
+function finishBuildingMirror(u) {
+    if (isLandedBuilding(u) == 0) return 0;
+    if (bread(u + 0x97) != MOVE_STATE_COMMIT) return 0;
+    bwrite(u + 0x97, MOVE_STATE_RESTORE);
+    return 1;
+}
+
+// 지금 원래 방향이면 반전, 아니면 원래 방향으로 커밋한다
+function toggleBuildingMirror(u) {
+    if (isLandedBuilding(u) == 0) return 0;
+    var nextDir = DIR_NORMAL;
+    if (bread(u + 0x21) == DIR_NORMAL) nextDir = DIR_MIRROR;
+    return commitBuildingMirror(u, nextDir);
+}

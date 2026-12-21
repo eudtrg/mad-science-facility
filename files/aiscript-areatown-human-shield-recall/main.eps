@@ -1,0 +1,72 @@
+// aiscript-areatown-human-shield-recall: 인간 프로토스 실드 배터리 자동 귀환 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initAreatownTail();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 배터리 1기 3x2 외과 실행 -> 사방 부상 5기 자동 귀환과 분대 집결
+    if (S.wantsAct1Attach() == 1) {
+        if (T.boxBattery3x2(S.aiLoc(), S.act1Battery()) == 1) {
+            T.attachBatteryAreatown(S.aiLoc());
+        }
+        S.onAct1Attached();
+    }
+    if (S.wantsAct1Enable() == 1) {
+        T.setBatteryRecallEnabled(S.act1Battery(), 1);
+        S.onAct1Enabled();
+    }
+
+    // 막 2: OFF(오더 23) 수동 이동 보존 대조 -> ON(오더 156) 전환 즉시 자동 귀환
+    if (S.wantsAct2Attach() == 1) {
+        if (T.boxBattery3x2(S.aiLoc(), S.act2Battery()) == 1) {
+            T.attachBatteryAreatown(S.aiLoc());
+        }
+        S.onAct2Attached();
+    }
+    if (S.wantsAct2Off() == 1) {
+        T.setBatteryRecallEnabled(S.act2Battery(), 0);
+        S.onAct2OffApplied();
+    }
+    if (S.wantsAct2On() == 1) {
+        T.setBatteryRecallEnabled(S.act2Battery(), 1);
+        S.onAct2OnApplied();
+    }
+
+    // 막 3: 3기 안전 회수 + 헤드오브라인 교착 대조용 배터리 3x2 외과 부착 및 가동
+    if (S.wantsAct3AttachCleanup() == 1) {
+        if (T.boxBattery3x2(S.aiLoc(), S.act3BatKill()) == 1) T.attachBatteryAreatown(S.aiLoc());
+        if (T.boxBattery3x2(S.aiLoc(), S.act3BatRem()) == 1)  T.attachBatteryAreatown(S.aiLoc());
+        if (T.boxBattery3x2(S.aiLoc(), S.act3BatGive()) == 1) T.attachBatteryAreatown(S.aiLoc());
+        S.onAct3CleanupAttached();
+    }
+    if (S.wantsAct3EnableCleanup() == 1) {
+        T.setBatteryRecallEnabled(S.act3BatKill(), 1);
+        T.setBatteryRecallEnabled(S.act3BatRem(), 1);
+        T.setBatteryRecallEnabled(S.act3BatGive(), 1);
+        S.onAct3CleanupEnabled();
+    }
+    if (S.wantsAct3AttachHol() == 1) {
+        if (T.boxBattery3x2(S.aiLoc(), S.act3BatHol()) == 1) {
+            T.attachBatteryAreatown(S.aiLoc());
+        }
+        S.onAct3HolAttached();
+    }
+    if (S.wantsAct3EnableHol() == 1) {
+        T.setBatteryRecallEnabled(S.act3BatHol(), 1);
+        S.onAct3HolEnabled();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

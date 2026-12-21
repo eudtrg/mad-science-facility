@@ -1,0 +1,40 @@
+// 키카드 역장 관문 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 빨강(P1)과 파랑(P2)은 서로 동맹
+    T.setPlayerAlliance(0, 1, 1);
+    T.setPlayerAlliance(1, 0, 1);
+    // 기본 장면: 빨강은 통과, 파랑은 막힘
+    T.setGateAccess(0, T.DEFAULT_GATE_CH, 1);
+    T.setGateAccess(1, T.DEFAULT_GATE_CH, 0);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 빨강 통과
+    if (S.pressedRedPass() == 1) {
+        T.setGateAccess(0, T.DEFAULT_GATE_CH, 1);
+        T.setGateAccess(1, T.DEFAULT_GATE_CH, 0);
+        S.startScene(1);
+    }
+    // [K] 파랑 통과로 뒤집기
+    if (S.pressedBluePass() == 1) {
+        T.setGateAccess(0, T.DEFAULT_GATE_CH, 0);
+        T.setGateAccess(1, T.DEFAULT_GATE_CH, 1);
+        S.startScene(2);
+    }
+    // [L] 처음으로
+    if (S.pressedReset() == 1) {
+        T.setGateAccess(0, T.DEFAULT_GATE_CH, 1);
+        T.setGateAccess(1, T.DEFAULT_GATE_CH, 0);
+        S.resetStage();
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

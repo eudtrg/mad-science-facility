@@ -1,0 +1,192 @@
+// nonbuilding-cmdcard-multimorph: 비건물 영웅 유닛의 네이티브 커맨드카드 다중 변신 트리 (cmd_Train 큐 + Order 42)
+// 핵심:
+//   1) 프레임 >= 2에 unit_req_table(0x514178)과 s_button(0x5187E8)을 패치한다 (프레임 1 쓰기는 엔진 초기화에 덮어써짐).
+//   2) 마린(0)·파이어뱃(32)·고스트(1)에 Zerg 플래그(units.dat[44]|=1), buildTime=0(units.dat[42]), construction_image=0(units.dat[4]) 설정.
+//   3) 유저가 커맨드카드 훈련 버튼을 클릭하면 엔진이 자원·보급·요구조건을 네이티브 검사해 CUnit+0x98[slot]에 기록하고,
+//      비건물 보조오더 0x26은 영구 NO-OP으로 대기하므로, 트리거가 큐 감지 즉시 Order 42(state 2, sig 4)로 1틱 변신시킨다.
+//   4) Ready Sound 표 경계(0..105)와 포탑 보조유닛 금지 가드를 강제해 크래시 0%를 보장한다.
+
+const UNIT_REQ_START    = 0x514178; // unit_req_table (반드시 프레임 >= 2에 기록!)
+const REQ_MARINE_OP     = 0x51417C; // Marine(0)  4워드: FF02 006F FF08 FF05
+const REQ_GHOST_OP      = 0x514188; // Ghost(1)   6워드: FF02 006F FF08 FF05 0075 0070
+const REQ_FIREBAT_OP    = 0x51420E; // Firebat(32) 5워드: FF02 006F FF08 FF05 0070
+const OP_NO_ADDON       = 0xFF0C;   // 1워드 오피코드(애드온 없음 -> 비건물 항상 통과, 0xFFFF 경계 무훼손!)
+const S_BUTTON_BASE     = 0x5187E8; // s_button[uid] 12B x 250
+const CIMAGE_VAR_BASE   = 0x52F568; // 320KB 안전 버튼 배열 버퍼 (원판 공유 버퍼 비침범)
+const CUR_BUTTON_SET    = 0x68C14C; // 현재 명령 카드 강제 갱신 (2B)
+const COMP_UNITS_CNT    = 0x584DE4; // u32[228][12] Completed Units Count (orderState==0 생략 +1 누적 보정)
+
+const UNITS_CONSTR_IMG  = 0x6610B0; // units.dat[4]  construction_image (4B, 0이면 1틱 즉시 완료)
+const UNITS_SUBUNIT1    = 0x6607C0; // units.dat[1]  subunit1 (2B, 228이면 포탑 없음)
+const UNITS_BUILD_TIME  = 0x660428; // units.dat[42] build_time (2B, 0이면 1틱)
+const UNITS_GROUP_FLAGS = 0x6637A0; // units.dat[44] group_flags (1B, bit0 = Zerg)
+const UNITS_FLAGS       = 0x664080; // units.dat[22] 특성 플래그 (4B)
+const UNITS_MINERAL     = 0x663888; // units.dat[40] 광물 비용 (2B)
+const UNITS_GAS         = 0x65FD00; // units.dat[41] 가스 비용 (2B)
+const UNITS_SUPPLY_USE  = 0x663CE8; // units.dat[46] 보급 소비 (1B, half-supply)
+
+const UID_MARINE        = 0;
+const UID_GHOST         = 1;
+const UID_FIREBAT       = 32;
+const UID_NONE          = 228;
+const ORDER_MORPH       = 42;
+const ORDER_NOTHING     = 23;
+
+// 검증된 BW 1.16 논리 버튼 함수 ID
+const FN_COND_ALWAYS    = 0x004282D0;
+const FN_COND_MOVE      = 0x00428670;
+const FN_ACT_MOVE       = 0x00424440;
+const FN_COND_STOP      = 0x00428640;
+const FN_ACT_STOP       = 0x004233F0;
+const FN_COND_ATTACK    = 0x00428610;
+const FN_ACT_ATTACK     = 0x00424380;
+const FN_ACT_PATROL     = 0x00424140;
+const FN_ACT_HOLD       = 0x00423370;
+const FN_COND_UNIT_REQ  = 0x00428E60;
+const FN_ACT_TRAIN      = 0x004234B0;
+
+var reqPatched = 0;
+
+function writeBtn(addr, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    dwwrite(addr + 0,  pos + icon * 65536);
+    dwwrite(addr + 4,  reqFn);
+    dwwrite(addr + 8,  actFn);
+    dwwrite(addr + 12, reqVar + actVar * 65536);
+    dwwrite(addr + 16, enaStr + disStr * 65536);
+}
+
+// unit_req_table의 마린(0)·고스트(1)·파이어뱃(32) 조건 워드만 제자리에서 0xFF0C(애드온 없음)로 치환한다.
+// 0xFFFF 경계를 유지하므로 요구조건 색인표(units.dat[43])가 훼손되지 않고, 비건물도 자원·보급·가용성 검사를 통과한다.
+function unlockMorphUnitReqs() {
+    // Marine(0): 4워드 (0x51417C..0x514182)
+    dwwrite(REQ_MARINE_OP + 0, 0xFF0CFF0C);
+    dwwrite(REQ_MARINE_OP + 4, 0xFF0CFF0C);
+    // Ghost(1): 6워드 (0x514188..0x514192)
+    dwwrite(REQ_GHOST_OP + 0,  0xFF0CFF0C);
+    dwwrite(REQ_GHOST_OP + 4,  0xFF0CFF0C);
+    dwwrite(REQ_GHOST_OP + 8,  0xFF0CFF0C);
+    // Firebat(32): 5워드 (0x51420E..0x514216)
+    wwrite(REQ_FIREBAT_OP + 0, OP_NO_ADDON);
+    dwwrite(REQ_FIREBAT_OP + 2, 0xFF0CFF0C);
+    dwwrite(REQ_FIREBAT_OP + 6, 0xFF0CFF0C);
+    return 3;
+}
+
+function bindMorphCard(uid, bufAddr, btn7Target, btn8Target) {
+    // 1..5 표준 전투 명령 + 7/8 네이티브 변신(Train) 버튼
+    writeBtn(bufAddr + 0,   1, 228, FN_COND_MOVE,     FN_ACT_MOVE,   0,          0,          664, 0);
+    writeBtn(bufAddr + 20,  2, 229, FN_COND_STOP,     FN_ACT_STOP,   0,          0,          665, 0);
+    writeBtn(bufAddr + 40,  3, 230, FN_COND_ATTACK,   FN_ACT_ATTACK, 0,          0,          666, 0);
+    writeBtn(bufAddr + 60,  4, 254, FN_COND_MOVE,     FN_ACT_PATROL, 0,          0,          667, 0);
+    writeBtn(bufAddr + 80,  5, 255, FN_COND_MOVE,     FN_ACT_HOLD,   0,          0,          668, 0);
+    writeBtn(bufAddr + 100, 7, btn7Target, FN_COND_UNIT_REQ, FN_ACT_TRAIN, btn7Target, btn7Target, 600, 0);
+    writeBtn(bufAddr + 120, 8, btn8Target, FN_COND_UNIT_REQ, FN_ACT_TRAIN, btn8Target, btn8Target, 600, 0);
+
+    const row = S_BUTTON_BASE + uid * 12;
+    dwwrite(row + 0, 7);
+    dwwrite(row + 4, bufAddr);
+    dwwrite(row + 8, 0x0000FFFF);
+}
+
+function patchMorphUnitDat(id) {
+    bwrite(UNITS_GROUP_FLAGS + id, bread(UNITS_GROUP_FLAGS + id) | 1);
+    dwwrite(UNITS_CONSTR_IMG + id * 4, 0);
+    wwrite(UNITS_BUILD_TIME + id * 2, 0);
+    wwrite(UNITS_MINERAL + id * 2, 25);
+    wwrite(UNITS_GAS + id * 2, 0);
+    bwrite(UNITS_SUPPLY_USE + id, 2);
+}
+
+// 반드시 프레임 >= 2에 호출한다! (프레임 1 쓰기는 0x514178 엔진 초기화가 덮어씀)
+function initMultiMorphTree(currentFrame) {
+    if (currentFrame < 2) return 0;
+    if (reqPatched != 0) return 1;
+
+    // 1) unit_req_table 제자리 해금 (0 Marine, 1 Ghost, 32 Firebat)
+    if (unlockMorphUnitReqs() < 3) return 0;
+
+    // 2) 3종 유닛 DAT: Zerg 플래그(bit0), 1틱 변신(construction_image=0, build_time=0), 변신 비용(광물 25/가스 0)
+    patchMorphUnitDat(UID_MARINE);
+    patchMorphUnitDat(UID_FIREBAT);
+    patchMorphUnitDat(UID_GHOST);
+
+    // 3) 3종 커스텀 커맨드카드 연결 (CImage VAR 여유 슬롯 사용 -> 원판 공유 버튼셋 무오염)
+    //    Marine(0):  pos 7 -> Firebat(32), pos 8 -> Ghost(1)
+    //    Firebat(32): pos 7 -> Marine(0),  pos 8 -> Ghost(1)
+    //    Ghost(1):   pos 7 -> Marine(0),   pos 8 -> Firebat(32)
+    bindMorphCard(UID_MARINE,  CIMAGE_VAR_BASE + 0,   UID_FIREBAT, UID_GHOST);
+    bindMorphCard(UID_FIREBAT, CIMAGE_VAR_BASE + 256, UID_MARINE,  UID_GHOST);
+    bindMorphCard(UID_GHOST,   CIMAGE_VAR_BASE + 512, UID_MARINE,  UID_FIREBAT);
+
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+    reqPatched = 1;
+    return 1;
+}
+
+// 필수 경계 가드: Ready Sound 표 경계(0..105), 비건물·비보조유닛, 포탑 없음(CUnit+0x70 == 0)
+function canSafeMultiMorph(u, targetUid) {
+    if (u == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 0 || ord == 76) return 0;
+    if (targetUid >= 106) return 0;
+    if (wread(UNITS_SUBUNIT1 + targetUid * 2) != UID_NONE) return 0;
+    const tFlags = dwread(UNITS_FLAGS + targetUid * 4);
+    if (tFlags == 0 || (tFlags & 0x11) != 0) return 0;
+
+    const srcUid = wread(u + 0x64);
+    if (srcUid >= 228) return 0;
+    if ((dwread(UNITS_FLAGS + srcUid * 4) & 0x11) != 0) return 0;
+    if (dwread(u + 0x70) != 0 || wread(UNITS_SUBUNIT1 + srcUid * 2) != UID_NONE) return 0;
+    if ((dwread(u + 0xDC) & 0x471) != 0x001) return 0;
+    return 1;
+}
+
+// CUnit+0x98 훈련 큐를 감시해 비어 있지 않으면(!= 228) 즉시 Order 42(state 2, sig 4)로 1틱 변신시킨다.
+function pollMorphQueue(u) {
+    if (u == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    const slot = bread(u + 0xA4);
+    if (slot >= 5) return 0;
+    const qAddr = u + 0x98 + slot * 2;
+    const targetUid = wread(qAddr);
+    if (targetUid == UID_NONE) return 0;
+    if (targetUid == wread(u + 0x64)) {
+        wwrite(qAddr, UID_NONE);
+        return 0;
+    }
+
+    if (canSafeMultiMorph(u, targetUid) == 0) {
+        wwrite(qAddr, UID_NONE);
+        return 0;
+    }
+
+    // Order 42 상태 2 + 완료 신호 비트 4 주입 (보조오더 0x26 NO-OP 정리 포함)
+    bwrite(u + 0xA6, ORDER_NOTHING);
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x4D, ORDER_MORPH);
+    return 1;
+}
+
+// orderState==0 생략으로 Order 42 완료 시 대상 유닛의 0x584DE4(CompletedUnitsCount)가 +1 추가 누적된다.
+// 변신 완료 감지 직후(curUid != lastUid) 호출하면 AllUnitsCount·CompletedUnitsCount·Supply 모두 100% 정합된다.
+function compensateMorphCompletedCount(u) {
+    if (u == 0 || dwread(u + 0x08) == 0) return 0;
+    const uid = wread(u + 0x64);
+    const owner = bread(u + 0x4C);
+    if (uid >= 228 || owner >= 12) return 0;
+    const addr = COMP_UNITS_CNT + (uid * 12 + owner) * 4;
+    const cur = dwread(addr);
+    if (cur > 1) {
+        dwwrite(addr, cur - 1);
+        return 1;
+    }
+    return 0;
+}
+
+// 스크립트 스트레스용 직접 큐 주입 도우미
+function triggerDirectMorph(u, targetUid) {
+    if (canSafeMultiMorph(u, targetUid) == 0) return 0;
+    bwrite(u + 0xA4, 0);
+    wwrite(u + 0x98, targetUid);
+    return pollMorphQueue(u);
+}

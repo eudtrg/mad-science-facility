@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-69","table":"orders","index":69,"name":"Return To Parent (Interceptor)","does":"격납고 유닛이 모체 쪽으로 날아감. 10 안에 들면 격납고로 들어가 숨음. Interceptor는 60 안에서 높이를 모체보다 2 낮춤","ends":"격납고에 들어가면 Nothing 2 (Normal)(23)으로 넘어감. 모체가 없으면 Die(0)으로 넘어감","runs":"9프레임마다"}

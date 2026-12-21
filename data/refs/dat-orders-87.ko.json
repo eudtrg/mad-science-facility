@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-87","table":"orders","index":87,"name":"Harvesting Minerals","does":"일꾼이 광물 쪽으로 돌아 캐는 동작을 하고, 75프레임 뒤 광물을 8(남은 게 적으면 남은 만큼) 깎아 듦. 광물이 바닥나면 광물이 Die를 받음","ends":"다 캐면 Return Minerals(90)(못 들었으면 Move to Harvest Minerals(85))로 넘어가고 기다리던 다음 일꾼을 깨움. 대상이 광물이 아니게 되면 Move to Harvest Minerals(85)로 넘어감","runs":"9프레임마다"}

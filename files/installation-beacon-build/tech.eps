@@ -1,0 +1,77 @@
+// 인스톨레이션 실내 바닥 타일의 건설 예외 비트와 비콘 슬롯(194..199)을 결합해
+// 일반 건물이 차단되는 실내 바닥에서 일꾼이 직접 건물을 워프인하도록 설정한다.
+
+const BEACON_CANNON  = 196; // Protoss Beacon (비콘 허용 범위 194..199)
+const VANILLA_CANNON = 162; // 원판 Photon Cannon (좌측 대조군)
+
+// 비콘 196 슬롯을 인스톨레이션 실내 건설 가능한 포톤 캐논으로 1회 초기화한다.
+// onPluginStart()에서 호출해 요구조건 표 초기 조회 전에 196 슬롯이 등록되도록 한다.
+function initIndoorBeaconCannon(player) {
+    if (player >= 8) return;
+
+    // 외형: Photon Cannon flingy(60)는 WarpIn(21)·공격·Death(1) 애니가 모두 구비됨
+    bwrite(0x6644F8 + BEACON_CANNON, 60);
+
+    // Building | Detector | LargeOverlays | FullAutoAttack | Mechanical (RequiresPsi 해제)
+    dwwrite(0x664080 + BEACON_CANNON * 4, 0x54008001);
+    bwrite(0x662180 + BEACON_CANNON, 3); // size_class = Large (3)
+
+    // 배치 크기 64x64(2x2 타일, 6x8 상한 이내) 및 충돌 상자 [20, 16, 20, 16]
+    dwwrite(0x662860 + BEACON_CANNON * 4, 0x00400040);
+    dwwrite(0x6617C8 + BEACON_CANNON * 8 + 0, 0x00100014);
+    dwwrite(0x6617C8 + BEACON_CANNON * 8 + 4, 0x00100014);
+
+    // 체력 100 / 실드 100 / 지상 건물 고도 4 / 비용 150 미네랄 0 가스 / 건설 시간 72f(3초)
+    dwwrite(0x662350 + BEACON_CANNON * 4, 100 * 256);
+    bwrite(0x6647B0 + BEACON_CANNON, 1);
+    wwrite(0x660E00 + BEACON_CANNON * 2, 100);
+    bwrite(0x663150 + BEACON_CANNON, 4);
+    wwrite(0x663888 + BEACON_CANNON * 2, 150);
+    wwrite(0x65FD00 + BEACON_CANNON * 2, 0);
+    wwrite(0x660428 + BEACON_CANNON * 2, 72);
+
+    // 포톤 캐논 지상·공중 무기(80/81), 타워 대기(18)·공격(19), 사거리 7, 시야 11
+    bwrite(0x6636B8 + BEACON_CANNON, 80);
+    bwrite(0x6645E0 + BEACON_CANNON, 1);
+    bwrite(0x6616E0 + BEACON_CANNON, 81);
+    bwrite(0x65FC18 + BEACON_CANNON, 1);
+    bwrite(0x662EA0 + BEACON_CANNON, 18);
+    bwrite(0x662268 + BEACON_CANNON, 18);
+    bwrite(0x664898 + BEACON_CANNON, 18);
+    bwrite(0x663320 + BEACON_CANNON, 19);
+    bwrite(0x662DB8 + BEACON_CANNON, 7);
+    bwrite(0x663238 + BEACON_CANNON, 11);
+    bwrite(0x662098 + BEACON_CANNON, 3);
+    bwrite(0x6637A0 + BEACON_CANNON, 20); // Protoss | Building
+
+    // 플레이어 유닛 가용성 활성화 및 요구조건 표(미사용 171 슬롯 -> 196 무전제 프로브 건설) 등록
+    bwrite(0x57F27C + player * 228 + BEACON_CANNON, 1);
+    wwrite(0x514178 + 534 * 2, BEACON_CANNON);
+    wwrite(0x514178 + 537 * 2, 0xFFFF);
+    wwrite(0x660A70 + BEACON_CANNON * 2, 535);
+}
+
+// 대조용 일반 건물의 RequiresPsi(0x80000)만 해제해 지형 판정 차이만 남긴다.
+function clearVanillaPsi(uid) {
+    if (uid >= 228) return;
+    dwwrite(0x664080 + uid * 4, dwread(0x664080 + uid * 4) & 0xFFF7FFFF);
+}
+
+// 프로브에 Order 31(BuildProtoss1)을 발행한다. 2x2 건물 중심을 32px 타일 경계에 정렬한다.
+function orderProbeBuild(probe, uid, x, y) {
+    if (probe == 0 || uid >= 228) return 0;
+    if (bread(probe + 0x4D) == 0 || dwread(probe + 0x08) == 0 || dwread(probe + 0x0C) == 0) return 0;
+    const slot = bread(probe + 0xA4);
+    if (slot >= 5) return 0;
+    if (x < 64 || y < 64) return 0;
+
+    const ax = x & 0xFFE0;
+    const ay = y & 0xFFE0;
+    wwrite(probe + 0x98 + slot * 2, uid);
+    wwrite(probe + 0x58, ax);
+    wwrite(probe + 0x5A, ay);
+    dwwrite(probe + 0x5C, 0);
+    bwrite(probe + 0x4E, 0);
+    bwrite(probe + 0x4D, 31);
+    return 1;
+}

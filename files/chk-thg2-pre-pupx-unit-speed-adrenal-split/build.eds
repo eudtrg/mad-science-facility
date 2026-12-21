@@ -1,0 +1,10 @@
+[main]
+input : ../map/base.scx
+output : ../map/built.scx
+
+[build_thg2_split.py]
+
+[main.eps]
+
+[freeze]
+freeze : 0

@@ -1,0 +1,126 @@
+// infantry-mc0-slide-gunfu:
+// 전역 DAT 0B, 매 프레임 루프 0줄.
+// 원판 MoveControl=2 보병(마린, 드라군, 히드라리스크 등)에 생성 최소 1틱 뒤
+// CUnit+0x27(0)과 CUnit+0x48(16..64), 선택 CUnit+0x34(1536)을 1회 기록해
+// 사격 포즈 활주 연사(Sliding Gun-Fu)와 곡선 드리프트 선회를 구현한다.
+// 금지 칸(CUnit+0x74/+0x134, CSprite+0xD/+0xE)은 일절 접근하지 않는다.
+
+const MC_FLINGY             = 0;    // Flingy 물리 이동 방식 (Braking 활주 경로 활성)
+const MC_ISCRIPT            = 2;    // 원판 보병 iscript 이동 방식
+const DEFAULT_ACCEL         = 16;   // 마린 기본 속도(1024) 기준 128px(4타일) 활주
+const HIGH_FRIC_ACCEL       = 64;   // 고마찰 짧은 활주 (약 32px = 1타일)
+const LOW_FRIC_ACCEL        = 6;    // 저마찰 장거리 빙판 활주
+const VANILLA_ACCEL         = 1;    // 원판 보병 기본 가속도 복원값
+const DEFAULT_MARINE_SPEED  = 1024; // 마린 원판 최고 속도 (4.0 px/frame)
+const STIM_MARINE_SPEED     = 1536; // 스팀팩 1.5x 속도 (활주 거리 2.25배, 약 288px)
+const MIN_ACCEL             = 1;    // 0 나눗셈 크래시 방지 하한
+const MIN_TURN_SPEED        = 1;    // 회전 속도 0 방어 하한
+
+const FLAG_MOVING           = 0x02; // movementFlags 이동 중 비트
+const FLAG_BRAKING          = 0x04; // movementFlags 감속 활주 비트
+const FLAG_STARTING_ATTACK  = 0x08; // movementFlags 사격 개시 비트
+
+// 유닛 실존 및 생존 여부 확인
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+// 생성 첫 틱 초기화 완료 여부 확인 (CUnit+0x34가 0이면 초기 속도 미채움 상태)
+function isTopSpeedReady(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (dwread(u + 0x34) == 0) return 0;
+    return 1;
+}
+
+// 가속도 하한 클램프: CUnit+0x48 == 0은 제동 거리 계산에서 0 나눗셈 즉시 크래시
+function clampAccel(accel) {
+    if (accel < MIN_ACCEL) return MIN_ACCEL;
+    return accel;
+}
+
+// 회전 속도 0 방어 확인 가드 (CUnit+0x22 >= 1인 유닛만 물리 전환 허용)
+function hasSafeTurnSpeed(u) {
+    if (bread(u + 0x22) < MIN_TURN_SPEED) return 0;
+    return 1;
+}
+
+// 핵심 3바이트 1회 적용: 생성 최소 1틱 뒤 호출 (+0x27=0, +0x48=accel)
+function enableSlideGunfu(u, accel) {
+    if (isTopSpeedReady(u) == 0) return 0;
+    if (hasSafeTurnSpeed(u) == 0) return 0;
+    var a = clampAccel(accel);
+    bwrite(u + 0x27, MC_FLINGY);
+    wwrite(u + 0x48, a);
+    return 1;
+}
+
+// 속도 배율 병용 적용: +0x27=0, +0x48=accel, 선택 +0x34=topSpeed (0이면 기존 속도 유지)
+function enableSlideGunfuSpeed(u, accel, topSpeed) {
+    if (isTopSpeedReady(u) == 0) return 0;
+    if (hasSafeTurnSpeed(u) == 0) return 0;
+    var a = clampAccel(accel);
+    bwrite(u + 0x27, MC_FLINGY);
+    wwrite(u + 0x48, a);
+    if (topSpeed > 0) {
+        var spd = (topSpeed < 256) ? 256 : topSpeed;
+        dwwrite(u + 0x34, spd);
+    }
+    return 1;
+}
+
+// 활성 활주 유닛의 마찰 계수(제동 가속도) 실시간 변경
+function setSlideFriction(u, accel) {
+    if (isTopSpeedReady(u) == 0) return 0;
+    var a = clampAccel(accel);
+    wwrite(u + 0x48, a);
+    return 1;
+}
+
+// 마린 원판 보병 이동 방식으로 완전 원복 (+0x27=2, +0x48=1, +0x34=1024)
+function restoreInfantryControl(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    bwrite(u + 0x27, MC_ISCRIPT);
+    wwrite(u + 0x48, VANILLA_ACCEL);
+    dwwrite(u + 0x34, DEFAULT_MARINE_SPEED);
+    return 1;
+}
+
+// 일반 보병용 지정 속도 원복 (히드라리스크, 드라군 등 마린 외 기본 속도 보존)
+function restoreInfantrySpeed(u, origTopSpeed) {
+    if (isUnitAlive(u) == 0) return 0;
+    bwrite(u + 0x27, MC_ISCRIPT);
+    wwrite(u + 0x48, VANILLA_ACCEL);
+    if (origTopSpeed > 0) {
+        dwwrite(u + 0x34, origTopSpeed);
+    }
+    return 1;
+}
+
+// 활주 사격 모드 활성 여부 조회
+function isSlideGunfuActive(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x27) != MC_FLINGY) return 0;
+    if (wread(u + 0x48) < MIN_ACCEL) return 0;
+    return 1;
+}
+
+// 현재 Braking 플래그 상태에서 실제로 미끄러지는 중인지 조회
+function isSlidingNow(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if ((bread(u + 0x20) & FLAG_BRAKING) == 0) return 0;
+    if (dwread(u + 0x3C) == 0) return 0;
+    return 1;
+}
+
+// 현재 유닛 설정의 이론 활주 거리(px) 계산: v^2 / (512 * a)
+function calcSlideDistPx(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    var a = wread(u + 0x48);
+    if (a < MIN_ACCEL) return 0;
+    var v16 = dwread(u + 0x34) / 16;
+    return (v16 * v16) / (2 * a);
+}

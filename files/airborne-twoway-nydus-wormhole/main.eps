@@ -1,0 +1,41 @@
+// airborne-twoway-nydus-wormhole: 맨땅 니더스 변태와 강 건너 비행 출구, 3종족 양방향 워프 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 9주소 결합 1회 초기화 (크립 섬 생성, 비행 건물, flingy, 이착륙 이미지, 6버튼, 하이브 요구 해제)
+    T.initAirborneWormhole(0);
+    // 2) 테란 마린, 시즈 탱크, 프로토스 질럿에 저그 종족 비트 (생성 전)
+    T.enableWormholeRider(T.MARINE_UID);
+    T.enableWormholeRider(T.TANK_UID);
+    T.enableWormholeRider(T.ZEALOT_UID);
+    // 3) 시연 템포(선택): 변태와 출구 건설 36프레임
+    T.setWormholeMorphTime(36);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // [J] 출구 이륙, 떠 있으면 반대편 강둑으로 비행
+    if (S.pressedFly() == 1) {
+        S.flyWormhole();
+    }
+
+    // [K] 출구만 파괴 (본 웜홀은 엔진이 함께 정리)
+    if (S.pressedDetonate() == 1) {
+        S.detonateWormhole();
+    }
+
+    // [L] 전장 전체 초기화
+    if (S.pressedReset() == 1) {
+        S.resetArena();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

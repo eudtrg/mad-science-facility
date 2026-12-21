@@ -1,0 +1,1316 @@
+// mstate-3-turret-root-blackout: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const DAT_SIGHT = 0x663238;          // units.dat[24] 시야 범위 (읽기 전용 무결성 체크섬)
+const DAT_FLAGS = 0x664080;          // units.dat[22] 특성 플래그 (읽기 전용 무결성 체크섬)
+const SHARED_VIS = 0x57F1EC;         // 플레이어별 공유 시야 마스크 (4B x 8)
+const VK_ARRAY = 0x596A18;           // 로컬 가상 키 배열 (1인 체험 전용)
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_VULTURE = 2;
+const UID_TANK = 5;
+const UID_WRAITH = 8;
+const UID_VESSEL = 9;
+const UID_TANK_SIEGE = 30;
+const UID_ZEALOT = 65;
+const UID_OBSERVER = 84;
+const UID_DEPOT = 109;
+
+const ORDER_MOVE = 6;
+const ORDER_ATTACK_MOVE = 14;
+const ORDER_NOTHING = 23;
+const ORDER_SIEGE_MODE = 98;
+const ORDER_HOLD = 107;
+
+const ST_INVINCIBLE = 0x04000000;
+const ST_FREEZE_TURRET_BIT = 0x02000000;
+
+const CAM_X = 1024;
+const CAM_Y = 928;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 무대 전역 상태 ----
+var t = 0;
+var act = 0;                         // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- units.dat 0B 무변조 체크섬 ----
+var unitsDatBase = 0;
+var unitsDatTampered = 0;
+
+// ---- main.eps 연동 요청 ----
+var reqA1Blackout = 0;
+var reqA2Apply = 0;
+var reqA3Freeze = 0;
+var reqA3Restore = 0;
+
+// ---- 막 1 개체 및 상태 ----
+var a1Step = 0;
+var a1Wait = 0;
+var uA1M0 = 0;
+var uA1M1 = 0;
+var uA1Tank = 0;
+var uA1Z0 = 0;
+var uA1Z1 = 0;
+var uA1Spot = 0;
+var a1M0X = 0;
+var a1M0Y = 0;
+var a1M1X = 0;
+var a1M1Y = 0;
+var a1TankX = 0;
+var a1TankY = 0;
+var a1SilentFail = 0;
+var a1RotSeen = 0;
+var a1DmgSeen = 0;
+var a1VolleyDispFail = 0;
+var act1BlackoutSilentOk = 0;
+var act1SpotterVolleyOk = 0;
+
+// ---- 막 2 개체 및 상태 ----
+var a2Step = 0;
+var a2Wait = 0;
+var uA2VesA = 0;
+var uA2PrbA = 0;
+var uA2ZltA = 0;
+var uA2WrtA = 0;
+var uA2SptA = 0;
+var uA2VesB = 0;
+var uA2PrbB = 0;
+var uA2ZltB = 0;
+var uA2WrtB = 0;
+var uA2SptB = 0;
+var a2LeftLeakFail = 0;
+var a2RightLeakHit = 0;
+var a2RightWraithBad = 0;
+var a2WraithADetected = 0;
+var a2WraithAKilled = 0;
+var act2MstateZeroVisOk = 0;
+var act2OptFlareLeakOk = 0;
+var act2TruesightKillOk = 0;
+var act2OptFlareNoDetectOk = 0;
+
+// ---- 막 3 및 샌드박스 개체/상태 ----
+var a3Step = 0;
+var a3Wait = 0;
+var uA3Mar = 0;
+var uA3Tank = 0;
+var uA3Sub = 0;
+var uA3Rev = 0;
+var uA3Orb = 0;
+var a3InitMDir = 0;
+var a3InitTDir = 0;
+var a3InitSubDir = 0;
+var a3InitMX = 0;
+var a3InitMY = 0;
+var a3InitTX = 0;
+var a3InitTY = 0;
+var a3FreezeFail = 0;
+var a3RestoredRot = 0;
+var a3RestoredMove = 0;
+var a3RestoredVisShot = 0;
+var act3FreezeDirZeroOk = 0;
+var act3RestoreAllOk = 0;
+var allActsComplete = 0;
+
+var sandboxFreeze = 0;               // 0 일반 / 6 회전 동결 암전
+var sbMX = 0;
+var sbMY = 0;
+var sbTX = 0;
+var sbTY = 0;
+var sandboxMaxDisp = 0;
+
+// ---- [F12] H1/H2 추가 점검 상태 ----
+var stressMask = 0;
+var stressDone = 0;
+var stPhase = 0;
+var stWait = 0;
+var stBit0Ok = 0;
+var stBit1Ok = 0;
+var stBit2Ok = 0;
+var stBit3Ok = 0;
+
+var stM1 = 0;
+var stZ1 = 0;
+var stZ2 = 0;
+var stSpot1 = 0;
+var stM1X = 0;
+var stM1Y = 0;
+var stH1Frames = 0;
+var stH1Fail = 0;
+var stH1RotSeen = 0;
+var stH1DmgSeen = 0;
+var stFrozenDir = 0;
+var stFrozenX = 0;
+var stFrozenY = 0;
+var stFrozenFail = 0;
+
+var stVesA = 0;
+var stPrbA = 0;
+var stZltA = 0;
+var stWrtA = 0;
+var stSptA = 0;
+var stVesB = 0;
+var stPrbB = 0;
+var stZltB = 0;
+var stWrtB = 0;
+var stSptB = 0;
+var stH2LeftFail = 0;
+var stH2RightLeak = 0;
+var stH2RightBad = 0;
+var stH2ADet = 0;
+var stH2ADmg = 0;
+
+var stTank = 0;
+var stSiegeTgt = 0;
+var stSiegeSpot = 0;
+var stSiegeResetSeen = 0;
+var stSiegeRearmOk = 0;
+var stSiegeSilentFail = 0;
+var stSiegeHitSeen = 0;
+var stMv = 0;
+var stMoveResetSeen = 0;
+var stMoveRearmOk = 0;
+var stResetRearmOk = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnCloakedWraith(owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, "Terran Wraith", LOC_SRC, owner, UnitProperty(cloaked = True));
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function makeVulnerable(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFBFFFFFF);
+}
+
+function holdPassiveTarget(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x55, 30);
+    bwrite(u + 0x56, 30);
+    if (bread(u + 0x4D) != ORDER_NOTHING) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORDER_NOTHING);
+    }
+}
+
+function keepCloakedPassive(w) {
+    if (T.isAliveUnit(w) == 0) return;
+    wwrite(w + 0xA2, 200 * 256);
+    if ((dwread(w + 0xDC) & 0x300) == 0) {
+        bwrite(w + 0xA6, 109);
+    }
+    holdPassiveTarget(w);
+}
+
+function faceDirection(u, dir) {
+    if (T.isAliveUnit(u) == 0) return;
+    const px = wread(u + 0x28);
+    const py = wread(u + 0x2A);
+    wwrite(u + 0x10, px);
+    wwrite(u + 0x12, py);
+    wwrite(u + 0x18, px);
+    wwrite(u + 0x1A, py);
+    wwrite(u + 0x1C, px);
+    wwrite(u + 0x1E, py);
+    bwrite(u + 0x21, dir);
+    bwrite(u + 0x23, dir);
+    bwrite(u + 0x4A, dir);
+    bwrite(u + 0x4B, dir);
+    const sub = dwread(u + 0x70);
+    if (T.isAliveUnit(sub) == 1) {
+        bwrite(sub + 0x21, dir);
+        bwrite(sub + 0x23, dir);
+        bwrite(sub + 0x4A, dir);
+        bwrite(sub + 0x4B, dir);
+    }
+}
+
+function issueMove(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_MOVE);
+}
+
+function issueAttackMove(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_ATTACK_MOVE);
+}
+
+function issueHold(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_HOLD);
+}
+
+function isDamagedOrDead(u, initHp, initSh) {
+    if (T.isAliveUnit(u) == 0) return 1;
+    if (dwread(u + 0x08) < initHp) return 1;
+    if (initSh > 0 && dwread(u + 0x60) < initSh) return 1;
+    return 0;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- units.dat 0B 무변조 체크섬 ----
+function unitsDatChecksum() {
+    var s = 0;
+    for (var i = 0; i < 228; i++) {
+        s += bread(DAT_SIGHT + i) * (i + 1);
+        s += (dwread(DAT_FLAGS + i * 4) & 0xFFFF) * (i + 3);
+    }
+    return s;
+}
+
+function unitsDatIntactOk() {
+    if (t <= 1) return 0;
+    if (unitsDatTampered == 1) return 0;
+    if (unitsDatChecksum() != unitsDatBase) return 0;
+    return 1;
+}
+
+function clearArena() {
+    setloc(LOC_SRC, 640, 640, 1440, 1216);
+    RemoveUnitAt(All, "(any unit)", LOC_SRC, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_SRC, P3);
+    uA1M0 = 0; uA1M1 = 0; uA1Tank = 0; uA1Z0 = 0; uA1Z1 = 0; uA1Spot = 0;
+    uA2VesA = 0; uA2PrbA = 0; uA2ZltA = 0; uA2WrtA = 0; uA2SptA = 0;
+    uA2VesB = 0; uA2PrbB = 0; uA2ZltB = 0; uA2WrtB = 0; uA2SptB = 0;
+    uA3Mar = 0; uA3Tank = 0; uA3Sub = 0; uA3Rev = 0; uA3Orb = 0;
+}
+
+function actsPassed() {
+    if (act1BlackoutSilentOk != 1 || act1SpotterVolleyOk != 1) return 0;
+    if (act2MstateZeroVisOk != 1 || act2OptFlareLeakOk != 1) return 0;
+    if (act2TruesightKillOk != 1 || act2OptFlareNoDetectOk != 1) return 0;
+    if (act3FreezeDirZeroOk != 1 || act3RestoreAllOk != 1) return 0;
+    if (unitsDatIntactOk() != 1) return 0;
+    return 1;
+}
+
+function spawnAct1Squad() {
+    uA1M0 = spawnPtr(UID_MARINE, P1, 960, 900);
+    uA1M1 = spawnPtr(UID_MARINE, P1, 960, 956);
+    uA1Tank = spawnPtr(UID_TANK, P1, 904, 928);
+    makeInvincible(uA1M0);
+    makeInvincible(uA1M1);
+    makeInvincible(uA1Tank);
+    faceDirection(uA1M0, 192);
+    faceDirection(uA1M1, 192);
+    faceDirection(uA1Tank, 192);
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    allActsComplete = 1;
+    sandboxFreeze = 0;
+    sandboxMaxDisp = 0;
+    if (T.isAliveUnit(uA3Mar) == 0) {
+        uA3Mar = spawnPtr(UID_VULTURE, P1, 992, 928);
+        makeInvincible(uA3Mar);
+    }
+    if (T.isAliveUnit(uA3Tank) == 0) {
+        uA3Tank = spawnPtr(UID_TANK, P1, 1056, 928);
+        makeInvincible(uA3Tank);
+        uA3Sub = dwread(uA3Tank + 0x70);
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    reqA1Blackout = 0;
+    reqA2Apply = 0;
+    reqA3Freeze = 0;
+    reqA3Restore = 0;
+
+    if (n == 1) {
+        if (replay == 1) {
+            clearArena();
+            spawnAct1Squad();
+            T.flushFogNow();
+        }
+        a1Step = 0;
+        a1Wait = 0;
+        a1SilentFail = 0;
+        a1RotSeen = 0;
+        a1DmgSeen = 0;
+        a1VolleyDispFail = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        clearArena();
+        a2Step = 0;
+        a2Wait = 0;
+        a2LeftLeakFail = 0;
+        a2RightLeakHit = 0;
+        a2RightWraithBad = 0;
+        a2WraithADetected = 0;
+        a2WraithAKilled = 0;
+
+        uA2VesA = spawnPtr(UID_VESSEL, P1, 816, 912);
+        uA2PrbA = spawnPtr(UID_MARINE, P1, 816, 944);
+        makeInvincible(uA2VesA);
+        makeInvincible(uA2PrbA);
+        faceDirection(uA2PrbA, 0);
+
+        uA2VesB = spawnPtr(UID_VESSEL, P1, 1232, 912);
+        uA2PrbB = spawnPtr(UID_MARINE, P1, 1232, 944);
+        makeInvincible(uA2VesB);
+        makeInvincible(uA2PrbB);
+        faceDirection(uA2PrbB, 0);
+        // 옵티컬 플레어 대조군: CUnit+0x123 실명 비트 설정 (2타일 잔여 시야 + 탐지 상실)
+        bwrite(uA2VesB + 0x123, 4);
+
+        reqA2Apply = 1;
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        clearArena();
+        a3Step = 0;
+        a3Wait = 0;
+        a3FreezeFail = 0;
+        a3RestoredRot = 0;
+        a3RestoredMove = 0;
+        a3RestoredVisShot = 0;
+        sandboxFreeze = 0;
+
+        uA3Mar = spawnPtr(UID_VULTURE, P1, 960, 928);
+        uA3Tank = spawnPtr(UID_TANK, P1, 1048, 928);
+        uA3Sub = dwread(uA3Tank + 0x70);
+        makeInvincible(uA3Mar);
+        makeInvincible(uA3Tank);
+        faceDirection(uA3Mar, 192);
+        faceDirection(uA3Tank, 192);
+
+        uA3Rev = spawnPtr(UID_OBSERVER, P1, 1004, 1020);
+        makeInvincible(uA3Rev);
+        uA3Orb = 0;
+
+        var mDir0 = bread(uA3Mar + 0x21);
+        var tDir0 = bread(uA3Tank + 0x21);
+        var sDir0 = bread(uA3Sub + 0x21);
+        var mx0 = wread(uA3Mar + 0x28);
+        var my0 = wread(uA3Mar + 0x2A);
+        var tx0 = wread(uA3Tank + 0x28);
+        var ty0 = wread(uA3Tank + 0x2A);
+        a3InitMDir = mDir0;
+        a3InitTDir = tDir0;
+        a3InitSubDir = sDir0;
+        a3InitMX = mx0;
+        a3InitMY = my0;
+        a3InitTX = tx0;
+        a3InitTY = ty0;
+        reqA3Freeze = 1;
+
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    // P1, P2, P3 시야 비공유 (P2 시야가 P1 암전 무대에 섞이지 않도록 격리)
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(SHARED_VIS + 8, 4);
+
+    // 맵 북서쪽 안전 앵커 (P1/P2 패배 방지, 무대와 1100px 이상 이격)
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 192, 96));
+
+    unitsDatBase = unitsDatChecksum();
+
+    // 초기 밝은 시야 무대 배치
+    spawnAct1Squad();
+    T.flushFogNow();
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 막 0: 초기 밝은 시야 준비 ----
+function runSetup() {
+    if (actT == 2) {
+        faceDirection(uA1M0, 192);
+        faceDirection(uA1M1, 192);
+        faceDirection(uA1Tank, 192);
+        T.flushFogNow();
+    }
+    if (actT >= 16) {
+        startAct(1);
+    }
+}
+
+// ---- 막 1: 이동 상태 3 0타일 암전 + 0px 속박 + 아군 스포터 진입 360도 사격 ----
+function runAct1() {
+    a1Wait += 1;
+    if (a1Step == 0) {
+        if (a1Wait >= 18) {
+            var m0x = wread(uA1M0 + 0x28);
+            var m0y = wread(uA1M0 + 0x2A);
+            var m1x = wread(uA1M1 + 0x28);
+            var m1y = wread(uA1M1 + 0x2A);
+            var tx = wread(uA1Tank + 0x28);
+            var ty = wread(uA1Tank + 0x2A);
+            a1M0X = m0x; a1M0Y = m0y;
+            a1M1X = m1x; a1M1Y = m1y;
+            a1TankX = tx; a1TankY = ty;
+            reqA1Blackout = 1;
+            a1Step = 1;
+            a1Wait = 0;
+        }
+    } else if (a1Step == 2) {
+        if (a1Wait == 2) {
+            uA1Z0 = spawnPtr(UID_ZEALOT, P3, 1056, 896);
+            uA1Z1 = spawnPtr(UID_ZEALOT, P3, 1056, 960);
+            if (uA1Z0 != 0) {
+                dwwrite(uA1Z0 + 0x08, 45 * 256);
+                dwwrite(uA1Z0 + 0x60, 20 * 256);
+                holdPassiveTarget(uA1Z0);
+            }
+            if (uA1Z1 != 0) {
+                dwwrite(uA1Z1 + 0x08, 45 * 256);
+                dwwrite(uA1Z1 + 0x60, 20 * 256);
+                holdPassiveTarget(uA1Z1);
+            }
+        }
+        holdPassiveTarget(uA1Z0);
+        holdPassiveTarget(uA1Z1);
+
+        if (a1Wait == 10 || a1Wait == 42) {
+            issueMove(uA1M0, 768, 900);
+            issueMove(uA1M1, 768, 956);
+            issueMove(uA1Tank, 768, 928);
+        } else if (a1Wait == 22) {
+            issueAttackMove(uA1M0, 768, 900);
+            issueAttackMove(uA1M1, 768, 956);
+            issueAttackMove(uA1Tank, 768, 928);
+        } else if (a1Wait == 34) {
+            issueHold(uA1M0);
+            issueHold(uA1M1);
+            issueHold(uA1Tank);
+        }
+
+        if (a1Wait >= 3) {
+            if (
+                bread(uA1M0 + 0x97) != T.MSTATE_TURRET_ROOT ||
+                bread(uA1M1 + 0x97) != T.MSTATE_TURRET_ROOT ||
+                bread(uA1Tank + 0x97) != T.MSTATE_TURRET_ROOT
+            ) {
+                a1SilentFail = 1;
+            }
+            if (
+                wread(uA1M0 + 0x28) != a1M0X || wread(uA1M0 + 0x2A) != a1M0Y ||
+                wread(uA1M1 + 0x28) != a1M1X || wread(uA1M1 + 0x2A) != a1M1Y ||
+                wread(uA1Tank + 0x28) != a1TankX || wread(uA1Tank + 0x2A) != a1TankY
+            ) {
+                a1SilentFail = 1;
+            }
+            if (
+                isDamagedOrDead(uA1Z0, 45 * 256, 20 * 256) == 1 ||
+                isDamagedOrDead(uA1Z1, 45 * 256, 20 * 256) == 1
+            ) {
+                a1SilentFail = 1;
+            }
+        }
+
+        if (a1Wait >= 50) {
+            if (a1SilentFail == 0) act1BlackoutSilentOk = 1;
+            uA1Spot = spawnPtr(UID_VULTURE, P1, 1264, 928);
+            makeInvincible(uA1Spot);
+            bwrite(uA1Spot + 0x55, 15);
+            issueMove(uA1Spot, 1104, 928);
+            a1Step = 3;
+            a1Wait = 0;
+        }
+    } else if (a1Step == 3) {
+        if (T.isAliveUnit(uA1Spot) == 1) {
+            bwrite(uA1Spot + 0x55, 15);
+        }
+        holdPassiveTarget(uA1Z0);
+        holdPassiveTarget(uA1Z1);
+
+        if (
+            wread(uA1M0 + 0x28) != a1M0X || wread(uA1M0 + 0x2A) != a1M0Y ||
+            wread(uA1M1 + 0x28) != a1M1X || wread(uA1M1 + 0x2A) != a1M1Y ||
+            wread(uA1Tank + 0x28) != a1TankX || wread(uA1Tank + 0x2A) != a1TankY ||
+            bread(uA1M0 + 0x97) != T.MSTATE_TURRET_ROOT
+        ) {
+            a1VolleyDispFail = 1;
+        }
+        if (bread(uA1M0 + 0x21) != 192 || bread(uA1M1 + 0x21) != 192) {
+            a1RotSeen = 1;
+        }
+        if (
+            isDamagedOrDead(uA1Z0, 45 * 256, 20 * 256) == 1 ||
+            isDamagedOrDead(uA1Z1, 45 * 256, 20 * 256) == 1
+        ) {
+            a1DmgSeen = 1;
+        }
+
+        if (a1Wait >= 60 && a1RotSeen == 1 && a1DmgSeen == 1) {
+            if (a1VolleyDispFail == 0) act1SpotterVolleyOk = 1;
+            if (isMulti != 0 && replay == 0) startAct(2);
+            else a1Step = 4;
+        } else if (a1Wait >= 96) {
+            if (a1RotSeen == 1 && a1DmgSeen == 1 && a1VolleyDispFail == 0) {
+                act1SpotterVolleyOk = 1;
+            }
+            if (isMulti != 0 && replay == 0) startAct(2);
+            else a1Step = 4;
+        }
+    }
+}
+
+// ---- 막 2: 좌측 실명 베슬(이동 상태 3) 트루사이트 vs 우측 옵티컬 플레어(isBlind) 대조 ----
+function runAct2() {
+    a2Wait += 1;
+    if (a2Step == 1) {
+        if (a2Wait == 2) {
+            uA2ZltA = spawnPtr(UID_ZEALOT, P3, 816, 880);
+            if (uA2ZltA != 0) {
+                dwwrite(uA2ZltA + 0x08, 60 * 256);
+                dwwrite(uA2ZltA + 0x60, 30 * 256);
+                holdPassiveTarget(uA2ZltA);
+            }
+            uA2WrtA = spawnCloakedWraith(P3, 864, 880);
+            if (uA2WrtA != 0) {
+                dwwrite(uA2WrtA + 0x08, 30 * 256);
+                keepCloakedPassive(uA2WrtA);
+            }
+
+            uA2ZltB = spawnPtr(UID_ZEALOT, P3, 1232, 880);
+            if (uA2ZltB != 0) {
+                dwwrite(uA2ZltB + 0x08, 60 * 256);
+                dwwrite(uA2ZltB + 0x60, 30 * 256);
+                holdPassiveTarget(uA2ZltB);
+            }
+            uA2WrtB = spawnCloakedWraith(P3, 1264, 880);
+            if (uA2WrtB != 0) {
+                dwwrite(uA2WrtB + 0x08, 30 * 256);
+                keepCloakedPassive(uA2WrtB);
+            }
+        }
+        holdPassiveTarget(uA2ZltA);
+        holdPassiveTarget(uA2ZltB);
+        keepCloakedPassive(uA2WrtA);
+        keepCloakedPassive(uA2WrtB);
+
+        if (a2Wait >= 4) {
+            if (isDamagedOrDead(uA2ZltA, 60 * 256, 30 * 256) == 1) {
+                a2LeftLeakFail = 1;
+            }
+            if (T.isAliveUnit(uA2WrtA) == 1 && (dwread(uA2WrtA + 0xE4) & 1) != 0) {
+                a2LeftLeakFail = 1;
+            }
+            if (isDamagedOrDead(uA2ZltB, 60 * 256, 30 * 256) == 1) {
+                a2RightLeakHit = 1;
+            }
+            if (T.isAliveUnit(uA2WrtB) == 1 && (dwread(uA2WrtB + 0xE4) & 1) != 0) {
+                a2RightWraithBad = 1;
+            }
+        }
+
+        if (a2Wait >= 54) {
+            if (a2LeftLeakFail == 0) act2MstateZeroVisOk = 1;
+            if (a2RightLeakHit == 1 && a2RightWraithBad == 0) act2OptFlareLeakOk = 1;
+
+            setloc(LOC_SRC, 640, 640, 1440, 1216);
+            RemoveUnitAt(All, UID_ZEALOT, LOC_SRC, P3);
+            uA2ZltA = 0;
+            uA2ZltB = 0;
+
+            uA2SptA = spawnPtr(UID_MARINE, P1, 864, 1024);
+            makeInvincible(uA2SptA);
+            issueAttackMove(uA2SptA, 864, 944);
+
+            uA2SptB = spawnPtr(UID_MARINE, P1, 1264, 1024);
+            makeInvincible(uA2SptB);
+            issueAttackMove(uA2SptB, 1264, 944);
+
+            a2Step = 2;
+            a2Wait = 0;
+        }
+    } else if (a2Step == 2) {
+        keepCloakedPassive(uA2WrtA);
+        keepCloakedPassive(uA2WrtB);
+
+        if (T.isAliveUnit(uA2WrtA) == 1) {
+            if ((dwread(uA2WrtA + 0xE4) & 1) != 0) {
+                a2WraithADetected = 1;
+            }
+        } else if (a2WraithADetected == 1) {
+            a2WraithAKilled = 1;
+        }
+
+        if (T.isAliveUnit(uA2WrtB) == 0 || (dwread(uA2WrtB + 0xE4) & 1) != 0) {
+            a2RightWraithBad = 1;
+        }
+
+        if ((a2WraithAKilled == 1 && a2Wait >= 84) || a2Wait >= 120) {
+            if (a2WraithADetected == 1 && a2WraithAKilled == 1) {
+                act2TruesightKillOk = 1;
+            }
+            if (a2RightWraithBad == 0 && T.isAliveUnit(uA2WrtB) == 1 && (dwread(uA2WrtB + 0xE4) & 1) == 0) {
+                act2OptFlareNoDetectOk = 1;
+            }
+            if (isMulti != 0 && replay == 0) startAct(3);
+            else a2Step = 3;
+        }
+    }
+}
+
+// ---- 막 3: 이동 상태 6 회전 완전 동결 <-> 이동 상태 0 1프레임 시야/기동/회전 즉시 복원 ----
+function runAct3() {
+    a3Wait += 1;
+    if (T.isAliveUnit(uA3Orb) == 1 && a3Step < 3) {
+        bwrite(uA3Orb + 0x55, 15);
+    }
+
+    if (a3Step == 1) {
+        if (a3Wait == 1) {
+            uA3Orb = spawnPtr(UID_VULTURE, P3, 1004, 840);
+            makeInvincible(uA3Orb);
+            bwrite(uA3Orb + 0x55, 30);
+            issueMove(uA3Orb, 1128, 928);
+        }
+        else if (a3Wait == 18) issueMove(uA3Orb, 1004, 1016);
+        else if (a3Wait == 36) issueMove(uA3Orb, 880, 928);
+
+        if (bread(uA3Mar + 0x97) != T.MSTATE_FULL_FREEZE) a3FreezeFail |= 1;
+        if (bread(uA3Tank + 0x97) != T.MSTATE_FULL_FREEZE) a3FreezeFail |= 2;
+        if (bread(uA3Sub + 0x97) != T.MSTATE_FULL_FREEZE) a3FreezeFail |= 4;
+        if (bread(uA3Mar + 0x21) != a3InitMDir) a3FreezeFail |= 8;
+        if (bread(uA3Tank + 0x21) != a3InitTDir) a3FreezeFail |= 16;
+        if (bread(uA3Sub + 0x21) != a3InitSubDir) a3FreezeFail |= 32;
+        if (wread(uA3Mar + 0x28) != a3InitMX || wread(uA3Mar + 0x2A) != a3InitMY) a3FreezeFail |= 64;
+        if (wread(uA3Tank + 0x28) != a3InitTX || wread(uA3Tank + 0x2A) != a3InitTY) a3FreezeFail |= 128;
+        if ((dwread(uA3Mar + 0xDC) & ST_FREEZE_TURRET_BIT) != 0) a3FreezeFail |= 256;
+        if ((dwread(uA3Tank + 0xDC) & ST_FREEZE_TURRET_BIT) != 0) a3FreezeFail |= 512;
+
+        if (a3Wait >= 52) {
+            setloc(LOC_SRC, 640, 640, 1440, 1216);
+            RemoveUnitAt(All, UID_OBSERVER, LOC_SRC, P1);
+            uA3Rev = 0;
+            issueMove(uA3Orb, 1128, 864);
+            T.flushFogNow();
+            a3Step = 2;
+            a3Wait = 0;
+        }
+    } else if (a3Step == 2) {
+        if (bread(uA3Mar + 0x21) != a3InitMDir) a3FreezeFail |= 1024;
+        if (bread(uA3Tank + 0x21) != a3InitTDir) a3FreezeFail |= 2048;
+        if (bread(uA3Sub + 0x21) != a3InitSubDir) a3FreezeFail |= 4096;
+        if (wread(uA3Mar + 0x28) != a3InitMX || wread(uA3Mar + 0x2A) != a3InitMY) a3FreezeFail |= 8192;
+
+        if (a3Wait >= 22) {
+            if (a3FreezeFail == 0) act3FreezeDirZeroOk = 1;
+            if (T.isAliveUnit(uA3Orb) == 1) {
+                makeVulnerable(uA3Orb);
+                dwwrite(uA3Orb + 0x08, 90 * 256);
+                holdPassiveTarget(uA3Orb);
+            }
+            reqA3Restore = 1;
+            a3Step = 3;
+            a3Wait = 0;
+        }
+    } else if (a3Step == 3) {
+        holdPassiveTarget(uA3Orb);
+        if (a3Wait == 2) {
+            issueMove(uA3Mar, 1024, 928);
+        }
+        if (a3Wait >= 3) {
+            if (bread(uA3Mar + 0x21) != a3InitMDir || bread(uA3Sub + 0x21) != a3InitSubDir) {
+                a3RestoredRot = 1;
+            }
+            if (absDiff(wread(uA3Mar + 0x28), a3InitMX) >= 24) {
+                a3RestoredMove = 1;
+            }
+            if (isDamagedOrDead(uA3Orb, 90 * 256, 0) == 1) {
+                a3RestoredVisShot = 1;
+            }
+        }
+
+        if (a3Wait >= 54) {
+            if (a3RestoredRot == 1 && a3RestoredMove == 1 && a3RestoredVisShot == 1) {
+                act3RestoreAllOk = 1;
+            }
+            allActsComplete = 1;
+            if (isMulti != 0 && replay == 0) enterSandbox();
+            else a3Step = 4;
+        }
+    }
+}
+
+function updateSandbox() {
+    if (sandboxFreeze == T.MSTATE_FULL_FREEZE) {
+        if (T.isAliveUnit(uA3Mar) == 1) {
+            const dx = absDiff(wread(uA3Mar + 0x28), sbMX);
+            const dy = absDiff(wread(uA3Mar + 0x2A), sbMY);
+            if (dx > sandboxMaxDisp) sandboxMaxDisp = dx;
+            if (dy > sandboxMaxDisp) sandboxMaxDisp = dy;
+        }
+        if (T.isAliveUnit(uA3Tank) == 1) {
+            const tx = absDiff(wread(uA3Tank + 0x28), sbTX);
+            const ty = absDiff(wread(uA3Tank + 0x2A), sbTY);
+            if (tx > sandboxMaxDisp) sandboxMaxDisp = tx;
+            if (ty > sandboxMaxDisp) sandboxMaxDisp = ty;
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        if (act == 4 || (act == 3 && a3Step == 4)) {
+            if (sandboxFreeze == 0) {
+                if (T.isAliveUnit(uA3Mar) == 1) {
+                    var smx = wread(uA3Mar + 0x28);
+                    var smy = wread(uA3Mar + 0x2A);
+                    sbMX = smx; sbMY = smy;
+                }
+                if (T.isAliveUnit(uA3Tank) == 1) {
+                    var stx = wread(uA3Tank + 0x28);
+                    var sty = wread(uA3Tank + 0x2A);
+                    sbTX = stx; sbTY = sty;
+                }
+                sandboxMaxDisp = 0;
+                reqA3Freeze = 1;
+            } else {
+                reqA3Restore = 1;
+            }
+        } else {
+            replay = 1;
+            startAct(3);
+        }
+    }
+}
+
+// ---- [F12] H1 / H2 파괴 및 대조 검증 (Deaths P8 219 == 1, 1인 전용) ----
+// Bit 0 (1): H1 단일 기록 200프레임 지속(100f 안개 주기 2회 관통 + 이동/어택땅/홀드 연타 + 0px + 0타일 실명)
+// Bit 1 (2): H1 아군 스포터 진입 360도 회전 사격 + 이동 상태 6 회전 완전 동결(CUnit+0x21 0 변화, 비트 25 미사용)
+// Bit 2 (4): H2 실명 베슬(이동 상태 3) 0타일 실명 + 스포터 트루사이트 탐지 vs 옵티컬 플레어 2타일 누출/탐지 실패
+// Bit 3 (8): H2 시즈 변신(Order 98) 리셋 관측 및 이동 상태 4 재무장 + MoveUnit 리셋 재무장 + units.dat 0B 무변조
+function finalizeStress() {
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1 && unitsDatIntactOk() == 1) m = m | 8;
+    stressMask = m;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    stWait += 1;
+
+    if (stressT == 1) {
+        clearArena();
+        stBit0Ok = 0; stBit1Ok = 0; stBit2Ok = 0; stBit3Ok = 0;
+        stH1Frames = 0; stH1Fail = 0; stH1RotSeen = 0; stH1DmgSeen = 0;
+        stFrozenFail = 0;
+        stH2LeftFail = 0; stH2RightLeak = 0; stH2RightBad = 0; stH2ADet = 0; stH2ADmg = 0;
+        stSiegeResetSeen = 0; stSiegeRearmOk = 0; stSiegeSilentFail = 0; stSiegeHitSeen = 0;
+        stMoveResetSeen = 0; stMoveRearmOk = 0; stResetRearmOk = 0;
+
+        // H1 시작: 마린 1기에 이동 상태 3 + 0x51CE98=1 단 1회만 기록
+        stM1 = spawnPtr(UID_MARINE, P1, 880, 928);
+        makeInvincible(stM1);
+        faceDirection(stM1, 192);
+        var x0 = wread(stM1 + 0x28);
+        var y0 = wread(stM1 + 0x2A);
+        stM1X = x0;
+        stM1Y = y0;
+        T.applyTurretBlackout(stM1);
+        T.flushFogNow();
+        stPhase = 10;
+        stWait = 0;
+        return;
+    }
+
+    if (stPhase == 10) {
+        // 2프레임 안개 플러시 완료 직후 인접 적(48px) 배치 후 200프레임 단발 유지 시작
+        if (stWait >= 2) {
+            stZ1 = spawnPtr(UID_ZEALOT, P3, 928, 928);
+            dwwrite(stZ1 + 0x08, 100 * 256);
+            dwwrite(stZ1 + 0x60, 40 * 256);
+            holdPassiveTarget(stZ1);
+            stPhase = 11;
+            stWait = 0;
+        }
+    } else if (stPhase == 11) {
+        // H1 200프레임: 이동/어택땅/홀드 연타 + 100f 자연 안개 주기 2회 관통 (이동 상태 재기록 0회)
+        holdPassiveTarget(stZ1);
+        stH1Frames += 1;
+
+        const r = stH1Frames % 60;
+        if (r == 10) issueMove(stM1, 720, 928);
+        else if (r == 30) issueHold(stM1);
+        else if (r == 50) issueAttackMove(stM1, 720, 928);
+
+        if (bread(stM1 + 0x97) != T.MSTATE_TURRET_ROOT) stH1Fail |= 1;
+        if (wread(stM1 + 0x28) != stM1X || wread(stM1 + 0x2A) != stM1Y) stH1Fail |= 2;
+        if (bread(stM1 + 0x55) != 0) stH1Fail |= 4;
+        if (isDamagedOrDead(stZ1, 100 * 256, 40 * 256) == 1) stH1Fail |= 8;
+
+        if (stH1Frames >= 200) {
+            if (stH1Fail == 0) stBit0Ok = 1;
+            // Bit 1A: 아군 스포터 진입 -> 0px 속박 유지한 채 360도 회전 사격 확인
+            issueHold(stM1);
+            stSpot1 = spawnPtr(UID_VULTURE, P1, 960, 928);
+            makeInvincible(stSpot1);
+            bwrite(stSpot1 + 0x55, 15);
+            stPhase = 12;
+            stWait = 0;
+        }
+    } else if (stPhase == 12) {
+        if (T.isAliveUnit(stSpot1) == 1) bwrite(stSpot1 + 0x55, 15);
+        holdPassiveTarget(stZ1);
+
+        if (wread(stM1 + 0x28) != stM1X || wread(stM1 + 0x2A) != stM1Y || bread(stM1 + 0x97) != T.MSTATE_TURRET_ROOT) {
+            stH1Fail = 1;
+        }
+        if (bread(stM1 + 0x21) != 192) stH1RotSeen = 1;
+        if (isDamagedOrDead(stZ1, 100 * 256, 40 * 256) == 1) stH1DmgSeen = 1;
+
+        if ((stH1RotSeen == 1 && stH1DmgSeen == 1) || stWait >= 48) {
+            // Bit 1B: 이동 상태 6 회전 완전 동결 (유휴 turnrand 없는 벌처로 반대편 적 배치 시 CUnit+0x21 0 변화)
+            setloc(LOC_SRC, 640, 640, 1440, 1216);
+            RemoveUnitAt(All, UID_ZEALOT, LOC_SRC, P3);
+            RemoveUnitAt(All, UID_MARINE, LOC_SRC, P1);
+            stZ1 = 0;
+            stM1 = spawnPtr(UID_VULTURE, P1, 880, 928);
+            makeInvincible(stM1);
+            faceDirection(stM1, 64);
+            T.applyFullFreezeBlackout(stM1);
+            var fDir = bread(stM1 + 0x21);
+            var fx = wread(stM1 + 0x28);
+            var fy = wread(stM1 + 0x2A);
+            stFrozenDir = fDir;
+            stFrozenX = fx;
+            stFrozenY = fy;
+            stZ2 = spawnPtr(UID_ZEALOT, P3, 832, 928);
+            holdPassiveTarget(stZ2);
+            stPhase = 13;
+            stWait = 0;
+        }
+    } else if (stPhase == 13) {
+        if (T.isAliveUnit(stSpot1) == 1) bwrite(stSpot1 + 0x55, 15);
+        holdPassiveTarget(stZ2);
+
+        if (
+            bread(stM1 + 0x97) != T.MSTATE_FULL_FREEZE ||
+            bread(stM1 + 0x21) != stFrozenDir ||
+            wread(stM1 + 0x28) != stFrozenX || wread(stM1 + 0x2A) != stFrozenY ||
+            (dwread(stM1 + 0xDC) & ST_FREEZE_TURRET_BIT) != 0
+        ) {
+            stFrozenFail = 1;
+        }
+
+        if (stWait >= 30) {
+            if (stH1Fail == 0 && stH1RotSeen == 1 && stH1DmgSeen == 1 && stFrozenFail == 0) {
+                stBit1Ok = 1;
+            }
+            // Bit 2 시작: H2 실명 베슬(이동 상태 3) vs 옵티컬 플레어(isBlind) 대조
+            clearArena();
+            stVesA = spawnPtr(UID_VESSEL, P1, 816, 912);
+            stPrbA = spawnPtr(UID_MARINE, P1, 816, 944);
+            makeInvincible(stVesA); makeInvincible(stPrbA);
+            T.applyTurretBlackout(stVesA);
+            T.applyTurretBlackout(stPrbA);
+
+            stVesB = spawnPtr(UID_VESSEL, P1, 1232, 912);
+            stPrbB = spawnPtr(UID_MARINE, P1, 1232, 944);
+            makeInvincible(stVesB); makeInvincible(stPrbB);
+            bwrite(stVesB + 0x123, 4);
+            T.applyTurretBlackout(stPrbB);
+
+            T.flushFogNow();
+            stPhase = 20;
+            stWait = 0;
+        }
+    } else if (stPhase == 20) {
+        if (stWait >= 2) {
+            stZltA = spawnPtr(UID_ZEALOT, P3, 816, 880);
+            dwwrite(stZltA + 0x08, 60 * 256); dwwrite(stZltA + 0x60, 30 * 256);
+            holdPassiveTarget(stZltA);
+            stWrtA = spawnCloakedWraith(P3, 864, 880);
+            dwwrite(stWrtA + 0x08, 30 * 256);
+            keepCloakedPassive(stWrtA);
+
+            stZltB = spawnPtr(UID_ZEALOT, P3, 1232, 880);
+            dwwrite(stZltB + 0x08, 60 * 256); dwwrite(stZltB + 0x60, 30 * 256);
+            holdPassiveTarget(stZltB);
+            stWrtB = spawnCloakedWraith(P3, 1264, 880);
+            dwwrite(stWrtB + 0x08, 30 * 256);
+            keepCloakedPassive(stWrtB);
+
+            stPhase = 21;
+            stWait = 0;
+        }
+    } else if (stPhase == 21) {
+        holdPassiveTarget(stZltA);
+        holdPassiveTarget(stZltB);
+        keepCloakedPassive(stWrtA);
+        keepCloakedPassive(stWrtB);
+
+        if (stWait >= 3) {
+            if (isDamagedOrDead(stZltA, 60 * 256, 30 * 256) == 1) stH2LeftFail = 1;
+            if (T.isAliveUnit(stWrtA) == 1 && (dwread(stWrtA + 0xE4) & 1) != 0) stH2LeftFail = 1;
+            if (isDamagedOrDead(stZltB, 60 * 256, 30 * 256) == 1) stH2RightLeak = 1;
+            if (T.isAliveUnit(stWrtB) == 1 && (dwread(stWrtB + 0xE4) & 1) != 0) stH2RightBad = 1;
+        }
+
+        if (stWait >= 36) {
+            setloc(LOC_SRC, 640, 640, 1440, 1216);
+            RemoveUnitAt(All, UID_ZEALOT, LOC_SRC, P3);
+            stSptA = spawnPtr(UID_MARINE, P1, 864, 944);
+            stSptB = spawnPtr(UID_MARINE, P1, 1264, 944);
+            makeInvincible(stSptA); makeInvincible(stSptB);
+            stPhase = 22;
+            stWait = 0;
+        }
+    } else if (stPhase == 22) {
+        keepCloakedPassive(stWrtA);
+        keepCloakedPassive(stWrtB);
+
+        if (T.isAliveUnit(stWrtA) == 1) {
+            if ((dwread(stWrtA + 0xE4) & 1) != 0) stH2ADet = 1;
+            if (dwread(stWrtA + 0x08) < 30 * 256) stH2ADmg = 1;
+        } else {
+            stH2ADmg = 1;
+        }
+        if (T.isAliveUnit(stWrtB) == 0 || (dwread(stWrtB + 0xE4) & 1) != 0) {
+            stH2RightBad = 1;
+        }
+
+        if ((stH2ADet == 1 && stH2ADmg == 1 && stWait >= 40) || stWait >= 76) {
+            if (stH2LeftFail == 0 && stH2RightLeak == 1 && stH2ADet == 1 && stH2ADmg == 1 && stH2RightBad == 0) {
+                stBit2Ok = 1;
+            }
+            // Bit 3 시작: 시즈 변신(Order 98) 리셋 관측 -> 이동 상태 4 재무장 + MoveUnit 리셋 재무장
+            clearArena();
+            stTank = spawnPtr(UID_TANK, P1, 1024, 928);
+            makeInvincible(stTank);
+            T.applyTurretBlackout(stTank);
+            T.flushFogNow();
+            stPhase = 30;
+            stWait = 0;
+        }
+    } else if (stPhase == 30) {
+        if (stWait == 2 && bread(stTank + 0x97) == T.MSTATE_TURRET_ROOT) {
+            bwrite(stTank + 0x4E, 0);
+            bwrite(stTank + 0x85, 0);
+            bwrite(stTank + 0x4D, ORDER_SIEGE_MODE);
+            stPhase = 31;
+            stWait = 0;
+        }
+    } else if (stPhase == 31) {
+        if (wread(stTank + 0x64) == UID_TANK_SIEGE && bread(stTank + 0x4D) != ORDER_SIEGE_MODE) {
+            // 엔진이 시즈 변신 시 CUnit+0x97을 0으로 초기화한 뒤 2로 재분류했음을 관측
+            if (bread(stTank + 0x97) != T.MSTATE_TURRET_ROOT) {
+                stSiegeResetSeen = 1;
+            }
+            if (T.rearmMovementBlackout(stTank, T.MSTATE_STATIONARY_BLIND) == 1 && bread(stTank + 0x97) == T.MSTATE_STATIONARY_BLIND) {
+                stSiegeRearmOk = 1;
+            }
+            stPhase = 32;
+            stWait = 0;
+        } else if (stWait >= 90) {
+            stPhase = 35;
+            stWait = 0;
+        }
+    } else if (stPhase == 32) {
+        if (stWait == 2) {
+            stSiegeTgt = spawnPtr(UID_ZEALOT, P3, 1152, 928);
+            dwwrite(stSiegeTgt + 0x08, 80 * 256);
+            dwwrite(stSiegeTgt + 0x60, 40 * 256);
+            holdPassiveTarget(stSiegeTgt);
+        }
+        holdPassiveTarget(stSiegeTgt);
+        if (stWait >= 3 && isDamagedOrDead(stSiegeTgt, 80 * 256, 40 * 256) == 1) {
+            stSiegeSilentFail = 1;
+        }
+        if (stWait >= 24) {
+            stSiegeSpot = spawnPtr(UID_VULTURE, P1, 1184, 928);
+            makeInvincible(stSiegeSpot);
+            bwrite(stSiegeSpot + 0x55, 15);
+            stPhase = 33;
+            stWait = 0;
+        }
+    } else if (stPhase == 33) {
+        if (T.isAliveUnit(stSiegeSpot) == 1) bwrite(stSiegeSpot + 0x55, 15);
+        holdPassiveTarget(stSiegeTgt);
+        if (isDamagedOrDead(stSiegeTgt, 80 * 256, 40 * 256) == 1) {
+            stSiegeHitSeen = 1;
+        }
+        if (stSiegeHitSeen == 1 || stWait >= 64) {
+            // MoveUnit 리셋 + 재무장 검증
+            clearArena();
+            stMv = spawnPtr(UID_MARINE, P1, 864, 928);
+            makeInvincible(stMv);
+            T.applyTurretBlackout(stMv);
+            T.flushFogNow();
+            stPhase = 35;
+            stWait = 0;
+        }
+    } else if (stPhase == 35) {
+        if (stWait >= 2) {
+            if (T.isAliveUnit(stMv) == 1 && bread(stMv + 0x97) == T.MSTATE_TURRET_ROOT) {
+                boxLoc(LOC_SRC, 864, 928, 32);
+                boxLoc(LOC_DST, 944, 928, 16);
+                MoveUnit(1, UID_MARINE, P1, LOC_SRC, LOC_DST);
+                if (bread(stMv + 0x97) != T.MSTATE_TURRET_ROOT) {
+                    stMoveResetSeen = 1;
+                }
+                if (T.rearmMovementBlackout(stMv, T.MSTATE_TURRET_ROOT) == 1 && bread(stMv + 0x97) == T.MSTATE_TURRET_ROOT) {
+                    stMoveRearmOk = 1;
+                }
+            }
+            if (
+                stSiegeResetSeen == 1 && stSiegeRearmOk == 1 && stSiegeSilentFail == 0 && stSiegeHitSeen == 1 &&
+                stMoveResetSeen == 1 && stMoveRearmOk == 1
+            ) {
+                stResetRearmOk = 1;
+                if (actsPassed() == 1 && unitsDatIntactOk() == 1) {
+                    stBit3Ok = 1;
+                }
+            }
+            finalizeStress();
+        }
+    }
+
+    if (stressT > 620 && stressDone == 0) {
+        finalizeStress();
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function wantsAct1Blackout() { return reqA1Blackout; }
+function a1Marine0() { return uA1M0; }
+function a1Marine1() { return uA1M1; }
+function a1Tank() { return uA1Tank; }
+function onAct1BlackoutDone() {
+    reqA1Blackout = 0;
+    a1Step = 2;
+    a1Wait = 0;
+}
+
+function wantsAct2Apply() { return reqA2Apply; }
+function a2VesselBlind() { return uA2VesA; }
+function a2ProbeBlind() { return uA2PrbA; }
+function a2ProbeOpt() { return uA2PrbB; }
+function onAct2Applied() {
+    reqA2Apply = 0;
+    a2Step = 1;
+    a2Wait = 0;
+}
+
+function wantsAct3Freeze() { return reqA3Freeze; }
+function wantsAct3Restore() { return reqA3Restore; }
+function a3Marine() { return uA3Mar; }
+function a3Tank() { return uA3Tank; }
+function onAct3Frozen() {
+    reqA3Freeze = 0;
+    if (act == 3 && a3Step == 0) {
+        a3Step = 1;
+        a3Wait = 0;
+    } else if (act == 4 || (act == 3 && a3Step == 4)) {
+        sandboxFreeze = T.MSTATE_FULL_FREEZE;
+    }
+}
+function onAct3Restored() {
+    reqA3Restore = 0;
+    if (act == 4 || (act == 3 && a3Step == 4)) {
+        sandboxFreeze = 0;
+    }
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (t > 1 && unitsDatChecksum() != unitsDatBase) {
+        unitsDatTampered = 1;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) {
+        runAct3();
+        if (a3Step == 4) updateSandbox();
+    }
+    else if (act == 4) updateSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1BlackoutSilentOk, 202);
+    SetDeaths(P8, SetTo, act1SpotterVolleyOk, 203);
+    SetDeaths(P8, SetTo, act2MstateZeroVisOk, 204);
+    SetDeaths(P8, SetTo, act2OptFlareLeakOk, 205);
+    SetDeaths(P8, SetTo, act2TruesightKillOk, 206);
+    SetDeaths(P8, SetTo, act2OptFlareNoDetectOk, 207);
+    SetDeaths(P8, SetTo, act3FreezeDirZeroOk, 208);
+    SetDeaths(P8, SetTo, act3RestoreAllOk, 209);
+    SetDeaths(P8, SetTo, unitsDatIntactOk(), 210);
+    SetDeaths(P8, SetTo, sandboxFreeze, 211);
+    SetDeaths(P8, SetTo, sandboxMaxDisp, 212);
+    SetDeaths(P8, SetTo, stH1Frames, 213);
+    SetDeaths(P8, SetTo, stResetRearmOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(0x51CA14);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04200-frame root, truesight, siege re-arm  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Verifying long-run blackout, freeze lock, and reset guards");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Frontline squad with normal vision before blackout");
+        printAt(9, "\x04Preparing single-byte turret root and fog flush");
+        printAt(10, "\x07[J] Turret Blackout   \x04[K] Blind Truesight   [L] Freeze Toggle");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Turret Root Blackout  \x07SilentRoot:{}  SpotterFire:{}", act1BlackoutSilentOk, act1SpotterVolleyOk);
+        printAt(9, "\x04Zero-tile blind and rooted in place; allied spotter opens 360 fire");
+        printAt(10, "\x07[J] Turret Blackout   \x04[K] Blind Truesight   [L] Freeze Toggle");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Blind Vessel Truesight vs Optical Flare  \x07Kill:{}  ControlFail:{}", act2TruesightKillOk, act2OptFlareNoDetectOk);
+        printAt(9, "\x04Left: 0-tile blind detects cloaked Wraith  |  Right: 2-tile leak, no detect");
+        printAt(10, "\x04[J] Turret Blackout   \x07[K] Blind Truesight   \x04[L] Freeze Toggle");
+    } else if (act == 3) {
+        if (a3Step == 4 && sandboxFreeze == T.MSTATE_FULL_FREEZE) {
+            printAt(8, "\x03[Act 3/3] \x04Rotation Freeze Blackout ON  \x07Press L to restore in 1 frame");
+            printAt(9, "\x04Right-click units while frozen to verify zero displacement");
+        } else {
+            printAt(8, "\x03[Act 3/3] \x04Full Rotation Freeze and 1-Frame Restore  \x07Freeze:{}  Restore:{}", act3FreezeDirZeroOk, act3RestoreAllOk);
+            printAt(9, "\x04State 6 locks facing and vision; state 0 restores both in 1 frame");
+        }
+        printAt(10, "\x04[J] Turret Blackout   [K] Blind Truesight   \x07[L] Freeze Toggle");
+    } else {
+        if (sandboxFreeze == T.MSTATE_FULL_FREEZE) {
+            printAt(8, "\x03[Sandbox] \x04Rotation Freeze Blackout ON  \x07Press L to restore in 1 frame");
+        } else {
+            printAt(8, "\x03[Sandbox] \x04Normal Vision and Movement  \x07Press L to freeze, J or K to replay");
+        }
+        printAt(9, "\x04Right-click units while frozen to verify zero displacement");
+        printAt(10, "\x07[J] Turret Blackout   [K] Blind Truesight   [L] Freeze Toggle");
+    }
+    setcurpl(cp);
+}

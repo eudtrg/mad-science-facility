@@ -1,0 +1,8 @@
+[main]
+input: pylon-warp-cop-boundary-blink-base.scx
+output: pylon-warp-cop-boundary-blink.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

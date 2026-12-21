@@ -1,0 +1,41 @@
+// 전력장 이미지 셰이더 납치 기반 4모드 이동 장판 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 1. 직전 프레임에 예약한 전력장 부착을 마무리하고 0x66A070과 유닛 상태를 원복한다.
+    T.finishPsiField();
+
+    // 2. [J] 중앙 하이 템플러에 원본 청록 48틱 페이드아웃(df=17) 전력장을 재발사한다.
+    if (S.pressedPulse() == 1) {
+        S.queuePulse();
+    }
+
+    // 3. [K] 중앙 하이 템플러에 영구 100% 선명 청록(df=9) 비교 모드를 전환한다.
+    if (S.pressedBright() == 1) {
+        S.queueBrightToggle();
+    }
+
+    // 4. [L] 무대 유닛을 새로 배치하고 3모드 초기 배치를 다시 적용한다.
+    if (S.pressedReset() == 1) {
+        S.resetStage();
+    }
+
+    // 5. 대기 중인 대상이 있으면 프레임당 1기씩 4사분면 전력장을 안전 모드로 전개한다.
+    const target = S.nextQueueUnit();
+    if (target != 0) {
+        const ok = T.spawnPsiField(target, S.nextQueueMode());
+        S.commitQueueStep(ok);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

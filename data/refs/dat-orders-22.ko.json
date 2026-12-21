@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-22","table":"orders","index":22,"name":"Attack (Subunit)","does":"서브유닛(터렛)이 대상을 공격함. 표적을 다시 고르고 대상 쪽으로 돌아 공격 동작을 걺. AI Siege Tank 터렛은 대상이 시즈 사거리에만 들면 본체를 시즈시킴","ends":"공격을 이어 갈 수 없으면 Guard (Subunit)(4)로 넘어감. 시즈시키는 갈래에서는 자기는 Nothing 2 (Normal)(23), 본체는 Siege Mode(98)로 바뀌고 둘 다 공격 오더가 예약됨","runs":"프레임마다"}

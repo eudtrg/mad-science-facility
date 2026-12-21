@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-43","table":"orders","index":43,"name":"Building Morph","does":"Zerg 건물이 비용을 내고 다른 건물로 변이하기 시작함","ends":"비용을 내면 바로 Zerg Build Self(45)로 넘어감. 못 내면 units.dat 복귀 명령을 예약만 하고 이 오더에 남음","runs":"9프레임마다"}

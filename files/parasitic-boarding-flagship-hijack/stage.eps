@@ -1,0 +1,397 @@
+// parasitic-boarding-flagship-hijack: 2창(P1 다크 템플러 | P2 기함 함대) 무대, 동기 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const SHARED_VIS = 0x57F1EC; // 플레이어별 공유 시야 마스크 (P1=+0, P2=+4)
+const FOG_TICK   = 0x51CE98; // 전장 안개 즉시 재계산 카운터
+
+// build.eds [MSQC] 동기 키 수신 데스 채널 (P1 기준, 전 클라이언트 완전 동기)
+const KEY_D_J   = 220;
+const KEY_D_K   = 221;
+const KEY_D_L   = 222;
+const KEY_D_F12 = 223;
+
+const UID_MARINE   = 0;
+const UID_DT       = 61;
+const UID_REVEALER = 101;
+const UID_FLAGSHIP = 106;
+const UID_HIJACKED = 130;
+
+const ORDER_INFEST_APPROACH = 27;
+const ORDER_INFEST_INSIDE   = 29;
+
+// 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797
+const CAM_X  = 1024;
+const CAM_Y  = 988;
+const DT_X   = 832;   // screen (128, 259) - P1 다크 템플러
+const DT_Y   = 1056;
+const CTRL_X = 800;   // screen (96, 99)   - P2 대조 기함 (HP 450/500, 감염 거부)
+const CTRL_Y = 896;
+const DMG_X  = 1152;  // screen (448, 211) - P2 손상 기함 (HP 200/500, 감염 가능)
+const DMG_Y  = 1008;
+const ESC_AX = 1256;  // screen (552, 219) - 1라운드 P2 호위 마린 (손상 기함 오른쪽)
+const ESC_AY = 1016;
+const ESC_BX = 768;   // screen (64, 195)  - 2라운드 P2 호위 마린 (대조 기함 아래, 1호 탈취 기함 사거리 밖)
+const ESC_BY = 992;
+const STDT_X = 1080;  // 스트레스 전용 근접 다크 템플러 (손상 기함 왼쪽 아래)
+const STDT_Y = 1056;
+
+const HP_FULL    = 128000; // 500 x 256
+const HP_CONTROL = 115200; // 450 x 256 (90%)
+const HP_DAMAGED = 51200;  // 200 x 256 (40%)
+const HP_SPLIT   = 64000;  // 250 x 256
+
+var t = 0;
+
+var dt   = 0;
+var ctrl = 0;
+var dmg  = 0;
+var mar0 = 0;
+var mar1 = 0;
+var mar2 = 0;
+
+var boarded  = 0;
+var hijacked = 0;
+var ejected  = 0;
+var cmdCool  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick    = 0;
+var stMask    = 0;
+var stDone    = 0;
+var stDtNeg   = 0;
+var stDtPos   = 0;
+var stCtrl    = 0;
+var stDmg     = 0;
+var stInside  = 0;
+var stMorphed = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isUnitOf(u, uid, owner) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnFlagship(x, y, hp) {
+    const u = spawnPtr(UID_FLAGSHIP, P2, x, y);
+    if (isAlive(u) == 1) dwwrite(u + 0x08, hp);
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function issueInfest(caster, target) {
+    if (isAlive(caster) == 0 || isAlive(target) == 0) return;
+    wwrite(caster + 0x58, wread(target + 0x28));
+    wwrite(caster + 0x5A, wread(target + 0x2A));
+    dwwrite(caster + 0x5C, target);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x54, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, ORDER_INFEST_APPROACH);
+}
+
+function clearStageUnits() {
+    // MSQC 보조유닛(발키리 58, P11)을 보존하기 위해 시연 유닛 종류만 정확히 제거한다.
+    RemoveUnit(UID_DT,       P1);
+    RemoveUnit(UID_FLAGSHIP, P1);
+    RemoveUnit(UID_FLAGSHIP, P2);
+    RemoveUnit(UID_HIJACKED, P1);
+    RemoveUnit(UID_HIJACKED, P2);
+    RemoveUnit(UID_MARINE,   P1);
+    RemoveUnit(UID_MARINE,   P2);
+    dt   = 0;
+    ctrl = 0;
+    dmg  = 0;
+    mar0 = 0;
+    mar1 = 0;
+    mar2 = 0;
+}
+
+function spawnEscort(x, y) {
+    RemoveUnit(UID_MARINE, P2);
+    mar0 = spawnPtr(UID_MARINE, P2, x,      y - 32);
+    mar1 = spawnPtr(UID_MARINE, P2, x + 16, y);
+    mar2 = spawnPtr(UID_MARINE, P2, x,      y + 32);
+}
+
+function spawnStage() {
+    ctrl = spawnFlagship(CTRL_X, CTRL_Y, HP_CONTROL);
+    dmg  = spawnFlagship(DMG_X,  DMG_Y,  HP_DAMAGED);
+    dt   = spawnPtr(UID_DT, P1, DT_X, DT_Y);
+    spawnEscort(ESC_AX, ESC_AY);
+    boarded  = 0;
+    hijacked = 0;
+    ejected  = 0;
+}
+
+function applyVision() {
+    // P1, P2 상호 공유 시야 (양창 모두 탑승, 탈취, 사출 장면을 같은 시야로 관측)
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+}
+
+function countEscortDown() {
+    var cnt = 3;
+    cnt -= isUnitOf(mar0, UID_MARINE, 1);
+    cnt -= isUnitOf(mar1, UID_MARINE, 1);
+    cnt -= isUnitOf(mar2, UID_MARINE, 1);
+    return cnt;
+}
+
+function isStolen(u) {
+    if (isUnitOf(u, UID_HIJACKED, 0) == 1) return 1;
+    return 0;
+}
+
+function countStolen() {
+    return isStolen(ctrl) + isStolen(dmg);
+}
+
+function isControlIntact() {
+    return isUnitOf(ctrl, UID_FLAGSHIP, 1);
+}
+
+function hpWhole(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+// 10개 결합 쓰기 정합성 점검 (각 1점, 만점 10)
+function countIntact() {
+    var n = 0;
+    if (dwread(T.S_BUTTON + T.UID_DT * 12) == 6 && dwread(T.S_BUTTON + T.UID_DT * 12 + 4) == dwread(T.S_BUTTON + T.UID_QUEEN * 12 + 4)) {
+        if (dwread(T.S_BUTTON + T.UID_HIJACKED * 12 + 4) == dwread(T.S_BUTTON + T.UID_BC * 12 + 4)) n += 1;
+    }
+    if (T.techReqWord != 0) {
+        if (wread(T.techReqWord) == T.UID_DT) n += 1;
+    }
+    if (bread(T.TECH_AVAIL + T.TECH_INFEST) == 1 && bread(T.TECH_RESEARCH + T.TECH_INFEST) == 1) n += 1;
+    if (T.orderReqWord27 != 0 && T.orderReqWord28 != 0 && T.orderReqWord29 != 0) {
+        if (wread(T.orderReqWord27) == T.UID_DT && wread(T.orderReqWord28) == T.UID_DT && wread(T.orderReqWord29) == T.UID_DT) n += 1;
+    }
+    if (dwread(T.UNITS_MAXHP + T.UID_FLAGSHIP * 4) == HP_FULL) n += 1;
+    if (wread(T.UNITS_INFEST) == T.UID_HIJACKED) n += 1;
+    if (dwread(T.UNITS_OVERLAY + T.UID_HIJACKED * 4) == T.IMG_INFEST_OVERLAY) n += 1;
+    const f106 = dwread(T.UNITS_FLAGS + T.UID_FLAGSHIP * 4);
+    if (bread(T.UNITS_FLINGY + T.UID_FLAGSHIP) == bread(T.UNITS_FLINGY + T.UID_BC) && (f106 & 0x5) == 0x4) n += 1;
+    const f130 = dwread(T.UNITS_FLAGS + T.UID_HIJACKED * 4);
+    if ((f130 & 0x10000005) == 0x10000004 && dwread(T.UNITS_MAXHP + T.UID_HIJACKED * 4) == HP_FULL) n += 1;
+    if (bread(T.UNITS_GND_WPN + T.UID_HIJACKED) == 19 && bread(T.UNITS_AIR_WPN + T.UID_HIJACKED) == 20) n += 1;
+    return n;
+}
+
+// 탑승(Order 29 잠입), 형 변환·소유 이관·전체 회복, 사출을 순서대로 래치한다.
+function trackBoarding() {
+    if (isAlive(dt) == 1) {
+        if (bread(dt + 0x4D) == ORDER_INFEST_INSIDE) boarded = 1;
+    }
+    if (hijacked == 0) {
+        if (isStolen(dmg) == 1 && dwread(dmg + 0x08) >= 480 * 256) hijacked = 1;
+        if (isStolen(ctrl) == 1 && dwread(ctrl + 0x08) >= 480 * 256) hijacked = 1;
+    }
+    if (boarded == 1 && ejected == 0) {
+        if (isAlive(dt) == 1 && bread(dt + 0x4D) != ORDER_INFEST_INSIDE) ejected = 1;
+    }
+}
+
+// --- main.eps 호출 무대 제어 API ---
+
+function initStage() {
+    clearStageUnits();
+    RemoveUnit(UID_REVEALER, P1);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    applyVision();
+    boxLoc($L("Location 1"), 864,  960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    spawnStage();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool = 8;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool = 8;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool = 8;
+        return 3;
+    }
+    return 0;
+}
+
+// [J] 2라운드: 대조 기함을 HP 40%로 낮추고 그 아래에 P2 호위 분대를 다시 세운다.
+function startRound2() {
+    if (isUnitOf(ctrl, UID_FLAGSHIP, 1) == 1) dwwrite(ctrl + 0x08, HP_DAMAGED);
+    spawnEscort(ESC_BX, ESC_BY);
+}
+
+// [K] P2 기함 전체 HP를 40% <-> 90%로 전환한다.
+function toggleFlagshipDamage() {
+    if (isUnitOf(ctrl, UID_FLAGSHIP, 1) == 1) {
+        if (dwread(ctrl + 0x08) >= HP_SPLIT) dwwrite(ctrl + 0x08, HP_DAMAGED);
+        else                                 dwwrite(ctrl + 0x08, HP_CONTROL);
+    }
+    if (isUnitOf(dmg, UID_FLAGSHIP, 1) == 1) {
+        if (dwread(dmg + 0x08) >= HP_SPLIT) dwwrite(dmg + 0x08, HP_DAMAGED);
+        else                                dwwrite(dmg + 0x08, HP_CONTROL);
+    }
+}
+
+// [L] 무대 전체 초기화
+function resetStage() {
+    clearStageUnits();
+    spawnStage();
+    applyVision();
+}
+
+// 스트레스 및 실기 대조 검증 (Deaths P8 219 == 1 전용, 기본 시연 미실행)
+function tickStress() {
+    t      += 1;
+    stTick += 1;
+
+    if (stTick == 1) {
+        // bit 0: 가드 차단 + 10개 결합 쓰기 정합
+        const g1 = T.initParasiticBoarding(12);
+        const g2 = T.grantInfestation(12);
+        if (g1 == 0 && g2 == 0 && countIntact() == 10) stMask = stMask | 1;
+
+        clearStageUnits();
+        stCtrl  = spawnFlagship(CTRL_X, CTRL_Y, HP_CONTROL);
+        stDmg   = spawnFlagship(DMG_X,  DMG_Y,  HP_DAMAGED);
+        stDtNeg = spawnPtr(UID_DT, P1, DT_X,   DT_Y);
+        stDtPos = spawnPtr(UID_DT, P1, STDT_X, STDT_Y);
+    }
+
+    if (stTick == 3) {
+        issueInfest(stDtNeg, stCtrl);
+        issueInfest(stDtPos, stDmg);
+    }
+
+    if (stTick > 3) {
+        if (isAlive(stDtPos) == 1) {
+            if (bread(stDtPos + 0x4D) == ORDER_INFEST_INSIDE) stInside = 1;
+        }
+        if (stMorphed == 0 && isUnitOf(stDmg, UID_HIJACKED, 0) == 1) {
+            if (dwread(stDmg + 0x08) == HP_FULL) stMorphed = 1;
+            else                                 stMorphed = 2;
+        }
+    }
+
+    // bit 1: HP 90% 대조 기함은 감염을 거부하고 P2 106으로 남는다
+    if (stTick == 40) {
+        if (isUnitOf(stCtrl, UID_FLAGSHIP, 1) == 1 && isAlive(stDtNeg) == 1) {
+            const o = bread(stDtNeg + 0x4D);
+            if (o != ORDER_INFEST_APPROACH && o != ORDER_INFEST_INSIDE) stMask = stMask | 2;
+        }
+    }
+
+    // bit 2: HP 40% 기함은 잠입 -> 106에서 130 형 변환 + P1 이관 + HP 500 -> 다크 템플러 생환 사출
+    if (stTick == 160) {
+        if (stInside == 1 && stMorphed == 1 && isAlive(stDtPos) == 1) {
+            if (bread(stDtPos + 0x4D) != ORDER_INFEST_INSIDE && isUnitOf(stDmg, UID_HIJACKED, 0) == 1) stMask = stMask | 4;
+        }
+    }
+
+    if (stTick == 162) {
+        stCtrl  = 0;
+        stDmg   = 0;
+        stDtNeg = 0;
+        stDtPos = 0;
+        resetStage();
+        if (stMask == 7) stDone = 1;
+        else             stDone = 2;
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (t == 2) applyVision();
+    trackBoarding();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                 200);
+    SetDeaths(P8, SetTo, isControlIntact(), 201);
+    SetDeaths(P8, SetTo, boarded,           202);
+    SetDeaths(P8, SetTo, hijacked,          203);
+    SetDeaths(P8, SetTo, ejected,           204);
+    SetDeaths(P8, SetTo, countEscortDown(), 205);
+    SetDeaths(P8, SetTo, countIntact(),     206);
+    SetDeaths(P8, SetTo, countStolen(),     207);
+    SetDeaths(P8, SetTo, stMask,            208);
+    SetDeaths(P8, SetTo, stDone,            215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const stolen = countStolen();
+        const down   = countEscortDown();
+        const hpDmg  = hpWhole(dmg);
+        const hpCtrl = hpWhole(ctrl);
+
+        const cp = getcurpl();
+        setcurpl(P1);
+        eprintf("\x03[P1 Raider] \x04Stolen Flagship:{}  Escort Down:{}/3  \x07Infest -> Flagship under 50%  \x04[J]Round2 [K]Damage [L]Reset", stolen, down);
+        setcurpl(P2);
+        eprintf("\x03[P2 Fleet] \x04Flagship HP:{}/500  Control HP:{}/500  \x06Stolen:{}  \x04Escort Down:{}/3", hpDmg, hpCtrl, stolen, down);
+        setcurpl(cp);
+    }
+    observe();
+}

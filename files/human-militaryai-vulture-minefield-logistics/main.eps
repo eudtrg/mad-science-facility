@@ -1,0 +1,59 @@
+// human-militaryai-vulture-minefield-logistics:
+// 순수 인간 슬롯 공병 벌처 자율 지뢰밭 부설, 보급소 재보급, 훼손 보수, 구역 이전 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initMineLogisticsTail();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 1틱 위장 직후 다음 프레임 초입에서 즉시 벌처 원복과 실드 잔재 소거
+    const finUnit = S.pendingRegisterFinish();
+    if (finUnit != 0) {
+        T.finishRegisterEngineerVulture(finUnit);
+        S.onRegisterFinished();
+    }
+
+    S.updateStage();
+
+    // 공병 벌처 등록: 1틱 위장과 보급소 바인딩 스크립트(26 24) 실행
+    const begUnit = S.pendingRegisterBegin();
+    if (begUnit != 0) {
+        const ok = T.beginRegisterEngineerVulture(begUnit, S.depotLocation());
+        S.onRegisterBegun(ok);
+    }
+
+    // 지뢰밭 구역 지정 1단계: 아군 마커 리전 플래그 각인(2F 5C 2F 24)
+    if (S.wantsZoneMarkStep1() == 1) {
+        const ok = T.markMineZoneStep1(P1);
+        S.onZoneMarkStep1Done(ok);
+    }
+
+    // 지뢰밭 구역 지정 2단계: 다음 프레임 목표 구역 state 5 승격(2A 24)
+    if (S.wantsZoneMarkStep2() == 1) {
+        const ok = T.markMineZoneStep2(P1, S.targetZoneLocation());
+        S.onZoneMarkStep2Done(ok);
+    }
+
+    // 보급소 탄창 재보급: 탄창 0으로 보급소에 복귀한 공병 벌처에 3발 재장전
+    const count = S.engineerCount();
+    for (var i = 0; i < count; i++) {
+        const v = S.engineerUnit(i);
+        if (v != 0) {
+            if (T.rearmAtDepot(v, S.depotX(), S.depotY(), S.depotRadius()) == 1) {
+                S.onEngineerRearmed(i);
+            }
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-62","table":"orders","index":62,"name":"Hold Position (Reaver)","does":"제자리에 서서 시야 · 사거리 안 표적에만 Scarab을 쏨. 쫓아가지 않음","ends":"격납고 유닛이 없으면 다음 오더로, AI 유닛은 Script (Computer)(156)으로 넘어감. 그 밖은 머묾","runs":"9프레임마다"}

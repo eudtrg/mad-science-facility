@@ -1,0 +1,233 @@
+// channeling-buff-gauge: 더미 유닛 없는 영웅 390종 아이콘 시전 및 버프 게이지바 핵심 기법
+// 호출 순서:
+//   1) 슬롯 설정:   configTechGaugeSlot(techSlot, total, icon, label) 및/또는
+//                   configUpgGaugeSlot(upgSlot, total, icon, label)로 미사용 슬롯 초기화 (total > 0 필수)
+//   2) 영웅 초기화: initHeroChannelState(u)로 초기 +0xC8=44/+0xC9=61 및 생산 큐 슬롯 정리
+//   3) 상태창 연결: origDraw = enableChannelStatus(uid)로 상태창 표에 건물 마스터 디스패처 연결
+//   4) 게이지 구동: setTechChannelGauge(u, techSlot, pct) 또는 setUpgChannelGauge(u, upgSlot, pct)
+//                   아이콘 즉시 교체는 setTechGaugeIcon / setUpgGaugeIcon 사용
+//   5) 정리 및 복귀: clearChannelGauge(u)로 게이지 해제 후 restoreChannelStatus(uid, origDraw)로
+//                   원래 전투 상태창 즉시 복귀 (필요 시 1프레임 뒤 restoreCombatCheckIdle(uid) 호출)
+
+const UNIT_INFO            = 0x5193A0;   // 유닛별 상태창 함수 표 (228 x 12B: +0 id, +4 check_fn, +8 display_fn)
+const FN_CHECK_OWNED_LIVE  = 0x00424AC0; // 소유 유닛/리플레이 매 프레임 갱신 검사 (적은 기본 전투 검사로 분기)
+const FN_CHECK_COMBAT_SAFE = 0x00424AF0; // EUD 기록 가능 전투 검사 대체 함수 (아콘 합체 외 일반 전투와 동일)
+const FN_DISPLAY_BUILDING  = 0x00427890; // 건물 마스터 상태창 표시 함수 (연구/업그레이드 게이지 레이아웃 분기)
+
+const UNITS_FLAGS          = 0x664080;   // units.dat[22] 특성 플래그 (4B x 228, bit 0 = Building)
+const UNITS_SPACE_PROVIDED = 0x660988;   // units.dat[48] 수송 공간 (1B x 228)
+
+const TECH_TIME_BASE       = 0x6563D8;   // techdata.dat[2] 연구 기준 시간 (2B x 44)
+const TECH_ICON_BASE       = 0x656430;   // techdata.dat[6] 아이콘 번호 (2B x 44, cmdicons.grp 0..389)
+const TECH_LABEL_BASE      = 0x6562A0;   // techdata.dat[7] 툴팁 라벨 번호 (2B x 44, stat_txt.tbl)
+
+const UPG_TIME_BASE_ADDR   = 0x655B80;   // upgrades.dat[4] 업그레이드 기본 시간 (2B x 61)
+const UPG_TIME_FAC_ADDR    = 0x655940;   // upgrades.dat[5] 단계별 추가 시간 (2B x 61)
+const UPG_ICON_BASE        = 0x655AC0;   // upgrades.dat[7] 아이콘 번호 (2B x 61, cmdicons.grp 0..389)
+const UPG_LABEL_BASE       = 0x655A40;   // upgrades.dat[8] 툴팁 라벨 번호 (2B x 61, stat_txt.tbl)
+
+const UNIT_TYPE_COUNT      = 228;
+const TECH_NONE            = 44;         // 0x2C = 연구 없음
+const UPG_NONE             = 61;         // 0x3D = 업그레이드 없음
+const CMDICON_COUNT        = 390;        // cmdicons.grp 유효 프레임 수 (0..389)
+
+// 제외 플래그: 건물(0x1), 애드온(0x2), 일꾼(0x8), 보조유닛(0x10), 비행건물(0x20), 파워업(0x800), 자원(0x2000)
+const UNSAFE_UNIT_FLAGS    = 0x283B;
+
+// --- 0) 안전 대상 판별 및 생존 가드 ---
+
+// 비건물 영웅 종류 안전 검사: 공용체 충돌 및 수송선 조기 분기 유닛 차단
+// 차단 대상: 건물/애드온/비행건물, 일꾼, 보조유닛, 파워업, 자원, 캐리어/리버(72/81/82/83),
+//           인터셉터/스캐럽(73/85), 수송 공간 보유 유닛
+function isSafeChannelHeroType(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & UNSAFE_UNIT_FLAGS) != 0) return 0;
+    if (bread(UNITS_SPACE_PROVIDED + uid) != 0) return 0;
+    if (uid == 72 || uid == 81 || uid == 82 || uid == 83) return 0;
+    if (uid == 73 || uid == 85) return 0;
+    return 1;
+}
+
+// 살아 있는 안전한 비건물 완성 영웅 개체인지 6중 검사
+function isSafeChannelHero(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    // +0xDC bit 0(완성)=1, bit 1(지상건물)=0 확인
+    if ((dwread(u + 0xDC) & 3) != 1) return 0;
+    return isSafeChannelHeroType(wread(u + 0x64));
+}
+
+// --- 1) 기술/업그레이드 게이지 슬롯 설정 ---
+
+// 연구 경로(레이아웃 7)용 미사용 기술 슬롯 설정 (예: 35..43)
+// totalTime은 0 나눗셈 크래시 차단을 위해 반드시 1 이상이어야 한다
+function configTechGaugeSlot(techSlot, totalTime, iconId, labelId) {
+    if (techSlot >= TECH_NONE) return 0;
+    if (totalTime == 0) return 0;
+    if (iconId >= CMDICON_COUNT) return 0;
+    wwrite(TECH_TIME_BASE + techSlot * 2, totalTime);
+    wwrite(TECH_ICON_BASE + techSlot * 2, iconId);
+    wwrite(TECH_LABEL_BASE + techSlot * 2, labelId);
+    return 1;
+}
+
+// 연구 경로 슬롯의 아이콘과 툴팁 라벨 즉시 교체
+function setTechGaugeIcon(techSlot, iconId, labelId) {
+    if (techSlot >= TECH_NONE) return 0;
+    if (iconId >= CMDICON_COUNT) return 0;
+    wwrite(TECH_ICON_BASE + techSlot * 2, iconId);
+    wwrite(TECH_LABEL_BASE + techSlot * 2, labelId);
+    return 1;
+}
+
+// 업그레이드 경로(레이아웃 8)용 미사용 업그레이드 슬롯 설정 (예: 55..60)
+// 단계별 추가 시간은 0으로 고정해 플레이어 업그레이드 단계와 무관하게 기준 시간을 일정하게 유지한다
+function configUpgGaugeSlot(upgSlot, totalTime, iconId, labelId) {
+    if (upgSlot >= UPG_NONE) return 0;
+    if (totalTime == 0) return 0;
+    if (iconId >= CMDICON_COUNT) return 0;
+    wwrite(UPG_TIME_BASE_ADDR + upgSlot * 2, totalTime);
+    wwrite(UPG_TIME_FAC_ADDR + upgSlot * 2, 0);
+    wwrite(UPG_ICON_BASE + upgSlot * 2, iconId);
+    wwrite(UPG_LABEL_BASE + upgSlot * 2, labelId);
+    return 1;
+}
+
+// 업그레이드 경로 슬롯의 아이콘과 툴팁 라벨 즉시 교체
+function setUpgGaugeIcon(upgSlot, iconId, labelId) {
+    if (upgSlot >= UPG_NONE) return 0;
+    if (iconId >= CMDICON_COUNT) return 0;
+    wwrite(UPG_ICON_BASE + upgSlot * 2, iconId);
+    wwrite(UPG_LABEL_BASE + upgSlot * 2, labelId);
+    return 1;
+}
+
+// --- 2) 0틱 건물 비트 순간 토글 공용체 쓰기/읽기 ---
+
+// 같은 틱 안에서 units.dat[22] bit 0을 켰다 즉시 복구해 +0xC4/+0xC8 공용체 가드를 통과한다
+// 시뮬레이션 틱에는 비건물 상태가 100% 유지된다
+function writeHeroGaugeRaw(u, techId, upgId, remTime) {
+    if (isSafeChannelHero(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    const flagsAddr = UNITS_FLAGS + uid * 4;
+    const origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    dwwrite(u + 0xC4, remTime * 65536);
+    dwwrite(u + 0xC8, techId + upgId * 256);
+    dwwrite(flagsAddr, origFlags);
+    return 1;
+}
+
+// 0틱 토글을 거쳐 현재 영웅의 게이지 남은 시간(+0xC6) 조회
+function readChannelRemTime(u) {
+    if (isSafeChannelHero(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    const flagsAddr = UNITS_FLAGS + uid * 4;
+    const origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    const rem = wread(u + 0xC6);
+    dwwrite(flagsAddr, origFlags);
+    return rem;
+}
+
+// 0틱 토글을 거쳐 현재 영웅의 기술 번호(+0xC8) 조회 (44 = 없음)
+function readChannelTechId(u) {
+    if (isSafeChannelHero(u) == 0) return TECH_NONE;
+    const uid = wread(u + 0x64);
+    const flagsAddr = UNITS_FLAGS + uid * 4;
+    const origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    const tid = bread(u + 0xC8);
+    dwwrite(flagsAddr, origFlags);
+    return tid;
+}
+
+// 0틱 토글을 거쳐 현재 영웅의 업그레이드 번호(+0xC9) 조회 (61 = 없음)
+function readChannelUpgId(u) {
+    if (isSafeChannelHero(u) == 0) return UPG_NONE;
+    const uid = wread(u + 0x64);
+    const flagsAddr = UNITS_FLAGS + uid * 4;
+    const origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    const upg = bread(u + 0xC9);
+    dwwrite(flagsAddr, origFlags);
+    return upg;
+}
+
+// --- 3) 영웅 초기화, 게이지 구동, 정리 및 상태창 전환/복귀 ---
+
+// 비건물 영웅은 생성 시 +0xC8/+0xC9가 0이므로 상태창 연결 전 반드시 44/61과 빈 생산 큐로 정리한다
+function initHeroChannelState(u) {
+    if (isSafeChannelHero(u) == 0) return 0;
+    bwrite(u + 0xA4, 0);
+    wwrite(u + 0x98, 0xE4);
+    return writeHeroGaugeRaw(u, TECH_NONE, UPG_NONE, 0);
+}
+
+// 영웅 종류 uid의 상태창 표에 건물 마스터 디스패처 연결 (반환: 복원용 원래 display_fn, 실패 시 0)
+function enableChannelStatus(uid) {
+    if (isSafeChannelHeroType(uid) == 0) return 0;
+    const entry = UNIT_INFO + uid * 12;
+    const origDisplay = dwread(entry + 8);
+    dwwrite(entry + 4, FN_CHECK_OWNED_LIVE);
+    dwwrite(entry + 8, FN_DISPLAY_BUILDING);
+    return origDisplay;
+}
+
+// 연구 경로(레이아웃 7)로 진행률 pct(0..100) 표시
+function setTechChannelGauge(u, techSlot, pct) {
+    if (techSlot >= TECH_NONE) return 0;
+    const total = wread(TECH_TIME_BASE + techSlot * 2);
+    if (total == 0) return 0;
+    var p = pct;
+    if (p > 100) p = 100;
+    const done = (total * p) / 100;
+    const rem = total - done;
+    return writeHeroGaugeRaw(u, techSlot, UPG_NONE, rem);
+}
+
+// 업그레이드 경로(레이아웃 8)로 진행률 pct(0..100) 표시
+function setUpgChannelGauge(u, upgSlot, pct) {
+    if (upgSlot >= UPG_NONE) return 0;
+    const total = wread(UPG_TIME_BASE_ADDR + upgSlot * 2);
+    if (total == 0) return 0;
+    var p = pct;
+    if (p > 100) p = 100;
+    const done = (total * p) / 100;
+    const rem = total - done;
+    return writeHeroGaugeRaw(u, TECH_NONE, upgSlot, rem);
+}
+
+// 영웅의 게이지 칸을 없음(44/61, 남은 시간 0)으로 정리 (생존 중 및 사망 직후 스프라이트 해제 전 모두 안전)
+function clearChannelGauge(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (isSafeChannelHeroType(uid) == 0) return 0;
+    const flagsAddr = UNITS_FLAGS + uid * 4;
+    const origFlags = dwread(flagsAddr);
+    dwwrite(flagsAddr, origFlags | 1);
+    dwwrite(u + 0xC4, 0);
+    dwwrite(u + 0xC8, TECH_NONE + UPG_NONE * 256);
+    dwwrite(flagsAddr, origFlags);
+    return 1;
+}
+
+// 상태창 표시 함수(+0x08)를 원래 전투창 함수로 복원한다
+// 기본 전투 검사 함수(0x00424980)는 태그 불일치로 실메모리 복원이 건너뛰어지므로
+// +0x04는 0x00424AC0을 유지해 체력 변조 없이 다음 프레임 즉시 원래 전투창으로 갱신한다
+function restoreChannelStatus(uid, origDisplayFn) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    if (origDisplayFn == 0 || origDisplayFn == FN_DISPLAY_BUILDING) return 0;
+    dwwrite(UNIT_INFO + uid * 12 + 8, origDisplayFn);
+    return 1;
+}
+
+// 선택적 호출: restoreChannelStatus 뒤 1프레임 이상 지나 전투창 복귀가 끝난 후
+// 매 프레임 소유 갱신 검사를 전투 기본 더티 검사(아콘 합체 외 동일)로 되돌린다
+function restoreCombatCheckIdle(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    dwwrite(UNIT_INFO + uid * 12 + 4, FN_CHECK_COMBAT_SAFE);
+    return 1;
+}

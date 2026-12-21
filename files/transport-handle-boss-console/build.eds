@@ -1,0 +1,8 @@
+[main]
+input: transport-handle-boss-console-base.scx
+output: transport-handle-boss-console.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

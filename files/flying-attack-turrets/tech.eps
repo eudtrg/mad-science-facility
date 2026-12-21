@@ -1,0 +1,296 @@
+// flying-attack-turrets: 무애니 방어타워 공중 부양 자동 사격과 불법 지형 픽셀 착지
+// 호출 순서:
+//   1) 유닛 생성 전 (onPluginStart): enableFlyingTurretType(uid, topSpeed, accel, turnSpeed)
+//      - 예: 포톤 캐논(162, 1280, 120, 60), 미사일 터렛(124, 1792, 256, 127), 성큰 콜로니(146, 1280, 120, 60)
+//   2) 이륙:        liftTurret(u)
+//   3) 비행 이동:   moveFlyingTurret(u, tx, ty, attackMove)  // attackMove: 0=이동(Order 6), 1=어택땅(Order 14)
+//   4) 픽셀 착지:   landTurretAt(u, dx, dy)                  // 우주 공허 등 건설 불가 지형 위에도 즉시 착지
+//   5) 매 프레임:   guardFlyingTurret(u)                     // 하이퍼 트리거(0x6509A0=0) 환경에서 매 틱 호출 필수
+//   6) 원복(선택):  restoreTurretType(uid)
+const UNITS_FLINGY_ID = 0x6644F8; // units.dat[0]  flingy 번호 (1B x 228)
+const UNITS_CIDLE     = 0x662EA0; // units.dat[12] 컴퓨터 기본 오더 (1B x 228)
+const UNITS_HIDLE     = 0x662268; // units.dat[13] 사람 기본 오더 (1B x 228)
+const UNITS_RET_IDLE  = 0x664898; // units.dat[14] 복귀 기본 오더 (1B x 228)
+const UNITS_ATKMOVE   = 0x663A50; // units.dat[16] 공격 이동 오더 (1B x 228)
+const UNITS_FLAGS     = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+
+const FLINGY_SPEED    = 0x6C9EF8; // flingy.dat[1] 최고 속도 (4B x 209)
+const FLINGY_ACCEL    = 0x6C9C78; // flingy.dat[2] 가속도 (2B x 209)
+const FLINGY_HALT     = 0x6C9930; // flingy.dat[3] 정지 거리 (4B x 209)
+const FLINGY_TURN     = 0x6C9E20; // flingy.dat[4] 선회 속도 (1B x 209, >=1 필수)
+const FLINGY_CTRL     = 0x6C9858; // flingy.dat[6] 이동 제어 방식 (1B x 209, 1=flingy 제어)
+
+const MAP_TILE_W      = 0x57F1D4; // 맵 타일 너비 (2B)
+const MAP_TILE_H      = 0x57F1D6; // 맵 타일 높이 (2B)
+
+const ORD_MOVE         = 6;
+const ORD_ATTACK_MOVE  = 14;
+const ORD_TOWER_GUARD  = 18;
+const ORD_TOWER_ATTACK = 19;
+const ORD_LAND         = 71;
+const ORD_LIFT_START   = 72;
+const ORD_LIFTING      = 74;
+
+const LAND_MARGIN_PX   = 64;   // 2x2 건물 반폭(32px) + 1타일 안전 여유 (ActiveTile 범위 이탈 방지)
+const DEFAULT_HALT_DST = 1536; // 기본 제동 거리
+
+// 전역 DAT 원복 백업 테이블 (최대 8종 동시 등록)
+const MAX_SAVED_TYPES = 8;
+const bakUid   = EUDArray(MAX_SAVED_TYPES);
+const bakFid   = EUDArray(MAX_SAVED_TYPES);
+const bakFlags = EUDArray(MAX_SAVED_TYPES);
+const bakCidle = EUDArray(MAX_SAVED_TYPES);
+const bakHidle = EUDArray(MAX_SAVED_TYPES);
+const bakRet   = EUDArray(MAX_SAVED_TYPES);
+const bakAtk   = EUDArray(MAX_SAVED_TYPES);
+const bakSpd   = EUDArray(MAX_SAVED_TYPES);
+const bakAcc   = EUDArray(MAX_SAVED_TYPES);
+const bakHalt  = EUDArray(MAX_SAVED_TYPES);
+const bakTurn  = EUDArray(MAX_SAVED_TYPES);
+const bakCtrl  = EUDArray(MAX_SAVED_TYPES);
+const bakUsed  = EUDArray(MAX_SAVED_TYPES);
+
+// --- 0) 내부 생존 및 좌표 클램프 가드 ---
+// 4중 생존 가드: NULL, 사망 오더, 체력 0, 스프라이트 해제 차단
+function isTurretAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 맵 안쪽 안전 픽셀 좌표로 클램프 (ActiveTile 배열 경계 이탈 차단)
+function clampMapCoord(v, mapTiles) {
+    const pxMax = mapTiles * 32;
+    if (pxMax <= LAND_MARGIN_PX * 2) return LAND_MARGIN_PX;
+    var r = v;
+    if (r < LAND_MARGIN_PX) {
+        r = LAND_MARGIN_PX;
+    } else if (r > pxMax - LAND_MARGIN_PX) {
+        r = pxMax - LAND_MARGIN_PX;
+    }
+    return r;
+}
+
+// --- 1) 방어타워 종류 비행 활성화 및 원복 (전역 DAT, 생성 전 호출 필수) ---
+// 주의: 변경한 units.dat / flingy.dat는 전 플레이어의 해당 종류 전체에 적용됨
+function enableFlyingTurretType(uid, topSpeed, accel, turnSpeed) {
+    if (uid >= 228) return 0;
+    // 고스트 계열 5종(1, 16, 99, 100, 104) 및 비건물 유닛 차단
+    if (uid == 1 || uid == 16 || uid == 99 || uid == 100 || uid == 104) return 0;
+    const origFlags = dwread(UNITS_FLAGS + uid * 4);
+    if ((origFlags & 1) == 0) return 0;
+
+    const fid = bread(UNITS_FLINGY_ID + uid);
+    if (fid >= 209) return 0;
+
+    // 0으로 나누기 방지를 위해 선회 속도 최소 1, 속도/가속도 하한 보장
+    var spd = topSpeed;
+    var acc = accel;
+    var trn = turnSpeed;
+    if (spd < 256) { spd = 256; }
+    if (acc < 1) { acc = 1; }
+    if (acc > 65535) { acc = 65535; }
+    if (trn < 1) { trn = 1; }
+    if (trn > 127) { trn = 127; }
+
+    // 최초 등록 시 원본 DAT 백업
+    var slot = MAX_SAVED_TYPES;
+    var empty = MAX_SAVED_TYPES;
+    for (var i = 0; i < MAX_SAVED_TYPES; i++) {
+        if (bakUsed[i] != 0 && bakUid[i] == uid) {
+            slot = i;
+            break;
+        }
+        if (bakUsed[i] == 0 && empty == MAX_SAVED_TYPES) {
+            empty = i;
+        }
+    }
+    if (slot == MAX_SAVED_TYPES && empty < MAX_SAVED_TYPES) {
+        bakUsed[empty]  = 1;
+        bakUid[empty]   = uid;
+        bakFid[empty]   = fid;
+        bakFlags[empty] = origFlags;
+        bakCidle[empty] = bread(UNITS_CIDLE + uid);
+        bakHidle[empty] = bread(UNITS_HIDLE + uid);
+        bakRet[empty]   = bread(UNITS_RET_IDLE + uid);
+        bakAtk[empty]   = bread(UNITS_ATKMOVE + uid);
+        bakSpd[empty]   = dwread(FLINGY_SPEED + fid * 4);
+        bakAcc[empty]   = wread(FLINGY_ACCEL + fid * 2);
+        bakHalt[empty]  = dwread(FLINGY_HALT + fid * 4);
+        bakTurn[empty]  = bread(FLINGY_TURN + fid);
+        bakCtrl[empty]  = bread(FLINGY_CTRL + fid);
+    }
+
+    // FlyingBuilding(0x20) 활성화, requiresCreep(0x20000)과 requiresPsi(0x80000) 해제
+    dwwrite(UNITS_FLAGS + uid * 4, (origFlags | 0x20) & 0xFFF5FFFF);
+    bwrite(UNITS_CIDLE + uid, ORD_TOWER_GUARD);
+    bwrite(UNITS_HIDLE + uid, ORD_TOWER_GUARD);
+    bwrite(UNITS_RET_IDLE + uid, ORD_TOWER_GUARD);
+    bwrite(UNITS_ATKMOVE + uid, ORD_ATTACK_MOVE);
+
+    dwwrite(FLINGY_SPEED + fid * 4, spd);
+    wwrite(FLINGY_ACCEL + fid * 2, acc);
+    dwwrite(FLINGY_HALT + fid * 4, DEFAULT_HALT_DST);
+    bwrite(FLINGY_TURN + fid, trn);
+    bwrite(FLINGY_CTRL + fid, 1);
+    return 1;
+}
+
+// enableFlyingTurretType으로 바꾼 해당 종류의 units.dat와 flingy.dat를 원본으로 복원
+function restoreTurretType(uid) {
+    for (var i = 0; i < MAX_SAVED_TYPES; i++) {
+        if (bakUsed[i] != 0 && bakUid[i] == uid) {
+            const fid = bakFid[i];
+            dwwrite(UNITS_FLAGS + uid * 4, bakFlags[i]);
+            bwrite(UNITS_CIDLE + uid, bakCidle[i]);
+            bwrite(UNITS_HIDLE + uid, bakHidle[i]);
+            bwrite(UNITS_RET_IDLE + uid, bakRet[i]);
+            bwrite(UNITS_ATKMOVE + uid, bakAtk[i]);
+            dwwrite(FLINGY_SPEED + fid * 4, bakSpd[i]);
+            wwrite(FLINGY_ACCEL + fid * 2, bakAcc[i]);
+            dwwrite(FLINGY_HALT + fid * 4, bakHalt[i]);
+            bwrite(FLINGY_TURN + fid, bakTurn[i]);
+            bwrite(FLINGY_CTRL + fid, bakCtrl[i]);
+            bakUsed[i] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// --- 2) 이륙, 공중 이동, 정지, 픽셀 착지 ---
+// 지상 착지 상태의 방어타워를 anim 18(LiftOff)과 감속 분기를 건너뛰고 즉시 이륙시킨다
+function liftTurret(u) {
+    if (isTurretAlive(u) == 0) return 0;
+    // 이미 공중이거나 지상 건물 상태가 아니면 무시
+    if ((dwread(u + 0xDC) & 0x02) == 0) return 0;
+
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    bwrite(u + 0x97, 0);
+    bwrite(u + 0x4E, 3);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_LIFT_START);
+    return 1;
+}
+
+// 공중 부양 중인 방어타워에 이동(attackMove=0) 또는 어택땅(attackMove=1) 명령을 부여한다
+function moveFlyingTurret(u, tx, ty, attackMove) {
+    if (isTurretAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x04) == 0) return 0;
+
+    const cx = clampMapCoord(tx, wread(MAP_TILE_W));
+    const cy = clampMapCoord(ty, wread(MAP_TILE_H));
+    // 이동 진입 직전 비트 0x08 선제 설정으로 anim 11(Walking) 호출 차단
+    bwrite(u + 0x20, bread(u + 0x20) | 0x08);
+    bwrite(u + 0x97, 0);
+    wwrite(u + 0x58, cx);
+    wwrite(u + 0x5A, cy);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    if (attackMove != 0) {
+        bwrite(u + 0x4D, ORD_ATTACK_MOVE);
+    } else {
+        bwrite(u + 0x4D, ORD_MOVE);
+    }
+    return 1;
+}
+
+// 비행 중인 방어타워의 잔여 관성을 완전히 지우고 제자리 경계(Order 18)로 정지시킨다
+function stopFlyingTurret(u) {
+    if (isTurretAlive(u) == 0) return 0;
+    const pos = dwread(u + 0x28);
+    // 이동(0x02)과 가속(0x04) 비트를 끄고 0x08을 유지해 anim 12(WalkingToIdle) 차단
+    bwrite(u + 0x20, (bread(u + 0x20) & 0xF9) | 0x08);
+    bwrite(u + 0x97, 0);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_TOWER_GUARD);
+    return 1;
+}
+
+// 배치 검사와 anim 17(Landing)을 건너뛰고 지정 픽셀 좌표(우주 공허 포함)에 즉시 착지시킨다
+function landTurretAt(u, dx, dy) {
+    if (isTurretAlive(u) == 0) return 0;
+    const st = dwread(u + 0xDC);
+    // 공중 부양 상태(InAir=1, Grounded=0)가 아니면 착지 오더 자동 재이륙 분기 방지를 위해 거부
+    if ((st & 0x04) == 0 || (st & 0x02) != 0) return 0;
+
+    const cx = clampMapCoord(dx, wread(MAP_TILE_W));
+    const cy = clampMapCoord(dy, wread(MAP_TILE_H));
+    const pos = dwread(u + 0x28);
+
+    // 잔여 이동 관성과 다음 틱 비행 반발력(+0x97=6 정지 상태)을 모두 차단해 정지 검사를 1틱 만에 통과
+    bwrite(u + 0x20, (bread(u + 0x20) & 0xF9) | 0x08);
+    bwrite(u + 0x97, 6);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+
+    wwrite(u + 0x58, cx);
+    wwrite(u + 0x5A, cy);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 3);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_LAND);
+    return 1;
+}
+
+// --- 3) 매 프레임 필수 안전 가드 (하이퍼 트리거 환경 필수) ---
+// 이동 중 anim 11/12 호출과 착지 겹침 재이륙 시 anim 18 호출을 주 이미지 및 자식 오버레이에서 차단한다
+function guardFlyingTurret(u) {
+    if (isTurretAlive(u) == 0) return;
+
+    const ord = bread(u + 0x4D);
+    const mf  = bread(u + 0x20);
+
+    // 착지 겹침 감지 등으로 자동 재발행된 이륙(72/74) 및 착지 대기(71) 정지·애니메이션 분기 보호
+    if (ord == ORD_LIFT_START || ord == ORD_LIFTING) {
+        dwwrite(u + 0x10, dwread(u + 0x28));
+        bwrite(u + 0x4E, 3);
+        bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    } else if (ord == ORD_LAND) {
+        const pos = dwread(u + 0x28);
+        bwrite(u + 0x20, (mf & 0xF9) | 0x08);
+        bwrite(u + 0x97, 6);
+        dwwrite(u + 0x10, pos);
+        dwwrite(u + 0x18, pos);
+        dwwrite(u + 0x1C, pos);
+        dwwrite(u + 0x38, 0);
+        dwwrite(u + 0x3C, 0);
+        dwwrite(u + 0x40, 0);
+        dwwrite(u + 0x44, 0);
+        bwrite(u + 0x4E, 3);
+        bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+        return;
+    }
+
+    // 이동 중에는 CUnit+0x20|=0x08 유지, 완전 정지 및 무기 쿨다운 종료 시에만 해제해 사격 허용
+    if (dwread(u + 0x10) != dwread(u + 0x28) || (mf & 2) != 0 || ord == ORD_MOVE || ord == ORD_ATTACK_MOVE) {
+        bwrite(u + 0x20, mf | 0x08);
+    } else if (ord == ORD_TOWER_GUARD || ord == ORD_TOWER_ATTACK) {
+        if (bread(u + 0x55) == 0 && bread(u + 0x56) == 0) {
+            bwrite(u + 0x20, mf & 0xF7);
+        }
+    }
+}

@@ -1,0 +1,8 @@
+[main]
+input: csprite-0x10-zorder-click-flip-base.scx
+output: csprite-0x10-zorder-click-flip.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

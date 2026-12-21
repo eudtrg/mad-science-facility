@@ -1,0 +1,876 @@
+// parallel-multibay-upgrade-pipeline:
+// 무대 배치, 3막 흐름, 1인 체험 키, HUD(printAt), 관측(P8 200..219), [F12] 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const RES_MIN_P1 = 0x57F0F0;
+const RES_GAS_P1 = 0x57F120;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const RNG_SEED = 0x51CA14;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_CIVILIAN = 15;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_SCI_FAC = 116;
+const UID_EB = 122;
+
+const ST_INVINCIBLE = 0x04000000;
+
+// 카메라 중심 (1024, 944) -> 화면 뷰포트 정중앙 (320, 192)
+// 4x3 엔지니어링 베이 타일 정렬 좌표:
+//   Bay 1 (864, 944)  -> 화면 (160, 192)
+//   Bay 2 (1024, 944) -> 화면 (320, 192)
+//   Bay 3 (1184, 944) -> 화면 (480, 192)
+//   Bay 4 (1024, 816) -> 화면 (320, 64)  ([F12] 점검 전용)
+const CAM_X = 1024;
+const CAM_Y = 944;
+const BAY1_X = 864;
+const BAY1_Y = 944;
+const BAY2_X = 1024;
+const BAY2_Y = 944;
+const BAY3_X = 1184;
+const BAY3_Y = 944;
+const BAY4_X = 1024;
+const BAY4_Y = 816;
+
+// H2 실타격 측정 전용 화면 밖 구역
+const TEST_M_X = 368;
+const TEST_M_Y = 400;
+const TEST_D_X = 432;
+const TEST_D_Y = 400;
+const CIV_MAX_HP = 10240;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 무대 전역 상태 ----
+var t = 0;
+var act = 1;                    // 1 Act1(바닐라), 2 Act2(3베이 병렬), 3 Act3(파괴점프+취소정합), 4 Sandbox
+var isMulti = 0;
+var syncRng = 0;
+
+var curMode = 0;                // 0 바닐라, 1 병렬 파이프라인
+var curGuardOn = 1;             // 1 가드 ON, 0 H1A 대조 OFF
+var curPace1 = 0;
+var curPace2 = 0;
+var curPace3 = 0;
+
+var upgDatBaseSum = 0;
+var btnBaseSum = 0;
+var baseSumReady = 0;
+
+// ---- Act 1..3 내부 상태 ----
+var act1Sub = 0;
+var act1WaitT = 0;
+var act2Sub = 0;
+var act2HoldT = 0;
+var act2SawLv1 = 0;
+var act2SawLv2 = 0;
+var act2SawLv3 = 0;
+var act3Timer = 0;
+
+// ---- 핵심 텔레메트리 (P8 200..219) ----
+var act1VanillaBlocked = 0;
+var act2MaxParallel = 0;
+var act2TotalSpentMin = 0;
+var act2TotalSpentGas = 0;
+var curUpg7Lvl = 0;
+var act3Jump0to3Ok = 0;
+var act3CancelZeroExploitOk = 0;
+var act3SubStep = 0;
+var h1OffDupeProfitMin = 0;
+var h1OffDupeProfitGas = 0;
+var h1OffEvapOk = 0;
+var h1OnZeroDupeOk = 0;
+var h2CombatDmgDelta = 0;
+var h3GuardAndRelockOk = 0;
+var allActsComplete = 0;
+var stressPassedMask = 0;
+var stressDone = 0;
+
+// ---- [F12] 추가 점검 상태 (1인 전용) ----
+var stressT = 0;
+var stStep = 0;                 // 0 진입, 1 H1A(OFF), 2 H1B(ON)+Bit3, 3 H2(실타격+0->3), 4 마감, 5 완료
+var stBit0 = 0;
+var stBit1 = 0;
+var stBit2 = 0;
+var stBit3 = 0;
+var stEvapBase = 0;
+var stRelockBase = 0;
+var stH1bSawLv1 = 0;
+var stH1bBay4Wait = 0;
+var stH1bCancelCnt = 0;
+var stGiveGuardOk = 0;
+var stBay4RelockBlockedOk = 0;
+
+var stH2Phase = 0;
+var stH2KillT = 0;
+var stH2JumpOk = 0;
+var stRespawnT = 0;
+var h2DmgLv0 = 0;
+var h2DmgLv3 = 0;
+var testMarine = 0;
+var testDummy = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function noScienceFacility() {
+    if (Bring(P1, Exactly, 0, UID_SCI_FAC, $L("Anywhere"))) return 1;
+    return 0;
+}
+
+function isSpotClear(x, y) {
+    boxLoc(LOC_SRC, x, y, 48);
+    if (Bring(P1, Exactly, 0, UID_EB, LOC_SRC)) return 1;
+    return 0;
+}
+
+function spawnBaySlot(slot, x, y) {
+    var u = spawnPtr(UID_EB, P1, x, y);
+    if (u != 0 && T.isAliveUnit(u) == 1) {
+        T.registerBay(slot, u);
+        return u;
+    }
+    T.registerBay(slot, 0);
+    return 0;
+}
+
+function killBayAt(x, y) {
+    boxLoc(LOC_SRC, x, y, 48);
+    KillUnitAt(1, UID_EB, LOC_SRC, P1);
+}
+
+function removeBayAt(slot, x, y) {
+    boxLoc(LOC_SRC, x, y, 48);
+    RemoveUnitAt(1, UID_EB, LOC_SRC, P1);
+    T.registerBay(slot, 0);
+}
+
+function ensureThreeBaysAlive() {
+    if (T.isAliveUnit(T.getBayPtr(0)) == 0 && isSpotClear(BAY1_X, BAY1_Y) == 1) {
+        spawnBaySlot(0, BAY1_X, BAY1_Y);
+    }
+    if (T.isAliveUnit(T.getBayPtr(1)) == 0 && isSpotClear(BAY2_X, BAY2_Y) == 1) {
+        spawnBaySlot(1, BAY2_X, BAY2_Y);
+    }
+    if (T.isAliveUnit(T.getBayPtr(2)) == 0 && isSpotClear(BAY3_X, BAY3_Y) == 1) {
+        spawnBaySlot(2, BAY3_X, BAY3_Y);
+    }
+}
+
+function resetWeaponsIdle(resAmt) {
+    bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 0);
+    T.clearUpgradeMutexBit(P1, T.UPG_INF_WEAPONS);
+    T.refreshLocalUiForOwner(P1);
+    SetResources(P1, SetTo, resAmt, Ore);
+    SetResources(P1, SetTo, resAmt, Gas);
+}
+
+function computeUpgDatChecksum() {
+    var s = 0;
+    for (var i = 0; i < T.UPG_COUNT; i++) {
+        s += T.readUpgradeMinBase(i) * (i + 1);
+        s += T.readUpgradeMinFactor(i) * (i + 3);
+        s += T.readUpgradeGasBase(i) * (i + 5);
+        s += T.readUpgradeGasFactor(i) * (i + 7);
+        s += T.readUpgradeTimeBase(i) * (i + 11);
+        s += T.readUpgradeTimeFactor(i) * (i + 13);
+    }
+    return s;
+}
+
+function computeBtnChecksum() {
+    const base = T.S_BUTTON_BASE + UID_EB * 12;
+    var s = dwread(base) * 3;
+    s += dwread(base + 4) * 5;
+    s += dwread(base + 8) * 7;
+    return s;
+}
+
+function clearH2TestUnits() {
+    boxLoc(LOC_SRC, 400, 400, 128);
+    RemoveUnitAt(All, UID_MARINE, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_CIVILIAN, LOC_SRC, P3);
+    testMarine = 0;
+    testDummy = 0;
+}
+
+function spawnH2CombatPair() {
+    clearH2TestUnits();
+    testMarine = spawnPtr(UID_MARINE, P1, TEST_M_X, TEST_M_Y);
+    testDummy = spawnPtr(UID_CIVILIAN, P3, TEST_D_X, TEST_D_Y);
+    if (testMarine != 0 && testDummy != 0) {
+        boxLoc(LOC_SRC, TEST_M_X, TEST_M_Y, 32);
+        boxLoc(LOC_DST, TEST_D_X, TEST_D_Y, 32);
+        Order(UID_MARINE, P1, LOC_SRC, Attack, LOC_DST);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    SetResources(P1, SetTo, 2000, Ore);
+    SetResources(P1, SetTo, 2000, Gas);
+    SetResources(P2, SetTo, 1000, Ore);
+    SetResources(P2, SetTo, 500, Gas);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 앵커 건물 (파괴 연출 중 게임 종료 방지 및 보급 확보)
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 192, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 288, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 96, 192));
+
+    // 상시 시야
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P1, 400, 400);
+
+    // 엔지니어링 베이 3채 가로 일렬 배치 (사이언스 퍼실리티 0채!)
+    spawnBaySlot(0, BAY1_X, BAY1_Y);
+    spawnBaySlot(1, BAY2_X, BAY2_Y);
+    spawnBaySlot(2, BAY3_X, BAY3_Y);
+
+    // 무기 업그레이드 뱃지 확인용 아군 마린 4기
+    spawnPtr(UID_MARINE, P1, 944, 1040);
+    spawnPtr(UID_MARINE, P1, 992, 1040);
+    spawnPtr(UID_MARINE, P1, 1056, 1040);
+    spawnPtr(UID_MARINE, P1, 1104, 1040);
+
+    T.snapshotResources(P1, T.UPG_INF_WEAPONS);
+
+    act = 1;
+    curMode = 0;
+    curGuardOn = 1;
+    curPace1 = 0;
+    curPace2 = 0;
+    curPace3 = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 프레임 시작 시 현재 막/점검의 모드 및 시연 페이싱 설정 ----
+function prepareActFrame() {
+    if (t == 1) lookAt(CAM_X, CAM_Y);
+    if (t == 2 && baseSumReady == 0) {
+        upgDatBaseSum = computeUpgDatChecksum();
+        btnBaseSum = computeBtnChecksum();
+        baseSumReady = 1;
+    }
+    if (isMulti == 0) pollStressKey();
+
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        if (stStep == 1) {
+            curMode = 1;
+            curGuardOn = 0;
+            curPace1 = 44;
+            curPace2 = 110;
+            curPace3 = 180;
+        } else if (stStep == 2) {
+            curMode = 1;
+            curGuardOn = 1;
+            curPace1 = 44;
+            curPace2 = 160;
+            curPace3 = 220;
+        } else if (stStep == 3) {
+            curMode = 1;
+            curGuardOn = 1;
+            curPace1 = 72;
+            curPace2 = 110;
+            curPace3 = 128;
+        } else {
+            curMode = 1;
+            curGuardOn = 1;
+            curPace1 = 0;
+            curPace2 = 0;
+            curPace3 = 0;
+        }
+        return;
+    }
+
+    if (act == 1) {
+        curMode = 0;
+        curGuardOn = 1;
+        curPace1 = 0;
+        curPace2 = 0;
+        curPace3 = 0;
+    } else if (act == 2) {
+        curMode = 1;
+        curGuardOn = 1;
+        curPace1 = 120;
+        curPace2 = 168;
+        curPace3 = 216;
+    } else if (act == 3) {
+        curMode = 1;
+        curGuardOn = 1;
+        if (act3SubStep <= 1) {
+            curPace1 = 110;
+            curPace2 = 150;
+            curPace3 = 170;
+        } else {
+            curPace1 = 48;
+            curPace2 = 220;
+            curPace3 = 240;
+        }
+    } else {
+        curMode = 1;
+        curGuardOn = 1;
+        curPace1 = 120;
+        curPace2 = 168;
+        curPace3 = 216;
+    }
+}
+
+// ---- 3막 순차 시연 제어 ----
+function stepNormalActs() {
+    var lvl = T.readUpgradeLevel(P1, T.UPG_INF_WEAPONS);
+    var pCnt = T.getActiveParallelCount();
+    curUpg7Lvl = lvl;
+
+    if (act == 1) {
+        // Act 1: 바닐라 뮤텍스 대조 (Bay 1 착수 -> 뮤텍스 1 -> Bay 2 차단 -> Bay 1 취소)
+        var bay1Up = T.isBayUpgrading(0, T.UPG_INF_WEAPONS);
+        var bay2Up = T.isBayUpgrading(1, T.UPG_INF_WEAPONS);
+        var mtx = T.readUpgradeMutexBit(P1, T.UPG_INF_WEAPONS);
+
+        if (act1Sub == 0) {
+            if (bay1Up == 1 && mtx == 1) {
+                act1Sub = 1;
+                act1WaitT = 0;
+            }
+        } else if (act1Sub == 1) {
+            if (bay1Up == 1 && bay2Up == 0 && mtx == 1) {
+                act1WaitT += 1;
+                if (act1WaitT >= 8) {
+                    act1Sub = 2;
+                }
+            } else if (bay1Up == 0 && lvl == 0) {
+                act1Sub = 0;
+                act1WaitT = 0;
+            }
+        } else if (act1Sub == 2) {
+            if (bay1Up == 0 && bay2Up == 0 && lvl == 0 && mtx == 0) {
+                act1VanillaBlocked = 1;
+                if (isMulti != 0) {
+                    act = 2;
+                    act2Sub = 0;
+                    act2HoldT = 0;
+                    act2MaxParallel = 0;
+                    act2SawLv1 = 0;
+                    act2SawLv2 = 0;
+                    act2SawLv3 = 0;
+                    resetWeaponsIdle(2000);
+                } else {
+                    act1Sub = 3;
+                }
+            }
+        }
+    } else if (act == 2) {
+        // Act 2: 사이언스 퍼실리티 0채에서 3-베이 동시 병렬 Lv1/Lv2/Lv3 가동
+        if (pCnt > act2MaxParallel) act2MaxParallel = pCnt;
+        if (lvl == 1) act2SawLv1 = 1;
+        if (lvl == 2) act2SawLv2 = 1;
+        if (lvl == 3) act2SawLv3 = 1;
+
+        if (act2Sub == 0) {
+            if (lvl == 3 && pCnt == 0 && act2MaxParallel == 3) {
+                var remMin = dwread(RES_MIN_P1);
+                var remGas = dwread(RES_GAS_P1);
+                act2TotalSpentMin = (2000 >= remMin) ? (2000 - remMin) : 0;
+                act2TotalSpentGas = (2000 >= remGas) ? (2000 - remGas) : 0;
+                act2Sub = 1;
+                act2HoldT = 0;
+            }
+        } else if (act2Sub == 1) {
+            act2HoldT += 1;
+            if (isMulti != 0 && act2HoldT >= 28) {
+                resetWeaponsIdle(2000);
+                curUpg7Lvl = 0;
+                act = 3;
+                act3SubStep = 0;
+                act3Timer = 0;
+            }
+        }
+    } else if (act == 3) {
+        // Act 3A: 3-베이 가동 중 Bay 1·2 격파 -> Bay 3 단독 0->3 직행 점프
+        if (act3SubStep == 0) {
+            if (pCnt == 3 && lvl == 0) {
+                act3Timer += 1;
+                if (act3Timer >= 22) {
+                    killBayAt(BAY1_X, BAY1_Y);
+                    killBayAt(BAY2_X, BAY2_Y);
+                    act3SubStep = 1;
+                    act3Timer = 0;
+                }
+            }
+        } else if (act3SubStep == 1) {
+            if (
+                T.getLastEvent() == T.EV_COMPLETED &&
+                T.getLastEventPrevLvl() == 0 &&
+                T.getLastEventNewLvl() == 3
+            ) {
+                act3Jump0to3Ok = 1;
+            }
+            if (lvl == 3 && pCnt == 0) {
+                act3Timer += 1;
+                if (
+                    act3Timer >= 16 &&
+                    isSpotClear(BAY1_X, BAY1_Y) == 1 &&
+                    isSpotClear(BAY2_X, BAY2_Y) == 1
+                ) {
+                    spawnBaySlot(0, BAY1_X, BAY1_Y);
+                    spawnBaySlot(1, BAY2_X, BAY2_Y);
+                    resetWeaponsIdle(2000);
+                    curUpg7Lvl = 0;
+                    act3SubStep = 2;
+                    act3Timer = 0;
+                }
+            }
+        } else if (act3SubStep == 2) {
+            // Act 3B: 2-베이 가동 -> Bay 1 완료 후 Bay 2 취소 시 자원 복사 0원 실증
+            if (pCnt >= 2 && lvl == 0) {
+                act3SubStep = 3;
+            }
+        } else if (act3SubStep == 3) {
+            if (lvl == 1 && T.getLastEvent() == T.EV_CANCELED && pCnt == 0) {
+                var finMin = dwread(RES_MIN_P1);
+                var finGas = dwread(RES_GAS_P1);
+                if (
+                    finMin == 1900 &&
+                    finGas == 1900 &&
+                    T.getLastCancelDupeMin() == 0 &&
+                    T.getLastCancelDupeGas() == 0
+                ) {
+                    act3CancelZeroExploitOk = 1;
+                }
+                act3SubStep = 4;
+                if (
+                    act1VanillaBlocked == 1 &&
+                    act2MaxParallel == 3 &&
+                    act2SawLv1 == 1 &&
+                    act2SawLv2 == 1 &&
+                    act2SawLv3 == 1 &&
+                    act2TotalSpentMin == 525 &&
+                    act2TotalSpentGas == 525 &&
+                    act3Jump0to3Ok == 1 &&
+                    act3CancelZeroExploitOk == 1 &&
+                    noScienceFacility() == 1 &&
+                    T.getCcCorruptCount() == 0 &&
+                    baseSumReady == 1 &&
+                    computeUpgDatChecksum() == upgDatBaseSum &&
+                    computeBtnChecksum() == btnBaseSum
+                ) {
+                    allActsComplete = 1;
+                }
+                if (syncRng == 0) syncRng = dwread(RNG_SEED);
+                if (isMulti != 0) {
+                    resetWeaponsIdle(3000);
+                    curUpg7Lvl = 0;
+                    act = 4;
+                }
+            }
+        }
+    }
+}
+
+// ---- 1인 체험 키 [J]/[K]/[L] (반드시 모든 베이 유휴 상태에서만 레벨 초기화) ----
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (T.getActiveParallelCount() != 0) return;
+
+    if (keyPressed(0, KEY_J) == 1) {
+        ensureThreeBaysAlive();
+        resetWeaponsIdle(2000);
+        curUpg7Lvl = 0;
+        act = 1;
+        act1Sub = 0;
+        act1WaitT = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        ensureThreeBaysAlive();
+        resetWeaponsIdle(2000);
+        curUpg7Lvl = 0;
+        act = 2;
+        act2Sub = 0;
+        act2HoldT = 0;
+        act2MaxParallel = 0;
+        act2SawLv1 = 0;
+        act2SawLv2 = 0;
+        act2SawLv3 = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        ensureThreeBaysAlive();
+        resetWeaponsIdle(2000);
+        curUpg7Lvl = 0;
+        act = 3;
+        act3SubStep = 0;
+        act3Timer = 0;
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- [F12] 스트레스 점검 (1인 전용, 4비트 실기 검증) ----
+function tickStress() {
+    if (stressDone != 0) return;
+
+    var lvl = T.readUpgradeLevel(P1, T.UPG_INF_WEAPONS);
+    var pCnt = T.getActiveParallelCount();
+    curUpg7Lvl = lvl;
+
+    if (stStep == 0) {
+        ensureThreeBaysAlive();
+        if (pCnt != 0) return;
+        if (T.isAliveUnit(T.getBayPtr(3)) == 0 && isSpotClear(BAY4_X, BAY4_Y) == 1) {
+            spawnBaySlot(3, BAY4_X, BAY4_Y);
+        }
+        if (T.isAliveUnit(T.getBayPtr(3)) == 0) return;
+
+        // H1A/H1B에서 Lv1 완료 직후 Bay 4 착수·차단이 0xFF1F(선행 건물 부족)가 아니라 순수 뮤텍스 유무에 의해 갈리도록
+        // 오프스크린 임시 사이언스 퍼실리티 1채를 H1A/H1B 구간에만 배치하고 H2 진입 시 제거한다.
+        if (noScienceFacility() == 1) {
+            boxLoc(LOC_SRC, 1760, 160, 64);
+            CreateUnit(1, UID_SCI_FAC, LOC_SRC, P1);
+        }
+
+        resetWeaponsIdle(2000);
+        curUpg7Lvl = 0;
+        stEvapBase = T.getEvapCount();
+        stStep = 1;
+        return;
+    }
+
+    if (stStep == 1) {
+        // H1A (가드 OFF 대조): Bay 3 취소 시 +75/+75 복사 재현 + 4번째 베이 0환불 증발 재현
+        if (T.getLastEvent() == T.EV_CANCELED) {
+            var dm = T.getLastCancelDupeMin();
+            var dg = T.getLastCancelDupeGas();
+            if (dm == 75 && dg == 75) {
+                h1OffDupeProfitMin = 75;
+                h1OffDupeProfitGas = 75;
+            }
+        }
+        if (T.getEvapCount() > stEvapBase) {
+            h1OffEvapOk = 1;
+        }
+        if (h1OffDupeProfitMin == 75 && h1OffEvapOk == 1 && pCnt == 0) {
+            resetWeaponsIdle(2000);
+            curUpg7Lvl = 0;
+            stRelockBase = T.getRelockCount();
+            stH1bSawLv1 = 0;
+            stH1bBay4Wait = 0;
+            stH1bCancelCnt = 0;
+            stGiveGuardOk = 0;
+            stBay4RelockBlockedOk = 0;
+            stStep = 2;
+        }
+        return;
+    }
+
+    if (stStep == 2) {
+        // H1B (가드 ON) + Bit 3 (뮤텍스 재잠금 4번째 베이 차단 + 진행 중 GiveUnits 금지 가드)
+        if (lvl == 1) {
+            stH1bSawLv1 = 1;
+            if (
+                T.isBayUpgrading(1, T.UPG_INF_WEAPONS) == 1 &&
+                T.isBayUpgrading(3, T.UPG_INF_WEAPONS) == 0
+            ) {
+                if (
+                    T.canGiveBuilding(T.getBayPtr(1)) == 0 &&
+                    T.canGiveBuilding(T.getBayPtr(3)) == 1
+                ) {
+                    stGiveGuardOk = 1;
+                }
+            }
+            if (
+                T.getRelockCount() > stRelockBase &&
+                T.readUpgradeMutexBit(P1, T.UPG_INF_WEAPONS) == 1 &&
+                T.isBayUpgrading(3, T.UPG_INF_WEAPONS) == 0
+            ) {
+                stH1bBay4Wait += 1;
+                if (stH1bBay4Wait >= 8) {
+                    stBay4RelockBlockedOk = 1;
+                }
+            }
+        }
+
+        if (stH1bSawLv1 == 1 && T.getLastEvent() == T.EV_CANCELED) {
+            stH1bCancelCnt += 1;
+        }
+
+        if (stH1bSawLv1 == 1 && stH1bCancelCnt >= 2 && pCnt == 0) {
+            if (
+                dwread(RES_MIN_P1) == 1900 &&
+                dwread(RES_GAS_P1) == 1900 &&
+                T.getLastCancelDupeMin() == 0 &&
+                T.getLastCancelDupeGas() == 0
+            ) {
+                h1OnZeroDupeOk = 1;
+            }
+            if (stBay4RelockBlockedOk == 1 && stGiveGuardOk == 1) {
+                h3GuardAndRelockOk = 1;
+                stBit3 = 1;
+            }
+            if (
+                h1OffDupeProfitMin == 75 &&
+                h1OffDupeProfitGas == 75 &&
+                h1OffEvapOk == 1 &&
+                h1OnZeroDupeOk == 1
+            ) {
+                stBit1 = 1;
+            }
+
+            // H2 준비: 임시 사이언스 퍼실리티 제거(0채 복원) + Lv 0 리셋 + Lv 0 실타격 1발 측정 개시
+            RemoveUnit(UID_SCI_FAC, P1);
+            resetWeaponsIdle(2000);
+            curUpg7Lvl = 0;
+            h2DmgLv0 = 0;
+            h2DmgLv3 = 0;
+            stH2Phase = 0;
+            stH2KillT = 0;
+            stH2JumpOk = 0;
+            spawnH2CombatPair();
+            stStep = 3;
+        }
+        return;
+    }
+
+    if (stStep == 3) {
+        // H2: Lv 0 마린 실타격(6) -> 3베이 착수 & Bay 1·2 격파 -> Bay 3 단독 0->3 -> Lv 3 실타격(9)
+        if (stH2Phase == 0) {
+            if (testDummy != 0 && T.isAliveUnit(testDummy) == 1) {
+                var hp0 = dwread(testDummy + 0x08);
+                if (hp0 < CIV_MAX_HP) {
+                    h2DmgLv0 = (CIV_MAX_HP - hp0) / 256;
+                    clearH2TestUnits();
+                    stH2Phase = 1;
+                } else if ((stressT & 7) == 0) {
+                    boxLoc(LOC_SRC, TEST_M_X, TEST_M_Y, 48);
+                    boxLoc(LOC_DST, TEST_D_X, TEST_D_Y, 48);
+                    Order(UID_MARINE, P1, LOC_SRC, Attack, LOC_DST);
+                }
+            }
+        }
+
+        if (stH2Phase <= 1 && pCnt == 3 && lvl == 0 && h2DmgLv0 == 6) {
+            stH2KillT += 1;
+            if (stH2KillT >= 12) {
+                killBayAt(BAY1_X, BAY1_Y);
+                killBayAt(BAY2_X, BAY2_Y);
+                stH2Phase = 2;
+            }
+        } else if (stH2Phase == 2) {
+            if (
+                T.getLastEvent() == T.EV_COMPLETED &&
+                T.getLastEventPrevLvl() == 0 &&
+                T.getLastEventNewLvl() == 3
+            ) {
+                stH2JumpOk = 1;
+            }
+            if (lvl == 3 && pCnt == 0) {
+                spawnH2CombatPair();
+                stH2Phase = 3;
+            }
+        } else if (stH2Phase == 3) {
+            if (testDummy != 0 && T.isAliveUnit(testDummy) == 1) {
+                var hp3 = dwread(testDummy + 0x08);
+                if (hp3 < CIV_MAX_HP) {
+                    h2DmgLv3 = (CIV_MAX_HP - hp3) / 256;
+                    clearH2TestUnits();
+                    h2CombatDmgDelta = (h2DmgLv3 > h2DmgLv0) ? (h2DmgLv3 - h2DmgLv0) : 0;
+                    if (
+                        stH2JumpOk == 1 &&
+                        h2DmgLv0 == 6 &&
+                        h2DmgLv3 == 9 &&
+                        h2CombatDmgDelta == 3
+                    ) {
+                        stBit2 = 1;
+                    }
+                    stRespawnT = 0;
+                    stStep = 4;
+                } else if ((stressT & 7) == 0) {
+                    boxLoc(LOC_SRC, TEST_M_X, TEST_M_Y, 48);
+                    boxLoc(LOC_DST, TEST_D_X, TEST_D_Y, 48);
+                    Order(UID_MARINE, P1, LOC_SRC, Attack, LOC_DST);
+                }
+            }
+        }
+        return;
+    }
+
+    if (stStep == 4) {
+        stRespawnT += 1;
+        if (
+            stRespawnT >= 10 &&
+            isSpotClear(BAY1_X, BAY1_Y) == 1 &&
+            isSpotClear(BAY2_X, BAY2_Y) == 1
+        ) {
+            spawnBaySlot(0, BAY1_X, BAY1_Y);
+            spawnBaySlot(1, BAY2_X, BAY2_Y);
+            removeBayAt(3, BAY4_X, BAY4_Y);
+
+            // Bit 0: 3막 통과 + 전역 DAT/s_button 0B 무변조 + 사이언스 0채 + +0xCC 무오염 + 상향 거부
+            var capBefore = T.getCapRejectCount();
+            var capRes = T.capUpgradeTimer(T.getBayPtr(0), P1, T.UPG_INF_WEAPONS, 5000);
+            var bit0Ok = 1;
+            if (allActsComplete != 1) bit0Ok = 0;
+            if (noScienceFacility() != 1) bit0Ok = 0;
+            if (T.getCcCorruptCount() != 0) bit0Ok = 0;
+            if (baseSumReady != 1) bit0Ok = 0;
+            if (computeUpgDatChecksum() != upgDatBaseSum) bit0Ok = 0;
+            if (computeBtnChecksum() != btnBaseSum) bit0Ok = 0;
+            if (capRes != 0 || T.getCapRejectCount() <= capBefore) bit0Ok = 0;
+            stBit0 = bit0Ok;
+
+            stressPassedMask = stBit0 | (stBit1 * 2) | (stBit2 * 4) | (stBit3 * 8);
+            stressDone = (stressPassedMask == 15) ? 1 : 2;
+            stStep = 5;
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    return t;
+}
+
+function pipelineMode() { return curMode; }
+function guardEnabled() { return curGuardOn; }
+function paceTicks1() { return curPace1; }
+function paceTicks2() { return curPace2; }
+function paceTicks3() { return curPace3; }
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+    } else {
+        stepNormalActs();
+        pollReplayKeys();
+    }
+    T.snapshotResources(P1, T.UPG_INF_WEAPONS);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1VanillaBlocked, 202);
+    SetDeaths(P8, SetTo, act2MaxParallel, 203);
+    SetDeaths(P8, SetTo, act2TotalSpentMin, 204);
+    SetDeaths(P8, SetTo, act2TotalSpentGas, 205);
+    SetDeaths(P8, SetTo, curUpg7Lvl, 206);
+    SetDeaths(P8, SetTo, act3Jump0to3Ok, 207);
+    SetDeaths(P8, SetTo, act3CancelZeroExploitOk, 208);
+    SetDeaths(P8, SetTo, act3SubStep, 209);
+    SetDeaths(P8, SetTo, h1OffDupeProfitMin, 210);
+    SetDeaths(P8, SetTo, h1OffEvapOk, 211);
+    SetDeaths(P8, SetTo, h1OnZeroDupeOk, 212);
+    SetDeaths(P8, SetTo, h2CombatDmgDelta, 213);
+    SetDeaths(P8, SetTo, h3GuardAndRelockOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressPassedMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(RNG_SEED), 218);
+}
+
+// 관전자 창에서도 HUD가 뜨도록 printAt(DisplayText)만 사용한다
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(0, "\x03[Check] \x04Economy, relock, 0->3 combat damage, and integrity  \x07Mask: {}", stressPassedMask);
+        printAt(1, "\x04OFF dupe: +{}m  Evap: {}  ON zero-dupe: {}  Dmg delta: +{}", h1OffDupeProfitMin, h1OffEvapOk, h1OnZeroDupeOk, h2CombatDmgDelta);
+        printAt(2, "\x04Relock & ownership guard: {}   Done: {}", h3GuardAndRelockOk, stressDone);
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Vanilla Mutex Contrast  \x07Weapons Lv:{}/3  Mutex: {}", curUpg7Lvl, T.readUpgradeMutexBit(P1, T.UPG_INF_WEAPONS));
+        printAt(1, "\x04Starting Lv1 in Bay 1 locks the button on Bay 2 until canceled");
+        printAt(2, "\x07[J] Vanilla Mutex   \x04[K] 3-Bay Parallel   [L] Destroy 0->3 & Refund");
+    } else if (act == 2) {
+        var curMin2 = dwread(0x57F0F0);
+        var curGas2 = dwread(0x57F120);
+        var liveSpentM = (act2TotalSpentMin > 0) ? act2TotalSpentMin : ((2000 >= curMin2) ? (2000 - curMin2) : 0);
+        var liveSpentG = (act2TotalSpentGas > 0) ? act2TotalSpentGas : ((2000 >= curGas2) ? (2000 - curGas2) : 0);
+        printAt(0, "\x03[Act 2/3] \x043-Bay Parallel Lv1-Lv2-Lv3  \x07Active: {}/3  Weapons: +{}/3  Spent: {}m/{}g", T.getActiveParallelCount(), curUpg7Lvl, liveSpentM, liveSpentG);
+        printAt(1, "\x04Zero Science Facilities needed; all 3 bays advance staggered tiers together");
+        printAt(2, "\x04[J] Vanilla Mutex   \x07[K] 3-Bay Parallel   \x04[L] Destroy 0->3 & Refund");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Surviving Bay 0->3 Jump & Zero-Dupe Cancel  \x07Weapons: +{}/3  Jump: {}  Refund0: {}", curUpg7Lvl, act3Jump0to3Ok, act3CancelZeroExploitOk);
+        printAt(1, "\x04Destroying Bay 1 & 2 leaves Bay 3 to finish 0->3; cancel yields 0 net gain");
+        printAt(2, "\x04[J] Vanilla Mutex   [K] 3-Bay Parallel   \x07[L] Destroy 0->3 & Refund");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Active: {}/3  Weapons: +{}/3  Click bays to run parallel", T.getActiveParallelCount(), curUpg7Lvl);
+        printAt(1, "\x04Select Marines below to inspect attack badges or press J/K/L when idle");
+        printAt(2, "\x07[J] Vanilla Mutex   \x04[K] 3-Bay Parallel   [L] Destroy 0->3 & Refund");
+    }
+    setcurpl(cp);
+}

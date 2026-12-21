@@ -1,0 +1,8 @@
+[main]
+input: orders15-ht-direct-scarab-artillery-base.scx
+output: orders15-ht-direct-scarab-artillery.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

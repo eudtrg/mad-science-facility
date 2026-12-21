@@ -1,0 +1,135 @@
+// 실시간 지형 교체 공용 라이브러리 (64x128 변환 맵 기준)
+// MAP_SIZE와 SIGHT_TIMER는 모든 클라이언트가 동기로 기록하고,
+// SCREEN_TILE과 카메라 보정만 로컬 창별로 독립 적용한다.
+
+const MAP_SIZE = 0x57F1D4;      // 하위 16비트 가로 stride, 상위 16비트 세로 높이
+const SCREEN_TILE = 0x57F1D0;   // 하위 16비트 화면 타일 X, 상위 16비트 타일 Y
+const SCREEN_X = 0x62848C;      // 로컬 스크롤 픽셀 X
+const SCREEN_Y = 0x6284A8;      // 로컬 스크롤 픽셀 Y
+const SIGHT_TIMER = 0x51CE98;   // 시야 재계산 카운트다운
+const LOCAL_PLAYER = 0x512684;  // 로컬 플레이어 번호 (0..7)
+const LOC_TABLE = 0x58DC60;     // 로케이션 표 (로컬 카메라 보정 뒤 원복용)
+
+const ORIG_W = 64;
+const ORIG_H = 128;
+const ORIG_TILES = 8192;
+
+const SCENE_W = 64;
+const SCENE_H = 32;
+const INMAP_SCENES = 4;
+const OFFMAP_SCENES = 8;
+
+const STRIDE_INMAP = 256;
+const STRIDE_OFFMAP = 512;
+
+const SIZE_ORIG = 64 + 128 * 65536;
+const SIZE_INMAP = 256 + 32 * 65536;
+const SIZE_OFFMAP = 512 + 32 * 65536;
+
+const PLAY_MIN_Y = 16 * 32;
+const PLAY_MAX_Y = 20 * 32;
+const OFFMAP_MIN_Y = 17 * 32;
+const OFFMAP_MAX_Y = 20 * 32;
+
+const SIGHT_FREEZE = 100000;
+
+// 64x128 변환 맵(긴 변 128 -> 1배 미니맵 고정)에서 stride/height가 버퍼 한계를 만족하는지 검사한다.
+function isSafeStrideSize(strideW, heightH) {
+    if (strideW < ORIG_W) return 0;
+    if (heightH < 1 || heightH > ORIG_H) return 0;
+    if (strideW > 65536) return 0;
+    // 미니맵 안개 텍스처 한계: (height - 1) * origW + (stride - 1) < origW * origH
+    if ((heightH - 1) * ORIG_W + (strideW - 1) >= ORIG_TILES) return 0;
+    // 전체 타일 배열 상한 (65536칸)
+    if (heightH * strideW > 65536) return 0;
+    return 1;
+}
+
+// 시야 재계산 카운터를 고정해 밝힌 타일과 맵 밖 MASK 65536B 타일의 밝기를 유지한다.
+function freezeSightCounter() {
+    SetMemory(SIGHT_TIMER, SetTo, SIGHT_FREEZE);
+}
+
+// 동기 맵 크기/스트라이드 적용 (모든 클라이언트가 같은 프레임에 동일 인자로 호출).
+function applyStrideLayout(strideW, heightH) {
+    if (isSafeStrideSize(strideW, heightH) == 0) return 0;
+    dwwrite_epd(EPD(MAP_SIZE), strideW + heightH * 65536);
+    return 1;
+}
+
+// 맵 안 4장면 행 인터리브 모드 (stride 256, height 32 — 4096..8191 인맵 지상 전투 유지).
+function enableInmapSwap() {
+    freezeSightCounter();
+    return applyStrideLayout(STRIDE_INMAP, SCENE_H);
+}
+
+// 맵 밖 8장면 무리빌러 확장 모드 (stride 512, height 32 — 8192..16383 오프맵 영역).
+function enableOffmapWave() {
+    freezeSightCounter();
+    return applyStrideLayout(STRIDE_OFFMAP, SCENE_H);
+}
+
+// 원본 64x128 크기로 복원하고 로컬 화면 타일을 현재 스크롤 좌표에 맞춘다.
+function restoreMapLayout() {
+    dwwrite_epd(EPD(MAP_SIZE), SIZE_ORIG);
+    const sx = dwread_epd(EPD(SCREEN_X)) / 32;
+    const sy = dwread_epd(EPD(SCREEN_Y)) / 32;
+    dwwrite_epd(EPD(SCREEN_TILE), sx + sy * 65536);
+    return 1;
+}
+
+// 로컬 카메라가 안전 세로 구간을 벗어나면 이 창만 안으로 되돌리고 로케이션을 원복한다.
+function clampLocalCameraY(camLoc, minY, maxY) {
+    if (camLoc < 1 || camLoc > 255) return 0;
+    const sx = dwread_epd(EPD(SCREEN_X));
+    const sy = dwread_epd(EPD(SCREEN_Y));
+    var cy = 0;
+    if (sy < minY) cy = minY + 192;
+    else if (sy > maxY) cy = maxY + 191;
+    else return 0;
+
+    const locAddr = LOC_TABLE + (camLoc - 1) * 20;
+    const ox1 = dwread(locAddr);
+    const oy1 = dwread(locAddr + 4);
+    const ox2 = dwread(locAddr + 8);
+    const oy2 = dwread(locAddr + 12);
+    const cx = sx + 320;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    setloc(camLoc, cx - 16, cy - 16, cx + 16, cy + 16);
+    CenterView(camLoc);
+    setcurpl(cp);
+    dwwrite(locAddr, ox1);
+    dwwrite(locAddr + 4, oy1);
+    dwwrite(locAddr + 8, ox2);
+    dwwrite(locAddr + 12, oy2);
+    return 1;
+}
+
+// 로컬 전용: 현재 창의 화면 타일 X만 sceneIdx 장면으로 밀어 플레이어별 독립 분기한다.
+function applyLocalSceneOffset(sceneIdx, sceneCount) {
+    if (sceneCount == 0 || sceneIdx >= sceneCount) return 0;
+    const curW = wread(MAP_SIZE);
+    if ((sceneIdx + 1) * SCENE_W > curW) return 0;
+
+    const sx = dwread_epd(EPD(SCREEN_X)) / 32;
+    const sy = dwread_epd(EPD(SCREEN_Y)) / 32;
+    if (sx >= SCENE_W) return 0;
+
+    const tx = sx + sceneIdx * SCENE_W;
+    if (tx >= curW) return 0;
+    dwwrite_epd(EPD(SCREEN_TILE), tx + sy * 65536);
+    return 1;
+}
+
+function readScreenTileX() {
+    return wread(SCREEN_TILE);
+}
+
+function readMapWidth() {
+    return wread(MAP_SIZE);
+}
+
+function readMapHeight() {
+    return wread(MAP_SIZE + 2);
+}

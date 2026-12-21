@@ -1,0 +1,355 @@
+// dt0-shield-crash-bypass-and-12slot-damagefactor: 3-act stage, English HUD, [J]/[K]/[L], P8 telemetry
+import tech as T;
+
+const NEXT_UNIT     = 0x628438;
+const VK_ARRAY      = 0x596A18;
+const TECH_SC_AVAIL = 0x58CE24; // u8[12][24], tech 2 = EMP Shockwave
+const TECH_SC_RES   = 0x58CF44; // u8[12][24]
+const STG_WEP_DMG   = 0x656EB0; // weapons.dat[14] (2B, Act 2 staging only)
+const STG_WEP_CD    = 0x656FB8; // weapons.dat[16] (1B, Act 2 staging only)
+const STG_UNIT_HP   = 0x662350; // units.dat[8]    (4B, Act 2 staging only)
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM   = $L("Location 3");
+const CAM_X     = 1024;
+const CAM_Y     = 960;
+const ACT2_HP_RAW = 400 * 256;
+
+const _keyPrev = EUDArray(4);
+const hud      = StringBuffer(1024);
+const origSnap = EUDArray(10); // W0,W46,W48,W66,DF9,Sz1,Sz2,Sz7,Sh0,Sh39
+const stgBak   = EUDArray(6);  // W66Dmg,W66Cd,Hp1,Hp2,Hp7,Hp15
+const a1       = EUDArray(8);  // 0:Pylon 1:Bat 2:Mar 3:Ult 4:P3Mar 5:P3Hal 6:P3Hyd 7:P3Ves
+const a2       = EUDArray(8);  // 0..2:Drg1..3 3:Zlt4 4..7:Tgt1..4
+const obs      = EUDArray(20); // P8 200..218 telemetry slots
+
+var tick = 0;  var act = 1;  var actTick = 0;
+var pendingAct = 0;  var stgSaved = 0;
+var act1HallucFired = 0;  var act1RegenStartM = 0;
+var act1RegenStartU = 0;  var act1BatEnBefore = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_SPAWN, x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SPAWN, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setAlliances(hostile) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    if (hostile != 0) SetAllianceStatus(P3, Enemy); else SetAllianceStatus(P3, Ally);
+    setcurpl(P3);
+    if (hostile != 0) SetAllianceStatus(P1, Enemy); else SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+}
+
+function freezeUnit(u) {
+    if (T.isUnitAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 23);
+}
+
+function attackTarget(sh, tgt) {
+    if (T.isUnitAlive(sh) == 0 || T.isUnitAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));  wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);  bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);  bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function castEmpAt(u, tx, ty) {
+    if (T.isUnitAlive(u) == 0) return;
+    wwrite(u + 0xA2, 200 * 256);
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);  wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x57, 0);  bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 122);
+}
+
+function restoreStagingDat() {
+    if (stgSaved == 0) return;
+    wwrite(STG_WEP_DMG + 66 * 2, stgBak[0]);
+    bwrite(STG_WEP_CD + 66, stgBak[1]);
+    dwwrite(STG_UNIT_HP + 1 * 4, stgBak[2]);
+    dwwrite(STG_UNIT_HP + 2 * 4, stgBak[3]);
+    dwwrite(STG_UNIT_HP + 7 * 4, stgBak[4]);
+    dwwrite(STG_UNIT_HP + 15 * 4, stgBak[5]);
+    stgSaved = 0;
+}
+
+function clearStageUnits() {
+    RemoveUnit(156, P1); RemoveUnit(172, P1);
+    RemoveUnit(0, P1);   RemoveUnit(39, P1);
+    RemoveUnit(66, P1);  RemoveUnit(65, P1);
+    RemoveUnit(0, P3);   RemoveUnit(38, P3);
+    RemoveUnit(9, P3);   RemoveUnit(1, P3);
+    RemoveUnit(2, P3);   RemoveUnit(7, P3);
+    RemoveUnit(15, P3);
+    for (var i = 0; i < 8; i++) { a1[i] = 0; a2[i] = 0; }
+}
+
+function requestAct(n) {
+    clearStageUnits();
+    restoreStagingDat();
+    pendingAct = n;
+}
+
+function consumeActReq() {
+    var r = pendingAct;
+    pendingAct = 0;
+    return r;
+}
+
+function initStage(diskIdx4, guardOk) {
+    obs[2] = guardOk;  obs[3] = diskIdx4;
+    origSnap[0] = bread(T.WEP_DMG_TYPE + 0);   origSnap[1] = bread(T.WEP_DMG_TYPE + 46);
+    origSnap[2] = bread(T.WEP_DMG_TYPE + 48);  origSnap[3] = bread(T.WEP_DMG_TYPE + 66);
+    origSnap[4] = T.getDamageFactor(9);        origSnap[5] = bread(T.UNIT_SIZE_CLS + 1);
+    origSnap[6] = bread(T.UNIT_SIZE_CLS + 2);  origSnap[7] = bread(T.UNIT_SIZE_CLS + 7);
+    origSnap[8] = bread(T.UNIT_HAS_SHD + 0);   origSnap[9] = bread(T.UNIT_HAS_SHD + 39);
+    bwrite(TECH_SC_AVAIL + 2 * 24 + 2, 1);     bwrite(TECH_SC_RES + 2 * 24 + 2, 1);
+    spawnPtr(101, P1, 864, 928, 8);  spawnPtr(101, P1, 1184, 928, 8);
+    spawnPtr(101, P3, 864, 928, 8);  spawnPtr(101, P3, 1184, 928, 8);
+}
+
+function spawnAct1() {
+    act = 1; actTick = 0; act1HallucFired = 0;
+    for (var i = 4; i <= 10; i++) obs[i] = 0;
+    setAlliances(1);
+    a1[0] = spawnPtr(156, P1, 736, 960, 32);
+    a1[1] = spawnPtr(172, P1, 848, 960, 32);
+    if (T.isUnitAlive(a1[1]) != 0) wwrite(a1[1] + 0xA2, 200 * 256);
+    a1[2] = spawnPtr(0, P1, 928, 928, 8);
+    a1[3] = spawnPtr(39, P1, 928, 992, 8);
+    a1[4] = spawnPtr(0, P3, 1024, 912, 8);
+    a1[5] = spawnPtr(0, P3, 1024, 948, 8);
+    a1[6] = spawnPtr(38, P3, 1024, 992, 8);
+    a1[7] = spawnPtr(9, P3, 1040, 960, 8);
+    if (T.isUnitAlive(a1[5]) != 0) dwwrite(a1[5] + 0xDC, dwread(a1[5] + 0xDC) | 0x40000000);
+    if (T.isUnitAlive(a1[7]) != 0) { wwrite(a1[7] + 0xA2, 200 * 256); freezeUnit(a1[7]); }
+    freezeUnit(a1[2]);
+    freezeUnit(a1[3]);
+    attackTarget(a1[4], a1[2]);
+    attackTarget(a1[5], a1[2]);
+    attackTarget(a1[6], a1[3]);
+    if (T.isUnitAlive(a1[2]) != 0 && T.isUnitAlive(a1[3]) != 0) {
+        if (dwread(a1[2] + 0x60) == 100 * 256 && dwread(a1[3] + 0x60) == 100 * 256) obs[4] = 1;
+    }
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function spawnAct2() {
+    act = 2; actTick = 0;
+    for (var i = 11; i <= 17; i++) obs[i] = 0;
+    if (stgSaved == 0) {
+        stgBak[0] = wread(STG_WEP_DMG + 66 * 2);  stgBak[1] = bread(STG_WEP_CD + 66);
+        stgBak[2] = dwread(STG_UNIT_HP + 1 * 4);  stgBak[3] = dwread(STG_UNIT_HP + 2 * 4);
+        stgBak[4] = dwread(STG_UNIT_HP + 7 * 4);  stgBak[5] = dwread(STG_UNIT_HP + 15 * 4);
+        stgSaved = 1;
+    }
+    wwrite(STG_WEP_DMG + 66 * 2, 40);  bwrite(STG_WEP_CD + 66, 20);
+    dwwrite(STG_UNIT_HP + 1 * 4, ACT2_HP_RAW);  dwwrite(STG_UNIT_HP + 2 * 4, ACT2_HP_RAW);
+    dwwrite(STG_UNIT_HP + 7 * 4, ACT2_HP_RAW);  dwwrite(STG_UNIT_HP + 15 * 4, ACT2_HP_RAW);
+    setAlliances(1);
+    a2[0] = spawnPtr(66, P1, 832, 856, 8);
+    a2[1] = spawnPtr(66, P1, 832, 920, 8);
+    a2[2] = spawnPtr(66, P1, 832, 984, 8);
+    a2[3] = spawnPtr(65, P1, 1136, 920, 8);
+    a2[4] = spawnPtr(1, P3, 944, 856, 8);
+    a2[5] = spawnPtr(2, P3, 944, 920, 8);
+    a2[6] = spawnPtr(7, P3, 944, 984, 8);
+    a2[7] = spawnPtr(15, P3, 1168, 920, 8);
+    for (var i = 4; i < 8; i++) freezeUnit(a2[i]);
+    for (var i = 0; i < 4; i++) attackTarget(a2[i], a2[i + 4]);
+    if (T.getDamageFactor(16) == 256 && T.getDamageFactor(17) == 256 &&
+        T.getDamageFactor(18) == 256 && bread(T.WEP_DMG_TYPE + 64) == 3) obs[16] = 1;
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function spawnAct3() {
+    act = 3; actTick = 0; obs[18] = 0;
+    if (bread(T.WEP_DMG_TYPE + 0) == origSnap[0] && bread(T.WEP_DMG_TYPE + 46) == origSnap[1] &&
+        bread(T.WEP_DMG_TYPE + 48) == origSnap[2] && bread(T.WEP_DMG_TYPE + 66) == origSnap[3] &&
+        T.getDamageFactor(9) == origSnap[4] && T.getDamageFactor(4) == obs[3] &&
+        bread(T.UNIT_SIZE_CLS + 1) == origSnap[5] && bread(T.UNIT_SIZE_CLS + 2) == origSnap[6] &&
+        bread(T.UNIT_SIZE_CLS + 7) == origSnap[7] && bread(T.UNIT_HAS_SHD + 0) == origSnap[8] &&
+        bread(T.UNIT_HAS_SHD + 39) == origSnap[9]) obs[18] = 1;
+    setAlliances(0);
+    a1[2] = spawnPtr(0, P1, 928, 928, 8);
+    a1[3] = spawnPtr(39, P1, 928, 992, 8);
+    a2[0] = spawnPtr(66, P1, 848, 928, 8);
+    a2[3] = spawnPtr(65, P1, 848, 992, 8);
+    a2[4] = spawnPtr(1, P3, 1088, 928, 8);
+    a2[5] = spawnPtr(2, P3, 1088, 992, 8);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    tick += 1;
+    actTick += 1;
+}
+
+function pollKeys() {
+    if (keyPressed(0, 0x4A) != 0) { requestAct(1); return; }
+    if (keyPressed(1, 0x4B) != 0) { requestAct(2); return; }
+    if (keyPressed(2, 0x4C) != 0) { requestAct(3); }
+}
+
+function updateAct1() {
+    const uBat = a1[1]; const uMar = a1[2]; const uUlt = a1[3];
+    if (actTick < 48) {
+        if (T.isUnitAlive(a1[5]) != 0 && bread(a1[5] + 0x55) > 0) act1HallucFired = 1;
+        if (T.isUnitAlive(uMar) != 0 && bread(uMar + 0x4D) != 23) freezeUnit(uMar);
+        if (T.isUnitAlive(uUlt) != 0 && bread(uUlt + 0x4D) != 23) freezeUnit(uUlt);
+    } else if (actTick == 48) {
+        setAlliances(0);
+        for (var i = 4; i <= 6; i++) {
+            freezeUnit(a1[i]);
+            if (T.isUnitAlive(a1[i]) != 0) bwrite(a1[i] + 0x55, 100);
+        }
+    } else if (actTick == 54) {
+        if (T.isUnitAlive(uMar) != 0 && T.isUnitAlive(uUlt) != 0) {
+            act1RegenStartM = dwread(uMar + 0x60);
+            act1RegenStartU = dwread(uUlt + 0x60);
+            if (act1RegenStartM > 0 && act1RegenStartM < 100 * 256 &&
+                act1RegenStartU > 0 && act1RegenStartU < 100 * 256 &&
+                dwread(uMar + 0x08) == 40 * 256 && dwread(uUlt + 0x08) == 400 * 256 &&
+                act1HallucFired != 0) obs[5] = 1;
+        }
+    } else if (actTick == 84) {
+        if (T.isUnitAlive(uMar) != 0 && T.isUnitAlive(uUlt) != 0) {
+            if (dwread(uMar + 0x60) >= act1RegenStartM + 180 &&
+                dwread(uUlt + 0x60) >= act1RegenStartU + 180) obs[6] = 1;
+        }
+        if (T.isUnitAlive(uBat) != 0) act1BatEnBefore = wread(uBat + 0xA2);
+        T.issueBatteryRecharge(uMar, uBat);
+    } else if (actTick == 98) {
+        T.issueBatteryRecharge(uUlt, uBat);
+    } else if (actTick == 114) {
+        if (T.isUnitAlive(uBat) != 0 && T.isUnitAlive(uMar) != 0 && T.isUnitAlive(uUlt) != 0) {
+            if (wread(uBat + 0xA2) < act1BatEnBefore &&
+                dwread(uMar + 0x60) >= 95 * 256 && dwread(uUlt + 0x60) >= 95 * 256) obs[7] = 1;
+        }
+    } else if (actTick == 116) {
+        if (T.isUnitAlive(uMar) != 0 && T.isUnitAlive(uUlt) != 0) {
+            const ex = (wread(uMar + 0x28) + wread(uUlt + 0x28)) / 2;
+            const ey = (wread(uMar + 0x2A) + wread(uUlt + 0x2A)) / 2;
+            castEmpAt(a1[7], ex, ey);
+        }
+    } else if (actTick > 116 && T.isUnitAlive(uMar) != 0 && T.isUnitAlive(uUlt) != 0) {
+        const sm = dwread(uMar + 0x60);
+        const su = dwread(uUlt + 0x60);
+        if (obs[8] == 0 && sm <= 14 && su <= 14) obs[8] = 1;
+        if (obs[8] != 0 && sm >= 70 && su >= 70) obs[9] = 1;
+    }
+    if (actTick >= 158) {
+        obs[10] = 1;
+    }
+}
+
+function updateAct2() {
+    if (obs[11] == 0 && T.isUnitAlive(a2[4]) != 0) {
+        const h1 = dwread(a2[4] + 0x08);
+        if (h1 < ACT2_HP_RAW) obs[11] = ACT2_HP_RAW - h1;
+    }
+    if (obs[12] == 0 && T.isUnitAlive(a2[5]) != 0) {
+        const h2 = dwread(a2[5] + 0x08);
+        if (h2 < ACT2_HP_RAW) obs[12] = ACT2_HP_RAW - h2;
+    }
+    if (obs[14] == 0) {
+        if (T.isUnitAlive(a2[6]) != 0) {
+            const h3 = dwread(a2[6] + 0x08);
+            if (obs[13] == 0 && h3 < ACT2_HP_RAW) obs[13] = (ACT2_HP_RAW - h3) / 256;
+        } else {
+            obs[14] = 1;
+            freezeUnit(a2[2]);
+        }
+    }
+    if (T.isUnitAlive(a2[7]) != 0) {
+        if (obs[17] == 0) obs[15] = (ACT2_HP_RAW - dwread(a2[7] + 0x08)) / 256;
+    } else {
+        freezeUnit(a2[3]);
+    }
+    if (actTick >= 145) {
+        obs[17] = 1;
+    }
+}
+
+function updateStage() {
+    if (act == 1) updateAct1();
+    else if (act == 2) updateAct2();
+}
+
+function drawHud() {
+    obs[0] = tick; obs[1] = act;
+    SetDeaths(P8, SetTo, obs[0], 200);  SetDeaths(P8, SetTo, obs[1], 201);
+    SetDeaths(P8, SetTo, obs[2], 202);  SetDeaths(P8, SetTo, obs[3], 203);
+    SetDeaths(P8, SetTo, obs[4], 204);  SetDeaths(P8, SetTo, obs[5], 205);
+    SetDeaths(P8, SetTo, obs[6], 206);  SetDeaths(P8, SetTo, obs[7], 207);
+    SetDeaths(P8, SetTo, obs[8], 208);  SetDeaths(P8, SetTo, obs[9], 209);
+    SetDeaths(P8, SetTo, obs[10], 210); SetDeaths(P8, SetTo, obs[11], 211);
+    SetDeaths(P8, SetTo, obs[12], 212); SetDeaths(P8, SetTo, obs[13], 213);
+    SetDeaths(P8, SetTo, obs[14], 214); SetDeaths(P8, SetTo, obs[15], 215);
+    SetDeaths(P8, SetTo, obs[16], 216); SetDeaths(P8, SetTo, obs[17], 217);
+    SetDeaths(P8, SetTo, obs[18], 218);
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        const sm = (T.isUnitAlive(a1[2]) != 0) ? (dwread(a1[2] + 0x60) / 256) : 0;
+        const su = (T.isUnitAlive(a1[3]) != 0) ? (dwread(a1[3] + 0x60) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 1/3] Terran and Zerg Live Shields under Damage Type 0");
+        if (actTick < 54) {
+            hud.printfAt(9, "\x04Live Hits on Shield   Marine: {}/100   Ultralisk: {}/100", sm, su);
+        } else if (actTick < 84) {
+            hud.printfAt(9, "\x04Auto Shield Regen Active   Marine: {}/100   Ultralisk: {}/100", sm, su);
+        } else if (actTick < 116) {
+            hud.printfAt(9, "\x04Shield Battery Recharge   Marine: {}/100   Ultralisk: {}/100", sm, su);
+        } else {
+            hud.printfAt(9, "\x04EMP Drain and Auto Regen   Marine: {}/100   Ultralisk: {}/100", sm, su);
+        }
+    } else if (act == 2) {
+        const hp1 = (T.isUnitAlive(a2[4]) != 0) ? (dwread(a2[4] + 0x08) / 256) : 0;
+        const hp2 = (T.isUnitAlive(a2[5]) != 0) ? (dwread(a2[5] + 0x08) / 256) : 0;
+        const hp3 = (T.isUnitAlive(a2[6]) != 0) ? (dwread(a2[6] + 0x08) / 256) : 0;
+        const hp4 = (T.isUnitAlive(a2[7]) != 0) ? (dwread(a2[7] + 0x08) / 256) : 0;
+        hud.printAt(8, "\x03[ACT 2/3] 12-Slot Blind-Spot DamageFactor vs Vanilla Control");
+        hud.printfAt(9, "\x04Size 0: {} HP   Size 4: {} HP   Size 9: {} HP   Vanilla: {} HP", hp1, hp2, hp3, hp4);
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Original Tables Restored   Interactive Sandbox");
+        hud.printfAt(9, "\x04Vanilla Values Restored: {}   Press J, K, or L to Replay", obs[18]);
+    }
+    if (act == 1) {
+        hud.printAt(10, "\x07[J] Shield Combat   \x04[K] 12-Slot DamageFactor   \x04[L] Restore and Reset");
+    } else if (act == 2) {
+        hud.printAt(10, "\x04[J] Shield Combat   \x07[K] 12-Slot DamageFactor   \x04[L] Restore and Reset");
+    } else {
+        hud.printAt(10, "\x04[J] Shield Combat   \x04[K] 12-Slot DamageFactor   \x07[L] Restore and Reset");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,8 @@
+[main]
+input: resource-d3-lock-bypass-concurrent-harvest-base.scx
+output: resource-d3-lock-bypass-concurrent-harvest.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

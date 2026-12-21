@@ -1,0 +1,8 @@
+[main]
+input: pathingflags-bit0-remote-chasm-build-base.scx
+output: pathingflags-bit0-remote-chasm-build.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

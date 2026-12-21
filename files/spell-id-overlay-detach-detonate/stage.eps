@@ -1,0 +1,544 @@
+// spell-id-overlay-detach-detonate: 무대 배치, 키 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (로케이션, 스폰, 생존, 카메라, 로컬 키 엣지) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797) ---
+const UID_MAR    = 0;
+const UID_ZEA    = 65;
+const UID_DRA    = 66;
+
+const CAM_X      = 1024;
+const CAM_Y      = 988;
+const X_LEFT     = 870;
+const X_RIGHT    = 1170;
+const X_PAT_LO   = 1134;
+const X_PAT_HI   = 1206;
+const Y_ROW0     = 920;
+const Y_ROW1     = 980;
+const Y_ROW2     = 1040;
+
+const SQUAD_UIDS = [UID_MAR, UID_ZEA, UID_DRA];
+const SQUAD_YS   = [Y_ROW0,  Y_ROW1,  Y_ROW2];
+const RIGHT_SCRS = [160, 207, 131]; // 플라즈마(444), 화염(332), 소형 폭발(428)
+
+var t = 0;
+
+const lUnits  = EUDArray(3);
+const rUnits  = EUDArray(3);
+const rOrigHp = EUDArray(3);
+
+// 프레임당 1건 부착/장전 큐
+const qUnits = EUDArray(24);
+const qImgs  = EUDArray(24);
+const qScrs  = EUDArray(24);
+var qIdx                 = 0;
+var qLen                 = 0;
+var qMode                = 0; // 0=유휴, 1=초기 18겹 장전, 2=우측 재장전
+var lastAttachDispatched = 0;
+var setupDone            = 0;
+
+// 우측 실험군 현재 보유 오버레이 및 관측 카운터
+var rHasDMatrix        = 0;
+var rHasLock           = 0;
+var rHasEnsnare        = 0;
+var totalAttached      = 0;
+var detachDMatrixCount = 0;
+var detonateLockCount  = 0;
+var detachEnsnareCount = 0;
+var boomFlashTick      = 0;
+var patrolTick         = 0;
+var patrolDir          = 0;
+
+// 전역 DAT 원본 스냅샷
+var origInfest    = 0;
+var origConstrMar = 0;
+var origConstrZea = 0;
+var origConstrDra = 0;
+var origUfi371    = 0;
+var origUfi384    = 0;
+var origUfi361    = 0;
+var origUfi982    = 0;
+var origUfi986    = 0;
+var origIsc361    = 0;
+var origIsc982    = 0;
+
+// 스트레스 검증 상태 (F12 -> Deaths P8 219 == 1 전용)
+var stPhase      = 0;
+var stStep       = 0;
+var stCycle      = 0;
+var stCycleMask  = 0;
+var stCyclesOk   = 0;
+var stWait       = 0;
+var stUnit       = 0;
+var stUnitOrigHp = 0;
+var guardRejects = 0;
+var stDone       = 0;
+
+function enqueueAttach(u, img, scr) {
+    if (qLen >= 24) return;
+    qUnits[qLen] = u;
+    qImgs[qLen]  = img;
+    qScrs[qLen]  = scr;
+    qLen += 1;
+}
+
+function orderUnitMove(u, uid, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    boxLoc($L("Location 2"), tx, ty, 16);
+    Order(uid, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function checkAllDatRestored() {
+    if (T.isPending() != 0) return 0;
+    if (dwread(0x66EC48 + 361 * 4) != origIsc361) return 0;
+    if (dwread(0x66EC48 + 982 * 4) != origIsc982) return 0;
+    if (wread(0x664980) != origInfest) return 0;
+    if (dwread(0x6610B0 + UID_MAR * 4) != origConstrMar) return 0;
+    if (dwread(0x6610B0 + UID_ZEA * 4) != origConstrZea) return 0;
+    if (dwread(0x6610B0 + UID_DRA * 4) != origConstrDra) return 0;
+    if (bread(0x66D4D8 + 371) != origUfi371) return 0;
+    if (bread(0x66D4D8 + 384) != origUfi384) return 0;
+    if (bread(0x66D4D8 + 361) != origUfi361) return 0;
+    if (bread(0x66D4D8 + 982) != origUfi982) return 0;
+    if (bread(0x66D4D8 + 986) != origUfi986) return 0;
+    return 1;
+}
+
+function countAliveShowcase() {
+    var alive = 0;
+    for (var i = 0; i < 3; i++) {
+        if (isAlive(lUnits[i]) == 1) alive += 1;
+        if (isAlive(rUnits[i]) == 1) alive += 1;
+    }
+    return alive;
+}
+
+function calcRightHpLost() {
+    var lost = 0;
+    for (var i = 0; i < 3; i++) {
+        if (isAlive(rUnits[i]) == 1) {
+            const curHp = dwread(rUnits[i] + 0x08);
+            if (curHp < rOrigHp[i]) lost += (rOrigHp[i] - curHp);
+        } else {
+            lost += rOrigHp[i];
+        }
+    }
+    return lost;
+}
+
+function isShowcaseReady() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (setupDone == 0 || qMode != 0 || lastAttachDispatched != 0 || T.isPending() != 0) return 0;
+    return 1;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    origInfest    = wread(0x664980);
+    origConstrMar = dwread(0x6610B0 + UID_MAR * 4);
+    origConstrZea = dwread(0x6610B0 + UID_ZEA * 4);
+    origConstrDra = dwread(0x6610B0 + UID_DRA * 4);
+    origUfi371    = bread(0x66D4D8 + 371);
+    origUfi384    = bread(0x66D4D8 + 384);
+    origUfi361    = bread(0x66D4D8 + 361);
+    origUfi982    = bread(0x66D4D8 + 982);
+    origUfi986    = bread(0x66D4D8 + 986);
+    origIsc361    = dwread(0x66EC48 + 361 * 4);
+    origIsc982    = dwread(0x66EC48 + 982 * 4);
+
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    for (var i = 0; i < 3; i++) {
+        lUnits[i] = spawnPtr(SQUAD_UIDS[i], P1, X_LEFT,  SQUAD_YS[i]);
+        rUnits[i] = spawnPtr(SQUAD_UIDS[i], P1, X_RIGHT, SQUAD_YS[i]);
+        if (rUnits[i] != 0) rOrigHp[i] = dwread(rUnits[i] + 0x08);
+    }
+
+    // 초기 6기 x 3겹(18건) 부착 예약: 좌측 영구 대조군 + 우측 실험군
+    qIdx = 0;
+    qLen = 0;
+    for (var i = 0; i < 3; i++) enqueueAttach(lUnits[i], 371, 0);
+    for (var i = 0; i < 3; i++) enqueueAttach(lUnits[i], 384, 0);
+    for (var i = 0; i < 3; i++) enqueueAttach(lUnits[i], 361, 160);
+    for (var i = 0; i < 3; i++) enqueueAttach(rUnits[i], 371, 0);
+    for (var i = 0; i < 3; i++) enqueueAttach(rUnits[i], 384, 0);
+    for (var i = 0; i < 3; i++) enqueueAttach(rUnits[i], 361, RIGHT_SCRS[i]);
+    qMode = 1;
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function finishStep(doneArm, doneAtt) {
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+    if (lastAttachDispatched == 1 && (doneArm == 1 || doneAtt == 1)) {
+        totalAttached += 1;
+        lastAttachDispatched = 0;
+    }
+    if (qMode != 0 && qIdx >= qLen && lastAttachDispatched == 0 && T.isPending() == 0) {
+        if (qMode == 1) setupDone = 1;
+        rHasDMatrix = 1;
+        rHasLock    = 1;
+        rHasEnsnare = 1;
+        qMode       = 0;
+        qIdx        = 0;
+        qLen        = 0;
+        patrolTick  = 0;
+    }
+}
+
+function nextAttachUnit() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (qIdx < qLen && lastAttachDispatched == 0 && T.isPending() == 0) {
+        return qUnits[qIdx];
+    }
+    return 0;
+}
+
+function nextAttachImg() {
+    return qImgs[qIdx];
+}
+
+function nextAttachScr() {
+    return qScrs[qIdx];
+}
+
+function commitAttachStep(ok) {
+    if (ok == 1) lastAttachDispatched = 1;
+    qIdx += 1;
+}
+
+function rightUnit(idx) {
+    return rUnits[idx];
+}
+
+function pressedStripDMatrix() {
+    if (isShowcaseReady() == 0) return 0;
+    if (keyPressed(0, KEY_J) == 0) return 0;
+    if (rHasDMatrix == 0) return 0;
+    return 1;
+}
+
+function pressedDetonate() {
+    if (isShowcaseReady() == 0) return 0;
+    if (keyPressed(1, KEY_K) == 0) return 0;
+    if (rHasLock == 0) return 0;
+    return 1;
+}
+
+function pressedEnsnareOrRearm() {
+    if (isShowcaseReady() == 0) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function hasRightEnsnare() {
+    return rHasEnsnare;
+}
+
+function recordDMatrixStrip(cnt) {
+    detachDMatrixCount += cnt;
+    if (cnt > 0) rHasDMatrix = 0;
+}
+
+function recordLockDetonate(cnt) {
+    detonateLockCount += cnt;
+    if (cnt > 0) {
+        rHasLock = 0;
+        boomFlashTick = 36;
+    }
+}
+
+function recordEnsnareStrip(cnt) {
+    detachEnsnareCount += cnt;
+    if (cnt > 0) rHasEnsnare = 0;
+}
+
+function queueRearmRight() {
+    qIdx = 0;
+    qLen = 0;
+    if (rHasDMatrix == 0) {
+        for (var i = 0; i < 3; i++) enqueueAttach(rUnits[i], 371, 0);
+    }
+    if (rHasEnsnare == 0) {
+        for (var i = 0; i < 3; i++) enqueueAttach(rUnits[i], 384, 0);
+    }
+    if (rHasLock == 0) {
+        for (var i = 0; i < 3; i++) enqueueAttach(rUnits[i], 361, RIGHT_SCRS[i]);
+    }
+    if (qLen > 0) qMode = 2;
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    // 1단계: 전용 스트레스 유닛 생성 + 잘못된 slotImg, boomScr, null, 주 이미지 대역 가드 16건 거부 확인
+    if (stPhase == 0) {
+        if (stStep == 0) {
+            if (T.isPending() != 0) return;
+            stUnit = spawnPtr(UID_MAR, P1, CAM_X, CAM_Y);
+            if (stUnit != 0) stUnitOrigHp = dwread(stUnit + 0x08);
+            stStep = 1;
+        } else if (stStep == 1) {
+            if (isAlive(stUnit) == 1) {
+                if (T.armDetonateOverlay(stUnit, 371, 160) == 0) guardRejects += 1;
+                if (T.armDetonateOverlay(stUnit, 384, 160) == 0) guardRejects += 1;
+                if (T.armDetonateOverlay(stUnit, 999, 160) == 0) guardRejects += 1;
+                if (T.armDetonateOverlay(stUnit, 361, 0)   == 0) guardRejects += 1;
+                if (T.armDetonateOverlay(stUnit, 361, 245) == 0) guardRejects += 1;
+                if (T.armDetonateOverlay(stUnit, 982, 411) == 0) guardRejects += 1;
+
+                if (T.detachDMatrix(0) == 0) guardRejects += 1;
+                if (T.detachEnsnare(0) == 0) guardRejects += 1;
+                if (T.detachAcid(0)    == 0) guardRejects += 1;
+                if (T.detonateLock(0)  == 0) guardRejects += 1;
+                if (T.detonateMael(0)  == 0) guardRejects += 1;
+
+                // 주 이미지가 스펠 대역일 때 즉시 차단하는 가드 0틱 원자 검증
+                const sp = dwread(stUnit + 0x0C);
+                const sprId = wread(sp + 0x08);
+                const origMain = wread(0x666160 + sprId * 2);
+                wwrite(0x666160 + sprId * 2, 371);
+                if (T.detachDMatrix(stUnit) == 0) guardRejects += 1;
+                wwrite(0x666160 + sprId * 2, 384);
+                if (T.detachEnsnare(stUnit) == 0) guardRejects += 1;
+                wwrite(0x666160 + sprId * 2, 986);
+                if (T.detachAcid(stUnit)    == 0) guardRejects += 1;
+                wwrite(0x666160 + sprId * 2, 361);
+                if (T.detonateLock(stUnit)  == 0) guardRejects += 1;
+                wwrite(0x666160 + sprId * 2, 982);
+                if (T.detonateMael(stUnit)  == 0) guardRejects += 1;
+                wwrite(0x666160 + sprId * 2, origMain);
+            }
+            stPhase    = 1;
+            stStep     = 0;
+            stCycle    = 0;
+            stCyclesOk = 0;
+        }
+        return;
+    }
+
+    // 2단계: 5채널 전체(DMatrix, Ensnare, Acid, Lock, Mael) x 3종 폭발 스크립트 10회 연속 순환
+    if (stPhase == 1) {
+        if (stStep == 0) {
+            const rem = stCycle % 3;
+            var detImg = 371;
+            if (rem == 1) detImg = 384;
+            else if (rem == 2) detImg = 986;
+            stCycleMask = 0;
+            if (T.attachOverlay(stUnit, detImg) == 1) stCycleMask |= 1;
+            stStep = 1;
+        } else if (stStep == 1) {
+            if (checkAllDatRestored() == 1) stCycleMask |= 2;
+            const rem = stCycle % 3;
+            var detOk = 0;
+            if (rem == 0) detOk = T.detachDMatrix(stUnit);
+            else if (rem == 1) detOk = T.detachEnsnare(stUnit);
+            else detOk = T.detachAcid(stUnit);
+            if (detOk == 1) stCycleMask |= 4;
+            stStep = 2;
+        } else if (stStep == 2) {
+            if (bread(stUnit + 0x114) != 0 || bread(stUnit + 0x116) != 0 || wread(stUnit + 0x126) != 0) return;
+            const slotImg = ((stCycle & 1) == 0) ? 361 : 982;
+            const rem = stCycle % 3;
+            var boomScr = 160;
+            if (rem == 1) boomScr = 207;
+            else if (rem == 2) boomScr = 131;
+            if (T.armDetonateOverlay(stUnit, slotImg, boomScr) == 1) stCycleMask |= 8;
+            stStep = 3;
+        } else if (stStep == 3) {
+            if (checkAllDatRestored() == 1) stCycleMask |= 16;
+            var boomOk = 0;
+            if ((stCycle & 1) == 0) boomOk = T.detonateLock(stUnit);
+            else                    boomOk = T.detonateMael(stUnit);
+            if (boomOk == 1) stCycleMask |= 32;
+            stWait = 0;
+            stStep = 4;
+        } else if (stStep == 4) {
+            stWait += 1;
+            if (stWait >= 2) {
+                if (isAlive(stUnit) == 1
+                    && dwread(stUnit + 0x08) == stUnitOrigHp
+                    && bread(stUnit + 0x117) == 0
+                    && bread(stUnit + 0x124) == 0
+                    && stCycleMask == 63) {
+                    stCyclesOk += 1;
+                }
+                stCycle += 1;
+                if (stCycle >= 10) {
+                    stPhase = 2;
+                    stWait  = 0;
+                } else {
+                    stStep = 0;
+                }
+            }
+        }
+        return;
+    }
+
+    // 3단계: 최종 폭발 정리 대기(24f) 후 생존, 무피해, DAT 원복 일괄 확인
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait >= 24) {
+            if (guardRejects == 16
+                && stCyclesOk == 10
+                && isAlive(stUnit) == 1
+                && dwread(stUnit + 0x08) == stUnitOrigHp
+                && checkAllDatRestored() == 1
+                && countAliveShowcase() == 6
+                && calcRightHpLost() == 0) {
+                stDone = 1;
+            }
+            stPhase = 3;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    if (boomFlashTick > 0) boomFlashTick -= 1;
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    t += 1;
+
+    // 우측 실험군 완만한 왕복 순찰 유지
+    if (isShowcaseReady() == 1) {
+        if (patrolTick == 0) {
+            const dstX = (patrolDir == 0) ? X_PAT_LO : X_PAT_HI;
+            for (var i = 0; i < 3; i++) {
+                orderUnitMove(rUnits[i], SQUAD_UIDS[i], dstX, SQUAD_YS[i]);
+            }
+            patrolDir = 1 - patrolDir;
+        }
+        patrolTick += 1;
+        if (patrolTick >= 44) patrolTick = 0;
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                    200);
+    SetDeaths(P8, SetTo, totalAttached,        201);
+    SetDeaths(P8, SetTo, detachDMatrixCount,   202);
+    SetDeaths(P8, SetTo, detonateLockCount,    203);
+    SetDeaths(P8, SetTo, detachEnsnareCount,   204);
+    SetDeaths(P8, SetTo, checkAllDatRestored(), 205);
+    SetDeaths(P8, SetTo, countAliveShowcase(), 206);
+    SetDeaths(P8, SetTo, calcRightHpLost(),    207);
+    SetDeaths(P8, SetTo, guardRejects,         208);
+    SetDeaths(P8, SetTo, stCyclesOk,           209);
+    SetDeaths(P8, SetTo, stDone,               215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (setupDone == 0 || qMode != 0 || lastAttachDispatched != 0) {
+            eprintf("\x04Left: \x033 Layers Kept  \x04|  Right: \x07Arming 3 Spell Overlays");
+        } else if (boomFlashTick > 0) {
+            eprintf("\x04Left: \x033 Layers Kept  \x04|  Right: \x07Remote Detonated (Units Alive)");
+        } else if (rHasDMatrix == 1 && rHasLock == 1 && rHasEnsnare == 1) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07DMatrix+Lock+Ensnare");
+        } else if (rHasDMatrix == 0 && rHasLock == 1 && rHasEnsnare == 1) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07Lock+Ensnare (DMatrix Stripped)");
+        } else if (rHasDMatrix == 0 && rHasLock == 0 && rHasEnsnare == 1) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07Ensnare Only (Lock Detonated)");
+        } else if (rHasDMatrix == 0 && rHasLock == 0 && rHasEnsnare == 0) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07Clean (All 3 Removed)");
+        } else if (rHasDMatrix == 1 && rHasLock == 0 && rHasEnsnare == 1) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07DMatrix+Ensnare (Lock Detonated)");
+        } else if (rHasDMatrix == 1 && rHasLock == 1 && rHasEnsnare == 0) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07DMatrix+Lock (Ensnare Stripped)");
+        } else if (rHasDMatrix == 1) {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07DMatrix Only");
+        } else {
+            eprintf("\x04Left: \x03DMatrix+Lock+Ensnare  \x04|  Right: \x07Lock Only");
+        }
+
+        if (rHasEnsnare == 1) {
+            if (keyFlashSlot == 0)      printAt(10, "\x07[J] Strip DMatrix\x04   [K] Detonate Lock   [L] Strip Ensnare");
+            else if (keyFlashSlot == 1) printAt(10, "\x04[J] Strip DMatrix   \x07[K] Detonate Lock\x04   [L] Strip Ensnare");
+            else if (keyFlashSlot == 2) printAt(10, "\x04[J] Strip DMatrix   [K] Detonate Lock   \x07[L] Strip Ensnare");
+            else                        printAt(10, "\x04[J] Strip DMatrix   [K] Detonate Lock   [L] Strip Ensnare");
+        } else {
+            if (keyFlashSlot == 0)      printAt(10, "\x07[J] Strip DMatrix\x04   [K] Detonate Lock   [L] Re-Arm All 3");
+            else if (keyFlashSlot == 1) printAt(10, "\x04[J] Strip DMatrix   \x07[K] Detonate Lock\x04   [L] Re-Arm All 3");
+            else if (keyFlashSlot == 2) printAt(10, "\x04[J] Strip DMatrix   [K] Detonate Lock   \x07[L] Re-Arm All 3");
+            else                        printAt(10, "\x04[J] Strip DMatrix   [K] Detonate Lock   [L] Re-Arm All 3");
+        }
+
+        setcurpl(cp);
+    }
+    observe();
+}

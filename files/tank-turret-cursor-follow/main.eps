@@ -1,0 +1,38 @@
+// tank-turret-cursor-follow: 탱크 포신으로 로컬 화면 HUD와 마우스 커서 따라가기 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function beforeTriggerExec() {
+    var frame = S.nextTick();
+    if (frame == 2) S.initStage();
+
+    // 4프레임 간격으로 포탑 이미지 DAT 교체 -> P12 무적 본체 생성 -> 3프레임 뒤 DAT 복구
+    foreach (k : py_range(6)) {
+        if (frame == 4 + 4 * k) T.prepareTurretImage(S.getImg(k), S.getDraw(k));
+        if (frame == 5 + 4 * k) S.spawnTurretBody(k);
+        if (frame == 8 + 4 * k) T.restoreTurretImage();
+    }
+
+    if (frame >= 2) {
+        S.updateStage();
+
+        // 매 프레임 로컬 화면·마우스 좌표를 읽어 생성된 포탑들을 각 위치로 배치
+        T.sampleLocalInput();
+        for (var k = 0; k < S.made; k++) {
+            var body = S.getBody(k);
+            if (S.isShown(k) == 0) {
+                T.setTurretPos(body, S.getBaseX(k), S.getBaseY(k));
+            } else if (S.isCursor(k) == 1) {
+                T.followCursor(body, S.getOffX(k), S.getOffY(k), S.MOUSE_LEAD);
+            } else {
+                T.followScreen(body, S.getOffX(k), S.getOffY(k));
+            }
+        }
+        T.commitLocalInput();
+    }
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    S.drawHud();
+}

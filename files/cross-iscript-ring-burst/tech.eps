@@ -1,0 +1,216 @@
+// cross-iscript-ring-burst: Order 181 + orders.dat[15] 186 호출로 0-CUnit 9발 원형 폭발 링 발사 및 실시간 스킨 교체
+// 대상 기종: 원판 마린(uid 0) 및 짐 레이너 마린(uid 20, 공통 iscript 78)
+
+const ORDERS_WPN_TGT = 0x664B00; // orders.dat[1]  무기 표적 판정 (1B x 189)
+const ORDERS_ANIM    = 0x664D40; // orders.dat[15] 시전 iscript 애니메이션 (1B x 189, 0..255)
+const ORDERS_TECH    = 0x664E00; // orders.dat[14] 시전 기술 번호 (1B x 189, 44=없음)
+const SPRITES_IMAGE  = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517, 0..998 유효)
+
+const CAST_ORDER     = 181;      // Cast Disruption Web (공통 스펠 처리기 경유)
+const ORDER_GUARD    = 3;        // PlayerGuard (링 종료 후 복귀 오더)
+const TECH_NONE      = 44;       // 기술 검사 생략 및 에너지 비용 0
+
+const ANIM_RING_BURST  = 186;    // iscript 78 헤더 기준 +372B -> 인접 스크립트 81 Init (9발 sprol 380)
+const ANIM_IDLE_RETURN = 12;     // iscript 78 선언 WalkingToIdle (정상 대기 복귀)
+
+const SPRITE_RING         = 380; // anim 186이 반경 48px 원형으로 9회 소환하는 스프라이트 슬롯
+const IMG_YAMATO_HIT      = 544; // 야마토 폭발 (28f 후 자동 종료)
+const IMG_RECALL_FX       = 391; // 리콜 소용돌이 (30f 후 자동 종료)
+const IMG_SCANNER_VANILLA = 546; // 원판 스캐너 스윕 (17f 후 자동 종료)
+
+const IMAGE_COUNT          = 999; // sprites.dat[0] 유효 이미지 상한
+const UID_MARINE           = 0;
+const UID_RAYNOR_MARINE    = 20;
+const RING_RECOVER_FRAMES  = 34;  // 9발 sprol(t+0..t+30) 완료 후 대기 복귀 시점
+
+var datReady     = 0;
+var origWpnTgt   = 0;
+var origTech     = 0;
+var origAnim     = 0;
+var origSpr380   = 0;
+
+// 진행 중인 링 폭발 상태기 (0=대기, 1=anim 186 발동 대기, 2=9발 방출 중, 3=anim 12 복귀 대기)
+var burstState   = 0;
+var activeUnit   = 0;
+var burstTimer   = 0;
+var retryCount   = 0;
+
+function initRingBurstDat() {
+    if (datReady == 0) {
+        origWpnTgt = bread(ORDERS_WPN_TGT + CAST_ORDER);
+        origTech   = bread(ORDERS_TECH + CAST_ORDER);
+        origAnim   = bread(ORDERS_ANIM + CAST_ORDER);
+        origSpr380 = wread(SPRITES_IMAGE + SPRITE_RING * 2);
+        datReady   = 1;
+    }
+    bwrite(ORDERS_WPN_TGT + CAST_ORDER, 0);
+    bwrite(ORDERS_TECH + CAST_ORDER, TECH_NONE);
+}
+
+function restoreRingBurstDat() {
+    if (datReady == 0) return;
+    bwrite(ORDERS_WPN_TGT + CAST_ORDER, origWpnTgt);
+    bwrite(ORDERS_TECH + CAST_ORDER, origTech);
+    bwrite(ORDERS_ANIM + CAST_ORDER, origAnim);
+    wwrite(SPRITES_IMAGE + SPRITE_RING * 2, origSpr380);
+    burstState = 0;
+    activeUnit = 0;
+    burstTimer = 0;
+    retryCount = 0;
+    datReady = 0;
+}
+
+// 9발 링 스프라이트(380)의 이미지를 실시간 교체 (999 미만 가드, end 종료 스크립트 권장)
+function setRingSkin(imgId) {
+    if (imgId >= IMAGE_COUNT) return 0;
+    wwrite(SPRITES_IMAGE + SPRITE_RING * 2, imgId);
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function isMarineScriptUnit(u) {
+    const uid = wread(u + 0x64);
+    if (uid == UID_MARINE || uid == UID_RAYNOR_MARINE) return 1;
+    return 0;
+}
+
+function canFireRingBurst(u) {
+    if (datReady == 0) return 0;
+    if (isAliveUnit(u) == 0) return 0;
+    if (isMarineScriptUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x461) != 0x001) return 0; // 완성·비탑승·비활성 해제 확인
+    if (bread(u + 0x117) != 0) return 0;               // 락다운
+    if (bread(u + 0x119) != 0) return 0;               // 스테이시스
+    if (bread(u + 0x124) != 0) return 0;               // 마엘스트롬
+    if ((bread(u + 0x105) & 0x02) != 0) return 0;      // 경로 대기 차단
+    return 1;
+}
+
+// Order 181 자기 좌표 1틱 즉시 호출 핵심 본체
+function fireOrderAnim(u, anim) {
+    bwrite(ORDERS_ANIM + CAST_ORDER, anim);
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x58, pos);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, CAST_ORDER);
+}
+
+function resetGuard(u) {
+    if (isAliveUnit(u) == 0) return;
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x97, 0x0A);
+    bwrite(u + 0x4D, ORDER_GUARD);
+}
+
+// 마린에서 지정 스킨으로 0-CUnit 9발 원형 폭발 링 즉시 개시 (연속 재발사 허용)
+function triggerRingBurst(u, skinImg) {
+    if (canFireRingBurst(u) == 0) return 0;
+    if (setRingSkin(skinImg) == 0) return 0;
+    fireOrderAnim(u, ANIM_RING_BURST);
+    activeUnit = u;
+    burstState = 1;
+    burstTimer = 0;
+    retryCount = 0;
+    return 1;
+}
+
+// 매 프레임 호출: 150프레임 대기 재분배 보정 + 9발 종료 후 anim 12/Order 3 자동 복귀
+// 반환: 0=진행/대기, 1=anim 186 발동 확인(+0x4E==2), 2=대기 상태 복귀 완료
+function stepRingBurst() {
+    if (burstState == 0) return 0;
+    if (isAliveUnit(activeUnit) == 0) {
+        burstState = 0;
+        activeUnit = 0;
+        return 0;
+    }
+
+    const ord = bread(activeUnit + 0x4D);
+    const st  = bread(activeUnit + 0x4E);
+
+    if (burstState == 1) {
+        if (ord == CAST_ORDER && st == 2) {
+            burstState = 2;
+            burstTimer = RING_RECOVER_FRAMES;
+            retryCount = 0;
+            return 1;
+        }
+        if (ord == CAST_ORDER && st < 2 && retryCount < 12) {
+            bwrite(ORDERS_ANIM + CAST_ORDER, ANIM_RING_BURST);
+            bwrite(activeUnit + 0x85, 0);
+            retryCount += 1;
+            return 0;
+        }
+        burstState = 0;
+        activeUnit = 0;
+        return 0;
+    }
+
+    if (burstState == 2) {
+        if (ord != CAST_ORDER) {
+            burstState = 0;
+            activeUnit = 0;
+            return 0;
+        }
+        if (burstTimer > 0) burstTimer -= 1;
+        if (burstTimer == 0) {
+            fireOrderAnim(activeUnit, ANIM_IDLE_RETURN);
+            burstState = 3;
+            retryCount = 0;
+        }
+        return 0;
+    }
+
+    if (burstState == 3) {
+        if (ord == CAST_ORDER && st == 2) {
+            resetGuard(activeUnit);
+            burstState = 0;
+            activeUnit = 0;
+            return 2;
+        }
+        if (ord == CAST_ORDER && st < 2 && retryCount < 12) {
+            bwrite(ORDERS_ANIM + CAST_ORDER, ANIM_IDLE_RETURN);
+            bwrite(activeUnit + 0x85, 0);
+            retryCount += 1;
+            return 0;
+        }
+        resetGuard(activeUnit);
+        burstState = 0;
+        activeUnit = 0;
+        return 2;
+    }
+    return 0;
+}
+
+// 진행 중인 링 대기를 즉시 중단하고 정상 대기 상태(anim 12 -> Order 3)로 복원
+function cancelAndReset(u) {
+    burstState = 0;
+    activeUnit = 0;
+    burstTimer = 0;
+    retryCount = 0;
+    if (canFireRingBurst(u) == 1) {
+        fireOrderAnim(u, ANIM_IDLE_RETURN);
+        activeUnit = u;
+        burstState = 3;
+        return 1;
+    }
+    resetGuard(u);
+    return 0;
+}

@@ -1,0 +1,118 @@
+// modular-damage-factor: 피해 배율표(0x515B88) 32비트 모듈러 래핑 비선형 피해 기법
+// 호출 순서:
+//   1) 전투 전: enableFracDonut(DT_EXPLOSIVE, SZ_MEDIUM)       // 소수부 도넛: D ≡ 2 (mod 4) 무기(원판 시즈 W27/W28) 외곽만 32,768 HP 즉사
+//               enableArmorThreshold(DT_NORMAL, SZ_MEDIUM)     // 방어력 임계: dmg <= armor(armor>=1) 0.5 HP, 1 이상 관통 시 ~65,535 HP 즉사
+//               enableParityRule(DT_NORMAL, SZ_SMALL)          // 홀짝 패리티: (dmg - armor) 짝수 0.5 HP, 홀수 32,768 HP 즉사
+//               enableParityRule(DT_IGNORE, SZ_MEDIUM)         // 격리 도넛(선택): dt=4 방어무시 + D=4*(2k+1) 무기 외곽만 32,768 HP 즉사
+//   2) 원복 시: restoreDamageFactor(dt, sz) 또는 restoreAllDamageFactors()
+const DF_TABLE  = 0x515B88; // 피해 배율표 시작 (4B x 24, 색인 = dt * 5 + sz; 0x515BE8 이후 접근 금지)
+const DF_STRIDE = 5;        // 피해 분류당 레코드 간격 (유효 크기 0..3 + 다음 레코드 번호 1칸)
+const DF_SCALE  = 256;      // 1.0배 기준 고정소수점 단위
+
+// 32비트 (EBX * DF) mod 2^32 >> 8 모듈러 법칙 상수
+const DF_FRAC_DONUT = 0x01000000; // 2^24: 하위 8비트(소수부) 검사 -> D ≡ 2 (mod 4) 무기 바깥 고리(.5)만 32,768 HP 즉사
+const DF_PARITY     = 0x00800000; // 2^23: 비트 8(1 HP 홀짝) 검사 -> 홀수 차이 또는 D=4*(2k+1) 바깥 고리만 32,768 HP 즉사
+const DF_THRESHOLD  = 0xFFFFFFFF; // -1  : 0이면 0.5 HP 안전, 1 이상 관통 시 (2^32 - EBX) >> 8 (~65,535 HP) 즉사
+
+// 무기 피해 분류 (weapons.dat[7], 유효 범위 0..4)
+const DT_INDEPENDENT = 0; // 독립형 (원판 전 크기 0)
+const DT_EXPLOSIVE   = 1; // 폭발형 (원판 소형 128, 중형 192, 대형 256)
+const DT_CONCUSSIVE  = 2; // 진동형 (원판 소형 256, 중형 128, 대형 64)
+const DT_NORMAL      = 3; // 일반형 (원판 소형/중형/대형 256)
+const DT_IGNORE      = 4; // 방어무시 (원판 소형/중형/대형 256)
+
+// 유닛 크기 분류 (units.dat[26], 유효 범위 0..3; 4 이상 금지)
+const SZ_INDEPENDENT = 0; // 독립형
+const SZ_SMALL       = 1; // 소형
+const SZ_MEDIUM      = 2; // 중형
+const SZ_LARGE       = 3; // 대형
+
+// 자주 쓰는 대표 슬롯 색인 (dt * 5 + sz)
+const DF_IDX_EXP_MED  = 7;  // 폭발형 x 중형 (0x515BA4, 원판 192)
+const DF_IDX_NORM_SM  = 16; // 일반형 x 소형 (0x515BC8, 원판 256)
+const DF_IDX_NORM_MED = 17; // 일반형 x 중형 (0x515BCC, 원판 256)
+const DF_IDX_IGN_MED  = 22; // 방어무시 x 중형 (0x515BE0, 원판 256)
+
+// 원복용 백업 배열 (유효 색인 0..23 중 sz=0..3 20칸만 사용)
+const bakSaved  = EUDArray(24);
+const bakFactor = EUDArray(24);
+
+// --- 내부 안전 가드 ---
+// 피해 분류(0..4)와 크기 분류(0..3) 경계 검사:
+// 레코드 번호 칸(idx=4/9/14/19)과 표 경계 밖(idx>=24, 0x515BE8 버튼셋 영역) 접근을 원천 차단
+function isValidDamageFactorPair(dt, sz) {
+    if (dt > 4 || sz > 3) return 0;
+    return 1;
+}
+
+// 유효 (dt, sz) 쌍의 논리 주소 반환 (범위 밖이면 0)
+function damageFactorAddr(dt, sz) {
+    if (isValidDamageFactorPair(dt, sz) == 0) return 0;
+    return DF_TABLE + (dt * DF_STRIDE + sz) * 4;
+}
+
+// --- 1) 피해 배율 조회 및 안전 쓰기 ---
+function getDamageFactor(dt, sz) {
+    const addr = damageFactorAddr(dt, sz);
+    if (addr == 0) return 0;
+    return dwread(addr);
+}
+
+// 전역 피해 배율표의 (dt, sz) 칸에 32비트 원시 배율 기록 (최초 변경 시 원본 자동 백업)
+// 주의: 엔진이 곱셈 뒤 부호 없는 우시프트(>> 8)를 수행하므로 임의 32비트 상수도 출력이 항상 비음수(0..65,535.996 HP)다.
+function setDamageFactorRaw(dt, sz, factor) {
+    if (isValidDamageFactorPair(dt, sz) == 0) return 0;
+    const idx = dt * DF_STRIDE + sz;
+    const addr = DF_TABLE + idx * 4;
+    if (bakSaved[idx] == 0) {
+        bakFactor[idx] = dwread(addr);
+        bakSaved[idx] = 1;
+    }
+    dwwrite(addr, factor);
+    return 1;
+}
+
+// --- 2) 모듈러 비선형 피해 3대 프리셋 ---
+// (1) 소수부 도넛 스플래시 (DF = 0x01000000):
+//     D ≡ 2 (mod 4) 스플래시 무기(원판 시즈 W27 D=70, 듀크 W28 D=150)에서 무기 DAT 수정 없이
+//     안쪽(100%)과 중간(50%) 고리는 0.5 HP 안전, 바깥(25%, .5 소수) 고리만 32,768 HP 즉사.
+//     정수 방어력(0..D/4)과 산성 포자에 불변이나, 소수 실드(자연 재생) 관통 시 안쪽도 즉사하므로 비실드 표적 권장.
+function enableFracDonut(dt, sz) {
+    return setDamageFactorRaw(dt, sz, DF_FRAC_DONUT);
+}
+
+// (2) 홀짝 패리티 방어 및 격리 도넛 (DF = 0x00800000):
+//     잔여 피해 (dmg - armor)가 짝수면 0.5 HP 안전, 홀수면 32,768 HP 즉사.
+//     방어무시(dt=4) + D=4*(2k+1) 무기와 조합하면 방어력과 무관한 격리 도넛 스플래시로도 동작.
+function enableParityRule(dt, sz) {
+    return setDamageFactorRaw(dt, sz, DF_PARITY);
+}
+
+// (3) 방어력 임계선 즉사 (DF = 0xFFFFFFFF):
+//     armor >= 1이고 dmg <= armor이면 0.5 HP 안전, 1 HP 이상 관통하면 약 65,535 HP 즉사.
+//     주의: armor == 0이면 0.5 HP 선하한이 남아 dmg == 0이어도 즉사한다.
+function enableArmorThreshold(dt, sz) {
+    return setDamageFactorRaw(dt, sz, DF_THRESHOLD);
+}
+
+// --- 3) 개별 및 일괄 원복 ---
+function restoreDamageFactor(dt, sz) {
+    if (isValidDamageFactorPair(dt, sz) == 0) return 0;
+    const idx = dt * DF_STRIDE + sz;
+    if (bakSaved[idx] == 0) return 0;
+    dwwrite(DF_TABLE + idx * 4, bakFactor[idx]);
+    bakSaved[idx] = 0;
+    return 1;
+}
+
+function restoreAllDamageFactors() {
+    for (var dt = 0; dt < 5; dt++) {
+        for (var sz = 0; sz < 4; sz++) {
+            const idx = dt * DF_STRIDE + sz;
+            if (bakSaved[idx] != 0) {
+                dwwrite(DF_TABLE + idx * 4, bakFactor[idx]);
+                bakSaved[idx] = 0;
+            }
+        }
+    }
+}

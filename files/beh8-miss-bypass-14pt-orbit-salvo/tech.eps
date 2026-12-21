@@ -1,0 +1,163 @@
+// beh8-miss-bypass-14pt-orbit-salvo: 비발키리 탄 행동 8 명중 우회 관통 및 14지점 원형 결계진 라이브러리
+// 2종 필수 안전 가드(폭발 분류 엄격 분리, 발키리 슬롯과 미구현 폭발 ID 및 원복 가드)를 내장한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const DAT_WEP_FLINGY = 0x656CA8;     // weapons.dat[1] 탄환 비행 그래픽 ID (4B x 130, 읽기 전용 검증)
+const DAT_WEP_BEH = 0x656670;        // weapons.dat[8] 탄환 행동 (1B x 130)
+const DAT_WEP_EXP = 0x6566F8;        // weapons.dat[10] 폭발 분류 (1B x 130)
+const DAT_WEP_SPLASH_IN = 0x656888;  // weapons.dat[11] 안쪽 범위 (2B x 130)
+const DAT_WEP_SPLASH_MED = 0x6570C8; // weapons.dat[12] 중간 범위 (2B x 130)
+const DAT_WEP_SPLASH_OUT = 0x657780; // weapons.dat[13] 바깥 범위 (2B x 130)
+const DAT_WEP_CD = 0x656FB8;         // weapons.dat[16] 재공격 대기 (1B x 130)
+
+const WEP_NONE = 130;
+const WEP_VALKYRIE = 103;
+const WEP_PHASE_DISRUPTOR = 66;
+
+const BEH_ORBIT_PIERCE = 8;
+
+const EXP_NORMAL = 1;
+const EXP_RADIAL_SPLASH = 2;
+const EXP_ENEMY_SPLASH = 3;
+const EXP_NUCLEAR = 5;
+const EXP_EMP = 8;
+const EXP_ENSNARE = 10;
+const EXP_PLAGUE = 11;
+const EXP_STASIS = 12;
+const EXP_DARK_SWARM = 13;
+const EXP_DWEB = 17;
+const EXP_MAELSTROM = 22;
+const EXP_AIR_SPLASH = 24;
+
+const ORDER_ATTACK_UNIT = 10;
+const ORDER_HOLD_POS = 107;
+const ORDER_DARK_SWARM = 119;
+
+var _armed = 0;
+var _wep = 0;
+var _origBeh = 0;
+var _origExp = 0;
+var _origCd = 0;
+var _origIn = 0;
+var _origMed = 0;
+var _origOut = 0;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 가드 2A: 피해 처리 미구현 폭발 ID(19, 20, 23, 25 이상)를 전면 차단한다
+function isValidExplosionId(expType) {
+    if (expType >= 25) return 0;
+    if (expType == 19 || expType == 20 || expType == 23) return 0;
+    return 1;
+}
+
+// 가드 1: 14지점 원형 전개 허용 폭발 분류만 승인한다 (유닛 표적 중심 붕괴 11, 12, 13, 17, 22 거부)
+function isOrbitRingExplosion(expType) {
+    if (isValidExplosionId(expType) == 0) return 0;
+    if (expType == EXP_RADIAL_SPLASH) return 1;
+    if (expType == EXP_ENEMY_SPLASH) return 1;
+    if (expType == EXP_NUCLEAR) return 1;
+    if (expType == EXP_EMP) return 1;
+    if (expType == EXP_ENSNARE) return 1;
+    if (expType == EXP_AIR_SPLASH) return 1;
+    return 0;
+}
+
+// 가드 2B: 탄환 초기화에 wait 1 뒤 sigorder 1 순서를 갖춘 검증 유도탄 그래픽만 허용한다
+function isVerifiedHomingFlingy(flingyId) {
+    if (flingyId == 158) return 1;
+    if (flingyId == 159) return 1;
+    if (flingyId == 160) return 1;
+    if (flingyId == 162) return 1;
+    return 0;
+}
+
+// 가드 2C: 발키리 전용 슬롯(103)과 범위 밖 무기, 미검증 비유도 그래픽을 사전 차단한다
+function canArmBeh8Weapon(wepId) {
+    if (wepId >= WEP_NONE) return 0;
+    if (wepId == WEP_VALKYRIE) return 0;
+    const fl = dwread(DAT_WEP_FLINGY + wepId * 4);
+    if (isVerifiedHomingFlingy(fl) == 0) return 0;
+    return 1;
+}
+
+// 전환 및 종료 시 수정한 무기 표 6칸을 원본 값으로 100% 원복한다
+function restoreBeh8() {
+    if (_armed == 0) return 0;
+    bwrite(DAT_WEP_BEH + _wep, _origBeh);
+    bwrite(DAT_WEP_EXP + _wep, _origExp);
+    bwrite(DAT_WEP_CD + _wep, _origCd);
+    wwrite(DAT_WEP_SPLASH_IN + _wep * 2, _origIn);
+    wwrite(DAT_WEP_SPLASH_MED + _wep * 2, _origMed);
+    wwrite(DAT_WEP_SPLASH_OUT + _wep * 2, _origOut);
+    _armed = 0;
+    _wep = 0;
+    return 1;
+}
+
+function _captureOrig(wepId) {
+    if (_armed == 1 && _wep != wepId) {
+        restoreBeh8();
+    }
+    if (_armed == 0) {
+        _origBeh = bread(DAT_WEP_BEH + wepId);
+        _origExp = bread(DAT_WEP_EXP + wepId);
+        _origCd = bread(DAT_WEP_CD + wepId);
+        _origIn = wread(DAT_WEP_SPLASH_IN + wepId * 2);
+        _origMed = wread(DAT_WEP_SPLASH_MED + wepId * 2);
+        _origOut = wread(DAT_WEP_SPLASH_OUT + wepId * 2);
+        _wep = wepId;
+        _armed = 1;
+    }
+}
+
+// 모드 A: 탄 행동 8 + 직격(1)으로 다크스웜과 언덕 빗나감 판정을 우회하는 100% 필중 관통
+function armBeh8DirectPierce(wepId) {
+    if (canArmBeh8Weapon(wepId) == 0) return 0;
+    _captureOrig(wepId);
+    bwrite(DAT_WEP_BEH + wepId, BEH_ORBIT_PIERCE);
+    bwrite(DAT_WEP_EXP + wepId, EXP_NORMAL);
+    return 1;
+}
+
+// 모드 B: 탄 행동 8 + 허용 원형 폭발(2, 3, 5, 8, 10, 24)로 14지점 원형 결계진을 전개한다
+function armBeh8OrbitRing(wepId, expType) {
+    if (canArmBeh8Weapon(wepId) == 0) return 0;
+    if (isOrbitRingExplosion(expType) == 0) return 0;
+    _captureOrig(wepId);
+    bwrite(DAT_WEP_BEH + wepId, BEH_ORBIT_PIERCE);
+    bwrite(DAT_WEP_EXP + wepId, expType);
+    return 1;
+}
+
+// 시연 및 연사 테스트용 재공격 대기 조절 (restoreBeh8 호출 시 원판 값으로 자동 원복)
+function setBeh8Cooldown(wepId, cd) {
+    if (_armed == 0 || _wep != wepId) return 0;
+    if (cd < 1 || cd > 255) return 0;
+    bwrite(DAT_WEP_CD + wepId, cd);
+    return 1;
+}
+
+// 폭발 분류 2, 3, 5, 24용 범위 반경 설정 (restoreBeh8 호출 시 원판 값으로 자동 원복)
+function setBeh8Splash(wepId, rIn, rMed, rOut) {
+    if (_armed == 0 || _wep != wepId) return 0;
+    if (rIn > rMed || rMed > rOut || rOut > 256) return 0;
+    wwrite(DAT_WEP_SPLASH_IN + wepId * 2, rIn);
+    wwrite(DAT_WEP_SPLASH_MED + wepId * 2, rMed);
+    wwrite(DAT_WEP_SPLASH_OUT + wepId * 2, rOut);
+    return 1;
+}
+
+function isBeh8Armed() {
+    return _armed;
+}

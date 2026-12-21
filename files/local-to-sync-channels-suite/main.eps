@@ -1,0 +1,40 @@
+// 비콘 패드로 장면을 고르면 P1 창만 송신 버퍼 끝에 명령을 이어 쓰고, 모든 창이 같은 턴에 받는 8가지 채널 시연 (무대와 HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.unlockAlliesAndVision();
+    T.initOrders17AndNoop18();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 장면 타이머, 비콘 패드 판정, 수신 감지 (모든 창 동기)
+    S.stepFrame();
+
+    // 명령이 도착한 프레임의 교정: 이륙 재무장(교정과 미교정 대조), 벙커 즉시 재탑승
+    const fix = S.pollSceneFix();
+    if (fix == 1) T.rearmLiftOffFixed(S.fixUnit);
+    else if (fix == 2) T.rearmLiftOffBuggyContrast(S.fixUnit);
+    else if (fix == 3) T.reboardBunkerTick0(S.fixUnit, S.fixBunker);
+
+    // 장면 단계마다 P1 창만 송신 버퍼 끝에 명령을 이어 쓴다.
+    const act = S.pollSceneSend();
+    if (act == 1) T.sendVisionRaw(P1, 0x03, S.argA);
+    else if (act == 2) T.sendAlliesRaw(P1, S.argA, S.argB);
+    else if (act == 3) T.sendVisionAndAllies8B(P1, 0x03, S.argA, S.argB, S.argC);
+    else if (act == 4) T.sendLatencyConfigRaw(P1, 1, S.argA, 0);
+    else if (act == 5) T.sendTurnRateRaw(P1, S.argA);
+    else if (act == 6) T.sendInvisibleChatRaw(P1, S.argA, S.argB);
+    else if (act == 7) T.sendSelectOneRaw(P1, S.argUnit);
+    else if (act == 8) T.sendLiftOffRaw(P1, S.argA, S.argB);
+    else if (act == 9) T.sendTargetedNoopRaw(P1, S.argA, S.argB, 0xABCD, S.argC);
+    else if (act == 10) T.sendSelectGroupRaw(P1, S.argArr, S.argC);
+    else if (act == 11) T.sendUnloadRaw(P1, S.argUnit);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

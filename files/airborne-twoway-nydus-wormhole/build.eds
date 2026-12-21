@@ -1,0 +1,8 @@
+[main]
+input: airborne-twoway-nydus-wormhole-base.scx
+output: airborne-twoway-nydus-wormhole.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,111 @@
+// chk-unix-phantom-shield-10000-hide-hp-text: Pure 0-EUD CHK UNIx read-only verification helpers
+// Zero runtime DAT writes (0B): phantom shield on non-shield Marine loads directly from CHK UNIx
+
+const UNIT_MAX_SHIELD_BASE = 0x660E00; // units.dat max shield u16[228] (read-only contract check)
+const UNIT_HAS_SHIELD_BASE = 0x6647B0; // units.dat shield enable u8[228] (read-only contract check)
+const UNIT_COUNT = 228;
+
+const UID_MARINE = 0;                  // Non-shield unit with UNIx shield=10000 (wireframe text hidden)
+const UID_FIREBAT = 32;                // Non-shield vanilla control unit (wireframe text visible)
+
+const WIREFRAME_HIDE_LIMIT = 9999;     // Max shield threshold (> 9999 clears wireframe status text)
+const PHANTOM_SHIELD_VAL = 10000;      // Configured UNIx shield value for Marine (0x2710)
+
+const OFF_HP = 0x08;                   // CUnit HP fixed-point (1/256, 4B)
+const OFF_SPRITE = 0x0C;               // CUnit sprite pointer (4B)
+const OFF_ORDER = 0x4D;                // CUnit current order ID (1B, 0=dead)
+const OFF_SHIELD = 0x60;               // CUnit shield fixed-point (1/256, 4B)
+
+const BAND_DEAD = 0;
+const BAND_RED = 1;
+const BAND_YELLOW = 2;
+const BAND_GREEN = 3;
+
+// Read raw 16-bit max shield from units.dat for a given unit ID
+function readUnitMaxShieldDat(uid) {
+    if (uid >= UNIT_COUNT) return 0;
+    return wread(UNIT_MAX_SHIELD_BASE + uid * 2);
+}
+
+// Read shield-enabled flag (0=non-shield, 1=has shield) from units.dat
+function readUnitHasShieldDat(uid) {
+    if (uid >= UNIT_COUNT) return 0;
+    return bread(UNIT_HAS_SHIELD_BASE + uid);
+}
+
+// Return 1 if units.dat max shield exceeds 9999 and hides wireframe HP/shield text
+function willHideWireframeText(uid) {
+    if (readUnitMaxShieldDat(uid) > WIREFRAME_HIDE_LIMIT) return 1;
+    return 0;
+}
+
+// Return 1 if a unit is a non-shield unit carrying a phantom shield (> 9999)
+function isPhantomShieldUnit(uid) {
+    if (readUnitHasShieldDat(uid) != 0) return 0;
+    if (readUnitMaxShieldDat(uid) <= WIREFRAME_HIDE_LIMIT) return 0;
+    return 1;
+}
+
+// Verify CHK UNIx contract: Marine carries phantom shield 10000 while Firebat stays vanilla 0
+function verifyUnixContract(expectedMarineShield) {
+    if (readUnitHasShieldDat(UID_MARINE) != 0) return 0;
+    if (readUnitMaxShieldDat(UID_MARINE) != expectedMarineShield) return 0;
+    if (readUnitMaxShieldDat(UID_MARINE) <= WIREFRAME_HIDE_LIMIT) return 0;
+    if (readUnitHasShieldDat(UID_FIREBAT) != 0) return 0;
+    if (readUnitMaxShieldDat(UID_FIREBAT) > WIREFRAME_HIDE_LIMIT) return 0;
+    return 1;
+}
+
+// 4-way liveness guard for CUnit pointer (NULL, dead order, 0 HP, detached sprite)
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0) return 0;
+    if (dwread(u + OFF_HP) == 0) return 0;
+    if (dwread(u + OFF_SPRITE) == 0) return 0;
+    return 1;
+}
+
+// Read raw fixed-point HP (1/256) of an alive unit (0 if dead)
+function readUnitHpRaw(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return dwread(u + OFF_HP);
+}
+
+// Read integer HP of an alive unit (0 if dead)
+function readUnitHp(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    const fixed = dwread(u + OFF_HP);
+    return (fixed + 255) / 256;
+}
+
+// Read raw fixed-point shield (1/256) of an alive unit to confirm zero runtime phantom shield
+function readUnitShieldRaw(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return dwread(u + OFF_SHIELD);
+}
+
+// Read integer shield of an alive unit (0 if dead or non-shield)
+function readUnitShield(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    const fixed = dwread(u + OFF_SHIELD);
+    if (fixed == 0) return 0;
+    return (fixed + 255) / 256;
+}
+
+// Read integer HP damage taken relative to maxHp (returns 0 if pointer is unspawned NULL)
+function readUnitHpDamage(u, maxHp) {
+    if (u == 0) return 0;
+    if (isUnitAlive(u) == 0) return maxHp;
+    const maxFixed = maxHp * 256;
+    const curFixed = dwread(u + OFF_HP);
+    if (curFixed >= maxFixed) return 0;
+    return (maxFixed - curFixed) / 256;
+}
+
+// Compute standard wireframe color band from current HP ratio (3=Green, 2=Yellow, 1=Red, 0=Dead)
+function calcWireframeColorBand(curHp, maxHp) {
+    if (curHp == 0 || maxHp == 0) return BAND_DEAD;
+    if (curHp * 3 >= maxHp * 2) return BAND_GREEN;
+    if (curHp * 3 >= maxHp) return BAND_YELLOW;
+    return BAND_RED;
+}

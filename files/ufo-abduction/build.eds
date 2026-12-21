@@ -1,0 +1,8 @@
+[main]
+input: ufo-abduction-base.scx
+output: ufo-abduction.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

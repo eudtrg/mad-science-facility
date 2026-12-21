@@ -1,0 +1,534 @@
+// 시연 무대: 보급고 벽, 경유점 표시, 마린 주행, 키 입력, 안내, P8 기록, F12 자체 점검
+import tech as T;
+
+// 키 입력 주소 (가상 키 배열)
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// main 에서 쓰는 위치 상수
+const PARK_X = 1700;
+const PARK_Y = 1880;
+const START_X = 832;
+const START_Y = 1040;
+const GOAL_X = 1216;
+const GOAL_Y = 1040;
+
+// 화면과 벽 위치 (3x2 건물 격자 중심: X = 1008, Y = 32의 배수)
+const CAM_X = 1024;
+const CAM_Y = 1024;
+const WALL_X = 1008;
+
+// 유닛 번호
+const UID_MARINE = 0;
+const UID_SCOURGE = 47;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+const UID_WARPGATE = 189;
+const UID_TBEACON = 194;
+const UID_PBEACON = 196;
+
+// 장면 1: 북쪽을 막고 남쪽 틈을 연다
+const SOUTH_OPEN_Y = [896, 960, 1024];
+// 장면 2: 남쪽을 막고 북쪽 틈을 연다
+const NORTH_OPEN_Y = [960, 1024, 1088, 1152, 1216, 1280, 1344];
+
+// 내부 시험용 완전 밀폐 워프 게이트 상자 (3x2 0px 틈 격자 중심: X=400,496,592 / Y=448,512,576)
+const STRESS_GX = [400, 496, 592, 400, 592, 400, 496, 592];
+const STRESS_GY = [448, 448, 448, 512, 512, 576, 576, 576];
+
+// 키 상태
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+
+// 경유점 표시 유닛과 지나간 표시
+const marks = EUDArray(16);
+const markVisited = EUDArray(16);
+
+// 장면과 주자 상태
+var t = 0;
+var sceneId = 0;
+var pendingWall = 0;
+var pendingWait = 0;
+var runner = 0;
+var runnerActive = 0;
+var runnerIdx = 0;
+var resetCount = 0;
+var helperOk = 0;
+
+// 장면별 기록
+var s1Status = 0;
+var s1WpCnt = 0;
+var s1MaxY = 0;
+var s1Arrived = 0;
+var s2Status = 0;
+var s2WpCnt = 0;
+var s2MinY = 0;
+var s2Arrived = 0;
+
+// 내부 시험 상태
+var stressPhase = 0;
+var stressWait = 0;
+var stressMask = 0;
+var stressUnreachStatus = 0;
+var stressRapidIdx = 0;
+var stressRapidOk = 0;
+var stressDone = 0;
+
+// 키가 막 눌린 순간만 1을 돌려준다
+function keyPressed(slot, vk) {
+    var cur = 0;
+    if (bread(VK_ARRAY + vk) != 0) cur = 1;
+    var ret = 0;
+    if (cur == 1 && keyPrev[slot] == 0) {
+        ret = 1;
+        if (slot < 3) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 24;
+        }
+    }
+    keyPrev[slot] = cur;
+    return ret;
+}
+
+function pressedSouthOpen() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedNorthOpen() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 내부 시험 키를 보고 시험 상태를 처음으로 돌린다
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1 && Deaths(P8, Exactly, 0, 219)) {
+        stressPhase = 0;
+        stressWait = 0;
+        stressMask = 0;
+        stressUnreachStatus = 0;
+        stressRapidIdx = 0;
+        stressRapidOk = 0;
+        stressDone = 0;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// 다음 유닛 자리를 먼저 읽고 만든 뒤 살아 있는지 확인한다
+function spawnAt(uid, owner, x, y) {
+    const u = dwread(T.NEXT_UNIT);
+    T.setLocBox($L("Location 1"), x, y, 8);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(T.NEXT_UNIT) == u) return 0;
+    if (T.isAliveUnit(u) == 1) return u;
+    return 0;
+}
+
+// 공중 유닛을 바로 옮긴다
+function parkFlyer(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    const pos = x + y * 65536;
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x28, pos);
+    dwwrite(u + 0x2C, x * 256);
+    dwwrite(u + 0x30, y * 256);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+}
+
+// 표시 유닛의 색을 바꾼다
+function setMarkerColor(u, col) {
+    if (T.isAliveUnit(u) == 1 && col < 12) {
+        bwrite(dwread(u + 0x0C) + 0x0A, col);
+    }
+}
+
+// 표시 유닛을 모두 화면 밖으로 치운다
+function hideMarks() {
+    for (var k = 0; k < 16; k++) {
+        parkFlyer(marks[k], 1720 + (k % 4) * 40, 1720 + (k / 4) * 40);
+        markVisited[k] = 0;
+    }
+}
+
+// 벽 보급고를 모두 지운다
+function clearWall() {
+    setloc($L("Location 1"), WALL_X - 80, 760, WALL_X + 80, 1440);
+    RemoveUnitAt(All, UID_DEPOT, $L("Location 1"), P1);
+}
+
+// 주자를 출발점 옆에 세워 둔다
+function parkRunnerWait() {
+    if (T.isAliveUnit(runner) == 1) {
+        T.setLocBox($L("Location 1"), START_X - 48, START_Y, 8);
+        MoveUnit(1, "Terran Marine", P1, $L("Anywhere"), $L("Location 1"));
+        bwrite(runner + 0x4E, 0);
+        bwrite(runner + 0x4D, 3);
+        bwrite(runner + 0x85, 0);
+    }
+    runnerActive = 0;
+    runnerIdx = 0;
+}
+
+function openSouthGap() {
+    sceneId = 1;
+    hideMarks();
+    parkRunnerWait();
+    clearWall();
+    pendingWall = 1;
+    pendingWait = 2;
+}
+
+function openNorthGap() {
+    sceneId = 2;
+    hideMarks();
+    parkRunnerWait();
+    clearWall();
+    pendingWall = 2;
+    pendingWait = 2;
+}
+
+function pollPendingQuery() {
+    if (pendingWall == 0) return 0;
+    pendingWait -= 1;
+    if (pendingWait == 1) {
+        if (pendingWall == 1) {
+            for (var i = 0; i < 3; i++) {
+                spawnAt(UID_DEPOT, P1, WALL_X, SOUTH_OPEN_Y[i]);
+            }
+        } else {
+            for (var j = 0; j < 7; j++) {
+                spawnAt(UID_DEPOT, P1, WALL_X, NORTH_OPEN_Y[j]);
+            }
+        }
+        return 0;
+    }
+    if (pendingWait == 0) {
+        pendingWall = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function resetStage() {
+    resetCount += 1;
+    for (var d = 0; d < 3; d++) {
+        spawnAt(UID_DEPOT, P1, WALL_X, SOUTH_OPEN_Y[d]);
+    }
+    sceneId = 1;
+    pendingWall = 0;
+    pendingWait = 0;
+}
+
+// 경유점 자리에 표시 유닛을 놓고 색을 맞춘다
+function syncMarkers() {
+    const cnt = T.getWaypointCount();
+    var activeCol = 7;
+    if (sceneId == 1) activeCol = 2;
+    for (var k = 0; k < 16; k++) {
+        if (k < cnt) {
+            parkFlyer(marks[k], T.getWaypointX(k), T.getWaypointY(k));
+            if (markVisited[k] != 0) {
+                setMarkerColor(marks[k], 6);
+            } else {
+                setMarkerColor(marks[k], activeCol);
+            }
+        } else {
+            parkFlyer(marks[k], 1720 + (k % 4) * 40, 1720 + (k / 4) * 40);
+        }
+    }
+}
+
+// 주자에게 이동 명령을 직접 넣는다
+function moveOrder(u, x, y) {
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, T.ORDER_MOVE);
+    bwrite(u + 0x85, 0);
+}
+
+function initStage() {
+    // 도우미는 이미 중립(P12) 소유라 P1/P2 정리에서 유지된다
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 벽을 지워도 패배하지 않도록 무적 건물을 둔다
+    const anchor = spawnAt(UID_BARRACKS, P1, 176, 160);
+    if (anchor != 0) {
+        dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | T.FLAG_INVINCIBLE);
+    }
+
+    spawnAt(UID_REVEALER, P1, 832, 1024);
+    spawnAt(UID_REVEALER, P1, 1024, 1024);
+    spawnAt(UID_REVEALER, P1, 1216, 1024);
+
+    spawnAt(UID_TBEACON, P1, START_X, START_Y);
+    spawnAt(UID_PBEACON, P1, GOAL_X, GOAL_Y);
+
+    for (var k = 0; k < 16; k++) {
+        const m = spawnAt(UID_SCOURGE, P1, 1720 + (k % 4) * 40, 1720 + (k / 4) * 40);
+        marks[k] = m;
+        markVisited[k] = 0;
+        if (m != 0) {
+            bwrite(m + 0x4D, T.ORDER_GUARD);
+            dwwrite(m + 0xDC, dwread(m + 0xDC) | T.FLAG_INVINCIBLE);
+        }
+    }
+
+    T.setLocBox($L("Location 1"), START_X - 48, START_Y, 12);
+    runner = dwread(T.NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", $L("Location 1"), P1);
+    if (T.isAliveUnit(runner) == 0) runner = 0;
+    if (runner != 0) {
+        bwrite(runner + 0x4D, 3);
+    }
+
+    for (var d = 0; d < 3; d++) {
+        spawnAt(UID_DEPOT, P1, WALL_X, SOUTH_OPEN_Y[d]);
+    }
+    sceneId = 1;
+    pendingWall = 0;
+    pendingWait = 0;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    T.setLocBox($L("Location 1"), CAM_X, CAM_Y, 8);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 길 찾기가 끝나면 기록을 남기고 주자를 출발시킨다
+function launchRunner(st) {
+    const cnt = T.getWaypointCount();
+    if (sceneId == 1) {
+        s1Status = st;
+        s1WpCnt = cnt;
+        var maxY = 0;
+        for (var i = 0; i < cnt; i++) {
+            const wy = T.getWaypointY(i);
+            if (wy > maxY) maxY = wy;
+        }
+        s1MaxY = maxY;
+    } else if (sceneId == 2) {
+        s2Status = st;
+        s2WpCnt = cnt;
+        var minY = 9999;
+        for (var j = 0; j < cnt; j++) {
+            const wy2 = T.getWaypointY(j);
+            if (wy2 < minY) minY = wy2;
+        }
+        if (cnt == 0) minY = 0;
+        s2MinY = minY;
+    }
+
+    if (st == T.STATE_REACHED && cnt >= 1 && T.isAliveUnit(runner) == 1) {
+        T.setLocBox($L("Location 1"), START_X, START_Y, 8);
+        MoveUnit(1, "Terran Marine", P1, $L("Anywhere"), $L("Location 1"));
+        T.setLocBox($L("Location 2"), GOAL_X, GOAL_Y, 16);
+        Order("Terran Marine", P1, $L("Anywhere"), Move, $L("Location 2"));
+        runnerIdx = 0;
+        runnerActive = 1;
+    }
+}
+
+// 주자가 추출된 경유점을 지나가며 표시 색을 바꾸고 도착을 판정한다
+function tickRunner() {
+    if (runnerActive == 0 || T.isAliveUnit(runner) == 0) return;
+    const cnt = T.getWaypointCount();
+    if (cnt == 0) {
+        runnerActive = 0;
+        return;
+    }
+    const mx = wread(runner + 0x28);
+    const my = wread(runner + 0x2A);
+    for (var k = 0; k < cnt; k++) {
+        if (markVisited[k] == 0 && T.bwDist(mx, my, T.getWaypointX(k), T.getWaypointY(k)) <= 44) {
+            markVisited[k] = 1;
+            setMarkerColor(marks[k], 6);
+        }
+    }
+    if (T.bwDist(mx, my, GOAL_X, GOAL_Y) <= 36) {
+        for (var j = 0; j < cnt; j++) {
+            markVisited[j] = 1;
+            setMarkerColor(marks[j], 6);
+        }
+        runnerActive = 0;
+        if (sceneId == 1) {
+            s1Arrived = 1;
+        } else if (sceneId == 2) {
+            s2Arrived = 1;
+        }
+    } else if (bread(runner + 0x4D) != T.ORDER_MOVE) {
+        T.setLocBox($L("Location 2"), GOAL_X, GOAL_Y, 16);
+        Order("Terran Marine", P1, $L("Anywhere"), Move, $L("Location 2"));
+    }
+}
+
+// 내부 시험: 인자 검사, 완전 밀폐 불가 목표, 직선 개방 경로, 연속 고속 질의
+function tickStress() {
+    if (stressPhase == 0) {
+        parkRunnerWait();
+        hideMarks();
+
+        var ok = 1;
+        if (T.isAliveUnit(0) != 0) ok = 0;
+        if (T.startQuery($L("Location 1"), 0, 0, 500, 500, 8) != 0) ok = 0;
+        if (T.startQuery($L("Location 1"), 320, 320, 500, 500, 0) != 0) ok = 0;
+        if (T.startQuery($L("Location 1"), 320, 320, 500, 500, 99) != 0) ok = 0;
+        if (T.getWaypointX(99) != 0) ok = 0;
+        if (T.getWaypointY(99) != 0) ok = 0;
+        if (ok == 1) stressMask = stressMask | 1;
+
+        for (var i = 0; i < 8; i++) {
+            spawnAt(UID_WARPGATE, P1, STRESS_GX[i], STRESS_GY[i]);
+        }
+        stressWait = 0;
+        stressPhase = 1;
+    } else if (stressPhase == 1) {
+        stressWait += 1;
+        if (stressWait >= 2) {
+            T.startQuery($L("Location 1"), 288, 512, 496, 512, 10);
+            stressPhase = 2;
+        }
+    } else if (stressPhase == 2) {
+        const st2 = T.stepQuery($L("Location 1"));
+        if (st2 != T.STATE_RUNNING) {
+            stressUnreachStatus = st2;
+            if (st2 == T.STATE_UNREACHABLE || st2 == T.STATE_MAX_HOPS) {
+                stressMask = stressMask | 2;
+            }
+            setloc($L("Location 1"), 320, 384, 672, 640);
+            RemoveUnitAt(All, UID_WARPGATE, $L("Location 1"), P1);
+            T.startQuery($L("Location 1"), 320, 288, 576, 288, 8);
+            stressPhase = 3;
+        }
+    } else if (stressPhase == 3) {
+        const st3 = T.stepQuery($L("Location 1"));
+        if (st3 != T.STATE_RUNNING) {
+            if (st3 == T.STATE_REACHED && T.getWaypointCount() >= 1 && T.getTotalDist() >= 240) {
+                stressMask = stressMask | 4;
+            }
+            stressRapidIdx = 0;
+            stressRapidOk = 0;
+            T.startQuery($L("Location 1"), 320, 288, 576, 288, 8);
+            stressPhase = 4;
+        }
+    } else if (stressPhase == 4) {
+        const st4 = T.stepQuery($L("Location 1"));
+        if (st4 != T.STATE_RUNNING) {
+            if (st4 == T.STATE_REACHED && T.getWaypointCount() >= 1) {
+                stressRapidOk += 1;
+            }
+            stressRapidIdx += 1;
+            if (stressRapidIdx == 1) {
+                T.startQuery($L("Location 1"), 576, 288, 320, 288, 8);
+            } else if (stressRapidIdx == 2) {
+                T.startQuery($L("Location 1"), 320, 288, 512, 384, 8);
+            } else {
+                T.parkHelper($L("Location 1"));
+                const h = T.getHelper();
+                if (stressRapidOk == 3 && T.isAliveUnit(h) == 1 && bread(h + 0x4C) == 11) {
+                    stressMask = stressMask | 8;
+                }
+                if (stressMask == 15) stressDone = 1;
+                stressPhase = 5;
+            }
+        }
+    }
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+    } else {
+        syncMarkers();
+        tickRunner();
+    }
+}
+
+// 관찰용 값을 P8 죽은 수 칸에 남긴다
+function observe() {
+    const h = T.getHelper();
+    if (T.isAliveUnit(h) == 1 && bread(h + 0x4C) == 11) helperOk = 1;
+    else helperOk = 0;
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, helperOk, 201);
+    SetDeaths(P8, SetTo, sceneId, 202);
+    SetDeaths(P8, SetTo, s1Status, 203);
+    SetDeaths(P8, SetTo, s1WpCnt, 204);
+    SetDeaths(P8, SetTo, s1MaxY, 205);
+    SetDeaths(P8, SetTo, s1Arrived, 206);
+    SetDeaths(P8, SetTo, s2Status, 207);
+    SetDeaths(P8, SetTo, s2WpCnt, 208);
+    SetDeaths(P8, SetTo, s2MinY, 209);
+    SetDeaths(P8, SetTo, s2Arrived, 210);
+    SetDeaths(P8, SetTo, resetCount, 211);
+    SetDeaths(P8, SetTo, T.getQueryState(), 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressUnreachStatus, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressRapidOk, 216);
+}
+
+function drawHud() {
+    observe();
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        const qs = T.getQueryState();
+        var running = 0;
+        if (qs == T.STATE_RUNNING || qs == T.STATE_IDLE) running = 1;
+
+        if (sceneId == 1) {
+            if (running == 1) {
+                eprintf("\x03[Engine A* Route]   \x07South Gap Open   \x04Waypoints:\x07{}   \x04Extracting...", T.getWaypointCount());
+            } else {
+                eprintf("\x03[Engine A* Route]   \x07South Detour   \x04Waypoints:\x07{}   \x04Dist:\x07{}px", T.getWaypointCount(), T.getTotalDist());
+            }
+        } else {
+            if (running == 1) {
+                eprintf("\x03[Engine A* Route]   \x07South Sealed   \x04Waypoints:\x07{}   \x04Recomputing...", T.getWaypointCount());
+            } else {
+                eprintf("\x03[Engine A* Route]   \x07North Detour   \x04Waypoints:\x07{}   \x04Dist:\x07{}px", T.getWaypointCount(), T.getTotalDist());
+            }
+        }
+
+        if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+            printAt(10, "\x07[J] South Gap   \x04[K] Seal South -> North   [L] Reset");
+        } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+            printAt(10, "\x04[J] South Gap   \x07[K] Seal South -> North   \x04[L] Reset");
+        } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+            printAt(10, "\x04[J] South Gap   [K] Seal South -> North   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] South Gap   [K] Seal South -> North   [L] Reset");
+        }
+
+        setcurpl(cp);
+    }
+}

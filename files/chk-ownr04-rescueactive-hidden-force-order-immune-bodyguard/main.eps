@@ -1,0 +1,33 @@
+// chk-ownr04-rescueactive-hidden-force-order-immune-bodyguard: 0-EUD CHK OWNR=0x04 3막 시연 흐름
+// 무대 배치, 막 전환, 영문 HUD, 동기 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    T.initOwnr04Alliances();
+    S.recordPostAlliance();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1 전반: Force 1 공유 HP 트리거 (P1과 숨김 P3 모두 40%로 동시 반응)
+    if (S.wantsAct1Hp() == 1) {
+        T.applyForce1HpTrigger(S.marineUid(), S.arenaLoc());
+        S.onAct1HpDone();
+    }
+
+    // 막 1 후반: Force 1 이동 Order 트리거 (P1만 동쪽 행군, 숨김 P3는 네이티브 면역 고정)
+    if (S.wantsAct1Order() == 1) {
+        T.applyForce1OrderTrigger(S.marineUid(), S.arenaLoc(), S.orderLoc());
+        S.onAct1OrderDone();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

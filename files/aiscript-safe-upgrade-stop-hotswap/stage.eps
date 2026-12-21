@@ -1,0 +1,377 @@
+// aiscript-safe-upgrade-stop-hotswap:
+// 컴퓨터 P2 안전 업그레이드(0x07)·연구(0x08)·진행 중 건물 파괴 무크래시 + 핫스왑(goto) + 120회 stop vs 100슬롯 고갈·일괄 회수
+import tech as T;
+
+const NEXT_UNIT   = 0x628438;
+const VK_ARRAY    = 0x596A18;
+const SHARED_VIS  = 0x57F1EC;
+const FOG_TICK    = 0x51CE98;
+const P2_MINERALS = 0x57F0F4;
+const P2_GAS      = 0x57F124;
+const UPG_MAX     = 0x58D088; // u8[12][46] 업그레이드 허용 최대 레벨
+const UPG_LEVELS  = 0x58D2B0; // u8[12][46] 업그레이드 완료 레벨
+const TECH_AVAIL  = 0x58CE24; // u8[12][24] 기술 연구 가능 여부
+const TECH_RES    = 0x58CF44; // u8[12][24] 기술 연구 완료 여부
+const UPG_TIME    = 0x655B80; // upgrades.dat[4] 기본 시간 (2B)
+const TECH_TIME   = 0x6563D8; // techdata.dat[2] 연구 시간 (2B)
+
+const KEY_J   = 0x4A;
+const KEY_K   = 0x4B;
+const KEY_L   = 0x4C;
+const KEY_F12 = 0x7B;
+
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_ACADEMY  = 112;
+const UID_ENG_BAY  = 122;
+
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+const _keyPrev = EUDArray(8);
+
+var t            = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+var uCC      = 0;
+var uEngBay  = 0;
+var uAcademy = 0;
+
+// Part A 상태 (안전 업글·연구 + 진행 중 아카데미 파괴 무크래시)
+var partAPhase     = 0;
+var sawOrder75     = 0;
+var sawOrder76     = 0;
+var killedMidTech  = 0;
+var acadWaitTick   = 0;
+var upgWeaponsDone = 0;
+var techStimDone   = 0;
+
+// Part B 상태 (핫스왑 goto -> 추가 슬롯 0으로 방어력 업그레이드 + 자원 지급)
+var swapArmed      = 0;
+var swapTriggered  = 0;
+var swapMoneyOk    = 0;
+var upgArmorDone   = 0;
+
+// F12 스트레스: 120회 stop 무누수 vs 100슬롯 고갈 -> 1바이트 0x24 일괄 회수
+var stPhase        = 0;
+var stIter         = 0;
+var stop120Ok      = 0;
+var leakBlocked    = 0;
+var recoveredOk    = 0;
+var stMask         = 0;
+var stDone         = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 64);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function resetP2Base() {
+    T.patchStopAt(T.offUpgPatch);
+    T.patchStopAt(T.offSwapPatch);
+    T.patchStopAt(T.offSwapEndP);
+    T.patchStopAt(T.offLeakPatch);
+
+    RemoveUnit(UID_CC, P2);
+    RemoveUnit(UID_ENG_BAY, P2);
+    RemoveUnit(UID_ACADEMY, P2);
+
+    // P2 업글·연구 허용치 및 현재 레벨 초기화
+    bwrite(UPG_MAX    + 1 * 46 + 0,  3); // Terran Infantry Armor
+    bwrite(UPG_MAX    + 1 * 46 + 16, 1); // U-238 Shells
+    bwrite(TECH_AVAIL + 1 * 24 + 0,  1); // Stim Packs
+    bwrite(UPG_LEVELS + 1 * 46 + 0,  0);
+    bwrite(UPG_LEVELS + 1 * 46 + 16, 0);
+    bwrite(TECH_RES   + 1 * 24 + 0,  0);
+
+    // 실기·녹화 속도를 위해 연구 시간 단축 (Armor 30t, U-238 30t, Stim 45t -> 진행 중 파괴 관찰 여유 확보)
+    wwrite(UPG_TIME  + 0  * 2, 30);
+    wwrite(UPG_TIME  + 16 * 2, 30);
+    wwrite(TECH_TIME + 0  * 2, 45);
+
+    SetResources(P2, SetTo, 5000, Ore);
+    SetResources(P2, SetTo, 5000, Gas);
+
+    uCC      = spawnBldgPtr(UID_CC,      P2, 864,  992);
+    uEngBay  = spawnBldgPtr(UID_ENG_BAY, P2, 1056, 896);
+    uAcademy = spawnBldgPtr(UID_ACADEMY, P2, 1056, 1088);
+
+    sawOrder75 = 0; sawOrder76 = 0; killedMidTech = 0; acadWaitTick = 0;
+    upgWeaponsDone = 0; techStimDone = 0;
+    swapArmed = 0; swapTriggered = 0; swapMoneyOk = 0; upgArmorDone = 0;
+}
+
+// [J] Part A 기동: *0x68C104로 start_town(기지 좌표) + upgrade(7) + tech(0) 실행 -> 진행 중 아카데미 파괴 무크래시 + 재건 완주
+function startSafeUpgradeDemo() {
+    resetP2Base();
+    T.armUpgLoop();
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 256);
+    T.launchTailScriptAt(P2, T.offUpgStart, $L("Location 1"));
+    partAPhase = 1;
+}
+
+// [K] Part B 핫스왑 기동: 유휴 AI 스레드 1개만 유지한 채 goto 패치로 방어력 업그레이드 + 자원 지급 분기 즉시 전환!
+function triggerHotSwapDemo() {
+    if (swapArmed == 0) {
+        T.patchStopAt(T.offUpgPatch);
+        T.armSwapIdle();
+        SetResources(P2, SetTo, 100, Ore); // give_money(<500 -> +2000) 즉시 검증용
+        SetResources(P2, SetTo, 100, Gas);
+        boxLoc($L("Location 1"), CAM_X, CAM_Y, 256);
+        T.launchTailScriptAt(P2, T.offSwapStart, $L("Location 1"));
+        swapArmed = 1;
+        swapTriggered = 0;
+    } else if (swapTriggered == 0) {
+        T.patchHotSwapGoto(T.offSwapPatch, T.offSwapBranch);
+        swapTriggered = 1;
+    }
+}
+
+function tickStage() {
+    if (partAPhase == 1) {
+        // Order 76 (0x4C) = Upgrade(엔지니어링 베이), Order 75 (0x4B) = ResearchTech(아카데미)
+        if (isAlive(uEngBay) == 1 && bread(uEngBay + 0x4D) == 76) sawOrder76 = 1;
+        if (isAlive(uAcademy) == 1 && bread(uAcademy + 0x4D) == 75) {
+            sawOrder75 = 1;
+            acadWaitTick += 1;
+            // 진행 중 건물 파괴 크래시 0% 실증: 첫 번째 아카데미를 연구 도중(4틱 뒤) KillUnit!
+            if (killedMidTech == 0 && acadWaitTick >= 4) {
+                boxLoc($L("Location 1"), wread(uAcademy + 0x28), wread(uAcademy + 0x2A), 64);
+                KillUnitAt(1, UID_ACADEMY, $L("Location 1"), P2);
+                uAcademy = 0;
+                killedMidTech = 1;
+                acadWaitTick = 0;
+            }
+        }
+        // 파괴 6틱 뒤 새 아카데미를 기지 안에 배치 -> 기존 AI 타운 요청 큐가 자동으로 스팀팩 연구 완주!
+        if (killedMidTech == 1 && uAcademy == 0 && bread(TECH_RES + 1 * 24 + 0) == 0) {
+            acadWaitTick += 1;
+            if (acadWaitTick >= 6) {
+                uAcademy = spawnBldgPtr(UID_ACADEMY, P2, 1184, 1088);
+            }
+        }
+        if (bread(UPG_LEVELS + 1 * 46 + 0) >= 1) upgWeaponsDone = 1;
+        if (bread(TECH_RES   + 1 * 24 + 0) >= 1) techStimDone   = 1;
+        if (upgWeaponsDone == 1 && techStimDone == 1) {
+            T.patchStopAt(T.offUpgPatch);
+            partAPhase = 2;
+        }
+    }
+
+    if (swapTriggered == 1) {
+        if (dwread(P2_MINERALS) >= 1500) swapMoneyOk = 1;
+        if (bread(UPG_LEVELS + 1 * 46 + 16) >= 1) {
+            upgArmorDone = 1;
+            T.patchStopAt(T.offSwapEndP);
+        }
+    }
+}
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(FOG_TICK, 1);
+    RemoveUnit(UID_REVEALER, P1);
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    RemoveUnit(UID_DEPOT, P1);
+    RemoveUnit(UID_DEPOT, P2);
+    RemoveUnit(UID_DEPOT, P3);
+    const keep1 = spawnPtr(UID_DEPOT, P1, 160, 160);
+    if (keep1 != 0) dwwrite(keep1 + 0xDC, dwread(keep1 + 0xDC) | 0x04000000);
+    const keep2 = spawnPtr(UID_DEPOT, P2, 256, 160);
+    if (keep2 != 0) dwwrite(keep2 + 0xDC, dwread(keep2 + 0xDC) | 0x04000000);
+    const keep3 = spawnPtr(UID_DEPOT, P3, 352, 160);
+    if (keep3 != 0) dwwrite(keep3 + 0xDC, dwread(keep3 + 0xDC) | 0x04000000);
+
+    T.initAiTailRuntime();
+    startSafeUpgradeDemo();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && keyPressed(3, KEY_F12) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stPhase = 0; stIter = 0; stop120Ok = 0; leakBlocked = 0; recoveredOk = 0;
+        stMask = 0; stDone = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+
+    t += 1;
+    tickStage();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(0, KEY_J) == 1) return 1;
+    if (keyPressed(1, KEY_K) == 1) return 2;
+    if (keyPressed(2, KEY_L) == 1) return 3;
+    return 0;
+}
+
+function resetStage() {
+    startSafeUpgradeDemo();
+    lookAt(CAM_X, CAM_Y);
+}
+
+// F12 스트레스:
+// Bit 1: P9~P12(player >= 8) 가드 거부 + 120회 stop(0x24) 반납 연속 실행(120/120 성공, CAIScript 100슬롯 초월!)
+// Bit 2: stop 없이 110회 누수 실행 -> 100슬롯 고갈 후 프로브 침묵 실패 확인
+// Bit 4: 공유 패치 포인트에 1바이트 stop(0x24) 기입 -> 다음 틱 100슬롯 일괄 회수 -> 프로브 즉시 복구 성공!
+function tickStress() {
+    if (stPhase == 0) {
+        T.patchStopAt(T.offUpgPatch);
+        T.patchStopAt(T.offSwapPatch);
+        T.patchStopAt(T.offSwapEndP);
+        T.patchStopAt(T.offLeakPatch);
+        var g = T.launchTailScript(8, T.offPulse); // P9 거부 확인
+        g += T.launchTailScript(11, T.offPulse);   // P12 거부 확인
+        if (g == 0) stMask |= 1;
+        stIter = 0;
+        stop120Ok = 0;
+        stPhase = 1;
+        return;
+    }
+
+    // Phase 1: 120회 연속 실행 (매 틱 1회 give_money + stop -> 120회 모두 광물 0->2000 확인!)
+    if (stPhase == 1) {
+        if (stIter > 0 && dwread(P2_MINERALS) >= 2000) {
+            stop120Ok += 1;
+        }
+        if (stIter < 120) {
+            SetResources(P2, SetTo, 0, Ore);
+            T.launchTailScript(P2, T.offPulse);
+            stIter += 1;
+            return;
+        }
+        // Phase 2 준비: stop 없는 누수 스레드 110개 연속 발사 (CAIScript 100슬롯 고갈 유도)
+        T.armLeakLoop();
+        for (var k = 0; k < 110; k++) {
+            T.launchTailScript(P2, T.offLeakStart);
+        }
+        SetResources(P2, SetTo, 0, Ore);
+        T.launchTailScript(P2, T.offPulse); // 고갈 상태에서 프로브 발사 -> 침묵 실패 기대!
+        stPhase = 2;
+        stIter = 0;
+        return;
+    }
+
+    if (stPhase == 2) {
+        stIter += 1;
+        if (stIter == 2) {
+            // 고갈 상태이므로 프로브가 실행되지 않아 P2 광물은 여전히 0!
+            if (dwread(P2_MINERALS) == 0) {
+                leakBlocked = 1;
+                if (stop120Ok == 120) stMask |= 2;
+            }
+            // 단 1바이트 stop(0x24)으로 100개 누수 스레드 일괄 정지·반납!
+            T.patchStopAt(T.offLeakPatch);
+            stPhase = 3;
+            stIter = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        stIter += 1;
+        if (stIter == 2) {
+            // 일괄 반납 직후 프로브 재발사 -> 즉시 2000 회복 확인!
+            SetResources(P2, SetTo, 0, Ore);
+            T.launchTailScript(P2, T.offPulse);
+        }
+        if (stIter == 4) {
+            if (dwread(P2_MINERALS) >= 2000) {
+                recoveredOk = 1;
+                stMask |= 4;
+            }
+            stDone = 1;
+            stPhase = 4;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,              200);
+    SetDeaths(P8, SetTo, sawOrder75,     201);
+    SetDeaths(P8, SetTo, sawOrder76,     202);
+    SetDeaths(P8, SetTo, killedMidTech,  203);
+    SetDeaths(P8, SetTo, upgWeaponsDone, 204);
+    SetDeaths(P8, SetTo, techStimDone,   205);
+    SetDeaths(P8, SetTo, swapMoneyOk,    206);
+    SetDeaths(P8, SetTo, upgArmorDone,   207);
+    SetDeaths(P8, SetTo, stop120Ok,      208);
+    SetDeaths(P8, SetTo, leakBlocked,    209);
+    SetDeaths(P8, SetTo, recoveredOk,    210);
+    SetDeaths(P8, SetTo, stMask,         213);
+    SetDeaths(P8, SetTo, stDone,         215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const p2Ore = dwread(P2_MINERALS);
+        printAt(0, "\x03[AIScript Safe Upg/Stop/Swap] \x04Ord75/76:\x07{}/{}\x04 MidKill:\x07{}\x04 Wpn/Stim/Arm:\x07{}/{}/{}\x04 P2Ore:\x07{}", sawOrder75, sawOrder76, killedMidTech, upgWeaponsDone, techStimDone, upgArmorDone, p2Ore);
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Restart Safe Upg/Tech + Mid-Kill\x04   [K] Arm / Hot-Swap Branch   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Restart Safe Upg/Tech + Mid-Kill   \x07[K] Arm / Hot-Swap Branch\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Restart Safe Upg/Tech + Mid-Kill   [K] Arm / Hot-Swap Branch   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Restart Safe Upg/Tech + Mid-Kill   [K] Arm / Hot-Swap Branch   [L] Reset");
+    }
+}

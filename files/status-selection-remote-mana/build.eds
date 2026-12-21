@@ -1,0 +1,8 @@
+[main]
+input: status-selection-remote-mana-base.scx
+output: status-selection-remote-mana.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

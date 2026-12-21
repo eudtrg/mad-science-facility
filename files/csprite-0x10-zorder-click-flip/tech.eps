@@ -1,0 +1,32 @@
+// 동고도 겹침 유닛의 Z오더와 단일 클릭 우선순위 강등.
+// CSprite+0x10에 쓰면 값과 모드에 관계없이 +0x10..+0x13 4바이트가 0이 되어
+// 원소 번호가 최솟값 0으로 떨어지며, 같은 고도로 겹친 다른 유닛 뒤로 밀린다.
+// 한 번 0이 된 스프라이트 슬롯의 원소 번호는 사망 후 재사용되어도 복원되지 않는다.
+
+const CSPRITE_MIN = 0x629D98;
+const CSPRITE_MAX = 0x63FD04;  // 0x629D98 + 36 * 2499 (EUD 2500슬롯 상한)
+
+// 생존한 CUnit의 유효한 CSprite 논리 주소를 반환한다. 불가하면 0.
+function getValidSprite(u) {
+    if (u == 0 || dwread(u + 0x08) == 0 || bread(u + 0x4D) == 0) return 0;
+    const sp = dwread(u + 0x0C);
+    if (sp < CSPRITE_MIN || sp > CSPRITE_MAX || (sp & 3) != 0) return 0;
+    return sp;
+}
+
+// 대상 유닛의 CSprite+0x10..+0x13을 0으로 강등한다. 성공 시 1, 불가 시 0.
+// 건설 중 건물에 쓰면 SCV가 건물 중심에 고정되며, CThingy 스프라이트에 쓰면 비가시화된다.
+function demoteZOrder(u) {
+    const sp = getValidSprite(u);
+    if (sp == 0) return 0;
+    dwwrite(sp + 0x10, 0);
+    return 1;
+}
+
+// 대상 유닛의 현재 CSprite+0x10 원소 번호를 읽는다 (클수록 앞면, 0이면 강등됨).
+// 멀티플레이에서는 안개 잔상이나 파일런 오라로 피어별 번호가 달라질 수 있어 동기 분기 금지.
+function getSpriteIndex(u) {
+    const sp = getValidSprite(u);
+    if (sp == 0) return 0;
+    return wread(sp + 0x10);
+}

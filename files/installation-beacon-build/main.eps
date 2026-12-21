@@ -1,0 +1,39 @@
+// 인스톨레이션 실내 바닥 비콘 슬롯 일꾼 건설 해금 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 비콘 196 슬롯을 실내 포톤 캐논으로 설정하고,
+    // 좌측 대조군 일반 포톤 캐논(162)의 전력 요구도 동일하게 해제한다.
+    T.initIndoorBeaconCannon(0);
+    T.clearVanillaPsi(T.VANILLA_CANNON);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 자동 첫 비교(t == 16) 및 [J] 입력 시 좌측(162 차단)과 우측(196 성공)에 동시 건설 명령
+    if (t == 16 || S.pressedBuildPair() == 1) {
+        const idx = S.nextBuildSlot();
+        T.orderProbeBuild(S.leftProbe,  T.VANILLA_CANNON, S.leftSpotX(idx),  S.leftSpotY(idx));
+        T.orderProbeBuild(S.rightProbe, T.BEACON_CANNON,  S.rightSpotX(idx), S.rightSpotY(idx));
+    }
+
+    // [K] 적 저글링 웨이브 투입 -> 완공된 실내 비콘 캐논 자동 사격 검증
+    if (S.pressedSpawnWave() == 1) {
+        S.spawnZerglingWave();
+    }
+
+    // [L] 건물 정리 및 일꾼·자원 초기화
+    if (S.pressedReset() == 1) {
+        S.resetArena();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

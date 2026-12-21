@@ -1,0 +1,55 @@
+// hallucination-bullet-spell-bypass-and-invincible-purge: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function applyActMode(req) {
+    if (req == 1) {
+        T.restoreAll();
+        T.setWeaponExplosion(0, T.EXP_ACID_SPORES);  // Act 1A: blocked hallucination control (air)
+        S.spawnAct1();
+    } else if (req == 11) {
+        T.setWeaponExplosion(0, T.EXP_BROODLING);    // Act 1B: hallucination bullet -> real broodlings
+        S.beginAct1B();
+    } else if (req == 2) {
+        T.restoreAll();
+        T.setEmpRadius(64);                          // weapons.dat[11][33] <= 8192 guard
+        T.setWeaponExplosion(66, T.EXP_EMP);         // Act 2A: Dragoon W66 projectile EMP purges invincible hallucination
+        S.spawnAct2();
+    } else if (req == 22) {
+        T.restoreWeapon(66);
+        T.setWeaponExplosion(25, T.EXP_MAELSTROM);   // Act 2B: Firebat W25 melee kamikaze self-purge
+        S.beginAct2B();
+    } else if (req == 3) {
+        T.restoreAll();
+        S.spawnAct3();
+    }
+}
+
+function onPluginStart() {
+    var guardOk = 1;
+    if (T.isSafeExplosionType(19) != 0 || T.isSafeExplosionType(20) != 0) guardOk = 0;
+    if (T.isSafeExplosionType(23) != 0 || T.isSafeExplosionType(25) != 0) guardOk = 0;
+    if (T.setWeaponExplosion(0, 19) != 0 || T.setWeaponExplosion(64, T.EXP_MAELSTROM) != 0) guardOk = 0;
+    if (T.isHallucBypassExplosion(T.EXP_ACID_SPORES) != 0 || T.isHallucBypassExplosion(T.EXP_BROODLING) == 0) guardOk = 0;
+    T.setEmpRadius(9999);
+    if (wread(T.WEP_INNER_SPLASH + T.WEP_EMP_ID * 2) != T.EMP_MAX_RADIUS) guardOk = 0;
+    T.restoreAll();
+    S.initStage(guardOk);
+    applyActMode(1);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.pollKeys();
+    T.guardSpawnerWeapon(0);
+    var req = S.consumeActReq();
+    if (req != 0) applyActMode(req);
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

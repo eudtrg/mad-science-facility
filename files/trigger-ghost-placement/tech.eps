@@ -1,0 +1,311 @@
+// Native building-placement ghost on a non-worker hero, plus 0-ESC cancel.
+//
+// A 1-button trampoline places a whitelisted action in the condition slot (+0x04).
+// Flushing 0x68C14C = 0xFFFF makes the command card builder invoke it once with
+// reqVar = template unit ID:
+//   0x00423EB0 (ProtossBuild)    -> opens native green/red 32x32 tile ghost (card 230 = 0xE6)
+//   0x00429780 (CancelPlacement) -> closes open placement ghost via s_button[230]
+//
+// Local UI writes (s_button rows, 0x68C14C) run only inside getuserplayerid() == playerId.
+// Synced writes (units.dat, requirement tables, CUnit order) run for all players.
+
+// Unit table bounds
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+
+// Command card tables (local UI)
+const S_BUTTON = 0x5187E8;          // s_button[250], 12 bytes per row
+const CUR_SET = 0x68C14C;           // low 16 bits: current displayed card ID
+const CARD_PLACE = 0xE6;            // card 230: placement Cancel card (not 229)
+const S_BUTTON_PLACE = S_BUTTON + CARD_PLACE * 12;   // 0x5192B0
+
+// Existing 20-byte button array slots reused as 1-button trampolines
+const ARR_PLC1 = 0x517AB8;          // 2x2 non-building Reaver placement
+const ARR_PLC2 = 0x516D08;          // 3x2 Bunker placement
+const ARR_CNL = 0x517998;           // placement force-cancel
+
+const TRAMP_BUILD = 0x00423EB0;     // ProtossBuild
+const TRAMP_CNL = 0x00429780;       // CancelPlacement
+const TRAMP_ICON = 236;
+const TRAMP_STR = 665;
+
+// Requirement bytecode streams and offset tables
+const UNIT_REQ_DAT = 0x514178;
+const ORD_REQ_DAT = 0x514CF8;
+const UNIT_REQ_OFF = 0x660A70;      // units.dat[43]
+const ORD_REQ_OFF = 0x665580;       // orders.dat[17]
+const EMPTY_U_REQ = 540;            // UNIT_REQ_DAT[540] = 0xFFFF terminator
+const EMPTY_O_REQ = 650;            // ORD_REQ_DAT[650] = 0xFFFF terminator
+
+// units.dat columns and player unit availability
+const PLACE_SIZE = 0x662860;        // units.dat[36]: u16 w + u16 h * 65536
+const COST_MIN = 0x663888;          // units.dat[40]
+const COST_GAS = 0x65FD00;          // units.dat[41]
+const COST_SUP = 0x663CE8;          // units.dat[46]
+const UNIT_AVAIL = 0x57F27C;        // Game+0x18C: player * 228 + uid
+
+// Units and orders
+const HERO_UID = 0;                 // Terran Marine
+const TPL_UNIT = 81;                // Protoss Warbringer (non-building Reaver GRP, custom 2x2)
+const TPL_BLDG = 125;               // Terran Bunker (native 3x2)
+const ORD_BUILD = 0x1E;             // ProtossBuild (order 30)
+const ORD_GUARD = 0x03;             // PlayerGuard (order 3)
+const QUEUE_EMPTY = 0xE4;
+
+// Events returned by pollTrampoline
+const EVT_NONE = 0;
+const EVT_OPENED = 1;
+const EVT_FORCE_CLOSED = 2;
+
+// Vanilla rows saved by initTrampoline
+var bkHero0 = 0;
+var bkHero4 = 0;
+var bkHero8 = 0;
+var savedHeroUid = 0;
+var bkCnl0 = 0;
+var bkCnl4 = 0;
+var bkCnl8 = 0;
+var trampInited = 0;
+
+// Pending trampoline restore state (local player only)
+var pendOpen = 0;
+var pendOpenHero = 0;
+var pendOpenTicks = 0;
+var pendCancel = 0;
+var pendCancelTicks = 0;
+var placingFlag = 0;
+var openReported = 0;
+
+// Queued open behind an active cancel (switching ghost to ghost)
+var qOpenPlayer = 0;
+var qOpenHero = 0;
+var qOpenArr = 0;
+
+// Last intercepted placement
+var lastCapOrd = 0;
+var lastCapTpl = 0;
+var lastSnapX = 0;
+var lastSnapY = 0;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function refreshCommandCard() {
+    SetMemoryX(CUR_SET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+function writeCardRow(row, d0, d4, d8) {
+    dwwrite(row, d0);
+    dwwrite(row + 4, d4);
+    dwwrite(row + 8, d8);
+}
+
+function prepareTrampolineSlot(arrAddr, condFn, reqVar) {
+    if (arrAddr == 0 || reqVar >= 228) return 0;
+    dwwrite(arrAddr, 1 + TRAMP_ICON * 65536);
+    dwwrite(arrAddr + 4, condFn);
+    dwwrite(arrAddr + 8, TRAMP_CNL);
+    dwwrite(arrAddr + 12, reqVar);
+    dwwrite(arrAddr + 16, TRAMP_STR);
+    return 1;
+}
+
+function keepTemplateReqs(tplUid) {
+    if (tplUid >= 228) return 0;
+    wwrite(UNIT_REQ_DAT + EMPTY_U_REQ * 2, 0xFFFF);
+    wwrite(ORD_REQ_DAT + EMPTY_O_REQ * 2, 0xFFFF);
+    wwrite(UNIT_REQ_OFF + tplUid * 2, EMPTY_U_REQ);
+    wwrite(ORD_REQ_OFF + ORD_BUILD * 2, EMPTY_O_REQ);
+    return 1;
+}
+
+function configureTemplate(playerId, tplUid, wPx, hPx) {
+    if (playerId >= 12 || tplUid >= 228 || wPx == 0 || hPx == 0) return 0;
+    dwwrite(PLACE_SIZE + tplUid * 4, wPx + hPx * 65536);
+    wwrite(COST_MIN + tplUid * 2, 0);
+    wwrite(COST_GAS + tplUid * 2, 0);
+    bwrite(COST_SUP + tplUid, 0);
+    bwrite(UNIT_AVAIL + playerId * 228 + tplUid, 1);
+    keepTemplateReqs(tplUid);
+    return 1;
+}
+
+function initTrampoline(heroUid) {
+    if (heroUid >= 228) return 0;
+    const row = S_BUTTON + heroUid * 12;
+    bkHero0 = dwread(row);
+    bkHero4 = dwread(row + 4);
+    bkHero8 = dwread(row + 8);
+    savedHeroUid = heroUid;
+    bkCnl0 = dwread(S_BUTTON_PLACE);
+    bkCnl4 = dwread(S_BUTTON_PLACE + 4);
+    bkCnl8 = dwread(S_BUTTON_PLACE + 8);
+
+    prepareTrampolineSlot(ARR_PLC1, TRAMP_BUILD, TPL_UNIT);
+    prepareTrampolineSlot(ARR_PLC2, TRAMP_BUILD, TPL_BLDG);
+    prepareTrampolineSlot(ARR_CNL, TRAMP_CNL, 0);
+
+    trampInited = 1;
+    pendOpen = 0;
+    pendOpenTicks = 0;
+    pendCancel = 0;
+    pendCancelTicks = 0;
+    placingFlag = 0;
+    openReported = 0;
+    qOpenArr = 0;
+    return 1;
+}
+
+function armGhostPlacement(playerId, heroUid, arrAddr) {
+    if (playerId >= 12 || heroUid >= 228 || arrAddr == 0 || trampInited == 0) return 0;
+    if (heroUid != savedHeroUid) return 0;
+    if (getuserplayerid() == playerId) {
+        writeCardRow(S_BUTTON + heroUid * 12, 1, arrAddr, 0xFFFF);
+        refreshCommandCard();
+        pendOpen = 1;
+        pendOpenHero = heroUid;
+        pendOpenTicks = 0;
+        openReported = 0;
+    }
+    return 1;
+}
+
+function armForceCancel(playerId) {
+    if (playerId >= 12 || trampInited == 0) return 0;
+    if (getuserplayerid() == playerId) {
+        writeCardRow(S_BUTTON_PLACE, 1, ARR_CNL, 0xFFFF);
+        refreshCommandCard();
+        pendCancel = 1;
+        pendCancelTicks = 0;
+    }
+    return 1;
+}
+
+function requestGhostPlacement(playerId, heroUid, arrAddr) {
+    if (playerId >= 12 || heroUid >= 228 || arrAddr == 0 || trampInited == 0) return 0;
+    if (heroUid != savedHeroUid) return 0;
+    if (getuserplayerid() == playerId) {
+        const cur = dwread(CUR_SET) & 0xFFFF;
+        if (placingFlag == 1 || cur == CARD_PLACE || pendCancel == 1) {
+            qOpenPlayer = playerId;
+            qOpenHero = heroUid;
+            qOpenArr = arrAddr;
+            if (pendCancel == 0) armForceCancel(playerId);
+        } else {
+            qOpenArr = 0;
+            armGhostPlacement(playerId, heroUid, arrAddr);
+        }
+    }
+    return 1;
+}
+
+function pollTrampoline(playerId) {
+    if (playerId >= 12 || trampInited == 0) return EVT_NONE;
+    if (getuserplayerid() != playerId) return EVT_NONE;
+
+    const cur = dwread(CUR_SET) & 0xFFFF;
+    var cardBack = 0;
+    if (cur != 0xFFFF && cur != CARD_PLACE) cardBack = 1;
+
+    if (cur == CARD_PLACE) {
+        placingFlag = 1;
+    } else if (cur != 0xFFFF) {
+        placingFlag = 0;
+        openReported = 0;
+    }
+
+    var ev = EVT_NONE;
+    if (cur == CARD_PLACE && openReported == 0) {
+        openReported = 1;
+        ev = EVT_OPENED;
+    }
+
+    if (pendOpen == 1) {
+        pendOpenTicks += 1;
+        if (cur != 0xFFFF || pendOpenTicks >= 6) {
+            writeCardRow(S_BUTTON + pendOpenHero * 12, bkHero0, bkHero4, bkHero8);
+            refreshCommandCard();
+            pendOpen = 0;
+            pendOpenTicks = 0;
+        }
+    }
+
+    if (pendCancel == 1) {
+        pendCancelTicks += 1;
+        if (cardBack == 1 || pendCancelTicks >= 6) {
+            writeCardRow(S_BUTTON_PLACE, bkCnl0, bkCnl4, bkCnl8);
+            refreshCommandCard();
+            pendCancel = 0;
+            pendCancelTicks = 0;
+            if (cardBack == 1) {
+                placingFlag = 0;
+                openReported = 0;
+                ev = EVT_FORCE_CLOSED;
+            }
+        }
+    }
+
+    if (qOpenArr != 0 && pendOpen == 0 && pendCancel == 0 && cardBack == 1) {
+        const a = qOpenArr;
+        const h = qOpenHero;
+        const p = qOpenPlayer;
+        qOpenArr = 0;
+        armGhostPlacement(p, h, a);
+    }
+    return ev;
+}
+
+// Intercept synced 0x0C ProtossBuild on tick 1 (orderState 0: no building spawned yet).
+function interceptPlacement(u, expectedTpl) {
+    if (isAliveUnit(u) == 0 || expectedTpl >= 228) return 0;
+    const ord = bread(u + 0x4D);
+    const bq0 = wread(u + 0x98);
+    if (ord != ORD_BUILD || bq0 != expectedTpl) return 0;
+
+    lastCapOrd = ord;
+    lastCapTpl = bq0;
+    lastSnapX = wread(u + 0x58);
+    lastSnapY = wread(u + 0x5A);
+
+    wwrite(u + 0x98, QUEUE_EMPTY);
+    bwrite(u + 0x4D, ORD_GUARD);
+    bwrite(u + 0x4E, 0);
+    return 1;
+}
+
+function isPlacementActive() {
+    return placingFlag;
+}
+
+function isTrampolineBusy() {
+    if (pendOpen == 1 || pendCancel == 1 || qOpenArr != 0) return 1;
+    return 0;
+}
+
+function isCardSettled(playerId) {
+    if (getuserplayerid() != playerId) return 1;
+    if ((dwread(CUR_SET) & 0xFFFF) == 0xFFFF) return 0;
+    return 1;
+}
+
+function getLastSnapX() {
+    return lastSnapX;
+}
+
+function getLastSnapY() {
+    return lastSnapY;
+}
+
+function getLastCapOrd() {
+    return lastCapOrd;
+}
+
+function getLastCapTpl() {
+    return lastCapTpl;
+}

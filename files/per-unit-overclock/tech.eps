@@ -1,0 +1,142 @@
+// per-unit-overclock 순수 기법 모듈
+// 전역 DAT 수정 없이 미완료 활성 더미와 숨김 더미의 CUnit+0x70으로 개체별 배속 가속
+// 1) 활성 더미(COMPLETED=0, 무적, Order 23) 연결·해제: 생산·쿨다운·오더·애니메이션 (k+1)배
+// 2) sigorder 미러링 가드(CUnit+0x4F): 더미로 기록된 애니메이션 완료 신호를 대상에 OR 복사
+// 3) 숨김 더미(Order 92 탑승) 이동 연동: 대상 이동 오더 중에만 연결해 이동 속도 2배 가속
+
+const MASK_CLEAR_COMPLETED = 0xFFFFFFFE; // CUnit+0xDC bit 0(COMPLETED) 해제
+const FLAG_INVINCIBLE      = 0x04000000; // CUnit+0xDC 무적 비트
+const FLAG_LOADED_MASK     = 0x00000060; // CUnit+0xDC 탑승/숨김 상태 비트
+const FLAG_MOVING          = 0x02;       // CUnit+0x20 이동 중 비트
+
+const ORD_DIE              = 0;          // Die
+const ORD_MOVE             = 6;          // Move
+const ORD_ATTACK_UNIT      = 10;         // AttackUnit
+const ORD_ATTACK_MOVE      = 14;         // AttackMove
+const ORD_NOTHING          = 23;         // Nothing (더미 유휴 고정)
+const ORD_ENTER_TRANSPORT  = 92;         // EnterTransport (숨김 목록 진입)
+
+// --- 1. 활성 미완료 더미 준비 · 연결 · 해제 ---
+
+function isTargetAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == ORD_DIE || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 대상 생성 뒤에 만든 비공격 유닛을 미완료·무적 유휴 더미로 초기화한다.
+function initActiveDummy(dummy) {
+    if (dummy == 0) return 0;
+    dwwrite(dummy + 0xDC, (dwread(dummy + 0xDC) & MASK_CLEAR_COMPLETED) | FLAG_INVINCIBLE);
+    bwrite(dummy + 0x4D, ORD_NOTHING);
+    bwrite(dummy + 0xA6, ORD_NOTHING);
+    return 1;
+}
+
+// 더미의 CUnit+0x70을 대상에 단방향 연결한다.
+function attachDummy(dummy, target) {
+    if (dummy == 0 || isTargetAlive(target) == 0) return 0;
+    dwwrite(dummy + 0x70, target);
+    return 1;
+}
+
+// 더미의 CUnit+0x70을 0으로 비워 가속을 즉시 해제한다.
+function detachDummy(dummy) {
+    if (dummy == 0) return 0;
+    dwwrite(dummy + 0x70, 0);
+    return 1;
+}
+
+// 활성 더미 2기와 숨김 더미 1기의 연결을 한 번에 해제한다.
+function detachOverclock(da, db, hidDummy) {
+    detachDummy(da);
+    detachDummy(db);
+    detachDummy(hidDummy);
+}
+
+// --- 2. sigorder 신호 미러링 가드 (CUnit+0x4F) ---
+
+function mirrorSignal(dummy, target) {
+    if (dummy == 0 || isTargetAlive(target) == 0) return 0;
+    var sig = bread(dummy + 0x4F);
+    if (sig != 0) {
+        bwrite(target + 0x4F, bread(target + 0x4F) | sig);
+        bwrite(dummy + 0x4F, 0);
+        return 1;
+    }
+    return 0;
+}
+
+function mirrorSignalPair(da, db, target) {
+    if (isTargetAlive(target) == 0) return 0;
+    var sig = 0;
+    if (da != 0) sig |= bread(da + 0x4F);
+    if (db != 0) sig |= bread(db + 0x4F);
+    if (sig != 0) {
+        bwrite(target + 0x4F, bread(target + 0x4F) | sig);
+        if (da != 0) bwrite(da + 0x4F, 0);
+        if (db != 0) bwrite(db + 0x4F, 0);
+        return 1;
+    }
+    return 0;
+}
+
+// --- 3. 숨김 더미 탑승 및 이동 전용 2배속 연동 ---
+
+// 보병 더미를 벙커·수송선에 Order 92로 탑승시켜 숨김 유닛 목록에 올린다.
+function boardHiddenDummy(dummy, transport) {
+    if (dummy == 0 || isTargetAlive(transport) == 0) return 0;
+    dwwrite(dummy + 0xDC, dwread(dummy + 0xDC) | FLAG_INVINCIBLE);
+    dwwrite(dummy + 0x5C, transport);
+    wwrite(dummy + 0x58, wread(transport + 0x28));
+    wwrite(dummy + 0x5A, wread(transport + 0x2A));
+    bwrite(dummy + 0x4E, 0);
+    bwrite(dummy + 0x54, 0);
+    bwrite(dummy + 0x4D, ORD_ENTER_TRANSPORT);
+    return 1;
+}
+
+function isHiddenDummyLoaded(dummy) {
+    if (dummy == 0) return 0;
+    return ((dwread(dummy + 0xDC) & FLAG_LOADED_MASK) != 0) ? 1 : 0;
+}
+
+// 대상이 이동 오더(6/14/이동 중 10)일 때만 숨김 더미를 연결해 이동 속도 2배를 부여한다. 활성 시 1 반환.
+function syncMoveOverclock(hidDummy, target) {
+    if (hidDummy == 0) return 0;
+    if (isTargetAlive(target) == 0 || isHiddenDummyLoaded(hidDummy) == 0) {
+        dwwrite(hidDummy + 0x70, 0);
+        return 0;
+    }
+    var ord = bread(target + 0x4D);
+    var cd = bread(target + 0x55);
+    var moving = bread(target + 0x20) & FLAG_MOVING;
+    if (ord == ORD_MOVE || ord == ORD_ATTACK_MOVE || (ord == ORD_ATTACK_UNIT && cd == 0 && moving != 0)) {
+        dwwrite(hidDummy + 0x70, target);
+        return 1;
+    }
+    dwwrite(hidDummy + 0x70, 0);
+    return 0;
+}
+
+// --- 4. 매 프레임 통합 유지 및 사망 이중 실행 가드 ---
+
+// 전투 유닛 3배 공속/애니 + 2배 이동 유지 (사망 시 전 더미 즉시 해제). 숨김 이동 가속 활성 여부 반환.
+function tickCombatOverclock(da, db, hidDummy, target) {
+    if (isTargetAlive(target) == 0) {
+        detachOverclock(da, db, hidDummy);
+        return 0;
+    }
+    mirrorSignalPair(da, db, target);
+    return syncMoveOverclock(hidDummy, target);
+}
+
+// 건물 3배 생산/연구 유지 (사망 시 활성 더미 즉시 해제). 생존 시 1 반환.
+function tickBuildingOverclock(da, db, target) {
+    if (isTargetAlive(target) == 0) {
+        detachDummy(da);
+        detachDummy(db);
+        return 0;
+    }
+    mirrorSignalPair(da, db, target);
+    return 1;
+}

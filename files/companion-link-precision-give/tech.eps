@@ -1,0 +1,249 @@
+// GiveUnits가 더미 유닛과 함께 넘기는 동반 링크 칸에 대상 유닛을 같은 틱 동안만 연결해,
+// 같은 자리에 겹친 유닛 중 지정한 개체만 골라 다른 플레이어에게 넘긴다.
+// 더미는 대상과 다른 플레이어(holder)가 소유하고, 같은 종류 유닛이 없는 구석에 두며,
+// initDummyLinkUnit()으로 무적과 링크 칸 0 초기화를 먼저 해 둔다.
+
+const _chainPtr = EUDArray(510);
+const _chainUid = EUDArray(510);
+const _chainOrigC4 = EUDArray(510);
+const _chainRestore = EUDArray(510);
+
+function _isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function boxOnUnit(loc, u) {
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    if (ux < 32) ux = 32;
+    if (uy < 32) uy = 32;
+    setloc(loc, ux - 32, uy - 32, ux + 32, uy + 32);
+}
+
+// 더미를 무적으로 만들고 동반 링크 칸을 비운다. 더미가 죽으면 연결된 대상까지 함께 정리되기 때문이다.
+function initDummyLinkUnit(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+    const uid = wread(u + 0x64);
+    if ((dwread(0x664080 + uid * 4) & 1) != 0) dwwrite(u + 0xC0, 0);
+    if (uid == 134) dwwrite(u + 0xD0, 0);
+    if (uid == 72 || uid == 81 || uid == 82 || uid == 83) {
+        dwwrite(u + 0xC0, 0);
+        dwwrite(u + 0xC4, 0);
+        bwrite(u + 0xC8, 0);
+        bwrite(u + 0xC9, 0);
+    }
+}
+
+// 방법 A: 지상 건물 더미의 애드온 칸(+0xC0)에 대상 1기를 걸어 넘긴다.
+// dstPlayer가 holder와 같으면 더미를 bounce로 먼저 옮긴 뒤 bounce -> dstPlayer로 넘긴다.
+function giveViaBuildingAddon(bldg, loc, holder, bounce, targetPtr, dstPlayer) {
+    if (_isAlive(bldg) == 0 || _isAlive(targetPtr) == 0) return 0;
+    if (targetPtr == bldg) return 0;
+    const bldgUid = wread(bldg + 0x64);
+    if ((dwread(0x664080 + bldgUid * 4) & 1) == 0) return 0;
+    if ((dwread(bldg + 0xDC) & 2) == 0) return 0;
+    if (bread(targetPtr + 0x4C) == dstPlayer) return 0;
+    boxOnUnit(loc, bldg);
+    var srcHolder = holder;
+    if (dstPlayer == holder) {
+        dwwrite(bldg + 0xC0, 0);
+        GiveUnits(1, bldgUid, holder, loc, bounce);
+        srcHolder = bounce;
+    }
+    dwwrite(bldg + 0xC0, targetPtr);
+    GiveUnits(1, bldgUid, srcHolder, loc, dstPlayer);
+    dwwrite(bldg + 0xC0, 0);
+    if (dstPlayer != holder) {
+        GiveUnits(1, bldgUid, dstPlayer, loc, holder);
+    }
+    return 1;
+}
+
+// 방법 A: 나이더스 커널 더미의 출구 칸(+0xD0)에 대상 1기를 걸어 넘긴다.
+function giveViaNydus(nydus, loc, holder, bounce, targetPtr, dstPlayer) {
+    if (_isAlive(nydus) == 0 || _isAlive(targetPtr) == 0) return 0;
+    if (targetPtr == nydus) return 0;
+    if (wread(nydus + 0x64) != 134) return 0;
+    if ((dwread(nydus + 0xDC) & 2) == 0) return 0;
+    if (bread(targetPtr + 0x4C) == dstPlayer) return 0;
+    boxOnUnit(loc, nydus);
+    var srcHolder = holder;
+    if (dstPlayer == holder) {
+        dwwrite(nydus + 0xD0, 0);
+        GiveUnits(1, "Zerg Nydus Canal", holder, loc, bounce);
+        srcHolder = bounce;
+    }
+    dwwrite(nydus + 0xD0, targetPtr);
+    GiveUnits(1, "Zerg Nydus Canal", srcHolder, loc, dstPlayer);
+    dwwrite(nydus + 0xD0, 0);
+    if (dstPlayer != holder) {
+        GiveUnits(1, "Zerg Nydus Canal", dstPlayer, loc, holder);
+    }
+    return 1;
+}
+
+// 방법 A: 나이더스는 건물이기도 하므로 +0xC0과 +0xD0에 2기를 걸어 한 번에 넘긴다. 넘긴 기수를 돌려준다.
+function giveViaNydusPair(nydus, loc, holder, bounce, t1, t2, dstPlayer) {
+    if (_isAlive(nydus) == 0) return 0;
+    if (wread(nydus + 0x64) != 134) return 0;
+    if ((dwread(nydus + 0xDC) & 2) == 0) return 0;
+    var a = 0;
+    var b = 0;
+    if (_isAlive(t1) == 1) {
+        if (t1 != nydus && bread(t1 + 0x4C) != dstPlayer) a = t1;
+    }
+    if (_isAlive(t2) == 1) {
+        if (t2 != nydus && t2 != t1 && bread(t2 + 0x4C) != dstPlayer) b = t2;
+    }
+    if (a == 0 && b == 0) return 0;
+    boxOnUnit(loc, nydus);
+    var srcHolder = holder;
+    if (dstPlayer == holder) {
+        dwwrite(nydus + 0xC0, 0);
+        dwwrite(nydus + 0xD0, 0);
+        GiveUnits(1, "Zerg Nydus Canal", holder, loc, bounce);
+        srcHolder = bounce;
+    }
+    dwwrite(nydus + 0xC0, a);
+    dwwrite(nydus + 0xD0, b);
+    GiveUnits(1, "Zerg Nydus Canal", srcHolder, loc, dstPlayer);
+    dwwrite(nydus + 0xC0, 0);
+    dwwrite(nydus + 0xD0, 0);
+    if (dstPlayer != holder) {
+        GiveUnits(1, "Zerg Nydus Canal", dstPlayer, loc, holder);
+    }
+    var moved = 0;
+    if (a != 0) moved += 1;
+    if (b != 0) moved += 1;
+    return moved;
+}
+
+// 방법 B: 체인 노드 i의 +0xC4에 다음 노드 포인터를 쓴다.
+// 포인터로 받아들여지는 종류는 인터셉터와 스캐럽뿐이라 쓰는 순간만 73으로 바꿨다 되돌린다.
+// 건물과 일꾼은 이 칸에 원래 값이 있으므로 백업해 두고, 캐리어류와 격납고 자식도 원래 포인터를 백업한다.
+function _linkChainNode(i) {
+    var u = _chainPtr[i];
+    var origUid = wread(u + 0x64);
+    _chainUid[i] = origUid;
+    var sa = dwread(0x664080 + origUid * 4);
+    if ((sa & 0x09) != 0) {
+        _chainRestore[i] = 1;
+        _chainOrigC4[i] = dwread(u + 0xC4);
+        dwwrite(u + 0xC4, 0);
+    } else if (origUid == 72 || origUid == 81 || origUid == 82 || origUid == 83 || origUid == 73 || origUid == 85) {
+        _chainRestore[i] = 2;
+        _chainOrigC4[i] = dwread(u + 0xC4);
+    } else {
+        _chainRestore[i] = 0;
+        _chainOrigC4[i] = 0;
+    }
+    wwrite(u + 0x64, 73);
+    dwwrite(u + 0xC4, _chainPtr[i + 1]);
+    wwrite(u + 0x64, origUid);
+}
+
+function _unlinkChainNode(i) {
+    var u = _chainPtr[i];
+    var origUid = _chainUid[i];
+    wwrite(u + 0x64, 73);
+    dwwrite(u + 0xC4, 0);
+    wwrite(u + 0x64, origUid);
+    if (_chainRestore[i] != 0) {
+        dwwrite(u + 0xC4, _chainOrigC4[i]);
+    }
+}
+
+// 방법 B: 캐리어(72, 81, 82)나 리버(83) 더미의 격납고 체인에 대상을 엮어 GiveUnits 1회로 최대 510기를 넘긴다.
+// 앞 255기는 안쪽 머리(+0xC0, 수 +0xC8), 나머지 255기는 바깥쪽 머리(+0xC4, 수 +0xC9)로 순회된다.
+// targetsArr에는 같은 유닛을 두 번 넣지 않는다. 넘긴 기수를 돌려준다.
+function giveBatchViaCarrier(carrier, loc, holder, bounce, targetsArr: EUDArray, count, dstPlayer) {
+    if (_isAlive(carrier) == 0) return 0;
+    const carrierUid = wread(carrier + 0x64);
+    if (carrierUid != 72 && carrierUid != 81 && carrierUid != 82 && carrierUid != 83) return 0;
+
+    var n = 0;
+    for (var k = 0; k < count; k++) {
+        var t = targetsArr[k];
+        if (n < 510 && t != carrier && _isAlive(t) == 1) {
+            if (bread(t + 0x4C) != dstPlayer) {
+                _chainPtr[n] = t;
+                n += 1;
+            }
+        }
+    }
+    if (n == 0) return 0;
+
+    var inCnt = n;
+    var outCnt = 0;
+    if (n > 255) {
+        inCnt = 255;
+        outCnt = n - 255;
+    }
+    for (var i = 0; i < inCnt - 1; i++) _linkChainNode(i);
+    if (outCnt >= 2) {
+        for (var j = 255; j < n - 1; j++) _linkChainNode(j);
+    }
+
+    boxOnUnit(loc, carrier);
+    var srcHolder = holder;
+    if (dstPlayer == holder) {
+        dwwrite(carrier + 0xC0, 0);
+        dwwrite(carrier + 0xC4, 0);
+        bwrite(carrier + 0xC8, 0);
+        bwrite(carrier + 0xC9, 0);
+        GiveUnits(1, carrierUid, holder, loc, bounce);
+        srcHolder = bounce;
+    }
+    dwwrite(carrier + 0xC0, _chainPtr[0]);
+    bwrite(carrier + 0xC8, inCnt);
+    if (outCnt > 0) {
+        dwwrite(carrier + 0xC4, _chainPtr[255]);
+        bwrite(carrier + 0xC9, outCnt);
+    } else {
+        dwwrite(carrier + 0xC4, 0);
+        bwrite(carrier + 0xC9, 0);
+    }
+    GiveUnits(1, carrierUid, srcHolder, loc, dstPlayer);
+    dwwrite(carrier + 0xC0, 0);
+    dwwrite(carrier + 0xC4, 0);
+    bwrite(carrier + 0xC8, 0);
+    bwrite(carrier + 0xC9, 0);
+    if (dstPlayer != holder) {
+        GiveUnits(1, carrierUid, dstPlayer, loc, holder);
+    }
+
+    for (var i2 = 0; i2 < inCnt - 1; i2++) _unlinkChainNode(i2);
+    if (outCnt >= 2) {
+        for (var j2 = 255; j2 < n - 1; j2++) _unlinkChainNode(j2);
+    }
+    return n;
+}
+
+// 방법 C: 승객을 태운 수송선이나 벙커를 넘기면 탑승 슬롯의 승객이 함께 넘어간다.
+// 탑승 슬롯은 EUD로 직접 쓸 수 없으므로 승객은 Order 92로 태우고, 넘긴 뒤 unloadTransport()로 내린다.
+function giveLoadedTransport(trans, transUid, loc, srcPlayer, dstPlayer) {
+    if (_isAlive(trans) == 0) return 0;
+    if (wread(trans + 0x64) != transUid) return 0;
+    if (bread(0x660988 + transUid) == 0) return 0;
+    if (bread(trans + 0x4C) != srcPlayer) return 0;
+    if (srcPlayer == dstPlayer) return 0;
+    boxOnUnit(loc, trans);
+    GiveUnits(1, transUid, srcPlayer, loc, dstPlayer);
+    return 1;
+}
+
+// 방법 C: 제자리 하차(Order 111)를 바로 건다.
+function unloadTransport(trans) {
+    if (_isAlive(trans) == 0) return;
+    wwrite(trans + 0x58, wread(trans + 0x28));
+    wwrite(trans + 0x5A, wread(trans + 0x2A));
+    dwwrite(trans + 0x5C, 0);
+    bwrite(trans + 0x4E, 0);
+    bwrite(trans + 0x54, 0);
+    bwrite(trans + 0x85, 0);
+    bwrite(trans + 0x4D, 111);
+}

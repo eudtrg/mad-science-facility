@@ -1,0 +1,536 @@
+// asymmetric-subunit-dag-movingshot-gunner-bullet-hijack:
+// 2P(win2) 실기 무대:
+//   - [J] Part A: 배틀크루저(12) + 탱크 포탑(6) -> 교전 구역 공용 더미 D(오버로드 42) 비대칭 DAG(U->T->D)
+//                 (1) 트리거 0줄 360도 무빙샷 공중전함 비행 중 포탑 연속 발포(201)
+//                 (2) 창2 P2 포수(0x628518=[U,0]) 우클릭으로 본체 이동 안 끊고 포탑만 표적 B로 전환(202)
+//   - [K] Part B: 독립 사수 S(드라군 66 + W2, 공격 대기 k=8) Order-23 IsSubunit 윈도우 CBullet+0x64 하이재킹
+//                 (1) S+0x70=무적 적 영웅 V + W2 behav=6 -> S 생존 + 맵 건너 무적 V 즉사 데스노트(203)
+//                 (2) S+0x70=0(NULL) + W2 behav=6 -> NULL 크래시 0% + 비자폭 연사 + 다크스웜 100% 필중(204) + 무어그로 스텔스(205)
+//                 (3) S+0x70=아군 디파일러 + W2 expl=14 -> 거리 무관 원격 Consume 마나 +50 주유(206)
+//   - [F12]: 가드 거부(캐리어/시즈포탑31/NULL더미/비공격윈도우) + U 사망 시 공용 더미 D 생존 + 전역 DAT 원복 + 2P 동기
+import tech as T;
+
+const UID_MARINE    = 0;
+const UID_ZERGLING  = 37;
+const UID_ULTRALISK = 39;
+const UID_DEFILER   = 46;
+const UID_ZEALOT    = 65;
+const UID_DRAGOON   = 66;
+const UID_CARRIER   = 72;
+const UID_DEPOT     = 109;
+const UID_DARKSWARM = 202;
+
+const WPN_RIFLE     = 2;  // C-10 Canister Rifle (원판 behav=2, expl=1, 즉발 타격)
+
+const CAM_X = 960;
+const CAM_Y = 960;
+
+var t            = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+var mode         = 0; // 1=PartA(무빙샷+2P포수), 2=PartB(CBullet+0x64 하이재킹 3종)
+var subStep      = 0;
+var subTimer     = 0;
+
+var uDummyD      = 0;
+var uShip        = 0;
+var uTurret      = 0;
+var uP2Dummy     = 0;
+var uTgtA        = 0;
+var uTgtB        = 0;
+var wpIdx        = 0;
+var prevTurCd    = 0;
+var movingShots  = 0;
+var gunnerArmed  = 0;
+
+// Part B 상태 (Order-23 IsSubunit 윈도우)
+var uShooterS    = 0;
+var uHeroV       = 0;
+var uNearTgt     = 0;
+var uSwarmTgt    = 0;
+var uDefilerV    = 0;
+var uSnack       = 0;
+var hijackState  = 0; // 0=유휴, 1=공격애니대기(IsSubunit=0), 2=윈도우활성(Order23+IsSubunit=1)
+var hijackTarget = 0;
+var hijackSrcPtr = 0;
+var nullShots    = 0;
+
+// 전역 DAT 원본 백업
+var origDragFlags  = 0;
+var origDragGndWpn = 66;
+var origW2Behav    = 2;
+var origW2Expl     = 1;
+var datInit        = 0;
+
+// 관측 지표 (Deaths P8 200..215)
+var movingShotOk  = 0; // 201: 비행(+0x20&2!=0) 중 포탑 T 단독 3발 이상 발포 확인
+var gunnerSwapOk  = 0; // 202: 창2 P2 우클릭으로 본체 U 이동(Order 6) 유지한 채 포탑 T만 uTgtB로 전환
+var deathNoteOk   = 0; // 203: S+0x70=무적 V, behav=6 -> S 생존 + 맵 건너 무적 영웅 V 즉사
+var nullSwarmHit  = 0; // 204: S+0x70=0, behav=6 -> S 비자폭 3발 연사 + 다크스웜 안 표적 피해
+var nullStealthOk = 0; // 205: S+0x70=0 피격 시 피해자 CUnit+0x90 == 8 무어그로 유지
+var remoteConsOk  = 0; // 206: S+0x70=디파일러, expl=14 -> 거리 무관 원격 Consume 마나 +50
+var stMask        = 0; // 213: F12 스트레스 비트마스크 (7)
+var stDone        = 0; // 215: F12 완료 (1)
+
+var stPhase       = 0;
+var stWait        = 0;
+var stKillShip    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function pollMsqcKey(unitId, slot) {
+    if (Deaths(P1, AtLeast, 1, unitId) || Deaths(P2, AtLeast, 1, unitId)) {
+        SetDeaths(P1, SetTo, 0, unitId);
+        SetDeaths(P2, SetTo, 0, unitId);
+        if (slot > 0) {
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+function centerLocal() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function pinHold(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FDFFFF);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function restorePartBDat() {
+    if (datInit == 0) return;
+    dwwrite(T.UNITS_FLAGS + UID_DRAGOON * 4, origDragFlags);
+    bwrite(T.UNITS_GND_WPN + UID_DRAGOON,    origDragGndWpn);
+    bwrite(T.WEAPONS_BEHAV + WPN_RIFLE,      origW2Behav);
+    bwrite(T.WEAPONS_EXPL  + WPN_RIFLE,      origW2Expl);
+}
+
+function isPartBDatClean() {
+    if (datInit == 0) return 0;
+    if (dwread(T.UNITS_FLAGS + UID_DRAGOON * 4) != origDragFlags)  return 0;
+    if (bread(T.UNITS_GND_WPN + UID_DRAGOON)    != origDragGndWpn) return 0;
+    if (bread(T.WEAPONS_BEHAV + WPN_RIFLE)      != origW2Behav)    return 0;
+    if (bread(T.WEAPONS_EXPL  + WPN_RIFLE)      != origW2Expl)     return 0;
+    return 1;
+}
+
+function clearArena() {
+    restorePartBDat();
+    RemoveUnit(T.UID_BATTLE,  P1);
+    RemoveUnit(UID_DRAGOON,   P1);
+    RemoveUnit(UID_DEFILER,   P1);
+    RemoveUnit(UID_ZERGLING,  P1);
+    RemoveUnit(UID_MARINE,    P2);
+    RemoveUnit(UID_MARINE,    P3);
+    RemoveUnit(UID_ZEALOT,    P3);
+    RemoveUnit(UID_ZERGLING,  P3);
+    RemoveUnit(UID_ULTRALISK, P3);
+    RemoveUnit(UID_DARKSWARM, P12);
+    RemoveUnit(UID_DARKSWARM, P3);
+    uShip = 0; uTurret = 0; uP2Dummy = 0; uTgtA = 0; uTgtB = 0;
+    uShooterS = 0; uHeroV = 0; uNearTgt = 0; uSwarmTgt = 0; uDefilerV = 0; uSnack = 0;
+    gunnerArmed = 0; hijackState = 0; hijackTarget = 0; hijackSrcPtr = 0; nullShots = 0;
+}
+
+function orderShipWaypoint(idx) {
+    if (T.isAliveUnit(uShip) == 0) return;
+    const wx = (idx == 0 || idx == 3) ? 816 : 1072;
+    const wy = (idx == 0 || idx == 1) ? 872 : 1024;
+    wwrite(uShip + 0x58, wx);
+    wwrite(uShip + 0x5A, wy);
+    dwwrite(uShip + 0x5C, 0);
+    bwrite(uShip + 0x4E, 0);
+    bwrite(uShip + 0x4D, 6); // Order 6 Move
+}
+
+function armHijackShot(targetU, srcPtr, w2Behav, w2Expl) {
+    if (T.isAliveUnit(uShooterS) == 0 || T.isAliveUnit(targetU) == 0) return;
+    // F틱 시작: 반드시 IsSubunit=0, S+0x70=0으로 사거리 검증을 S 본체에서 통과시킨다!
+    dwwrite(T.UNITS_FLAGS + UID_DRAGOON * 4, origDragFlags);
+    dwwrite(uShooterS + 0x70, 0);
+    bwrite(T.WEAPONS_BEHAV + WPN_RIFLE, w2Behav);
+    bwrite(T.WEAPONS_EXPL  + WPN_RIFLE, w2Expl);
+    bwrite(uShooterS + 0x55, 0); // 즉시 발사 준비
+    wwrite(uShooterS + 0x58, wread(targetU + 0x28));
+    wwrite(uShooterS + 0x5A, wread(targetU + 0x2A));
+    dwwrite(uShooterS + 0x5C, targetU);
+    bwrite(uShooterS + 0x4E, 0);
+    bwrite(uShooterS + 0x85, 0);
+    bwrite(uShooterS + 0x4D, 10); // Order 10 AttackUnit
+    hijackTarget = targetU;
+    hijackSrcPtr = srcPtr;
+    hijackState  = 1;
+}
+
+// [J] Part A: 비대칭 DAG 360도 무빙샷 공중전함 + 창2 P2 독립 포수
+function startPartA() {
+    clearArena();
+    mode = 1; subStep = 0; subTimer = 0;
+    movingShotOk = 0; gunnerSwapOk = 0;
+    movingShots = 0; prevTurCd = 0; wpIdx = 1; gunnerArmed = 0;
+
+    // 공용 더미 D 보장: 교전 구역 중심 (944, 900) 배치 -> T의 사거리(224px)가 표적 A/B 모두 포괄!
+    if (T.isValidSharedDummyD(uDummyD) == 0) {
+        boxLoc($L("Location 1"), 944, 900, 16);
+        uDummyD = T.spawnSharedDummyD(P1, $L("Location 1"));
+    }
+
+    // 배틀크루저(12) + 탱크 포탑(6) -> U -> T -> D 생성!
+    boxLoc($L("Location 1"), 816, 872, 16);
+    uShip = T.spawnMovingShotAirship(T.UID_BATTLE, T.UID_TANK_TUR, uDummyD, P1, $L("Location 1"));
+    if (uShip != 0) {
+        uTurret = dwread(uShip + 0x70);
+        dwwrite(uShip + 0xDC, dwread(uShip + 0xDC) | T.FLAG_INVINCIBLE);
+        if (uTurret != 0) dwwrite(uTurret + 0xDC, dwread(uTurret + 0xDC) | T.FLAG_INVINCIBLE);
+        orderShipWaypoint(1); // 동쪽 (1072, 872)으로 즉시 비행!
+    }
+
+    // 중앙 샌드백 A (944, 944, 1500 HP 마린) + 포수 전환 표적 B (1064, 960 = 창2 화면 424, 196, 1500 HP 질럿)
+    boxLoc($L("Location 1"), 944, 944, 8);
+    uTgtA = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_MARINE, $L("Location 1"), P3);
+    if (dwread(T.NEXT_UNIT) == uTgtA) uTgtA = 0;
+    if (uTgtA != 0) {
+        pinHold(uTgtA);
+        dwwrite(uTgtA + 0x08, 1500 * 256);
+    }
+
+    boxLoc($L("Location 1"), 1064, 960, 8);
+    uTgtB = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_ZEALOT, $L("Location 1"), P3);
+    if (dwread(T.NEXT_UNIT) == uTgtB) uTgtB = 0;
+    if (uTgtB != 0) {
+        pinHold(uTgtB);
+        dwwrite(uTgtB + 0x08, 1500 * 256);
+    }
+
+    // P2 포수 더미(760, 960 = 창2 화면 120, 196): P2가 클릭해 공유 선택 0x628518에 들어오면 [uShip, 0] 주입!
+    boxLoc($L("Location 1"), 760, 960, 8);
+    uP2Dummy = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_MARINE, $L("Location 1"), P2);
+    if (dwread(T.NEXT_UNIT) == uP2Dummy) uP2Dummy = 0;
+    if (uP2Dummy != 0) {
+        pinHold(uP2Dummy);
+        dwwrite(uP2Dummy + 0xDC, dwread(uP2Dummy + 0xDC) | T.FLAG_INVINCIBLE);
+    }
+}
+
+// [K] Part B: 독립 사수 S(드라군 66 + W2, k=8) Order-23 IsSubunit 윈도우 CBullet+0x64 3종 하이재킹
+function startPartB() {
+    clearArena();
+    mode = 2; subStep = 0; subTimer = 0;
+    deathNoteOk = 0; nullSwarmHit = 0; nullStealthOk = 0; remoteConsOk = 0;
+    hijackState = 0; nullShots = 0;
+
+    // 드라군(66)의 지상 무기를 즉발 W2(C-10 Canister Rifle)로 연결 (IsSubunit은 F+1틱 윈도우에서만 켬!)
+    bwrite(T.UNITS_GND_WPN + UID_DRAGOON, WPN_RIFLE);
+
+    // 독립 사수 S(P1 드라군) (800, 960)
+    boxLoc($L("Location 1"), 800, 960, 8);
+    uShooterS = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_DRAGOON, $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == uShooterS) uShooterS = 0;
+    if (uShooterS != 0) {
+        pinHold(uShooterS);
+        dwwrite(uShooterS + 0xDC, dwread(uShooterS + 0xDC) | T.FLAG_INVINCIBLE);
+    }
+
+    // B1 표적: 사수 앞 미끼 저글링(864, 960) + 맵 건너 무적 적 영웅 V(울트라리스크 1144, 872, 1000 HP + Invincible!)
+    boxLoc($L("Location 1"), 864, 960, 8);
+    uNearTgt = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_ZERGLING, $L("Location 1"), P3);
+    if (dwread(T.NEXT_UNIT) == uNearTgt) uNearTgt = 0;
+    if (uNearTgt != 0) {
+        pinHold(uNearTgt);
+        dwwrite(uNearTgt + 0x08, 400 * 256);
+    }
+
+    boxLoc($L("Location 1"), 1144, 872, 16);
+    uHeroV = dwread(T.NEXT_UNIT);
+    CreateUnit(1, UID_ULTRALISK, $L("Location 1"), P3);
+    if (dwread(T.NEXT_UNIT) == uHeroV) uHeroV = 0;
+    if (uHeroV != 0) {
+        pinHold(uHeroV);
+        dwwrite(uHeroV + 0x08, 1000 * 256);
+        dwwrite(uHeroV + 0xDC, dwread(uHeroV + 0xDC) | T.FLAG_INVINCIBLE); // 무적!
+    }
+
+    // B1 발사 무장: S -> uNearTgt 사격, F+1 윈도우에서 S+0x70 = uHeroV + W2 behav=6 -> 맵 건너 무적 V 즉사!
+    if (uShooterS != 0 && uHeroV != 0 && uNearTgt != 0) {
+        armHijackShot(uNearTgt, uHeroV, 6, origW2Expl);
+    }
+}
+
+function tickPartA() {
+    if (T.isAliveUnit(uShip) == 0 || T.isAliveUnit(uTurret) == 0) return;
+    subTimer += 1;
+
+    // 순환 사각 비행 (트리거는 오직 이동 웨이포인트만 갱신, 포탑 공격에는 일절 개입 0!)
+    const sx = wread(uShip + 0x28);
+    const sy = wread(uShip + 0x2A);
+    const wx = (wpIdx == 0 || wpIdx == 3) ? 816 : 1072;
+    const wy = (wpIdx == 0 || wpIdx == 1) ? 872 : 1024;
+    const dx = (sx > wx) ? (sx - wx) : (wx - sx);
+    const dy = (sy > wy) ? (sy - wy) : (wy - sy);
+    if (dx <= 28 && dy <= 28) {
+        wpIdx = (wpIdx + 1) & 3;
+        orderShipWaypoint(wpIdx);
+    }
+
+    // 1) 이동 중(+0x20 & 2 != 0) 포탑 T 쿨다운 상승 포착 -> 순수 트리거 0줄 무빙샷 실증!
+    const turCd = bread(uTurret + 0x55);
+    if (turCd > prevTurCd && (bread(uShip + 0x20) & 2) != 0) {
+        movingShots += 1;
+        if (movingShots >= 3) movingShotOk = 1;
+    }
+    prevTurCd = turCd;
+
+    // 2) P2가 uP2Dummy를 클릭해 공유 선택(0x628518)에 들어오면 즉시 [uShip, 0]으로 치환!
+    if (uP2Dummy != 0 && dwread(T.SYNC_SEL_BASE + 48) == uP2Dummy) {
+        T.bindGunnerSelection(1, uShip);
+        gunnerArmed = 1;
+    }
+    // P2 우클릭으로 본체 U 이동(Order 6)이 유지된 채 포탑 T의 타깃(+0x5C)이 uTgtB로 전환되면 성공!
+    if (gunnerArmed == 1 && uTgtB != 0 && bread(uShip + 0x4D) == 6 && dwread(uTurret + 0x5C) == uTgtB) {
+        gunnerSwapOk = 1;
+    }
+
+    // 샌드백 HP 유지
+    if (uTgtA != 0 && T.isAliveUnit(uTgtA) == 1 && dwread(uTgtA + 0x08) < 500 * 256) dwwrite(uTgtA + 0x08, 1500 * 256);
+    if (uTgtB != 0 && T.isAliveUnit(uTgtB) == 1 && dwread(uTgtB + 0x08) < 500 * 256) dwwrite(uTgtB + 0x08, 1500 * 256);
+}
+
+function tickHijackWindow() {
+    if (T.isAliveUnit(uShooterS) == 0) return;
+    if (hijackState == 1) {
+        // F틱 완료 포착(쿨다운 > 0 및 공격 애니 비트 0x08 ON): F+1틱 Order-23 IsSubunit 윈도우 진입!
+        if (bread(uShooterS + 0x55) > 0 && (bread(uShooterS + 0x20) & 8) != 0) {
+            if (T.enterHijackWindow(uShooterS, UID_DRAGOON, origDragFlags, hijackSrcPtr) == 1) {
+                hijackState = 2;
+            }
+        }
+    } else if (hijackState == 2) {
+        // 공격 애니메이션 종료(F+8 이후 비트 0x08 OFF): 즉시 IsSubunit=0, S+0x70=0 안전 원복!
+        if ((bread(uShooterS + 0x20) & 8) == 0) {
+            T.exitHijackWindow(uShooterS, UID_DRAGOON, origDragFlags);
+            hijackState = 0;
+            if (subStep == 1) nullShots += 1;
+        }
+    }
+}
+
+function tickPartB() {
+    if (T.isAliveUnit(uShooterS) == 0) return;
+    subTimer += 1;
+    tickHijackWindow();
+
+    // Step 0: B1 데스노트 — S 생존 + 맵 건너 무적 영웅 V 즉사 감지 -> B2 NULL-Source 다크스웜/무어그로 착수!
+    if (subStep == 0) {
+        if (hijackState == 0 && uHeroV != 0 && T.isAliveUnit(uHeroV) == 0 && T.isAliveUnit(uShooterS) == 1) {
+            deathNoteOk = 1;
+            RemoveUnit(UID_ZERGLING, P3);
+            uNearTgt = 0;
+
+            // B2: 다크스웜(202) + 안쪽 P3 마린(200 HP, Order 2 Guard, +0x90=8) 생성
+            boxLoc($L("Location 1"), 904, 960, 8);
+            CreateUnit(1, UID_DARKSWARM, $L("Location 1"), P12);
+            uSwarmTgt = dwread(T.NEXT_UNIT);
+            CreateUnit(1, UID_MARINE, $L("Location 1"), P3);
+            if (dwread(T.NEXT_UNIT) == uSwarmTgt) uSwarmTgt = 0;
+            if (uSwarmTgt != 0) {
+                dwwrite(uSwarmTgt + 0x08, 200 * 256);
+                bwrite(uSwarmTgt + 0x90, 8); // 초기 공격자 없음(8)
+                bwrite(uSwarmTgt + 0x4E, 0);
+                bwrite(uSwarmTgt + 0x4D, 2); // Guard (일반 피격이면 +0x90=0 오염됨)
+                armHijackShot(uSwarmTgt, 0, 6, origW2Expl); // NULL-Source + behav=6!
+            }
+            subStep  = 1;
+            subTimer = 0;
+        }
+        return;
+    }
+
+    // Step 1: B2 NULL-Source — 3발 연사(비자폭!) + 다크스웜 100% 관통(HP <= 170*256) + +0x90==8 무어그로 확인 -> B3 원격 Consume!
+    if (subStep == 1) {
+        if (uSwarmTgt != 0 && T.isAliveUnit(uSwarmTgt) == 1) {
+            if (hijackState == 0 && dwread(uSwarmTgt + 0x08) > 170 * 256) {
+                armHijackShot(uSwarmTgt, 0, 6, origW2Expl);
+            } else if (hijackState == 0 && dwread(uSwarmTgt + 0x08) <= 170 * 256) {
+                if (T.isAliveUnit(uShooterS) == 1 && nullShots >= 3) nullSwarmHit = 1;
+                if (bread(uSwarmTgt + 0x90) == 8)                    nullStealthOk = 1;
+
+                RemoveUnit(UID_DARKSWARM, P12);
+                RemoveUnit(UID_MARINE, P3);
+                uSwarmTgt = 0;
+
+                // B3: 원격 Consume — W2 behav=2(일반), expl=14(Consume), S+0x70 = 원거리 P1 디파일러(에너지 0) -> P1 저글링 1발 사격!
+                boxLoc($L("Location 1"), 1144, 1024, 16);
+                uDefilerV = dwread(T.NEXT_UNIT);
+                CreateUnit(1, UID_DEFILER, $L("Location 1"), P1);
+                if (dwread(T.NEXT_UNIT) == uDefilerV) uDefilerV = 0;
+                if (uDefilerV != 0) {
+                    pinHold(uDefilerV);
+                    wwrite(uDefilerV + 0xA2, 0); // 에너지 0
+                }
+
+                boxLoc($L("Location 1"), 864, 960, 8);
+                uSnack = dwread(T.NEXT_UNIT);
+                CreateUnit(1, UID_ZERGLING, $L("Location 1"), P1);
+                if (dwread(T.NEXT_UNIT) == uSnack) uSnack = 0;
+                if (uSnack != 0) pinHold(uSnack);
+
+                if (uDefilerV != 0 && uSnack != 0) {
+                    armHijackShot(uSnack, uDefilerV, 2, 14);
+                }
+                subStep  = 2;
+                subTimer = 0;
+            }
+        }
+        return;
+    }
+
+    // Step 2: B3 원격 Consume — 맵 건너 디파일러 에너지 >= 50*256 확인 후 전역 DAT 즉시 원복!
+    if (subStep == 2) {
+        if (hijackState == 0 && uDefilerV != 0 && T.isAliveUnit(uDefilerV) == 1 && wread(uDefilerV + 0xA2) >= 50 * 256) {
+            remoteConsOk = 1;
+            restorePartBDat();
+            subStep = 3;
+        }
+    }
+}
+
+function initStage() {
+    origDragFlags  = dwread(T.UNITS_FLAGS + UID_DRAGOON * 4);
+    origDragGndWpn = bread(T.UNITS_GND_WPN + UID_DRAGOON);
+    origW2Behav    = bread(T.WEAPONS_BEHAV + WPN_RIFLE);
+    origW2Expl     = bread(T.WEAPONS_EXPL  + WPN_RIFLE);
+    datInit        = 1;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    // 승패 방지 무적 보급고 (P1/P2/P3)
+    RemoveUnit(UID_DEPOT, P1); RemoveUnit(UID_DEPOT, P2); RemoveUnit(UID_DEPOT, P3);
+    boxLoc($L("Location 1"), 160, 160, 32); const k1 = dwread(T.NEXT_UNIT); CreateUnit(1, UID_DEPOT, $L("Location 1"), P1); if (dwread(T.NEXT_UNIT) != k1) dwwrite(k1 + 0xDC, dwread(k1 + 0xDC) | T.FLAG_INVINCIBLE);
+    boxLoc($L("Location 1"), 256, 160, 32); const k2 = dwread(T.NEXT_UNIT); CreateUnit(1, UID_DEPOT, $L("Location 1"), P2); if (dwread(T.NEXT_UNIT) != k2) dwwrite(k2 + 0xDC, dwread(k2 + 0xDC) | T.FLAG_INVINCIBLE);
+    boxLoc($L("Location 1"), 352, 160, 32); const k3 = dwread(T.NEXT_UNIT); CreateUnit(1, UID_DEPOT, $L("Location 1"), P3); if (dwread(T.NEXT_UNIT) != k3) dwwrite(k3 + 0xDC, dwread(k3 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    boxLoc($L("Location 1"), 944, 900, 16);
+    uDummyD = T.spawnSharedDummyD(P1, $L("Location 1"));
+
+    centerLocal();
+    startPartA();
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && pollMsqcKey(223, 4) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stPhase = 0; stWait = 0; stKillShip = 0; stMask = 0; stDone = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+
+    t += 1;
+    if (mode == 1) tickPartA();
+    else if (mode == 2) tickPartB();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (pollMsqcKey(220, 1) == 1) return 1;
+    if (pollMsqcKey(221, 2) == 1) return 2;
+    if (pollMsqcKey(222, 3) == 1) return 3;
+    return 0;
+}
+
+function resetStage() {
+    startPartA();
+    centerLocal();
+}
+
+// [F12] 스트레스:
+//   Bit 1: 가드 거부(캐리어 72 / 시즈포탑 31 / NULL 더미 D / 비공격 상태 윈도우 거부)
+//   Bit 2: U -> T -> D 전함 U를 KillUnit으로 파괴해도 공용 더미 D 100% 생존 확인
+//   Bit 4: 전역 DAT 100% 원복 일치
+function tickStress() {
+    if (stPhase == 0) {
+        clearArena();
+        boxLoc($L("Location 1"), 960, 960, 16);
+        const g1 = T.spawnMovingShotAirship(UID_CARRIER,  T.UID_TANK_TUR, uDummyD, P1, $L("Location 1")); // 캐리어 거부
+        const g2 = T.spawnMovingShotAirship(T.UID_BATTLE, 31,             uDummyD, P1, $L("Location 1")); // 시즈포탑 31 거부
+        const g3 = T.spawnMovingShotAirship(T.UID_BATTLE, T.UID_TANK_TUR, 0,       P1, $L("Location 1")); // NULL D 거부
+        const g4 = T.enterHijackWindow(uDummyD, UID_DRAGOON, origDragFlags, 0);                            // 비공격 윈도우 거부
+        if (g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0) stMask |= 1;
+
+        stKillShip = T.spawnMovingShotAirship(T.UID_BATTLE, T.UID_TANK_TUR, uDummyD, P1, $L("Location 1"));
+        stWait = 0;
+        stPhase = 1;
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait == 4 && stKillShip != 0) {
+            boxLoc($L("Location 1"), wread(stKillShip + 0x28), wread(stKillShip + 0x2A), 32);
+            KillUnitAt(1, T.UID_BATTLE, $L("Location 1"), P1);
+        }
+        if (stWait >= 24) {
+            if (T.isAliveUnit(stKillShip) == 0 && T.isAliveUnit(uDummyD) == 1) {
+                stMask |= 2;
+            }
+            restorePartBDat();
+            if (isPartBDatClean() == 1) {
+                stMask |= 4;
+            }
+            stDone = 1;
+            stPhase = 2;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,             200);
+    SetDeaths(P8, SetTo, movingShotOk,  201);
+    SetDeaths(P8, SetTo, gunnerSwapOk,  202);
+    SetDeaths(P8, SetTo, deathNoteOk,   203);
+    SetDeaths(P8, SetTo, nullSwarmHit,  204);
+    SetDeaths(P8, SetTo, nullStealthOk, 205);
+    SetDeaths(P8, SetTo, remoteConsOk,  206);
+    SetDeaths(P8, SetTo, stMask,        213);
+    SetDeaths(P8, SetTo, stDone,        215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (mode == 1) {
+            printAt(0, "\x03[Asymmetric Subunit DAG] \x04MovingShots:\x07{}\x04 MoveOK:\x07{}\x04 P2GunnerSwap:\x07{}", movingShots, movingShotOk, gunnerSwapOk);
+        } else {
+            printAt(0, "\x03[CBullet Source Hijack] \x04DeathNote:\x07{}\x04 SwarmHit:\x07{}\x04 Stealth:\x07{}\x04 RemoteConsume:\x07{}", deathNoteOk, nullSwarmHit, nullStealthOk, remoteConsOk);
+        }
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] 360 Moving-Shot + 2P Gunner\x04   [K] DeathNote / Null-Swarm / Remote Consume   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] 360 Moving-Shot + 2P Gunner   \x07[K] DeathNote / Null-Swarm / Remote Consume\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] 360 Moving-Shot + 2P Gunner   [K] DeathNote / Null-Swarm / Remote Consume   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] 360 Moving-Shot + 2P Gunner   [K] DeathNote / Null-Swarm / Remote Consume   [L] Reset");
+    }
+}

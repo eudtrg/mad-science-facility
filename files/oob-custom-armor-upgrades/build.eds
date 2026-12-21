@@ -1,0 +1,8 @@
+[main]
+input: oob-custom-armor-upgrades-base.scx
+output: oob-custom-armor-upgrades.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

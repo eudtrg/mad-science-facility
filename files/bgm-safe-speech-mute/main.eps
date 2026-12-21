@@ -1,0 +1,47 @@
+// bgm-safe-speech-mute:
+// 0x64086C 직접 쓰기로 BGM 100%를 유지한 채 유닛 선택, 명령, 생산 대사와 초상화만 끄고,
+// 클래식 MuteUnitSpeech()의 BGM 75% 덕킹 즉시 해제와 상태 조회를 3막으로 시연한다.
+// 무대 배치, 배럭 빠른 생산, 키 입력, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    const req = S.pendingAudioAction();
+    if (req == 1) {
+        // 1A, 3막, [L]: BGM 100%, 유닛 대사 ON 복구
+        S.applyClassicUnmute();
+        T.setSpeechMute(0);
+        S.onAudioActionApplied();
+    } else if (req == 2) {
+        // 1B, [J]: 클래식 MuteUnitSpeech() (BGM 75% 덕킹 대조)
+        S.applyClassicMute();
+        S.onAudioActionApplied();
+    } else if (req == 3) {
+        // 2막, [K]: 같은 프레임에 덕킹만 풀고 0x64086C=1 유지 (BGM 100%, 대사 0%)
+        T.releaseBgmDuckKeepMute();
+        S.onAudioActionApplied();
+    } else if (req == 4) {
+        // 2인 비대칭: P1 창만 0x64086C=1 적용, P2 창은 0 유지
+        T.setSpeechMuteForPlayer(P1, 1);
+        S.onAudioActionApplied();
+    } else if (req == 5) {
+        // 2인 비대칭 덕킹 해제: P1 창만 BGM 100% 복구 + 0x64086C=1 유지
+        if (getuserplayerid() == P1) {
+            T.releaseBgmDuckKeepMute();
+        }
+        S.onAudioActionApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

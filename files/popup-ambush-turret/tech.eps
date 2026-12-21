@@ -1,0 +1,73 @@
+// popup-ambush-turret: Order 167/170/171(Hidden Gun 상태기계)로 일반 유닛과 포탑에
+// 자동 은폐 잠복, 적 감지 기습 사격, 자동 재잠복 루프를 부여한다.
+// 일반 유닛은 함정 전용 애니메이션(13/14)이 없으므로 매 프레임 전환 가드와
+// 은폐 목록 꼬리 보호 유닛(cloakTail)을 함께 사용해 시각 은폐와 안전 전환을 유지한다.
+
+const RET_IDLE_DAT        = 0x664898; // units.dat[14] 복귀 기본 오더 (1B x 228)
+const ACQ_RANGE_DAT       = 0x662DB8; // units.dat[23] 적 감지 사거리 (1B x 228)
+
+const ORD_NOTHING         = 23;       // 보조 오더 해제 및 꼬리 보호 유닛 대기 오더
+const ORD_CLOAK           = 109;      // 보조 오더 Cloak (시각 은폐 동기화)
+const ORD_HIDDEN_GUN      = 167;      // 잠복 대기 및 15프레임 주기 적 감지
+const ORD_HIDE_TRAP       = 170;      // 재잠복 전환 오더
+const ORD_REVEAL_TRAP     = 171;      // 팝업 드러내기 전환 오더
+
+const FLAG_CLOAKED        = 0x100;      // CUnit+0xDC 은폐 완료 비트
+const FLAG_CLOAK_PAIR     = 0x300;      // CUnit+0xDC 은폐/탐지 필요 비트 쌍
+const FLAG_CLEAR_CLOAK    = 0xFFFFFCFF; // ~0x300 (보조 오더 109 진입용 1회 해제)
+const FLAG_TRAP_NOCOLLIDE = 0x200000;   // Order 167 충돌 무시 비트
+
+// 지정 유닛 종류의 복귀 기본 오더를 167(Hidden Gun)로, 감지 사거리를 acqRange로 설정한다.
+// 전역 units.dat[14]/units.dat[23]에 기록되므로 해당 유닛 종류 전체에 적용된다.
+function configureAmbushType(uid, acqRange) {
+    if (uid >= 228) return 0;
+    bwrite(RET_IDLE_DAT + uid, ORD_HIDDEN_GUN);
+    bwrite(ACQ_RANGE_DAT + uid, acqRange);
+    return 1;
+}
+
+// 은폐 목록(FirstCloakedUnit) 꼬리 보호 유닛을 영구 은폐(Order 23 + 보조 오더 109)로 고정한다.
+// 맵 밖 무적 비건물 유닛 1기를 상시 유지해야 매복 유닛 팝업 시 은폐 목록 자가 고리를 차단한다.
+function armCloakTailSentinel(sentinel) {
+    if (sentinel == 0 || bread(sentinel + 0x4D) == 0) return 0;
+    bwrite(sentinel + 0x4D, ORD_NOTHING);
+    bwrite(sentinel + 0xA6, ORD_CLOAK);
+    return 1;
+}
+
+// 대상 유닛에 Order 167(Hidden Gun) 잠복 대기를 즉시 개시한다.
+function armAmbush(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_HIDDEN_GUN);
+    return 1;
+}
+
+// 대상 유닛이 Order 167 은폐 잠복 상태인지 판별한다.
+function isCloakedAmbush(u) {
+    if (u == 0 || bread(u + 0x4D) == 0) return 0;
+    var fl = dwread(u + 0xDC);
+    if (bread(u + 0x4D) == ORD_HIDDEN_GUN && (fl & FLAG_TRAP_NOCOLLIDE) != 0 && (fl & FLAG_CLOAK_PAIR) != 0) return 1;
+    return 0;
+}
+
+// 매 프레임 일반 유닛 전환 가드 + 시각 은폐 동기화:
+// 1) 꼬리 보호 유닛(cloakTail)이 은폐 목록에 안착한 뒤 Order 167 진입 시 보조 오더 109를 연결해 적 화면에서 완전 소멸
+// 2) Order 171/170 전환 시 사망 가드 + 13/14번 애니메이션 대기 생략(+0x4E=1, +0x4F|=1) + 팝업 시 보조 오더 23으로 즉시 실체화
+function guardNonTrapTransition(u, cloakTail) {
+    if (u == 0 || bread(u + 0x4D) == 0) return;
+    var ord = bread(u + 0x4D);
+    if (cloakTail != 0 && (dwread(cloakTail + 0xDC) & FLAG_CLOAKED) != 0 && ord == ORD_HIDDEN_GUN && bread(u + 0x4E) == 1 && bread(u + 0x54) > 0 && bread(u + 0xA6) != ORD_CLOAK) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) & FLAG_CLEAR_CLOAK);
+        bwrite(u + 0xA6, ORD_CLOAK);
+    } else if (ord != ORD_HIDDEN_GUN && bread(u + 0xA6) == ORD_CLOAK) {
+        bwrite(u + 0xA6, ORD_NOTHING);
+    }
+    if ((ord == ORD_REVEAL_TRAP || ord == ORD_HIDE_TRAP) && bread(u + 0x4E) == 0) {
+        bwrite(u + 0x4E, 1);
+        bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+        bwrite(u + 0x85, 0);
+    }
+}

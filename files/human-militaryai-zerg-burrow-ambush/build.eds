@@ -1,0 +1,8 @@
+[main]
+input: human-militaryai-zerg-burrow-ambush-base.scx
+output: human-militaryai-zerg-burrow-ambush.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

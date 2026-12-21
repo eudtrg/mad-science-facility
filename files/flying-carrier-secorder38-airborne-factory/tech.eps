@@ -1,0 +1,288 @@
+// flying-carrier-secorder38-airborne-factory:
+// images.dat[3][112]=0 생성 브래킷, unit_req_table(0x514178) 미사용 줄 재활용 + Frame 0 units.dat[43] 동기 초기화,
+// CImage VAR(0x52F600) CMD 0x21 제거 오름차순 s_button[72/82] 연결만으로
+// 매 틱 폴링 0줄 상태에서 비행 캐리어를 정식 5슬롯 진행바 범용 유닛 공장으로 가동한다.
+
+const CUNIT_BASE              = 0x59CCA8;
+const CUNIT_END               = 0x6283E8;
+const NEXT_UNIT               = 0x628438;
+
+const IMAGES_USE_FULL_ISCRIPT = 0x66D4D8; // images.dat[3] (1B x 999)
+const UNITS_BUILD_TIME        = 0x660428; // units.dat[42] (2B x 228)
+const UNITS_REQ_OFFSET        = 0x660A70; // units.dat[43] (2B x 228)
+const UNIT_REQ_TABLE          = 0x514178; // unit_req_table (2B x 545 = 1090B)
+
+// unit_req_table 내 미사용 러커(103) 줄(word 171..175, 0x5142CE..0x5142D7) 재활용
+// word 176 (0x5142D8) == 0xFFFF 종료 표식은 절대 보존
+const RECYCLED_REQ_WORD       = 171;
+const RECYCLED_REQ_ADDR       = 0x5142CE; // 0x514178 + 171 * 2
+const RECYCLED_REQ_END_ADDR   = 0x5142D8; // 0x514178 + 176 * 2 (0xFFFF)
+
+const CIMAGE_VAR_BASE         = 0x52F600; // CImage VAR 저장 공간 (프로브 메뉴 0x516D08 무침범)
+const CIMAGE_VAR_END          = 0x57D768;
+const BUF_CARRIER_FACTORY     = 0x52F600; // 9버튼 x 20B = 180B (0x52F600..0x52F6B3)
+const S_BUTTON_BASE           = 0x5187E8; // s_button[0..249] (12B x 250)
+const CUR_BUTTON_SET          = 0x68C14C; // 현재 명령 카드 ID (0xFFFF로 즉시 재구축)
+const PROBE_MENU_ADDR         = 0x516D08; // 프로브 기본 건설 메뉴 180B (45 DWORD, 읽기 전용 무손상 확인)
+const SET_PROBE_BUILD         = 240;
+
+const UID_TANK                = 5;
+const UID_BATTLECRUISER       = 12;
+const UID_CORSAIR             = 60;
+const UID_ZEALOT              = 65;
+const UID_DRAGOON             = 66;
+const UID_CARRIER             = 72;
+const UID_WARBRINGER          = 81;
+const UID_GANTRITHOR          = 82;
+const UID_REAVER              = 83;
+const IMG_CARRIER             = 112;
+
+// BW 1.16 논리 버튼 조건·동작 함수 (CMD 0x21 Build Interceptor 0x00423390 완전 배제)
+const COND_ALWAYS             = 0x004282D0;
+const COND_CARRIER_ATK        = 0x004286E0;
+const COND_TRAIN_REQ          = 0x00428E60; // 단일 선택 + unit_req_table 요구조건 검사
+const COND_CANCEL_QUEUE       = 0x00428530; // 생산 대기열 비어있지 않을 때 노출
+
+const ACT_CARRIER_MOVE        = 0x00424260;
+const ACT_CARRIER_STOP        = 0x004233D0;
+const ACT_CARRIER_ATK         = 0x00424200;
+const ACT_PATROL              = 0x00424140;
+const ACT_HOLD                = 0x00423370;
+const ACT_TRAIN_UNIT          = 0x004234B0; // CMD 0x1F (3B 동기 훈련 패킷)
+const ACT_CANCEL_QUEUE        = 0x00423490; // CMD 0x20 (3B 동기 취소 패킷, actVar=254)
+
+const TRAIN_COUNT = 5;
+const TRAIN_UIDS  = [UID_ZEALOT, UID_DRAGOON, UID_TANK, UID_CORSAIR, UID_BATTLECRUISER];
+// 시연 속도용 단축 생산시간 (원리 자체에는 불필요, restoreOriginals에서 원본 복원)
+const DEMO_TIMES  = [96, 60, 64, 48, 48];
+
+const FACTORY_SET_COUNT = 2;
+const FACTORY_SETS      = [UID_CARRIER, UID_GANTRITHOR];
+
+// 원본 백업 버퍼
+const bkReqWords   = EUDArray(5);
+const bkReqOffsets = EUDArray(5);
+const bkBuildTimes = EUDArray(5);
+const bkSetCnt     = EUDArray(2);
+const bkSetPtr     = EUDArray(2);
+const bkSetConn    = EUDArray(2);
+const bkProbeRow   = EUDArray(3);
+
+var reqCacheSynced   = 0;
+var originalsSaved   = 0;
+var bkCarrierFullIsc = 1;
+var bkProbeChecksum  = 0;
+var factoryInstalled = 0;
+var lastBracketOk    = 0;
+
+function probeMenuChecksum() {
+    var sum = 0;
+    for (var i = 0; i < 45; i++) {
+        sum += dwread(PROBE_MENU_ADDR + i * 4);
+    }
+    return sum;
+}
+
+function flushCommandCard() {
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 가드 2A: Frame 0에서 units.dat[43][0..227]을 전 피어 동기 초기화해 로컬 지연 초기화 디싱크 차단
+function initUnitReqCacheSync() {
+    if (reqCacheSynced == 1) return 1;
+    if (wread(UNITS_REQ_OFFSET) == 0xFFFF) {
+        var w = 1;
+        while (w < 544) {
+            var uid = wread(UNIT_REQ_TABLE + w * 2);
+            if (uid == 0xFFFF) break;
+            if (uid < 228) {
+                wwrite(UNITS_REQ_OFFSET + uid * 2, w + 1);
+            }
+            w += 1;
+            while (w < 545 && wread(UNIT_REQ_TABLE + w * 2) != 0xFFFF) {
+                w += 1;
+            }
+            w += 1;
+        }
+        for (var u = 0; u < 228; u++) {
+            if (wread(UNITS_REQ_OFFSET + u * 2) == 0xFFFF) {
+                wwrite(UNITS_REQ_OFFSET + u * 2, 0);
+            }
+        }
+    }
+    reqCacheSynced = 1;
+    return 1;
+}
+
+function writeVarButton(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, disStr) {
+    if (addr < CIMAGE_VAR_BASE || addr + 20 > CIMAGE_VAR_END) return 0;
+    if (pos < 1 || pos > 9 || condFn == 0 || actFn == 0) return 0;
+    dwwrite(addr + 0,  pos + icon * 65536);
+    dwwrite(addr + 4,  condFn);
+    dwwrite(addr + 8,  actFn);
+    dwwrite(addr + 12, condVar + actVar * 65536);
+    dwwrite(addr + 16, enaStr + disStr * 65536);
+    return 1;
+}
+
+function bindButtonSet(setId, count, varPtr) {
+    if (setId >= 249 || count == 0 || count > 9) return 0;
+    if (varPtr < CIMAGE_VAR_BASE || varPtr + count * 20 > CIMAGE_VAR_END) return 0;
+    const row = S_BUTTON_BASE + setId * 12;
+    dwwrite(row + 0, count);
+    dwwrite(row + 4, varPtr);
+    dwwrite(row + 8, 0x0000FFFF);
+    return 1;
+}
+
+function saveOriginals() {
+    if (originalsSaved == 1) return 1;
+    initUnitReqCacheSync();
+    for (var i = 0; i < 5; i++) {
+        bkReqWords[i] = wread(RECYCLED_REQ_ADDR + i * 2);
+    }
+    for (var i = 0; i < TRAIN_COUNT; i++) {
+        const uid = TRAIN_UIDS[i];
+        bkReqOffsets[i] = wread(UNITS_REQ_OFFSET + uid * 2);
+        bkBuildTimes[i] = wread(UNITS_BUILD_TIME + uid * 2);
+    }
+    for (var i = 0; i < FACTORY_SET_COUNT; i++) {
+        const row = S_BUTTON_BASE + FACTORY_SETS[i] * 12;
+        bkSetCnt[i]  = dwread(row + 0);
+        bkSetPtr[i]  = dwread(row + 4);
+        bkSetConn[i] = dwread(row + 8);
+    }
+    bkCarrierFullIsc = bread(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER);
+    const probeRow = S_BUTTON_BASE + SET_PROBE_BUILD * 12;
+    bkProbeRow[0] = dwread(probeRow + 0);
+    bkProbeRow[1] = dwread(probeRow + 4);
+    bkProbeRow[2] = dwread(probeRow + 8);
+    bkProbeChecksum = probeMenuChecksum();
+    originalsSaved = 1;
+    return 1;
+}
+
+// 가드 4: 리버(81/83) 명시 거부, 캐리어(72)와 간트리서(82)만 허용
+function isSafeAirborneFactory(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid == UID_REAVER || uid == UID_WARBRINGER) return 0;
+    if (uid != UID_CARRIER && uid != UID_GANTRITHOR) return 0;
+    return 1;
+}
+
+// 가드 1: images.dat[3][112]=0 생성 브래킷으로 미선언 작업 애니 진입을 원천 차단
+function spawnFactoryCarrier(owner, loc) {
+    if (owner >= 8) return 0;
+    var prev = bread(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER);
+    var u = dwread(NEXT_UNIT);
+    bwrite(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER, 0);
+    var midVal = bread(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER);
+    CreateUnit(1, UID_CARRIER, loc, owner);
+    bwrite(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER, prev);
+    var endVal = bread(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER);
+    if (dwread(NEXT_UNIT) == u) {
+        lastBracketOk = 0;
+        return 0;
+    }
+    lastBracketOk = (prev == 1 && midVal == 0 && endVal == 1) ? 1 : 0;
+    return u;
+}
+
+// 가드 2B + 가드 3 + 가드 5: 요구조건 재활용(0xFF05 제거), CMD 0x21 배제 오름차순 카드, 시연 빌드타임 설정
+function installAirborneFactory() {
+    if (originalsSaved == 0) saveOriginals();
+    if (wread(RECYCLED_REQ_END_ADDR) != 0xFFFF) return 0;
+
+    // 1) 미사용 줄(word 171..175)에 [0xFF02, 72, 0xFF01, 0xFF02, 82] 기록 (테란 0xFF05 제거, 0x5142D8=0xFFFF 보존)
+    wwrite(RECYCLED_REQ_ADDR + 0, 0xFF02);
+    wwrite(RECYCLED_REQ_ADDR + 2, UID_CARRIER);
+    wwrite(RECYCLED_REQ_ADDR + 4, 0xFF01);
+    wwrite(RECYCLED_REQ_ADDR + 6, 0xFF02);
+    wwrite(RECYCLED_REQ_ADDR + 8, UID_GANTRITHOR);
+
+    // 2) 훈련 대상 5종의 units.dat[43] 오프셋과 시연용 units.dat[42] 생산시간 동기 설정
+    for (var i = 0; i < TRAIN_COUNT; i++) {
+        const uid = TRAIN_UIDS[i];
+        wwrite(UNITS_REQ_OFFSET + uid * 2, RECYCLED_REQ_WORD);
+        wwrite(UNITS_BUILD_TIME + uid * 2, DEMO_TIMES[i]);
+    }
+
+    // 3) CImage VAR(0x52F600)에 CMD 0x21 없이 pos 1..9 오름차순 명령 카드 구축
+    writeVarButton(BUF_CARRIER_FACTORY + 0,   1, 228, COND_ALWAYS,      ACT_CARRIER_MOVE, 0,                 0,                 664, 0);
+    writeVarButton(BUF_CARRIER_FACTORY + 20,  2, 229, COND_ALWAYS,      ACT_CARRIER_STOP, 0,                 0,                 665, 0);
+    writeVarButton(BUF_CARRIER_FACTORY + 40,  3, 230, COND_CARRIER_ATK, ACT_CARRIER_ATK,  0,                 0,                 666, 759);
+    writeVarButton(BUF_CARRIER_FACTORY + 60,  4, 254, COND_ALWAYS,      ACT_PATROL,       0,                 0,                 667, 0);
+    writeVarButton(BUF_CARRIER_FACTORY + 80,  5, 255, COND_ALWAYS,      ACT_HOLD,         0,                 0,                 668, 0);
+    writeVarButton(BUF_CARRIER_FACTORY + 100, 6, 65,  COND_TRAIN_REQ,   ACT_TRAIN_UNIT,   UID_ZEALOT,        UID_ZEALOT,        600, 0);
+    writeVarButton(BUF_CARRIER_FACTORY + 120, 7, 5,   COND_TRAIN_REQ,   ACT_TRAIN_UNIT,   UID_TANK,          UID_TANK,          591, 704);
+    writeVarButton(BUF_CARRIER_FACTORY + 140, 8, 12,  COND_TRAIN_REQ,   ACT_TRAIN_UNIT,   UID_BATTLECRUISER, UID_BATTLECRUISER, 596, 707);
+    writeVarButton(BUF_CARRIER_FACTORY + 160, 9, 236, COND_CANCEL_QUEUE,ACT_CANCEL_QUEUE, 0,                 254,               693, 0);
+
+    bindButtonSet(UID_CARRIER,    9, BUF_CARRIER_FACTORY);
+    bindButtonSet(UID_GANTRITHOR, 9, BUF_CARRIER_FACTORY);
+
+    factoryInstalled = 1;
+    flushCommandCard();
+    return 1;
+}
+
+// 가드 5: 전역 DAT(unit_req_table, units.dat[43]/[42], s_button[72/82], images.dat[3][112]) 일괄 복원
+function restoreOriginals() {
+    if (originalsSaved == 0) return 0;
+    for (var i = 0; i < 5; i++) {
+        wwrite(RECYCLED_REQ_ADDR + i * 2, bkReqWords[i]);
+    }
+    for (var i = 0; i < TRAIN_COUNT; i++) {
+        const uid = TRAIN_UIDS[i];
+        wwrite(UNITS_REQ_OFFSET + uid * 2, bkReqOffsets[i]);
+        wwrite(UNITS_BUILD_TIME + uid * 2, bkBuildTimes[i]);
+    }
+    for (var i = 0; i < FACTORY_SET_COUNT; i++) {
+        const row = S_BUTTON_BASE + FACTORY_SETS[i] * 12;
+        dwwrite(row + 0, bkSetCnt[i]);
+        dwwrite(row + 4, bkSetPtr[i]);
+        dwwrite(row + 8, bkSetConn[i]);
+    }
+    bwrite(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER, bkCarrierFullIsc);
+    factoryInstalled = 0;
+    flushCommandCard();
+    return 1;
+}
+
+// 0x5142D8 == 0xFFFF 경계, 프로브 메뉴(0x516D08) 45 DWORD 체크섬, images.dat[3][112] 복원 상태 확인
+function isProbeAndBoundaryIntact() {
+    if (originalsSaved == 0) return 0;
+    if (wread(RECYCLED_REQ_END_ADDR) != 0xFFFF) return 0;
+    if (bread(IMAGES_USE_FULL_ISCRIPT + IMG_CARRIER) != bkCarrierFullIsc) return 0;
+    if (probeMenuChecksum() != bkProbeChecksum) return 0;
+    const probeRow = S_BUTTON_BASE + SET_PROBE_BUILD * 12;
+    if (dwread(probeRow + 0) != bkProbeRow[0]) return 0;
+    if (dwread(probeRow + 4) != bkProbeRow[1]) return 0;
+    if (dwread(probeRow + 8) != bkProbeRow[2]) return 0;
+    return 1;
+}
+
+function isOriginalsRestored() {
+    if (originalsSaved == 0) return 0;
+    if (isProbeAndBoundaryIntact() == 0) return 0;
+    for (var i = 0; i < 5; i++) {
+        if (wread(RECYCLED_REQ_ADDR + i * 2) != bkReqWords[i]) return 0;
+    }
+    for (var i = 0; i < TRAIN_COUNT; i++) {
+        const uid = TRAIN_UIDS[i];
+        if (wread(UNITS_REQ_OFFSET + uid * 2) != bkReqOffsets[i]) return 0;
+        if (wread(UNITS_BUILD_TIME + uid * 2) != bkBuildTimes[i]) return 0;
+    }
+    for (var i = 0; i < FACTORY_SET_COUNT; i++) {
+        const row = S_BUTTON_BASE + FACTORY_SETS[i] * 12;
+        if (dwread(row + 0) != bkSetCnt[i]) return 0;
+        if (dwread(row + 4) != bkSetPtr[i]) return 0;
+        if (dwread(row + 8) != bkSetConn[i]) return 0;
+    }
+    return 1;
+}

@@ -1,0 +1,312 @@
+// 와이어프레임 GRP 헤더 228 확장과 선두 RLE 블록 대피
+// GrpWire.grp(다중선택 칸)와 TranWire.grp(수송 칸) 합성 버퍼는 프레임 수가 131, 106뿐이라
+// 그보다 큰 번호의 유닛이 이 칸에 그려지면 버퍼 밖을 읽는다. 프레임 수를 228로 늘리면 헤더 끝이
+// 0x0726까지 밀려 선두 RLE 블록 2개를 덮으므로, 그 블록을 버퍼 안 여유 슬롯으로 먼저 옮기고
+// 참조 프레임을 새 위치로 돌린 뒤 신규 슬롯을 채우고, 프레임 수는 맨 마지막에 쓴다.
+// 두 버퍼는 동기 계산 밖이라 창마다 따로 써도 된다. 포인터 칸 자체에는 쓰지 않는다.
+
+const GRPWIRE_PTR     = 0x68C1FC; // GrpWire.grp 합성 버퍼 시작 주소 (읽기 전용 칸)
+const TRANWIRE_PTR    = 0x68C1F4; // TranWire.grp 합성 버퍼 시작 주소 (읽기 전용 칸)
+const SPACE_REQUIRED  = 0x664410; // units.dat[47] 수송 칸 크기, 1B x 228
+const LOCAL_PLAYER_ID = 0x512684; // 로컬 플레이어 번호 (하위 1바이트)
+
+const FRAMES_FULL = 228;
+const HEADER_END  = 0x0726; // 6 + 228 * 8
+const GRP_FRAMES  = 131;    // GrpWire 원래 프레임 수 (헤더 끝 0x041E)
+const TRAN_FRAMES = 106;    // TranWire 원래 프레임 수 (헤더 끝 0x0356)
+
+// 헤더 확장에 덮이는 선두 블록과 대피처 (버퍼 시작 기준 위치)
+const BLOCK0_SIZE = 623; // 마린 블록
+const BLOCK1_SIZE = 497; // 고스트 블록
+const GRP_HEAD0   = 0x041E;
+const GRP_HEAD1   = 0x068D;
+const GRP_EVAC0   = 0x3A2F; // 원래 33번(스캐너 스윕) 623B 슬롯
+const GRP_EVAC1   = 0x2FD8; // 원래 21번(톰 카잔스키) 670B 슬롯
+const TRAN_HEAD0  = 0x0356;
+const TRAN_HEAD1  = 0x05C5;
+const TRAN_EVAC0  = 0x2A60; // 원래 17번, 21번 1380B 슬롯
+const TRAN_EVAC1  = 0x2CCF; // 0x2A60 + 623
+
+var evacSumGrp0 = 0;
+var evacSumGrp1 = 0;
+var evacSumTran0 = 0;
+var evacSumTran1 = 0;
+
+// 엔트리 데이터 위치가 4의 배수 + 2 자리라 전부 1바이트 단위로 읽고 쓴다.
+function readU16LE(addr) {
+    return bread(addr) + (bread(addr + 1) << 8);
+}
+
+function writeU16LE(addr, v) {
+    bwrite(addr, v & 0xFF);
+    bwrite(addr + 1, (v >> 8) & 0xFF);
+}
+
+function readU32LE(addr) {
+    var v = bread(addr);
+    v += bread(addr + 1) << 8;
+    v += bread(addr + 2) << 16;
+    v += bread(addr + 3) << 24;
+    return v;
+}
+
+function writeU32LE(addr, v) {
+    bwrite(addr, v & 0xFF);
+    bwrite(addr + 1, (v >> 8) & 0xFF);
+    bwrite(addr + 2, (v >> 16) & 0xFF);
+    bwrite(addr + 3, (v >> 24) & 0xFF);
+}
+
+// 바이트 복사, 복사한 바이트 합을 돌려준다.
+function copyBytes(dst, src, n) {
+    var sum = 0;
+    for (var i = 0 ; i < n ; i++) {
+        var b = bread(src + i);
+        bwrite(dst + i, b);
+        sum += b;
+    }
+    return sum;
+}
+
+function sumBytes(src, n) {
+    var sum = 0;
+    for (var i = 0 ; i < n ; i++) {
+        sum += bread(src + i);
+    }
+    return sum;
+}
+
+// 프레임 엔트리 8B: x, y, w, h, 데이터 위치(u32)
+function entryAddr(base, uid) {
+    return base + 6 + uid * 8;
+}
+
+function readDataOffset(base, uid) {
+    return readU32LE(entryAddr(base, uid) + 4);
+}
+
+function setDataOffset(base, uid, off) {
+    writeU32LE(entryAddr(base, uid) + 4, off);
+}
+
+// 위치만 바꾸면 크기가 달라 디코딩이 깨지므로 8B를 통째로 복사한다.
+function copyEntry(base, dst, src) {
+    copyBytes(entryAddr(base, dst), entryAddr(base, src), 8);
+}
+
+function entriesEqual(base, a, b) {
+    const ea = entryAddr(base, a);
+    const eb = entryAddr(base, b);
+    for (var i = 0 ; i < 8 ; i++) {
+        if (bread(ea + i) != bread(eb + i)) return 0;
+    }
+    return 1;
+}
+
+// 실측과 같은 원판 배치일 때만 대피한다.
+function isOriginalLayout(gw, tw) {
+    if (readU16LE(gw) != GRP_FRAMES || readU16LE(tw) != TRAN_FRAMES) return 0;
+    if (readDataOffset(gw, 0) != GRP_HEAD0 || readDataOffset(gw, 1) != GRP_HEAD1) return 0;
+    if (readDataOffset(gw, 33) != GRP_EVAC0 || readDataOffset(gw, 21) != GRP_EVAC1) return 0;
+    if (readDataOffset(gw, 8) != 0x154A) return 0;
+    if (readDataOffset(tw, 0) != TRAN_HEAD0 || readDataOffset(tw, 1) != TRAN_HEAD1) return 0;
+    if (readDataOffset(tw, 17) != TRAN_EVAC0 || readDataOffset(tw, 21) != TRAN_EVAC0) return 0;
+    if (readDataOffset(tw, 3) != 0x0C21) return 0;
+    return 1;
+}
+
+// 테마 0: 테란 건물 와이어프레임, 테마 1: 프로토스와 저그 유닛 와이어프레임
+function grpWireSource(uid, theme) {
+    if (theme == 1) {
+        if (uid <= 153) return 39;
+        if (uid == 156) return 64;
+        if (uid == 160) return 65;
+        if (uid == 154 || uid >= 176) return 68;
+        return 66;
+    }
+    if (uid == 131 || uid == 154) return 106;
+    if (uid <= 153) {
+        if ((uid & 1) == 0) return 111;
+        return 106;
+    }
+    if (uid == 156) return 116;
+    if (uid == 160) return 113;
+    if (uid <= 175) return 114;
+    return 122;
+}
+
+// 수송 칸 박스 크기는 실려 있는 유닛의 units.dat[47]을 따르므로 같은 크기 유닛을 고른다.
+function tranWireSource(uid, theme) {
+    if (theme == 1) {
+        if (uid == 154) return 66;
+        if (uid == 160) return 65;
+        if (uid == 216 || uid == 219) return 41;
+        return 64;
+    }
+    if (uid == 154) return 5;
+    if (uid == 160) return 2;
+    if (uid == 156) return 0;
+    return 7;
+}
+
+function writeGrpHighEntries(gw, theme) {
+    for (var uid = GRP_FRAMES ; uid < FRAMES_FULL ; uid++) {
+        copyEntry(gw, uid, grpWireSource(uid, theme));
+    }
+}
+
+function writeTranHighEntries(tw, theme) {
+    for (var uid = TRAN_FRAMES ; uid < FRAMES_FULL ; uid++) {
+        copyEntry(tw, uid, tranWireSource(uid, theme));
+    }
+}
+
+// 대피처의 원래 주인은 같은 그림의 다른 엔트리로, 선두 블록을 쓰던 프레임은 대피처로 돌린다.
+function redirectGrpWire(gw) {
+    copyEntry(gw, 21, 8);
+    setDataOffset(gw, 0, GRP_EVAC0);
+    copyEntry(gw, 33, 0);
+    setDataOffset(gw, 1, GRP_EVAC1);
+    setDataOffset(gw, 99, GRP_EVAC1);
+    setDataOffset(gw, 100, GRP_EVAC1);
+    setDataOffset(gw, 104, GRP_EVAC1);
+}
+
+function redirectTranWire(tw) {
+    copyEntry(tw, 17, 3);
+    copyEntry(tw, 21, 3);
+    setDataOffset(tw, 0, TRAN_EVAC0);
+    setDataOffset(tw, 1, TRAN_EVAC1);
+    setDataOffset(tw, 88, TRAN_EVAC1);
+    setDataOffset(tw, 99, TRAN_EVAC1);
+    setDataOffset(tw, 100, TRAN_EVAC1);
+    setDataOffset(tw, 104, TRAN_EVAC1);
+}
+
+// 창마다 1회. 대피, 참조 이전, 신규 슬롯 기록, 프레임 수 기록 순서를 바꾸지 않는다.
+function unlockWireframes228() {
+    const gw = dwread(GRPWIRE_PTR);
+    const tw = dwread(TRANWIRE_PTR);
+    if (gw == 0 || tw == 0) return 0;
+    if (readU16LE(gw) == FRAMES_FULL && readU16LE(tw) == FRAMES_FULL) return 1;
+    if (isOriginalLayout(gw, tw) == 0) return 0;
+
+    // 1. 헤더 확장에 덮일 선두 블록 4개를 대피처로 복사
+    evacSumGrp0 = copyBytes(gw + GRP_EVAC0, gw + GRP_HEAD0, BLOCK0_SIZE);
+    evacSumGrp1 = copyBytes(gw + GRP_EVAC1, gw + GRP_HEAD1, BLOCK1_SIZE);
+    evacSumTran0 = copyBytes(tw + TRAN_EVAC0, tw + TRAN_HEAD0, BLOCK0_SIZE);
+    evacSumTran1 = copyBytes(tw + TRAN_EVAC1, tw + TRAN_HEAD1, BLOCK1_SIZE);
+
+    // 2. 대피처 원래 주인과 선두 블록 참조 프레임을 새 위치로
+    redirectGrpWire(gw);
+    redirectTranWire(tw);
+
+    // 3. 신규 슬롯 전부를 유효 엔트리로 채운다
+    writeGrpHighEntries(gw, 0);
+    writeTranHighEntries(tw, 0);
+
+    // 4. 프레임 수는 맨 마지막에 쓴다
+    writeU16LE(gw, FRAMES_FULL);
+    writeU16LE(tw, FRAMES_FULL);
+    return 1;
+}
+
+function isWireframeUnlocked() {
+    const gw = dwread(GRPWIRE_PTR);
+    const tw = dwread(TRANWIRE_PTR);
+    if (gw == 0 || tw == 0) return 0;
+    if (readU16LE(gw) != FRAMES_FULL || readU16LE(tw) != FRAMES_FULL) return 0;
+    return 1;
+}
+
+// 아래 테마 함수는 확장이 끝난 뒤에만 쓰고, 로컬 분기 안에서 불러도 된다.
+function applyGrpWireTheme(theme) {
+    if (isWireframeUnlocked() == 0) return 0;
+    writeGrpHighEntries(dwread(GRPWIRE_PTR), theme);
+    return 1;
+}
+
+function applyTranWireTheme(theme) {
+    if (isWireframeUnlocked() == 0) return 0;
+    writeTranHighEntries(dwread(TRANWIRE_PTR), theme);
+    return 1;
+}
+
+function setHighUidTheme(theme) {
+    if (applyGrpWireTheme(theme) == 0) return 0;
+    return applyTranWireTheme(theme);
+}
+
+// targetPlayer(0..7) 창에서만 테마를 바꾼다.
+function setHighUidThemeForPlayer(targetPlayer, theme) {
+    if ((dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF) != targetPlayer) return 0;
+    return setHighUidTheme(theme);
+}
+
+// 전역 DAT. 모든 창이 같은 프레임에 같은 값을 쓴다. 1=32x32, 2=32x64, 4=64x64 박스
+function setTransportSlotSize(uid, space) {
+    if (uid >= FRAMES_FULL) return 0;
+    if (space != 1 && space != 2 && space != 4) return 0;
+    bwrite(SPACE_REQUIRED + uid, space);
+    return 1;
+}
+
+// 대피 결과 6항목 마스크, 전부 맞으면 63
+function verifyEvacuatedBlocks() {
+    const gw = dwread(GRPWIRE_PTR);
+    const tw = dwread(TRANWIRE_PTR);
+    if (gw == 0 || tw == 0) return 0;
+    var mask = 0;
+    const g0 = entryAddr(gw, 0);
+    if (readDataOffset(gw, 0) == GRP_EVAC0 && bread(g0 + 2) == 20 && bread(g0 + 3) == 32) {
+        if (entriesEqual(gw, 33, 0) == 1) mask += 1;
+    }
+    const g1 = entryAddr(gw, 1);
+    if (readDataOffset(gw, 1) == GRP_EVAC1 && bread(g1 + 2) == 23 && bread(g1 + 3) == 30) {
+        if (readDataOffset(gw, 99) == GRP_EVAC1 && readDataOffset(gw, 100) == GRP_EVAC1) {
+            if (readDataOffset(gw, 104) == GRP_EVAC1) mask += 2;
+        }
+    }
+    if (readDataOffset(gw, 21) == 0x154A && entriesEqual(gw, 21, 8) == 1) mask += 4;
+    const t0 = entryAddr(tw, 0);
+    if (readDataOffset(tw, 0) == TRAN_EVAC0 && bread(t0 + 2) == 20 && bread(t0 + 3) == 32) mask += 8;
+    if (readDataOffset(tw, 1) == TRAN_EVAC1 && readDataOffset(tw, 88) == TRAN_EVAC1) {
+        if (readDataOffset(tw, 99) == TRAN_EVAC1 && readDataOffset(tw, 100) == TRAN_EVAC1) {
+            if (readDataOffset(tw, 104) == TRAN_EVAC1) mask += 16;
+        }
+    }
+    if (readDataOffset(tw, 17) == 0x0C21 && entriesEqual(tw, 17, 3) == 1) {
+        if (entriesEqual(tw, 21, 3) == 1) mask += 32;
+    }
+    return mask;
+}
+
+// 대피 블록 4개의 바이트 합이 복사 직후 값과 같으면 1
+function verifyEvacuatedChecksum() {
+    if (isWireframeUnlocked() == 0) return 0;
+    const gw = dwread(GRPWIRE_PTR);
+    const tw = dwread(TRANWIRE_PTR);
+    if (sumBytes(gw + GRP_EVAC0, BLOCK0_SIZE) != evacSumGrp0) return 0;
+    if (sumBytes(gw + GRP_EVAC1, BLOCK1_SIZE) != evacSumGrp1) return 0;
+    if (sumBytes(tw + TRAN_EVAC0, BLOCK0_SIZE) != evacSumTran0) return 0;
+    if (sumBytes(tw + TRAN_EVAC1, BLOCK1_SIZE) != evacSumTran1) return 0;
+    return 1;
+}
+
+// 신규 슬롯 전부가 크기 0이 아니고 헤더 밖 블록을 가리키면 1
+function verifyAllHighEntries() {
+    if (isWireframeUnlocked() == 0) return 0;
+    const gw = dwread(GRPWIRE_PTR);
+    const tw = dwread(TRANWIRE_PTR);
+    for (var uid = GRP_FRAMES ; uid < FRAMES_FULL ; uid++) {
+        const e = entryAddr(gw, uid);
+        if (bread(e + 2) == 0 || bread(e + 3) == 0) return 0;
+        if (readU32LE(e + 4) < HEADER_END) return 0;
+    }
+    for (var uid2 = TRAN_FRAMES ; uid2 < FRAMES_FULL ; uid2++) {
+        const e2 = entryAddr(tw, uid2);
+        if (bread(e2 + 2) == 0 || bread(e2 + 3) == 0) return 0;
+        if (readU32LE(e2 + 4) < HEADER_END) return 0;
+    }
+    return 1;
+}

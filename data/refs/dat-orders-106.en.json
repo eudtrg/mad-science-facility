@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-106","table":"orders","index":106,"name":"Completing Archon Summon","does":"Finishes the Archon merge. When the timer runs out, plays the warp-in animation, and when the animation ends, treats the unit as completed","ends":"When the animation ends, queues the units.dat Human Init Action and goes on to the next order","runs":"every frame"}

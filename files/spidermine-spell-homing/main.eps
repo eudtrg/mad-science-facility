@@ -1,0 +1,504 @@
+// spidermine-spell-homing 체험형 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+// --- 공용 원자 조각 (tools/kit/eps_kit.py: box_loc, spawn, alive, camera, key_edge) ---
+// 중심 (x, y) 기준 반경 r 사각형 로케이션 설정
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+// P1..P8(인덱스 0..7) 전용: CreateUnit 직전 포인터 확보 및 생성 실패 시 0 반환
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 중립(P12) 안전 생성: P1 생성 후 해당 로케이션 1기만 P12로 이관 및 무적
+function spawnNeutral(loc, uid, x, y) {
+    const u = spawnPtr(loc, uid, P1, x, y);
+    if (u == 0) return 0;
+    GiveUnits(1, uid, P1, loc, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+    SetInvincibility(Enable, uid, P12, loc);
+    return u;
+}
+
+// CUnit 포인터 생존 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 동기 좌표 (x, y)로 각 클라이언트의 시점 이동 (호출 전 현재 플레이어 복원)
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (1인 체험 main.eps 시연 전용, tech.eps 금지)
+const KEY_Q = 0x51;
+const KEY_W = 0x57;
+const KEY_E = 0x45;
+const KEY_R = 0x52;
+const KEY_STRESS = 0x7B; // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1; // 최근 눌린 슬롯 (0..7, -1=없음)
+var keyFlashTick = 0;  // 18프레임(약 0.75초) 동안 해당 키만 초록(\x07) 하이라이트
+
+// 누른 순간 1프레임만 1 반환 (slot 0..7, 꾹 눌러도 중복 발동 방지)
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+// 매 프레임 1회 호출: 0.75초 뒤 하이라이트 해제 / 테스트 press F12 스트레스 점화
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+// --- 시연 무대 상수 및 상태 ---
+const PAD_X = 816;
+const PAD_Y = 960;
+
+const lingX = [1076, 1096, 1096, 1096, 1116, 1116];
+const lingY = [896,  878,  896,  914,  887,  905];
+const goonX = [1076, 1110, 1110];
+const goonY = [1024, 1006, 1042];
+
+const lings = EUDArray(6);
+const goons = EUDArray(3);
+
+// 동시 발사 마인 기폭 추적 풀 (최대 8기)
+const activeMine = EUDArray(8);
+const activeKind = EUDArray(8);
+const activeBoom = EUDArray(8);
+
+var t = 0;
+var selectedWarhead = T.WARHEAD_STORM;
+var stormBooms = 0;
+var stasisBooms = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 기본 시연 미실행)
+var stressTick = 0;
+var stressMask = 0;
+var obsStress1 = 0;
+var obsStress2 = 0;
+var obsStress3 = 0;
+var obsStress4 = 0;
+
+var s1Mine = 0;
+var s1Tgt = 0;
+var s1Wit = 0;
+var s1Launch = 0;
+var s1MidChase = 0;
+var s1TgtCleared = 0;
+var s1WitAliveAt7 = 0;
+var s1Detonated = 0;
+var s1SelfDied = 0;
+var s1StormHit = 0;
+
+var s2Mine = 0;
+var s2Tgt = 0;
+var s2Launch = 0;
+var s2MidChase = 0;
+var s2BadBoom = 0;
+var s2BadFreeze = 0;
+
+var s3GuardOk = 0;
+var s3PosMine = 0;
+var s3PosLaunch = 0;
+var s3PosDet = 0;
+
+var s4DatOk = 0;
+var s4Mine = 0;
+var s4Goon = 0;
+var s4BurrowGuard = 0;
+var s4GoonSpawned = 0;
+var s4VanillaBoom = 0;
+
+// 비무장 표적 제자리 고정 (Order 23: 피격 시 도주·산개 방지, 스테이시스 동결 중에는 미간섭)
+function holdPassiveTarget(u) {
+    if (isAlive(u) == 0) return;
+    if (bread(u + 0x119) != 0) return;
+    if (bread(u + 0x4D) != 23) {
+        bwrite(u + 0x4D, 23);
+        bwrite(u + 0x4E, 0);
+        dwwrite(u + 0x5C, 0);
+        dwwrite(u + 0x7C, 0);
+    }
+    bwrite(u + 0x55, 30);
+}
+
+function spawnLings() {
+    for (var i = 0; i < 6; i++) {
+        lings[i] = spawnPtr($L("Location 1"), 37, P2, lingX[i], lingY[i]);
+        holdPassiveTarget(lings[i]);
+    }
+}
+
+function spawnGoons() {
+    for (var i = 0; i < 3; i++) {
+        goons[i] = spawnPtr($L("Location 1"), 66, P2, goonX[i], goonY[i]);
+        holdPassiveTarget(goons[i]);
+    }
+}
+
+function countLiveLings() {
+    var n = 0;
+    for (var i = 0; i < 6; i++) {
+        if (isAlive(lings[i]) == 1) n += 1;
+    }
+    return n;
+}
+
+function countFrozenGoons() {
+    var n = 0;
+    for (var i = 0; i < 3; i++) {
+        const g = goons[i];
+        if (isAlive(g) == 1 && bread(g + 0x119) != 0) n += 1;
+    }
+    return n;
+}
+
+function pickStormTarget() {
+    for (var i = 0; i < 6; i++) {
+        if (isAlive(lings[i]) == 1) return lings[i];
+    }
+    spawnLings();
+    return lings[0];
+}
+
+function pickStasisTarget() {
+    for (var i = 0; i < 3; i++) {
+        if (isAlive(goons[i]) == 1) return goons[i];
+    }
+    spawnGoons();
+    return goons[0];
+}
+
+function registerActiveMine(m, w) {
+    for (var i = 0; i < 8; i++) {
+        if (activeMine[i] == 0) {
+            activeMine[i] = m;
+            activeKind[i] = w;
+            activeBoom[i] = 0;
+            return;
+        }
+    }
+    activeMine[0] = m;
+    activeKind[0] = w;
+    activeBoom[0] = 0;
+}
+
+function pollActiveMines() {
+    for (var i = 0; i < 8; i++) {
+        const m = activeMine[i];
+        if (m != 0) {
+            if (activeBoom[i] == 0 && T.isSpellMineDetonating(m) == 1) {
+                activeBoom[i] = 1;
+                if (activeKind[i] == T.WARHEAD_STORM) stormBooms += 1;
+                else if (activeKind[i] == T.WARHEAD_STASIS) stasisBooms += 1;
+            }
+            if (isAlive(m) == 0) {
+                activeMine[i] = 0;
+                activeKind[i] = 0;
+                activeBoom[i] = 0;
+            }
+        }
+    }
+}
+
+function launchFromPad() {
+    var tgt = 0;
+    if (selectedWarhead == T.WARHEAD_STORM) {
+        tgt = pickStormTarget();
+    } else {
+        tgt = pickStasisTarget();
+    }
+    if (tgt == 0) return;
+
+    const m = spawnPtr($L("Location 1"), T.UNIT_SPIDER_MINE, P1, PAD_X, PAD_Y);
+    if (m == 0) return;
+    if (T.launchSpellMine(m, tgt) == 1) {
+        registerActiveMine(m, selectedWarhead);
+    }
+}
+
+function resetStageTargets() {
+    RemoveUnit(37, P2);
+    RemoveUnit(66, P2);
+    spawnLings();
+    spawnGoons();
+}
+
+function onPluginStart() {
+    // 1) 오더 65 탄두 슬롯 활성화 (초기 탄두: 사이오닉 스톰)
+    T.setWarheadWeapon(T.WARHEAD_STORM);
+    selectedWarhead = T.WARHEAD_STORM;
+
+    // 2) 시연 전용 보정: 표적(저글링/드라군) 비무장 처리로 추적 마인 조기 요격 방지
+    bwrite(0x6636B8 + 37, 130);
+    bwrite(0x6636B8 + 66, 130);
+    bwrite(0x6616E0 + 66, 130);
+
+    // 3) 무대 시야 확보 + 좌측 발사 거점(중립 테란 비콘) + 우상단 저글링 6기 + 우하단 드라군 3기
+    spawnPtr($L("Location 1"), 101, P1, 960, 960);
+    spawnNeutral($L("Location 1"), $U("Terran Beacon"), PAD_X, PAD_Y);
+    spawnLings();
+    spawnGoons();
+
+    // 카메라 중앙 고정 (상단 124px 여백 + 하단 HUD 여백 확보)
+    lookAt($L("Location 1"), 960, 940);
+}
+
+// 스트레스 검증 4종 (테스트 press F12 -> Deaths P8 219 = 1 전용)
+function tickStress() {
+    if (Deaths(P8, Exactly, 0, 219)) return;
+    stressTick += 1;
+
+    // 스트레스 1: 추적 중 표적 즉사 (280px 스톰 마인 출격 4f 후 표적 KillUnit -> 마지막 좌표 도달 및 스톰 기폭/자폭)
+    if (stressTick == 2) {
+        T.setWarheadWeapon(T.WARHEAD_STORM);
+        s1Tgt = spawnPtr($L("Location 1"), 37, P2, 600, 1440);
+        s1Wit = spawnPtr($L("Location 1"), 37, P2, 632, 1440);
+        holdPassiveTarget(s1Tgt);
+        holdPassiveTarget(s1Wit);
+        s1Mine = spawnPtr($L("Location 1"), T.UNIT_SPIDER_MINE, P1, 320, 1440);
+        if (s1Mine != 0 && s1Tgt != 0) {
+            s1Launch = T.launchSpellMine(s1Mine, s1Tgt);
+        }
+    }
+    if (stressTick >= 3 && stressTick <= 75) {
+        holdPassiveTarget(s1Tgt);
+        holdPassiveTarget(s1Wit);
+    }
+    if (stressTick == 6 && s1Mine != 0 && s1Tgt != 0) {
+        if (isAlive(s1Mine) == 1 && bread(s1Mine + 0x4D) == T.ORDER_HOMING_WARHEAD && bread(s1Mine + 0x4E) < 6) {
+            s1MidChase = 1;
+        }
+        boxLoc($L("Location 2"), wread(s1Tgt + 0x28), wread(s1Tgt + 0x2A), 12);
+        KillUnitAt(1, 37, $L("Location 2"), P2);
+    }
+    if (stressTick == 7 && s1Mine != 0) {
+        if (isAlive(s1Tgt) == 0 && dwread(s1Mine + 0x5C) == 0) s1TgtCleared = 1;
+        if (isAlive(s1Wit) == 1) s1WitAliveAt7 = 1;
+    }
+    if (stressTick >= 7 && stressTick <= 74 && s1Mine != 0) {
+        if (s1Detonated == 0 && T.isSpellMineDetonating(s1Mine) == 1) s1Detonated = 1;
+        if (s1Detonated == 1 && isAlive(s1Mine) == 0) s1SelfDied = 1;
+        if (s1Detonated == 1 && isAlive(s1Wit) == 0) s1StormHit = 1;
+    }
+    if (stressTick == 75) {
+        if (
+            s1Launch == 1 && s1MidChase == 1 && s1TgtCleared == 1 &&
+            s1WitAliveAt7 == 1 && s1Detonated == 1 && s1SelfDied == 1 && s1StormHit == 1
+        ) {
+            obsStress1 = 1;
+            stressMask |= 1;
+        }
+    }
+
+    // 스트레스 2: 추적 중 마인 즉사 (스테이시스 마인 출격 3f 후 마인 KillUnit -> 크래시/조기 기폭/고아 스프라이트 0건)
+    if (stressTick == 78) {
+        T.setWarheadWeapon(T.WARHEAD_STASIS);
+        s2Tgt = spawnPtr($L("Location 1"), 66, P2, 600, 1560);
+        holdPassiveTarget(s2Tgt);
+        s2Mine = spawnPtr($L("Location 1"), T.UNIT_SPIDER_MINE, P1, 320, 1560);
+        if (s2Mine != 0 && s2Tgt != 0) {
+            s2Launch = T.launchSpellMine(s2Mine, s2Tgt);
+        }
+    }
+    if (stressTick >= 79 && stressTick <= 106) {
+        holdPassiveTarget(s2Tgt);
+    }
+    if (stressTick == 81 && s2Mine != 0) {
+        if (isAlive(s2Mine) == 1 && bread(s2Mine + 0x4D) == T.ORDER_HOMING_WARHEAD && bread(s2Mine + 0x4E) < 6) {
+            s2MidChase = 1;
+        }
+        boxLoc($L("Location 2"), wread(s2Mine + 0x28), wread(s2Mine + 0x2A), 24);
+        KillUnitAt(1, T.UNIT_SPIDER_MINE, $L("Location 2"), P1);
+    }
+    if (stressTick >= 81 && stressTick <= 105 && s2Mine != 0) {
+        if (T.isSpellMineDetonating(s2Mine) == 1) s2BadBoom = 1;
+        if (isAlive(s2Tgt) == 1 && bread(s2Tgt + 0x119) != 0) s2BadFreeze = 1;
+    }
+    if (stressTick == 106) {
+        if (
+            s2Launch == 1 && s2MidChase == 1 && isAlive(s2Mine) == 0 &&
+            dwread(s2Mine + 0x0C) == 0 && s2BadBoom == 0 && s2BadFreeze == 0 &&
+            isAlive(s2Tgt) == 1 && bread(s2Tgt + 0x119) == 0
+        ) {
+            obsStress2 = 1;
+            stressMask |= 2;
+        }
+    }
+
+    // 스트레스 3: 위험/무발동 무기 ID 차단 (105/106/57/55/130) + 지점 발사(launchSpellMineToPos) 검증
+    if (stressTick == 108) {
+        const b105 = T.setWarheadWeapon(105);
+        const b106 = T.setWarheadWeapon(106);
+        const b57  = T.setWarheadWeapon(57);
+        const b55  = T.setWarheadWeapon(55);
+        const b130 = T.setWarheadWeapon(130);
+        const badNull = T.launchSpellMine(0, s2Tgt);
+        const badPos  = T.launchSpellMineToPos(0, 480, 1560);
+        if (
+            b105 == 0 && b106 == 0 && b57 == 0 && b55 == 0 && b130 == 0 &&
+            badNull == 0 && badPos == 0 &&
+            T.getWarheadWeapon() == T.WARHEAD_STASIS &&
+            bread(T.ORD_USE_WEP_TGT + T.ORDER_HOMING_WARHEAD) == 0
+        ) {
+            s3GuardOk = 1;
+        }
+        s3PosMine = spawnPtr($L("Location 1"), T.UNIT_SPIDER_MINE, P1, 400, 1560);
+        if (s3PosMine != 0) {
+            s3PosLaunch = T.launchSpellMineToPos(s3PosMine, 480, 1560);
+        }
+    }
+    if (stressTick >= 109 && stressTick <= 135 && s3PosMine != 0) {
+        if (s3PosDet == 0 && T.isSpellMineDetonating(s3PosMine) == 1) s3PosDet = 1;
+    }
+    if (stressTick == 136) {
+        if (s3GuardOk == 1 && s3PosLaunch == 1 && s3PosDet == 1 && isAlive(s3PosMine) == 0) {
+            obsStress3 = 1;
+            stressMask |= 4;
+        }
+    }
+
+    // 스트레스 4: DAT 원복 + 매설 마인 발사 차단 가드 + 원판 Order 20 일반 스파이더 마인 정상 기폭
+    if (stressTick == 138) {
+        const r1 = T.restoreWarheadSlot();
+        const r2 = T.restoreWarheadSlot();
+        if (
+            r1 == 1 && r2 == 0 &&
+            bread(T.ORD_USE_WEP_TGT + T.ORDER_HOMING_WARHEAD) == 1 &&
+            bread(T.ORD_WEAPON + T.ORDER_HOMING_WARHEAD) == 130
+        ) {
+            s4DatOk = 1;
+        }
+        spawnPtr($L("Location 1"), 101, P1, 424, 1680);
+        s4Mine = spawnPtr($L("Location 1"), T.UNIT_SPIDER_MINE, P1, 400, 1680);
+    }
+    if (stressTick >= 139 && stressTick <= 380 && s4Mine != 0 && obsStress4 == 0) {
+        // 매설 진입(Order 20 state >= 2, 매설 잠금 비트) 확인 후 비발사 가드 검증 및 적 드라군 배치
+        if (s4GoonSpawned == 0 && isAlive(s4Mine) == 1) {
+            if (bread(s4Mine + 0x4D) == T.ORDER_SPIDER_MINE && (dwread(s4Mine + 0xDC) & T.STATUS_BURROW_LOCK) != 0) {
+                if (T.isLaunchableSpiderMine(s4Mine) == 0) s4BurrowGuard = 1;
+                s4Goon = spawnPtr($L("Location 1"), 66, P2, 448, 1680);
+                holdPassiveTarget(s4Goon);
+                s4GoonSpawned = 1;
+            }
+        }
+        if (s4GoonSpawned == 1) {
+            holdPassiveTarget(s4Goon);
+            if (isAlive(s4Mine) == 0 && isAlive(s4Goon) == 1) {
+                const hpSum = dwread(s4Goon + 0x08) + dwread(s4Goon + 0x60);
+                if (hpSum < 120 * 256) {
+                    s4VanillaBoom = 1;
+                }
+            }
+        }
+        if (s4DatOk == 1 && s4BurrowGuard == 1 && s4VanillaBoom == 1) {
+            obsStress4 = 1;
+            stressMask |= 8;
+            stressMask |= 16;
+        }
+    }
+    if (stressTick == 380 && (stressMask & 16) == 0) {
+        stressMask |= 16;
+    }
+}
+
+function renderHud(lingsAlive, goonsFrozen) {
+    const totalBooms = stormBooms + stasisBooms;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (selectedWarhead == T.WARHEAD_STORM) {
+        eprintf("\x03[Warhead: Storm] \x04Detonations: \x07{}  \x04|  Zerglings: \x07{}/6  \x04|  Frozen Dragoons: \x07{}/3", totalBooms, lingsAlive, goonsFrozen);
+    } else {
+        eprintf("\x03[Warhead: Stasis] \x04Detonations: \x07{}  \x04|  Zerglings: \x07{}/6  \x04|  Frozen Dragoons: \x07{}/3", totalBooms, lingsAlive, goonsFrozen);
+    }
+    if (keyFlashSlot == 0)      printAt(10, "\x07[Q] Storm\x04   [W] Stasis   [E] Launch Mine   [R] Reset");
+    else if (keyFlashSlot == 1) printAt(10, "\x04[Q] Storm   \x07[W] Stasis\x04   [E] Launch Mine   [R] Reset");
+    else if (keyFlashSlot == 2) printAt(10, "\x04[Q] Storm   [W] Stasis   \x07[E] Launch Mine\x04   [R] Reset");
+    else if (keyFlashSlot == 3) printAt(10, "\x04[Q] Storm   [W] Stasis   [E] Launch Mine   \x07[R] Reset");
+    else                        printAt(10, "\x04[Q] Storm   [W] Stasis   [E] Launch Mine   [R] Reset");
+    setcurpl(cp);
+}
+
+function observe(lingsAlive, goonsFrozen) {
+    SetDeaths(P8, SetTo, stormBooms, 200);
+    SetDeaths(P8, SetTo, lingsAlive, 201);
+    SetDeaths(P8, SetTo, stasisBooms, 202);
+    SetDeaths(P8, SetTo, goonsFrozen, 203);
+    SetDeaths(P8, SetTo, obsStress1, 204);
+    SetDeaths(P8, SetTo, obsStress2, 205);
+    SetDeaths(P8, SetTo, obsStress3, 206);
+    SetDeaths(P8, SetTo, obsStress4, 207);
+    SetDeaths(P8, SetTo, stressMask, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, T.getWarheadWeapon(), 210);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+    tickKeyFlash();
+    pollStressKey();
+
+    // 표적 제자리 유지 (스테이시스 동결 중에는 상태 보존)
+    for (var i = 0; i < 6; i++) holdPassiveTarget(lings[i]);
+    for (var j = 0; j < 3; j++) holdPassiveTarget(goons[j]);
+
+    // 체험형 샌드박스 조작 입력 (스트레스 모드 진입 전 상시 활성화)
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (keyPressed(0, KEY_Q) == 1) {
+            if (T.setWarheadWeapon(T.WARHEAD_STORM) == 1) selectedWarhead = T.WARHEAD_STORM;
+        }
+        if (keyPressed(1, KEY_W) == 1) {
+            if (T.setWarheadWeapon(T.WARHEAD_STASIS) == 1) selectedWarhead = T.WARHEAD_STASIS;
+        }
+        if (keyPressed(2, KEY_E) == 1) {
+            launchFromPad();
+        }
+        if (keyPressed(3, KEY_R) == 1) {
+            resetStageTargets();
+        }
+    }
+
+    pollActiveMines();
+    tickStress();
+
+    const lingsAlive = countLiveLings();
+    const goonsFrozen = countFrozenGoons();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        renderHud(lingsAlive, goonsFrozen);
+    }
+    observe(lingsAlive, goonsFrozen);
+}

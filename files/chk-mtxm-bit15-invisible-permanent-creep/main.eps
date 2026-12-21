@@ -1,0 +1,44 @@
+// chk-mtxm-bit15-invisible-permanent-creep: 0-EUD CHK MTXM 비트 15 투명 영구 점막 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 투명 점막 잔디(0x8080) 위 생존 라바의 저글링 변태
+    if (S.wantsAct1Morph() == 1) {
+        const ok = T.orderLarvaMorph(S.act1MorphLarva(), 37);
+        S.onAct1Morphed(ok);
+    }
+
+    // 막 2: 일반 잔디(0x0080) 대조군 vs 투명 점막 잔디(0x8080) 테란 보급고 건설 및 배럭 착륙 거부
+    if (S.wantsAct2Dispatch() == 1) {
+        T.orderScvBuildTile(S.act2CtrlScv(), 109, 25, 29);
+        T.orderScvBuildTile(S.act2InvScv(), 109, 35, 29);
+        T.orderBuildingLandTile(S.act2CtrlRax(), 25, 24);
+        T.orderBuildingLandTile(S.act2InvRax(), 35, 24);
+        S.onAct2Dispatched();
+    }
+
+    // 막 3: 비건설 암석 지형 비트 15 꺼짐(0x00C0) 거부 vs 비트 15 켜짐(0x80C0) 저그 AI 무점막 직공
+    if (S.wantsAct3Dispatch() == 1) {
+        T.orderScvBuildTile(S.act3CtrlScv(), 109, 25, 12);
+        T.orderZergAiBuildTile(S.act3CtrlDrone(), 142, 25, 15);
+        T.orderZergAiBuildTile(S.act3PoolDrone(), 142, 33, 11);
+        T.orderZergAiBuildTile(S.act3EvoDrone(), 139, 37, 11);
+        T.orderZergAiBuildTile(S.act3HydraDrone(), 135, 35, 14);
+        S.onAct3Dispatched();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

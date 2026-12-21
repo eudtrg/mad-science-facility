@@ -1,0 +1,514 @@
+// 시연 무대: 바닐라 vs 파괴 가능 P2 디스럽션 웹, 레이스 3기, 마린 6기, 탱크 2기, HUD, P8 관측, F12 자가 점검
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const UNITS_GW = 0x6636B8;
+
+// 키 입력 (1인 체험 전용)
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// 카메라 및 전장 좌표
+const CAM_X = 945;
+const CAM_Y = 955;
+const SENT_X = 96;
+const SENT_Y = 64;
+const WEB_X = 945;
+const WEB_Y = 935;
+
+const WEB_HP = 220;
+const TANK_MAX_HP = 150 * 256;
+
+const wraithX = [775, 775, 775];
+const wraithY = [875, 935, 995];
+const marineX = [930, 930, 930, 956, 956, 956];
+const marineY = [911, 935, 959, 911, 935, 959];
+const tankX = [1058, 1058];
+const tankY = [910, 960];
+
+const wraith = EUDArray(3);
+const marine = EUDArray(6);
+const tank = EUDArray(2);
+const tankPrevHp = EUDArray(2);
+const keyPrev = EUDArray(4);
+
+var sentP12 = 0;
+var activeWeb = 0;
+var mode = 1; // 1=Vanilla(P12), 2=Destructible(P2), 3=Destroyed
+var t = 0;
+
+// 관측 및 HUD 집계
+var marineDmg = 0;
+var webKilledCnt = 0;
+var vanillaAttackTried = 0;
+var resetCount = 0;
+var liveUnderCnt = 0;
+var liveWebHp = 0;
+var liveTanksAlive = 0;
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+// F12 자체 점검 상태
+var stressPhase = 0;
+var stressTick = 0;
+var stressMask = 0;
+var stressWebsCleaned = 0;
+var stressDone = 0;
+var stWeb1 = 0;
+var stWeb2 = 0;
+var stArmed = 0;
+var stWait = 0;
+var stMidOk = 0;
+var stBurstSub = 0;
+var stBurstCnt = 0;
+
+function setLocBox(x, y, r) {
+    setloc($L("Location 1"), x - r, y - r, x + r, y + r);
+}
+
+function spawnAt(pl, uid, x, y) {
+    setLocBox(x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), pl);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (T.isAliveUnit(u) == 0) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var ret = 0;
+    if (down >= 1 && keyPrev[slot] == 0) {
+        ret = 1;
+        if (slot <= 2) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 20;
+        }
+    }
+    keyPrev[slot] = down;
+    return ret;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressPhase = 1;
+            stressTick = 0;
+            stressMask = 0;
+            stressWebsCleaned = 0;
+            stressDone = 0;
+            stWeb1 = 0;
+            stWeb2 = 0;
+            stArmed = 0;
+            stWait = 0;
+            stMidOk = 0;
+            stBurstSub = 0;
+            stBurstCnt = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function setIdleStandby(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 23);
+    bwrite(u + 0x85, 0);
+}
+
+function orderAttackUnit(attacker, target) {
+    if (T.isAliveUnit(attacker) == 0 || T.isAliveUnit(target) == 0) return;
+    wwrite(attacker + 0x58, wread(target + 0x28));
+    wwrite(attacker + 0x5A, wread(target + 0x2A));
+    dwwrite(attacker + 0x5C, target);
+    bwrite(attacker + 0x4E, 0);
+    bwrite(attacker + 0x4D, 10);
+    bwrite(attacker + 0x85, 0);
+}
+
+function countUnderDWeb() {
+    var cnt = 0;
+    for (var i = 0; i < 6; i++) {
+        if (T.isUnderDWeb(marine[i]) == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function clearArenaWebs() {
+    setLocBox(WEB_X, WEB_Y, 128);
+    RemoveUnitAt(All, T.UID_DWEB, $L("Location 1"), P12);
+    RemoveUnitAt(All, T.UID_DWEB, $L("Location 1"), P2);
+    activeWeb = 0;
+}
+
+function parkWraithsStandby() {
+    for (var i = 0; i < 3; i++) {
+        setIdleStandby(wraith[i]);
+    }
+}
+
+function spawnVanillaWeb() {
+    const v = spawnAt(P1, T.UID_DWEB, WEB_X, WEB_Y);
+    if (v == 0) return 0;
+    dwwrite(v + 0xDC, dwread(v + 0xDC) | T.FLAG_INVINCIBLE);
+    wwrite(v + 0x110, 0);
+    setLocBox(WEB_X, WEB_Y, 24);
+    GiveUnits(1, T.UID_DWEB, P1, $L("Location 1"), P12);
+    return v;
+}
+
+function setupVanillaArena() {
+    clearArenaWebs();
+    RemoveUnit(0, P1);
+    RemoveUnit(8, P1);
+    RemoveUnit(30, P2);
+
+    for (var i = 0; i < 3; i++) {
+        wraith[i] = spawnAt(P1, 8, wraithX[i], wraithY[i]);
+        setIdleStandby(wraith[i]);
+    }
+    for (var j = 0; j < 6; j++) {
+        marine[j] = spawnAt(P1, 0, marineX[j], marineY[j]);
+        if (marine[j] != 0) bwrite(marine[j] + 0x4D, 107);
+    }
+    for (var k = 0; k < 2; k++) {
+        tank[k] = spawnAt(P2, 30, tankX[k], tankY[k]);
+        tankPrevHp[k] = TANK_MAX_HP;
+    }
+
+    activeWeb = spawnVanillaWeb();
+    mode = 1;
+    marineDmg = 0;
+    webKilledCnt = 0;
+    vanillaAttackTried = 0;
+}
+
+function initStage() {
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+
+    // 연출용 무기 정리: 시즈 탱크(30/31) 반격 차단, 레이스(8) 지상 레이저 차단해 공중 미사일에 집중
+    bwrite(UNITS_GW + 30, 130);
+    bwrite(UNITS_GW + 31, 130);
+    bwrite(UNITS_GW + 8, 130);
+
+    // 승패 방지용 화면 밖 무적 옵저버 2기
+    const keep1 = spawnAt(P1, 84, 160, 160);
+    if (keep1 != 0) dwwrite(keep1 + 0xDC, dwread(keep1 + 0xDC) | T.FLAG_INVINCIBLE);
+    const keep2 = spawnAt(P2, 84, 256, 160);
+    if (keep2 != 0) dwwrite(keep2 + 0xDC, dwread(keep2 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    // 화면 밖 구석 P12 디스럽션 웹 센티널 생성 (P1 생성 후 1기만 P12로 이관)
+    sentP12 = spawnAt(P1, T.UID_DWEB, SENT_X, SENT_Y);
+    if (sentP12 != 0) {
+        wwrite(sentP12 + 0x110, 0);
+        setLocBox(SENT_X, SENT_Y, 24);
+        GiveUnits(1, T.UID_DWEB, P1, $L("Location 1"), P12);
+    }
+
+    // 전장 시야 확보
+    spawnAt(P1, 101, CAM_X, CAM_Y);
+
+    setupVanillaArena();
+
+    setLocBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function getSentinel() {
+    return sentP12;
+}
+
+function pressedDeployWeb() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedAttackWeb() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function spawnEnemyWeb() {
+    clearArenaWebs();
+    parkWraithsStandby();
+    return spawnAt(P2, T.UID_DWEB, WEB_X, WEB_Y);
+}
+
+function onWebActivated(web) {
+    activeWeb = web;
+    mode = 2;
+}
+
+function orderWraithsAttackWeb() {
+    if (T.isAliveUnit(activeWeb) == 0) return;
+    if (mode == 1) vanillaAttackTried += 1;
+    for (var i = 0; i < 3; i++) {
+        orderAttackUnit(wraith[i], activeWeb);
+    }
+}
+
+function resetStage() {
+    resetCount += 1;
+    setupVanillaArena();
+}
+
+function isSentinelLinked() {
+    if (T.isValidSentinel(sentP12) == 0) return 0;
+    if (dwread(T.FIRST_PLAYER_UNIT + T.PLAYER_NEUTRAL * 4) == sentP12) return 1;
+    if (dwread(sentP12 + 0x68) != 0) return 1;
+    return 0;
+}
+
+// F12 자가 점검: 가드 6종, 전투 파괴, 수명 만료, 2중 이식 비순차 제거, 3연쇄 KillUnitAt 버스트
+function tickStress() {
+    stressTick += 1;
+
+    if (stressPhase == 1) {
+        if (stressTick == 1) {
+            clearArenaWebs();
+            parkWraithsStandby();
+            for (var k = 0; k < 2; k++) {
+                if (T.isAliveUnit(tank[k]) == 1) dwwrite(tank[k] + 0x08, TANK_MAX_HP);
+            }
+        } else if (stressTick == 3) {
+            var bad = 0;
+            bad += T.activateDestructibleWeb(0, marine[0], 100, 0);
+            bad += T.activateDestructibleWeb(sentP12, 0, 100, 0);
+            bad += T.activateDestructibleWeb(sentP12, sentP12, 100, 0);
+            bad += T.activateDestructibleWeb(tank[0], marine[0], 100, 0);
+            bad += T.activateDestructibleWeb(sentP12, marine[0], 100, 0);
+            stWeb1 = spawnAt(P2, T.UID_DWEB, WEB_X, WEB_Y);
+            bad += T.activateDestructibleWeb(sentP12, stWeb1, 0, 0);
+            if (bad == 0 && T.isSentinelListClean(sentP12) == 1 && countUnderDWeb() == 0) {
+                stressMask |= 1;
+            }
+            // Phase 2 준비: 40 HP 적 디스럽션 웹 이식 후 레이스 전투 파괴 확인
+            if (T.activateDestructibleWeb(sentP12, stWeb1, 40, 0) == 1) {
+                stressPhase = 2;
+                stressTick = 0;
+                stArmed = 0;
+                stWait = 0;
+            }
+        }
+    } else if (stressPhase == 2) {
+        if (stressTick == 2) {
+            if (countUnderDWeb() == 6 && T.isSplicedBehind(sentP12, stWeb1) == 1) {
+                stArmed = 1;
+                for (var i = 0; i < 3; i++) orderAttackUnit(wraith[i], stWeb1);
+            }
+        } else if (stressTick >= 3 && stArmed == 1 && T.isAliveUnit(stWeb1) == 0) {
+            stWait += 1;
+            if (stWait == 4) {
+                if (countUnderDWeb() == 0 && T.isSentinelListClean(sentP12) == 1) {
+                    stressMask |= 2;
+                    stressWebsCleaned += 1;
+                }
+                parkWraithsStandby();
+                stressPhase = 3;
+                stressTick = 0;
+                stArmed = 0;
+                stWait = 0;
+            }
+        }
+    } else if (stressPhase == 3) {
+        // Phase 3: removeTimer(10f) 자연 수명 만료 경로 확인
+        if (stressTick == 1) {
+            stWeb1 = spawnAt(P2, T.UID_DWEB, WEB_X, WEB_Y);
+            T.activateDestructibleWeb(sentP12, stWeb1, 200, 10);
+        } else if (stressTick == 3) {
+            if (countUnderDWeb() == 6 && T.isSplicedBehind(sentP12, stWeb1) == 1) stArmed = 1;
+        } else if (stressTick >= 4 && stArmed == 1 && T.isAliveUnit(stWeb1) == 0) {
+            stWait += 1;
+            if (stWait == 4) {
+                if (countUnderDWeb() == 0 && T.isSentinelListClean(sentP12) == 1) {
+                    stressMask |= 4;
+                    stressWebsCleaned += 1;
+                }
+                stressPhase = 4;
+                stressTick = 0;
+                stArmed = 0;
+                stWait = 0;
+                stMidOk = 0;
+            }
+        }
+    } else if (stressPhase == 4) {
+        // Phase 4: 2개 동시 이식(sentP12 <-> stWeb2 <-> stWeb1) 후 중간 노드 먼저 만료 + 잔여 제거
+        if (stressTick == 1) {
+            stWeb1 = spawnAt(P2, T.UID_DWEB, WEB_X, WEB_Y);
+            T.activateDestructibleWeb(sentP12, stWeb1, 200, 0);
+            stWeb2 = spawnAt(P2, T.UID_DWEB, WEB_X, WEB_Y);
+            T.activateDestructibleWeb(sentP12, stWeb2, 200, 8);
+        } else if (stressTick == 3) {
+            if (
+                dwread(sentP12 + 0x6C) == stWeb2 &&
+                dwread(stWeb2 + 0x68) == sentP12 &&
+                dwread(stWeb2 + 0x6C) == stWeb1 &&
+                dwread(stWeb1 + 0x68) == stWeb2 &&
+                countUnderDWeb() == 6
+            ) {
+                stArmed = 1;
+            }
+        } else if (stressTick >= 4 && stArmed == 1 && stMidOk == 0 && T.isAliveUnit(stWeb2) == 0) {
+            if (T.isSplicedBehind(sentP12, stWeb1) == 1 && countUnderDWeb() == 6) {
+                stMidOk = 1;
+                stressWebsCleaned += 1;
+                setLocBox(WEB_X, WEB_Y, 128);
+                RemoveUnitAt(All, T.UID_DWEB, $L("Location 1"), P2);
+            }
+        } else if (stMidOk == 1 && T.isAliveUnit(stWeb1) == 0) {
+            stWait += 1;
+            if (stWait == 4) {
+                if (countUnderDWeb() == 0 && T.isSentinelListClean(sentP12) == 1) {
+                    stressMask |= 8;
+                    stressWebsCleaned += 1;
+                }
+                stressPhase = 5;
+                stressTick = 0;
+                stBurstSub = 0;
+                stBurstCnt = 0;
+            }
+        }
+    } else if (stressPhase == 5) {
+        // Phase 5: 3연쇄 생성 -> 이식 -> KillUnitAt 사망 언링크 버스트
+        if (stBurstSub == 0) {
+            stWeb1 = spawnAt(P2, T.UID_DWEB, WEB_X, WEB_Y);
+            if (T.activateDestructibleWeb(sentP12, stWeb1, 100, 0) == 1 && T.isSplicedBehind(sentP12, stWeb1) == 1) {
+                stBurstSub = 1;
+            }
+        } else if (stBurstSub == 1) {
+            setLocBox(WEB_X, WEB_Y, 128);
+            KillUnitAt(All, T.UID_DWEB, $L("Location 1"), P2);
+            stBurstSub = 2;
+        } else if (stBurstSub == 2) {
+            if (T.isAliveUnit(stWeb1) == 0 && T.isSentinelListClean(sentP12) == 1) {
+                stressWebsCleaned += 1;
+                stBurstCnt += 1;
+                if (stBurstCnt < 3) {
+                    stBurstSub = 0;
+                } else {
+                    stressMask |= 16;
+                    if (stressMask == 31) stressDone = 1;
+                    stressPhase = 6;
+                }
+            }
+        }
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (mode == 2 && activeWeb != 0 && T.isAliveUnit(activeWeb) == 0) {
+        activeWeb = 0;
+        mode = 3;
+        webKilledCnt += 1;
+        parkWraithsStandby();
+    }
+
+    for (var k = 0; k < 2; k++) {
+        if (T.isAliveUnit(tank[k]) == 1) {
+            const cur = dwread(tank[k] + 0x08);
+            if (cur < tankPrevHp[k]) {
+                marineDmg += (tankPrevHp[k] - cur) / 256;
+                tankPrevHp[k] = cur;
+            }
+        } else if (tankPrevHp[k] > 0) {
+            marineDmg += tankPrevHp[k] / 256;
+            tankPrevHp[k] = 0;
+        }
+    }
+}
+
+function observe() {
+    t += 1;
+    liveUnderCnt = countUnderDWeb();
+
+    liveWebHp = 0;
+    if (T.isAliveUnit(activeWeb) == 1) {
+        liveWebHp = dwread(activeWeb + 0x08) / 256;
+    }
+
+    liveTanksAlive = 0;
+    for (var k = 0; k < 2; k++) {
+        if (T.isAliveUnit(tank[k]) == 1) liveTanksAlive += 1;
+    }
+
+    var spliceOk = 0;
+    if (mode == 2 && T.isSplicedBehind(sentP12, activeWeb) == 1) {
+        if (bread(activeWeb + 0x4C) == 1 && (dwread(activeWeb + 0xDC) & T.FLAG_INVINCIBLE) == 0) {
+            spliceOk = 1;
+        }
+    }
+
+    var postClean = 0;
+    if (activeWeb == 0 && T.isSentinelListClean(sentP12) == 1) {
+        postClean = 1;
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, isSentinelLinked(), 201);
+    SetDeaths(P8, SetTo, mode, 202);
+    SetDeaths(P8, SetTo, liveUnderCnt, 203);
+    SetDeaths(P8, SetTo, liveWebHp, 204);
+    SetDeaths(P8, SetTo, webKilledCnt, 205);
+    SetDeaths(P8, SetTo, spliceOk, 206);
+    SetDeaths(P8, SetTo, postClean, 207);
+    SetDeaths(P8, SetTo, marineDmg, 208);
+    SetDeaths(P8, SetTo, liveTanksAlive, 209);
+    SetDeaths(P8, SetTo, vanillaAttackTried, 210);
+    SetDeaths(P8, SetTo, resetCount, 211);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressWebsCleaned, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+function drawHud() {
+    observe();
+
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (mode == 1) {
+            eprintf("\x03[Destructible Web]   \x04Mode: \x04Vanilla   \x04Web: \x04Immune   \x04Marines: \x04Silenced ({}/6)", liveUnderCnt);
+        } else if (mode == 2) {
+            eprintf("\x03[Destructible Web]   \x04Mode: \x07Destructible   \x04Web HP: \x07{}/220   \x04Marines: \x04Silenced ({}/6)", liveWebHp, liveUnderCnt);
+        } else {
+            eprintf("\x03[Destructible Web]   \x04Mode: \x07Destroyed   \x04Marines: \x07Firing   \x04Tank Dmg: \x07{}", marineDmg);
+        }
+
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Destructible Web   \x04[K] Wraiths Attack   [L] Reset");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Destructible Web   \x07[K] Wraiths Attack   \x04[L] Reset");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Destructible Web   [K] Wraiths Attack   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Destructible Web   [K] Wraiths Attack   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

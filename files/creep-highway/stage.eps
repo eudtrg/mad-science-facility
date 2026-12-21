@@ -1,0 +1,264 @@
+// creep-highway: 3막 무대 배치, 편대 이동, 변태 대조 검증, HUD, P8 관측, 즉사 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT    = 0x628438;
+const UPG_SC_LEVEL = 0x58D2B0; // 표준 플레이어 업그레이드 레벨 (P1 오버로드 속도 = +26)
+
+var t = 0;
+var hatch = 0;
+var ovTop = 0;
+var ovBot1 = 0;
+var ovBot2 = 0;
+var ovBot3 = 0;
+var drTop = 0;
+var drBot1 = 0;
+var drBot2 = 0;
+
+var sprayOn = 1;
+var s2CtrlOk = 0;
+var s2MorphOk = 0;
+var s3CompleteOk = 0;
+var s3OffMoveOk = 0;
+var stressDone = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnUnit(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 12);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function orderMovePtr(u, tx, ty) {
+    if (u == 0 || bread(u + 0x4D) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function startMutateColony(u, tx, ty) {
+    if (u == 0 || bread(u + 0x4D) == 0) return;
+    wwrite(u + 0x98, 143); // buildQueue[0] = 143 (Zerg Creep Colony)
+    bwrite(u + 0xA4, 0);
+    dwwrite(u + 0x5C, 0);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 25);  // Order 25 (Drone Start Mutate)
+}
+
+function countMorphedBottom() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == 143 && bread(u + 0x4D) != 0 && wread(u + 0x2A) >= 912) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function countMorphedTop() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == 143 && bread(u + 0x4D) != 0 && wread(u + 0x2A) < 912) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function countCompletedBottom() {
+    var cnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == 143 && bread(u + 0x4D) != 0 && wread(u + 0x2A) >= 912 && (dwread(u + 0xDC) & 1) != 0) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+// --- main.eps 공개 무대 제어 API ---
+
+function initStage() {
+    // 전역 DAT 수정 0바이트: 표준 자원 및 플레이어 오버로드 속업만 지급
+    SetResources(P1, SetTo, 1000, Ore);
+    bwrite(UPG_SC_LEVEL + 26, 1);
+
+    boxLoc($L("Location 1"), 864, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1040, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌측 하단 씨앗 해처리 (상단 대조군 Y=784에는 해처리와 하단 고속도로 점막이 닿지 않음)
+    hatch = spawnUnit(131, P1, 768, 992);
+
+    // 상단 대조군: 일반 오버로드 + 대조군 드론
+    ovTop = spawnUnit(42, P1, 800, 784);
+    drTop = spawnUnit(41, P1, 832, 784);
+
+    // 하단 고속도로 편대: 오버로드 3기(1타일 세로 간격, 씨앗 점막 위 출발) + 전초기지 건설 드론 2기
+    ovBot1 = spawnUnit(42, P1, 816, 960);
+    ovBot2 = spawnUnit(42, P1, 816, 992);
+    ovBot3 = spawnUnit(42, P1, 816, 1024);
+    drBot1 = spawnUnit(41, P1, 848, 992);
+    drBot2 = spawnUnit(41, P1, 848, 1024);
+
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+function moveOffCreepFormation() {
+    orderMovePtr(ovBot1, 1184, 848);
+    orderMovePtr(ovBot2, 1224, 848);
+    orderMovePtr(ovBot3, 1264, 848);
+}
+
+function drawHud() {
+    if (t <= 446) {
+        var reachX = 0;
+        if (ovBot2 != 0) reachX = wread(ovBot2 + 0x28);
+        var topMorphed = countMorphedTop();
+        var botMorphed = countMorphedBottom();
+        var botDone = countCompletedBottom();
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 196) {
+            eprintf("\x03[1/3] \x04Top Normal Overlord  |  Bot Creep Trail Overlords  \x07East X: {}", reachX);
+        } else if (t < 364) {
+            eprintf("\x03[2/3] \x04Outpost Morph Test  \x03Top Normal: {}/1 Colony  \x04|  \x07Bot Creep Trail: {}/2 Colonies", topMorphed, botMorphed);
+        } else {
+            eprintf("\x03[3/3] \x04Creep Trail OFF & Outpost Complete  \x07Completed Colonies: {}/2", botDone);
+        }
+        setcurpl(cp);
+    }
+}
+
+function tickStress() {
+    // 공개 시연(444프레임) 종료 뒤 스트레스 검증: 점막 분사 활성 상태에서 오버로드 즉사 시 안전 확인
+    if (t == 454) {
+        sprayOn = 1;
+    }
+    if (t == 460) {
+        sprayOn = 0;
+        KillUnit("Zerg Overlord", P1);
+        ovBot1 = 0;
+        ovBot2 = 0;
+        ovBot3 = 0;
+    }
+    if (t == 492 && stressDone == 0) {
+        if (countCompletedBottom() == 2) {
+            stressDone = 1;
+            SetDeaths(P8, SetTo, 1, 205);
+        }
+    }
+}
+
+function updateStage() {
+    // [1/3] 상단 대조군과 하단 고속도로 편대 동시 동쪽 전진
+    if (t == 8) {
+        orderMovePtr(ovTop,  912, 784);
+        orderMovePtr(ovBot1, 864, 976);
+        orderMovePtr(ovBot2, 880, 992);
+        orderMovePtr(ovBot3, 896, 1008);
+        orderMovePtr(drTop,  1056, 784);
+    }
+    if (t == 36) {
+        orderMovePtr(drBot1, 960,  1024);
+        orderMovePtr(drBot2, 1024, 1024);
+    }
+    if (t == 56) {
+        orderMovePtr(ovTop,  1008, 784);
+        orderMovePtr(ovBot1, 928,  976);
+        orderMovePtr(ovBot2, 960,  992);
+        orderMovePtr(ovBot3, 960,  1008);
+    }
+    if (t == 104) {
+        orderMovePtr(ovTop,  1088, 784);
+        orderMovePtr(ovBot1, 992,  976);
+        orderMovePtr(ovBot2, 1040, 992);
+        orderMovePtr(ovBot3, 1024, 1008);
+    }
+    if (t == 148) {
+        orderMovePtr(ovTop,  1152, 784);
+        orderMovePtr(ovBot1, 1024, 976);
+        orderMovePtr(ovBot2, 1120, 992);
+        orderMovePtr(ovBot3, 1072, 1008);
+    }
+    if (t == 184) {
+        orderMovePtr(ovTop,  1184, 784);
+        orderMovePtr(ovBot1, 1024, 976);
+        orderMovePtr(ovBot2, 1120, 992);
+        orderMovePtr(ovBot3, 1088, 1008);
+        if (ovBot2 != 0 && wread(ovBot2 + 0x28) >= 1100) {
+            SetDeaths(P8, SetTo, 1, 200);
+        }
+    }
+
+    // [2/3] 동시 변태 테스트: 상단 대조 드론과 하단 드론 모두 동일 16프레임 간격으로 재시도
+    if (t == 196) {
+        startMutateColony(drTop,  1024, 784);
+        startMutateColony(drBot1, 960,  992);
+        startMutateColony(drBot2, 1024, 992);
+    }
+    if (t >= 208 && t <= 352 && (t % 16 == 0)) {
+        if (drTop != 0 && bread(drTop + 0x4D) != 0 && wread(drTop + 0x64) == 41) {
+            var o0 = bread(drTop + 0x4D);
+            if (o0 != 25 && o0 != 26 && o0 != 70) startMutateColony(drTop, 1024, 784);
+        }
+        if (drBot1 != 0 && bread(drBot1 + 0x4D) != 0 && wread(drBot1 + 0x64) == 41) {
+            var o1 = bread(drBot1 + 0x4D);
+            if (o1 != 25 && o1 != 26 && o1 != 70) startMutateColony(drBot1, 960, 992);
+        }
+        if (drBot2 != 0 && bread(drBot2 + 0x4D) != 0 && wread(drBot2 + 0x64) == 41) {
+            var o2 = bread(drBot2 + 0x4D);
+            if (o2 != 25 && o2 != 26 && o2 != 70) startMutateColony(drBot2, 1024, 992);
+        }
+    }
+    if (t >= 208 && t <= 360) {
+        if (s2MorphOk == 0 && countMorphedBottom() == 2) {
+            s2MorphOk = 1;
+            SetDeaths(P8, SetTo, 1, 202);
+            if (countMorphedTop() == 0 && drTop != 0 && bread(drTop + 0x4D) != 0 && wread(drTop + 0x64) == 41) {
+                s2CtrlOk = 1;
+                SetDeaths(P8, SetTo, 1, 201);
+            }
+        }
+    }
+
+    // [3/3] 전초기지 콜로니 2채 완공 가속 및 분사 OFF 이동 대조 관측
+    if (t == 372) {
+        foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+            if (wread(u + 0x64) == 143 && bread(u + 0x4D) != 0 && (dwread(u + 0xDC) & 1) == 0) {
+                wwrite(u + 0xAC, 12);
+            }
+        }
+    }
+    if (t >= 384 && t <= 444) {
+        if (s3CompleteOk == 0 && countCompletedBottom() == 2) {
+            s3CompleteOk = 1;
+            SetDeaths(P8, SetTo, 1, 203);
+        }
+        if (s3OffMoveOk == 0 && ovBot1 != 0 && wread(ovBot1 + 0x2A) <= 896 && T.isCreepSpraying(ovBot1) == 0) {
+            s3OffMoveOk = 1;
+            SetDeaths(P8, SetTo, 1, 204);
+        }
+    }
+
+    drawHud();
+    tickStress();
+}

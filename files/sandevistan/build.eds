@@ -1,0 +1,8 @@
+[main]
+input: sandevistan-base.scx
+output: sandevistan.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

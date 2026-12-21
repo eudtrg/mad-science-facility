@@ -1,0 +1,50 @@
+// human-ai-terran-pitstop-repair-loop:
+// 순수 인간 테란 전선 기갑과 함대의 자동 하차, 개활지 SCV 정비소 회항, 용접 수리, 전선 복귀 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initPitstopTail();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 1틱 위장 직후 다음 프레임 초입에서 원래 유닛 복원과 보호막 잔여치 소거
+    var finUnit = S.pendingMechFinish();
+    if (finUnit != 0) {
+        var finUid = S.pendingMechOrigUid();
+        T.finishAttachMilitaryAi(finUnit, finUid);
+        S.onMechFinished();
+    }
+
+    // 타운 등록 후 지정 SCV에 오더 156을 1회 부여해 정비 슬롯 활성화
+    var actScv = S.pendingScvActivate();
+    if (actScv != 0) {
+        T.activateRepairScv(actScv);
+        S.onScvActivated();
+    }
+
+    S.updateStage();
+
+    // 개활지 정비소 독립 타운 개설 (04 24)
+    if (S.wantsBayInstall() == 1) {
+        const ok = T.installRepairBayFor(P1, S.bayLocation());
+        S.onBayInstalled(ok);
+    }
+
+    // 전선 메카닉 1틱 위장 및 군사 AI 부착 (26 24)
+    var begUnit = S.pendingMechBegin();
+    if (begUnit != 0) {
+        const ok = T.beginAttachMilitaryAi(begUnit, S.frontLocation());
+        S.onMechBegun(ok);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,438 @@
+// orbital-scanner-strike-beacon: 2창(P1 서쪽 셔틀 | P2 동쪽 은닉 수비대) 무대, 동기 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT      = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const FIRST_REVEALER = 0x628434; // 리빌러 목록 머리 (스캐너 스윕 개체가 연결됨)
+const SHARED_VIS     = 0x57F1EC; // 플레이어별 공유 시야 마스크 (P1=+0, P2=+4)
+const FOG_TICK       = 0x51CE98; // 전장 안개 즉시 재계산 카운터
+
+// build.eds [MSQC] 동기 키 수신 데스 채널 (P1 기준, 전 클라이언트 완전 동기)
+const KEY_D_J   = 220;
+const KEY_D_K   = 221;
+const KEY_D_L   = 222;
+const KEY_D_F12 = 223;
+
+const UID_MARINE   = 0;
+const UID_SCANNER  = 33;
+const UID_ARCHON   = 68;
+const UID_SHUTTLE  = 69;
+const UID_OBSERVER = 84;
+const ORDER_CAST_SCAN = 139;
+
+// 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797
+const CAM_X       = 1024;
+const CAM_Y       = 988;
+const SHUTTLE_X   = 768;   // screen (64, 191)  - 셔틀 시야 8타일(256px) 밖으로 동쪽 수비대와 416px 이격
+const SHUTTLE_Y   = 988;
+const TARGET_X    = 1184;  // screen (480, 191) - P1 화면에서는 미탐사 검은 안개, P2 화면에서는 자기 본진
+const TARGET_Y    = 988;
+const RING        = 40;    // 마린 6기 원형 배치 반경 (중앙 아콘)
+const WITNESS_DY  = 16;    // 아군 은폐 옵저버 증인 위치 (중앙 위 16px)
+
+const ENERGY_FULL    = 51200; // 200 * 256
+const WITNESS_HP     = 10240; // 옵저버 40 * 256
+const WITNESS_SHIELD = 5120;  // 옵저버 20 * 256
+
+var t = 0;
+
+var shuttle = 0;
+var archon  = 0;
+var mar0    = 0;
+var mar1    = 0;
+var mar2    = 0;
+var mar3    = 0;
+var mar4    = 0;
+var mar5    = 0;
+var witness = 0;
+
+var spawnedCount = 0;
+var killBase     = 0;
+var cmdCool      = 0;
+
+// 궤도 비컨(uid 33) 추적 (리빌러 목록 순회, 최대 4기 기억)
+var trk0     = 0;
+var trk1     = 0;
+var trk2     = 0;
+var trk3     = 0;
+var launches = 0;
+var active   = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick       = 0;
+var stMask       = 0;
+var stDone       = 0;
+var stLaunchBase = 0;
+var stPeak       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 사망 후 같은 칸이 다른 유닛으로 재사용된 경우까지 걸러 낸다.
+function aliveAs(u, uid, owner) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function centerBoth() {
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(P1); CenterView($L("Location 1"));
+    setcurpl(P2); CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function countGarrisonAlive() {
+    var cnt = 0;
+    cnt += aliveAs(archon, UID_ARCHON, 1);
+    cnt += aliveAs(mar0, UID_MARINE, 1);
+    cnt += aliveAs(mar1, UID_MARINE, 1);
+    cnt += aliveAs(mar2, UID_MARINE, 1);
+    cnt += aliveAs(mar3, UID_MARINE, 1);
+    cnt += aliveAs(mar4, UID_MARINE, 1);
+    cnt += aliveAs(mar5, UID_MARINE, 1);
+    return cnt;
+}
+
+function getCasualties() {
+    return killBase + spawnedCount - countGarrisonAlive();
+}
+
+function getArchonShield() {
+    if (aliveAs(archon, UID_ARCHON, 1) == 0) return 0;
+    return dwread(archon + 0x60) / 256;
+}
+
+function getShuttleEnergy() {
+    if (aliveAs(shuttle, UID_SHUTTLE, 0) == 0) return 0;
+    return wread(shuttle + 0xA2) / 256;
+}
+
+// 아군 증인이 살아 있고 체력과 실드가 그대로면 1 (아군 피해 0 증명)
+function witnessUntouched() {
+    if (aliveAs(witness, UID_OBSERVER, 0) == 0) return 0;
+    if (dwread(witness + 0x08) != WITNESS_HP) return 0;
+    if (dwread(witness + 0x60) != WITNESS_SHIELD) return 0;
+    return 1;
+}
+
+function refillShuttle() {
+    if (aliveAs(shuttle, UID_SHUTTLE, 0) == 1) {
+        wwrite(shuttle + 0xA2, ENERGY_FULL);
+    }
+}
+
+function clearGarrison() {
+    killBase += spawnedCount - countGarrisonAlive();
+    spawnedCount = 0;
+    // MSQC 보조유닛(발키리 58)을 보존하기 위해 시연 유닛 종류만 정확히 제거한다.
+    RemoveUnit(UID_MARINE,   P2);
+    RemoveUnit(UID_ARCHON,   P2);
+    RemoveUnit(UID_OBSERVER, P1);
+    archon  = 0;
+    mar0    = 0;
+    mar1    = 0;
+    mar2    = 0;
+    mar3    = 0;
+    mar4    = 0;
+    mar5    = 0;
+    witness = 0;
+}
+
+function spawnGarrison(withWitness) {
+    archon = spawnPtr(UID_ARCHON, P2, TARGET_X,        TARGET_Y);
+    mar0   = spawnPtr(UID_MARINE, P2, TARGET_X - RING, TARGET_Y);
+    mar1   = spawnPtr(UID_MARINE, P2, TARGET_X + RING, TARGET_Y);
+    mar2   = spawnPtr(UID_MARINE, P2, TARGET_X - 20,   TARGET_Y - 34);
+    mar3   = spawnPtr(UID_MARINE, P2, TARGET_X + 20,   TARGET_Y - 34);
+    mar4   = spawnPtr(UID_MARINE, P2, TARGET_X - 20,   TARGET_Y + 34);
+    mar5   = spawnPtr(UID_MARINE, P2, TARGET_X + 20,   TARGET_Y + 34);
+    spawnedCount = countGarrisonAlive();
+    if (withWitness != 0) {
+        witness = spawnPtr(UID_OBSERVER, P1, TARGET_X, TARGET_Y - WITNESS_DY);
+    }
+}
+
+// 리빌러 목록을 순회해 살아 있는 궤도 비컨 수와 신규 발사 수를 갱신한다.
+function trackStrikes() {
+    var n0 = 0;
+    var n1 = 0;
+    var n2 = 0;
+    var n3 = 0;
+    var cnt = 0;
+    var cur = dwread(FIRST_REVEALER);
+    for (var i = 0; i < 8; i++) {
+        if (cur == 0) break;
+        if (wread(cur + 0x64) == UID_SCANNER && dwread(cur + 0x0C) != 0) {
+            if (cur != trk0 && cur != trk1 && cur != trk2 && cur != trk3) {
+                launches += 1;
+            }
+            if (cnt == 0) {
+                n0 = cur;
+            } else if (cnt == 1) {
+                n1 = cur;
+            } else if (cnt == 2) {
+                n2 = cur;
+            } else if (cnt == 3) {
+                n3 = cur;
+            }
+            cnt += 1;
+        }
+        cur = dwread(cur + 0x04);
+    }
+    trk0   = n0;
+    trk1   = n1;
+    trk2   = n2;
+    trk3   = n3;
+    active = cnt;
+}
+
+// 12개 결합 dat 계약 정합 개수 (명령 카드 갱신 칸은 로컬 UI 값이라 제외하고 폭발/피해를 따로 센다)
+function countContracts() {
+    var n = 0;
+    const dst = T.S_BUTTON + T.UID_SHUTTLE * 12;
+    const src = T.S_BUTTON + T.UID_COMSAT * 12;
+    if (dwread(dst) == dwread(src) && dwread(dst + 4) == dwread(src + 4) && dwread(dst + 8) == dwread(src + 8)) n += 1;
+
+    var reqOk = 1;
+    for (var i = 0; i < 44; i++) {
+        if (wread(T.TECH_REQ_OFFSET + i * 2) == 0xFFFF) reqOk = 0;
+    }
+    if (wread(T.TECH_REQ_OFFSET + T.TECH_SCANNER * 2) != T.TECH_REQ_OPEN) reqOk = 0;
+    n += reqOk;
+
+    if (bread(T.TECH_AVAIL + T.TECH_SCANNER) == 1) n += 1;
+    if ((dwread(T.UNITS_FLAGS + T.UID_SHUTTLE * 4) & T.FLAG_SPELLCASTER) != 0) n += 1;
+    if (dwread(T.IMG_ISCRIPT + T.IMG_BEACON_MAIN * 4) == T.ISCRIPT_HULL) n += 1;
+    if (dwread(T.IMG_ISCRIPT + T.IMG_BEACON_OL * 4) == T.ISCRIPT_DELAY) n += 1;
+    if (dwread(T.IMG_ISCRIPT + T.IMG_BEACON_CHARGE * 4) == T.ISCRIPT_YAMATO) n += 1;
+    if (dwread(T.IMG_ISCRIPT + T.IMG_BEACON_UL * 4) == T.ISCRIPT_SCANNER) n += 1;
+    if (bread(T.ORDER_WEAPON + T.ORDER_SCANNER) == T.WEAPON_WARHEAD) n += 1;
+    if (bread(T.WEAPON_BEHAVIOR + T.WEAPON_WARHEAD) == T.BEHAVIOR_ON_SELF) n += 1;
+
+    const mode = T.getOrbitalWarhead();
+    if (mode < 4) {
+        n += 1;
+        if (wread(T.WEAPON_DAMAGE + T.WEAPON_WARHEAD * 2) == T.WARHEAD_DAMAGE[mode]) n += 1;
+    }
+    return n;
+}
+
+// 셔틀에 스캐너 스윕 명령을 직접 기록한다 (스트레스 연속 발사 전용).
+function issueScan(u, x, y) {
+    if (aliveAs(u, UID_SHUTTLE, 0) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_CAST_SCAN);
+}
+
+// --- main.eps 호출 무대 제어 API ---
+
+function initStage() {
+    RemoveUnit(UID_SHUTTLE, P1);
+    clearGarrison();
+    killBase = 0;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // P1/P2 공유 시야 완전 해제 (P1은 동쪽 수비대를 미탐사 검은 안개로만 본다)
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(FOG_TICK, 1);
+
+    shuttle = spawnPtr(UID_SHUTTLE, P1, SHUTTLE_X, SHUTTLE_Y);
+    refillShuttle();
+    spawnGarrison(0);
+    centerBoth();
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool = 8;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool = 8;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool = 8;
+        return 3;
+    }
+    return 0;
+}
+
+// [K] 적 수비대와 아군 증인 옵저버를 다시 배치하고 셔틀 에너지를 200으로 채운다.
+function respawnGarrison() {
+    clearGarrison();
+    spawnGarrison(1);
+    refillShuttle();
+}
+
+// [L] 증인 없는 순수 안개 타격 무대로 되돌린다.
+function resetStage() {
+    clearGarrison();
+    spawnGarrison(0);
+    if (aliveAs(shuttle, UID_SHUTTLE, 0) == 0) {
+        shuttle = spawnPtr(UID_SHUTTLE, P1, SHUTTLE_X, SHUTTLE_Y);
+    }
+    refillShuttle();
+    centerBoth();
+}
+
+// 스트레스 및 실기 절제 검증 (Deaths P8 219 == 1 전용, 기본 시연 미실행)
+function tickStress() {
+    t      += 1;
+    stTick += 1;
+
+    if (stTick == 1) {
+        // 가드: 충돌 폭발 19/20/23/25, 좌표 함정 22, 범위 밖 모드, 플레이어, 유닛 번호 차단 (bit 1 = 2)
+        const before = T.getOrbitalWarhead();
+        var g = 0;
+        g += T.setOrbitalExplosion(19, 250);
+        g += T.setOrbitalExplosion(20, 250);
+        g += T.setOrbitalExplosion(23, 250);
+        g += T.setOrbitalExplosion(25, 250);
+        g += T.setOrbitalExplosion(22, 250);
+        g += T.setOrbitalWarhead(4);
+        g += T.enableTech(12, T.TECH_SCANNER);
+        g += T.graftButtonSet(228, T.UID_COMSAT);
+        if (g == 0 && T.getOrbitalWarhead() == before) {
+            stMask = stMask | 2;
+        }
+        // 12개 결합 계약 정합 (bit 0 = 1)
+        if (countContracts() == 12) {
+            stMask = stMask | 1;
+        }
+        T.setOrbitalWarhead(0);
+        clearGarrison();
+        spawnGarrison(0);
+        refillShuttle();
+        stLaunchBase = launches;
+        stPeak       = 0;
+    }
+
+    // 안개 속 3연속 중첩 궤도 타격
+    if (stTick == 2)  issueScan(shuttle, TARGET_X,      TARGET_Y);
+    if (stTick == 12) issueScan(shuttle, TARGET_X - 32, TARGET_Y - 24);
+    if (stTick == 22) issueScan(shuttle, TARGET_X + 32, TARGET_Y + 24);
+
+    if (stTick > 22 && stTick <= 60) {
+        if (active > stPeak) stPeak = active;
+    }
+
+    // 3기 동시 생존과 발사 3회 확인 (bit 2 = 4)
+    if (stTick == 60) {
+        if (stPeak >= 3 && launches >= stLaunchBase + 3) {
+            stMask = stMask | 4;
+        }
+    }
+
+    // 156프레임 sigorder 소멸 이후 전원 정리 확인 (bit 3 = 8)
+    if (stTick == 240) {
+        if (active == 0 && launches == stLaunchBase + 3) {
+            stMask = stMask | 8;
+        }
+        if (stMask == 15) {
+            stDone = 1;
+        } else {
+            stDone = 2;
+        }
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    // 시작 직후 공유 시야 해제와 셔틀 에너지 200 재정렬
+    if (t == 2) {
+        dwwrite(SHARED_VIS + 0, 1);
+        dwwrite(SHARED_VIS + 4, 2);
+        dwwrite(FOG_TICK, 1);
+        refillShuttle();
+    }
+}
+
+function observe() {
+    trackStrikes();
+    SetDeaths(P8, SetTo, t,                     200);
+    SetDeaths(P8, SetTo, getShuttleEnergy(),    201);
+    SetDeaths(P8, SetTo, active,                202);
+    SetDeaths(P8, SetTo, launches,              203);
+    SetDeaths(P8, SetTo, getCasualties(),       204);
+    SetDeaths(P8, SetTo, T.getOrbitalWarhead(), 205);
+    SetDeaths(P8, SetTo, getArchonShield(),     206);
+    SetDeaths(P8, SetTo, witnessUntouched(),    207);
+    SetDeaths(P8, SetTo, countContracts(),      208);
+    SetDeaths(P8, SetTo, stMask,                209);
+    SetDeaths(P8, SetTo, stDone,                215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const mp     = getShuttleEnergy();
+        const mode   = T.getOrbitalWarhead();
+        const alive  = countGarrisonAlive();
+        const shield = getArchonShield();
+        const kills  = getCasualties();
+
+        const cp = getcurpl();
+        setcurpl(P1);
+        if (mode == 0) {
+            eprintf("\x03[P1 Orbital Relay] \x04MP:{}  \x07Warhead:Splash 250  \x04Strikes:{} Active:{}  \x03[S]Beacon [J]Warhead [K]Respawn [L]Reset", mp, launches, active);
+        } else if (mode == 1) {
+            eprintf("\x03[P1 Orbital Relay] \x04MP:{}  \x07Warhead:EMP  \x04Strikes:{} Active:{}  \x03[S]Beacon [J]Warhead [K]Respawn [L]Reset", mp, launches, active);
+        } else if (mode == 2) {
+            eprintf("\x03[P1 Orbital Relay] \x04MP:{}  \x07Warhead:Acid Spores  \x04Strikes:{} Active:{}  \x03[S]Beacon [J]Warhead [K]Respawn [L]Reset", mp, launches, active);
+        } else {
+            eprintf("\x03[P1 Orbital Relay] \x04MP:{}  \x07Warhead:Ensnare  \x04Strikes:{} Active:{}  \x03[S]Beacon [J]Warhead [K]Respawn [L]Reset", mp, launches, active);
+        }
+
+        setcurpl(P2);
+        eprintf("\x03[P2 Hidden Base] \x04Garrison:{}/7  Archon Shield:{}  \x07Casualties:{}", alive, shield, kills);
+        setcurpl(cp);
+    }
+    observe();
+}

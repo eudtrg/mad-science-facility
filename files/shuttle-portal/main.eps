@@ -1,0 +1,273 @@
+// shuttle-portal 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT = 0x628438;
+const troops = EUDArray(16);
+
+var t = 0;
+var gw = 0;
+var sh = 0;
+var med0 = 0;
+var med1 = 0;
+var linked = 0;
+var portalActive = 0;
+
+var s1Done = 0;
+var s1Warped = 0;
+var rightTP = 0;
+var rightZ = 0;
+var rightWarped = 0;
+var leftMedics = 0;
+
+var stressTick = 0;
+var stressUnit = 0;
+var stressPylon = 0;
+var sPreLinkOk = 0;
+var sBanOk = 0;
+var sUnlinkOk = 0;
+var sReenterOk = 0;
+var stressOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function moveShuttleTo(x, y) {
+    if (tech.isPortalAlive(sh) == 0) return;
+    boxLoc($L("Location 2"), x, y, 16);
+    Order("Protoss Shuttle", P1, $L("Anywhere"), Move, $L("Location 2"));
+}
+
+function sendWaveRange(lo, hi) {
+    for (var i = lo; i < hi; i++) {
+        const u = troops[i];
+        if (tech.isPortalAlive(u) == 1 && wread(u + 0x28) < 1024 && bread(u + 0x4D) != tech.ORD_ENTER_NYDUS) {
+            tech.enterPortal(u, gw);
+        }
+    }
+}
+
+function sendMedics() {
+    if (tech.isPortalAlive(med0) == 1 && wread(med0 + 0x28) < 1024) {
+        tech.enterPortal(med0, gw);
+    }
+    if (tech.isPortalAlive(med1) == 1 && wread(med1 + 0x28) < 1024) {
+        tech.enterPortal(med1, gw);
+    }
+}
+
+function countMetrics() {
+    var tp = 0;
+    var zg = 0;
+    for (var i = 0; i < 16; i++) {
+        const u = troops[i];
+        if (tech.isPortalAlive(u) == 1 && wread(u + 0x28) >= 1024) {
+            if (i < 12) tp += 1;
+            else zg += 1;
+        }
+    }
+    rightTP = tp;
+    rightZ = zg;
+    rightWarped = tp + zg;
+
+    var ml = 0;
+    if (tech.isPortalAlive(med0) == 1 && wread(med0 + 0x28) < 1024) ml += 1;
+    if (tech.isPortalAlive(med1) == 1 && wread(med1 + 0x28) < 1024) ml += 1;
+    leftMedics = ml;
+}
+
+function hasMinimapMoveOrder(u) {
+    if (tech.isPortalAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function onPluginStart() {
+    // 1) 생성 전 기법 설정: 테란/프로토스 보병 3종에 저그 비트 부여 (메딕 34는 미적용 대조군)
+    tech.enablePortalUser(0);  // 마린
+    tech.enablePortalUser(32); // 파이어뱃
+    tech.enablePortalUser(65); // 질럿
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 820, 960, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1228, 960, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 2) 안전 앵커 배치: 좌측 게이트웨이(160), 우측 이동 셔틀(69)
+    gw = spawnPtr(160, P1, 840, 944);
+    sh = spawnPtr(69, P1, 1168, 864);
+
+    // 3) 좌측 게이트웨이 주변 3종족 보병 16기 배치 (4웨이브 순차 진입)
+    for (var i = 0; i < 4; i++) {
+        troops[i]      = spawnPtr(65, P1, 784 + i * 36, 860);  // 질럿 4기 (상단)
+        troops[4 + i]  = spawnPtr(0,  P1, 784 + i * 32, 1024); // 마린 4기 (하단)
+        troops[8 + i]  = spawnPtr(32, P1, 928, 900 + i * 30);  // 파이어뱃 4기 (우측)
+        troops[12 + i] = spawnPtr(37, P1, 744, 900 + i * 30);  // 저글링 4기 (좌측)
+    }
+
+    // 4) 저그 비트 미적용 대조군 메딕 2기
+    med0 = spawnPtr(34, P1, 968, 928);
+    med1 = spawnPtr(34, P1, 968, 964);
+
+    // 시점 중앙 고정
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 테스트 시연 종료 후 미니맵 좌상단 우클릭으로만 진입 (공개 재생 미실행)
+function tickStress() {
+    if (t >= 370 && Deaths(P8, Exactly, 0, 219)) {
+        var hit = 0;
+        if (hasMinimapMoveOrder(sh) == 1 || hasMinimapMoveOrder(med0) == 1 || hasMinimapMoveOrder(med1) == 1) {
+            hit = 1;
+        } else {
+            for (var i = 0; i < 16; i++) {
+                if (hasMinimapMoveOrder(troops[i]) == 1) {
+                    hit = 1;
+                    break;
+                }
+            }
+        }
+        if (hit == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+    if (stressTick == 1) {
+        if (tech.readPortalLink(gw) == sh) sPreLinkOk = 1;
+        stressUnit = spawnPtr(65, P1, 840, 820);
+        tech.enterPortal(stressUnit, gw);
+
+        // 금지 앵커(파일런 156) 차단 검증
+        stressPylon = spawnPtr(156, P1, 1024, 860);
+        if (stressPylon != 0 && tech.linkPortal(stressPylon, gw) == 0) {
+            sBanOk = 1;
+        }
+    }
+    if (stressTick == 6) {
+        // 보병 진입 중 출구 셔틀 파괴 -> 같은 프레임 댕글링 포인터 정리 확인
+        KillUnit("Protoss Shuttle", P1);
+        if (tech.guardPortalPair(gw, sh) == 0) {
+            portalActive = 0;
+            if (tech.readPortalLink(gw) == 0) sUnlinkOk = 1;
+        }
+    }
+    if (stressTick == 8) {
+        if (sUnlinkOk == 0 && tech.isPortalAlive(sh) == 0 && tech.readPortalLink(gw) == 0) {
+            sUnlinkOk = 1;
+        }
+    }
+    if (stressTick == 12) {
+        // 연결 해제 직후 잔여 보병 재진입 -> 무크래시 자동 취소 검증
+        tech.enterPortal(stressUnit, gw);
+    }
+    if (stressTick == 28) {
+        if (tech.isPortalAlive(stressUnit) == 1 && bread(stressUnit + 0x4D) != tech.ORD_ENTER_NYDUS && tech.readPortalLink(gw) == 0) {
+            sReenterOk = 1;
+        }
+    }
+    if (stressTick == 34) {
+        KillUnit("Protoss Gateway", P1);
+        KillUnit("Protoss Pylon", P1);
+    }
+    if (stressTick == 48) {
+        if (sPreLinkOk == 1 && sBanOk == 1 && sUnlinkOk == 1 && sReenterOk == 1) {
+            if (tech.isPortalAlive(gw) == 0 && tech.isPortalAlive(stressPylon) == 0 && tech.isPortalAlive(stressUnit) == 1) {
+                stressOk = 1;
+            }
+        }
+    }
+}
+
+// 맵은 날것 관측 수치만 P8 200..208에 기록하고 합격 판정(expect)은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, s1Warped, 200);
+    SetDeaths(P8, SetTo, s1Done, 201);
+    SetDeaths(P8, SetTo, rightWarped, 202);
+    SetDeaths(P8, SetTo, leftMedics, 203);
+    SetDeaths(P8, SetTo, stressOk, 204);
+    SetDeaths(P8, SetTo, t, 205);
+    SetDeaths(P8, SetTo, linked, 206);
+    SetDeaths(P8, SetTo, rightTP, 207);
+    SetDeaths(P8, SetTo, rightZ, 208);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    // 매 프레임 댕글링 포인터 정리 가드 (tech.eps)
+    if (portalActive == 1) {
+        if (tech.guardPortalPair(gw, sh) == 0) {
+            portalActive = 0;
+        }
+    }
+
+    // 우측 이동 셔틀 순찰 경로 (공개 시연 구간)
+    if (Deaths(P8, Exactly, 0, 219) && t <= 355) {
+        if (t == 1)        moveShuttleTo(1224, 1008);
+        else if (t == 56)  moveShuttleTo(1164, 864);
+        else if (t == 112) moveShuttleTo(1244, 1008);
+        else if (t == 165) moveShuttleTo(1164, 1008);
+        else if (t == 215) moveShuttleTo(1244, 864);
+        else if (t == 270) moveShuttleTo(1200, 936);
+    }
+
+    // [1/2] 미연결 대조: linkPortalPair 전 Order 47 부여 -> 즉시 기각, 좌측 잔류
+    if (t == 16 || t == 44) {
+        sendWaveRange(0, 16);
+        sendMedics();
+    }
+    if (t == 70) {
+        countMetrics();
+        s1Warped = rightWarped;
+        s1Done = 1;
+    }
+
+    // [2/2] 포털 양방향 연결 후 이동 셔틀 아래로 4웨이브 실시간 사출 + 대조 메딕 차단
+    if (t == 73) {
+        linked = tech.linkPortalPair(gw, sh);
+        if (linked == 1) portalActive = 1;
+    }
+    if (t == 76)  { sendWaveRange(0, 4);   sendMedics(); }
+    if (t == 104) { sendWaveRange(0, 4); }
+    if (t == 124) { sendWaveRange(4, 8);   sendMedics(); }
+    if (t == 152) { sendWaveRange(0, 8); }
+    if (t == 172) { sendWaveRange(8, 12);  sendMedics(); }
+    if (t == 200) { sendWaveRange(0, 12); }
+    if (t == 220) { sendWaveRange(12, 16); sendMedics(); }
+    if (t == 248 || t == 276 || t == 304) {
+        sendWaveRange(0, 16);
+        sendMedics();
+    }
+
+    countMetrics();
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 360) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 73) {
+            eprintf("\x03[1/2] \x04Portal Unlinked  \x03Link: OFF  \x04Warped: {}/16  \x03Blocked: {}", rightWarped, leftMedics);
+        } else {
+            eprintf("\x03[2/2] \x04Gateway -> Moving Shuttle  \x07Link: ON  \x07Warped: {}/16  \x03Blocked: {}", rightWarped, leftMedics);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

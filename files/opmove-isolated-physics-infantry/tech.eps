@@ -1,0 +1,130 @@
+// opmove-isolated-physics-infantry:
+// 차체(23)와 보병 스킨 보조유닛(24)을 0틱 생성 브래킷으로 함께 생성해
+// 보조유닛의 op:move가 차체 속도 칸(+0x3C)을 덮어쓰지 못하게 격리한다.
+// 생성 이후 매 프레임 트리거 루프 없이 MoveControl=0 물리 이동과 32방향 보행이 동작한다.
+
+const NEXT_UNIT    = 0x628438; // 다음 CreateUnit이 할당할 CUnit 슬롯
+const UNITS_FLINGY = 0x6644F8; // units.dat[0]  flingy (1B)
+const UNITS_GWPN   = 0x6636B8; // units.dat[17] ground_weapon (1B)
+const UNITS_AWPN   = 0x6616E0; // units.dat[19] air_weapon (1B)
+const FLINGY_SPR   = 0x6CA318; // flingy.dat[0] sprite (2B)
+const FLINGY_HALT  = 0x6C9930; // flingy.dat[3] halt_distance (4B)
+const SPRITES_IMG  = 0x666160; // sprites.dat[0] image (2B)
+const IMAGES_DIR   = 0x66E860; // images.dat[1] directional (1B)
+const IMAGES_FULL  = 0x66D4D8; // images.dat[3] full_iscript (1B)
+const IMAGES_ISC   = 0x66EC48; // images.dat[7] iscript (4B)
+
+const UID_HULL  = 23;  // 에드먼드 듀크 탱크 차체
+const UID_SUB   = 24;  // 에드먼드 듀크 포탑 보조유닛 (units.dat[22] 원본 유지 필수)
+const IMG_TANK  = 250; // 탱크 차체 이미지 (포탑 부착 표 보유)
+const ISC_BLANK = 76;  // 차체 비표시용 iscript (full_iscript=0으로 미선언 동작 차단)
+const WPN_NONE  = 130; // 비전투 보행 전용 무기 없음
+
+// 주요 보병 flingy ID 프리셋
+const FLINGY_MARINE    = 78;
+const FLINGY_ZEALOT    = 49;
+const FLINGY_HYDRALISK = 8;
+const FLINGY_DRAGOON   = 40;
+const DEFAULT_HALT     = 14569;
+
+var hullFid = 0;
+var hullSpr = 0;
+var origSubGw = 0;
+var origSubAw = 0;
+var origHalt = 0;
+var saved = 0;
+
+// 최초 1회: 차체 flingy/sprite 번호와 전역 프로파일 원본 값 저장
+function saveOriginals() {
+    if (saved != 0) return;
+    hullFid = bread(UNITS_FLINGY + UID_HULL);
+    hullSpr = wread(FLINGY_SPR + hullFid * 2);
+    origSubGw = bread(UNITS_GWPN + UID_SUB);
+    origSubAw = bread(UNITS_AWPN + UID_SUB);
+    origHalt = dwread(FLINGY_HALT + hullFid * 4);
+    saved = 1;
+}
+
+// 비전투 보조유닛 무기 제거 및 제동 거리 설정 (units.dat[22][24]는 절대 건드리지 않음)
+function applyProfile(haltDist) {
+    if (saved == 0) saveOriginals();
+    bwrite(UNITS_GWPN + UID_SUB, WPN_NONE);
+    bwrite(UNITS_AWPN + UID_SUB, WPN_NONE);
+    if (haltDist > 0) {
+        dwwrite(FLINGY_HALT + hullFid * 4, haltDist);
+    }
+}
+
+// 전역 프로파일 원본 복원
+function restoreOriginals() {
+    if (saved == 0) return;
+    bwrite(UNITS_GWPN + UID_SUB, origSubGw);
+    bwrite(UNITS_AWPN + UID_SUB, origSubAw);
+    dwwrite(FLINGY_HALT + hullFid * 4, origHalt);
+}
+
+// 개체 물리 칸 1회 설정 (회전 속도 0 크래시 방지를 위해 1..126 범위로 제한)
+function applyHullPhysics(u, topSpd, accel, turnRate) {
+    if (u == 0) return;
+    var tr = turnRate;
+    if (tr < 1) tr = 1;
+    else if (tr > 126) tr = 126;
+    bwrite(u + 0x27, 0);
+    dwwrite(u + 0x34, topSpd);
+    wwrite(u + 0x48, accel);
+    bwrite(u + 0x22, tr);
+}
+
+// 0틱 생성 브래킷: 보병 스킨 보조유닛을 단 물리 보병 1기 생성 후 같은 틱 DAT 즉시 복원
+function spawnPhysicsInfantry(loc, infantryFlingy, owner, topSpd, accel, turnRate) {
+    if (saved == 0) saveOriginals();
+
+    var oSprImg  = wread(SPRITES_IMG + hullSpr * 2);
+    var oImgDir  = bread(IMAGES_DIR + IMG_TANK);
+    var oImgFull = bread(IMAGES_FULL + IMG_TANK);
+    var oImgIsc  = dwread(IMAGES_ISC + IMG_TANK * 4);
+    var oSubFid  = bread(UNITS_FLINGY + UID_SUB);
+
+    wwrite(SPRITES_IMG + hullSpr * 2, IMG_TANK);
+    bwrite(IMAGES_DIR + IMG_TANK, 0);
+    bwrite(IMAGES_FULL + IMG_TANK, 0);
+    dwwrite(IMAGES_ISC + IMG_TANK * 4, ISC_BLANK);
+    bwrite(UNITS_FLINGY + UID_SUB, infantryFlingy);
+
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_HULL, loc, owner);
+
+    wwrite(SPRITES_IMG + hullSpr * 2, oSprImg);
+    bwrite(IMAGES_DIR + IMG_TANK, oImgDir);
+    bwrite(IMAGES_FULL + IMG_TANK, oImgFull);
+    dwwrite(IMAGES_ISC + IMG_TANK * 4, oImgIsc);
+    bwrite(UNITS_FLINGY + UID_SUB, oSubFid);
+
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (wread(u + 0x64) != UID_HULL) return 0;
+
+    applyHullPhysics(u, topSpd, accel, turnRate);
+    return u;
+}
+
+// 차체에 결합된 보병 스킨 보조유닛 포인터 반환
+function getSubunit(hull) {
+    if (hull == 0) return 0;
+    return dwread(hull + 0x70);
+}
+
+// 보조유닛의 이동 상태(3) 격리 유지 여부 반환
+function isIsolated(hull) {
+    if (hull == 0) return 0;
+    if (bread(hull + 0x4D) == 0) return 0;
+    var sub = dwread(hull + 0x70);
+    if (sub == 0) return 0;
+    if (bread(sub + 0x97) != 3) return 0;
+    return 1;
+}
+
+// 차체 현재 물리 속도(+0x3C) 조회
+function getHullSpeed(hull) {
+    if (hull == 0) return 0;
+    return dwread(hull + 0x3C);
+}

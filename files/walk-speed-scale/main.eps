@@ -1,0 +1,28 @@
+// 루프 없는 보행 유닛 개체별 이동 속도 조절 시연 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    var t = S.nextTick();
+
+    if (t == 1) S.spawnMarines();
+
+    // 생성 후 1회만 개체별 속도 기록 (3번 마린은 기본값 1.0x = 1024 유지)
+    if (t == 12) {
+        T.setWalkSpeed(S.getUnit(0), 256);   // 0.25x (1 px/f)
+        T.setWalkSpeed(S.getUnit(1), 512);   // 0.5x  (2 px/f)
+        T.setWalkSpeed(S.getUnit(3), 1536);  // 1.5x  (6 px/f)
+        T.setWalkSpeed(S.getUnit(4), 2048);  // 2.0x  (8 px/f)
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

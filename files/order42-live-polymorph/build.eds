@@ -1,0 +1,8 @@
+[main]
+input: order42-live-polymorph-base.scx
+output: order42-live-polymorph.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

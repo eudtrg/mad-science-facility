@@ -1,0 +1,8 @@
+[main]
+input: overlay-parasite-cc-base.scx
+output: overlay-parasite-cc.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

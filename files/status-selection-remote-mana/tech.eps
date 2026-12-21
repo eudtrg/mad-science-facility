@@ -1,0 +1,141 @@
+// 상태창 선택 배열(0x597208)과 초상화 갱신 플래그(0x68AC74) 기반 원격 마나 타겟팅, 원격 12칸 상태창, 단독 상태창 및 초상화 즉시 분리.
+// 모든 대상 주소는 로컬 UI 상태이므로 동기 게임 상태를 바꾸는 분기에 읽기 결과를 흘리지 않는다.
+
+const STATUS_SEL = 0x597208;        // 상태창 선택 포인터 12칸 (48B, 각 4B CUnit*)
+const STATUS_REFRESH = 0x59723C;    // 상태창 동기화 요청 플래그 (1B, bwrite 전용)
+const PORTRAIT_REFRESH = 0x68AC74;  // 초상화 즉시 갱신 플래그 (1B, bwrite 전용)
+const CLIENT_SEL = 0x6284B8;        // 로컬 선택 포인터 12칸 (48B, 각 4B CUnit*)
+const CUR_BTNSET = 0x68C14C;        // 현재 표시 버튼셋 번호 (2B, 0xE5 = 타겟팅 취소)
+const DISPLAYED_HP = 0x6CA94C;      // 상태창 표시 체력 캐시 12칸 (48B, 불일치 시 강제 재그리기)
+
+// 상태창에 등록할 유닛의 4중 생존 가드.
+function isStatusUnitAlive(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// 원격 마나 배터리 가드: 생존, 완성, 비탑승, 비비활성, 비마비.
+function isRemoteBatteryReady(u) {
+    if (isStatusUnitAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x461) != 0x001) return 0;
+    if (bread(u + 0x117) != 0) return 0;
+    if (bread(u + 0x119) != 0) return 0;
+    if (bread(u + 0x124) != 0) return 0;
+    return 1;
+}
+
+// 표시 체력 캐시를 무효화해 단독 상태창과 다중 선택 12칸 패널을 다음 렌더에 강제 재그리기한다.
+function invalidateStatusCache() {
+    var i = 0;
+    while (i < 12) {
+        if (dwread(STATUS_SEL + i * 4) != 0) {
+            dwwrite(DISPLAYED_HP + i * 4, 0xFFFFFFFF);
+            return;
+        }
+        i += 1;
+    }
+    dwwrite(DISPLAYED_HP, 0xFFFFFFFF);
+}
+
+// 모든 원격 상태창, 원격 배터리, 초상화 분리를 실제 선택(0x6284B8) 기준으로 즉시 복구한다.
+function resyncStatusFromSelection() {
+    bwrite(STATUS_REFRESH, 1);
+    bwrite(PORTRAIT_REFRESH, 1);
+    dwwrite(DISPLAYED_HP, 0xFFFFFFFF);
+}
+
+// 단독 선택 상태에서 0x597208[1]에 원격 마나 배터리 유닛을 주입한다.
+// 상태창은 본체 단독 표시를 유지하고 스펠 버튼/단축키의 마나 검사를 통과해 타겟팅 커서를 연다.
+function injectRemoteBattery(battery) {
+    if (isRemoteBatteryReady(battery) == 0) return 0;
+    if (bread(STATUS_REFRESH) != 0) return 0;
+    if (dwread(CLIENT_SEL) == 0 || dwread(CLIENT_SEL + 4) != 0) return 0;
+    dwwrite(STATUS_SEL + 4, battery);
+    return 1;
+}
+
+function clearRemoteBattery() {
+    dwwrite(STATUS_SEL + 4, 0);
+}
+
+// 현재 타겟팅 조준점 커서 모드(Cancel Target 버튼셋 0xE5) 활성화 여부를 반환한다.
+function isTargetingCursorActive() {
+    if (wread(CUR_BTNSET) == 0xE5) return 1;
+    return 0;
+}
+
+// 다중 선택(2기 이상) 상태에서 하단 12칸 상태창의 개별 슬롯(0..11)을 원격 유닛으로 교체한다.
+// u == 0으로 비우거나 슬롯 수를 줄인 뒤에는 invalidateStatusCache()를 함께 호출한다.
+function setStatusPanelSlot(slot, u) {
+    if (slot >= 12) return 0;
+    if (u == 0) {
+        dwwrite(STATUS_SEL + slot * 4, 0);
+        return 1;
+    }
+    if (isStatusUnitAlive(u) == 0) return 0;
+    dwwrite(STATUS_SEL + slot * 4, u);
+    return 1;
+}
+
+function clearStatusPanelFrom(startSlot) {
+    var i = startSlot;
+    while (i < 12) {
+        dwwrite(STATUS_SEL + i * 4, 0);
+        i += 1;
+    }
+    invalidateStatusCache();
+}
+
+// 매 프레임 호출 가드: 0x597208에 사망 또는 제거된 포인터가 남으면 즉시 치우고 재동기화한다.
+// 비선택 원격 유닛 사망 후 다중 상태창 아이콘 클릭으로 발생하는 널 스프라이트 크래시를 막는다.
+// 0을 쓰면 해당 슬롯의 EUD 읽기가 0으로 고정되므로 대응 0x6284B8 슬롯이 살아 있으면 그 포인터로 덮어쓴다.
+function sanitizeStatusSelection() {
+    var i = 0;
+    var dirty = 0;
+    while (i < 12) {
+        const p = dwread(STATUS_SEL + i * 4);
+        if (p != 0 && isStatusUnitAlive(p) == 0) {
+            const fallback = dwread(CLIENT_SEL + i * 4);
+            if (isStatusUnitAlive(fallback) == 1) {
+                dwwrite(STATUS_SEL + i * 4, fallback);
+            } else {
+                dwwrite(STATUS_SEL + i * 4, 0);
+            }
+            dirty = 1;
+        }
+        i += 1;
+    }
+    if (dirty != 0) {
+        resyncStatusFromSelection();
+        return 1;
+    }
+    return 0;
+}
+
+// 단독 상태창과 초상화를 1프레임 만에 원격 target으로 즉시 전환한다.
+// 단독 선택(0x6284B8[0] != 0, 0x6284B8[1] == 0)에서만 동작하며 0x6284B8[1..11]에 0을 쓰지 않는다.
+// 호출 전 dwread(0x6284B8) 원본을 보관한 뒤 다음 프레임에 restoreClientSelection0(orig)을 부른다.
+function triggerInstantRemoteStatus(target) {
+    if (isStatusUnitAlive(target) == 0) return 0;
+    if (dwread(CLIENT_SEL) == 0 || dwread(CLIENT_SEL + 4) != 0) return 0;
+    dwwrite(CLIENT_SEL, target);
+    bwrite(STATUS_REFRESH, 1);
+    bwrite(PORTRAIT_REFRESH, 1);
+    dwwrite(DISPLAYED_HP, 0xFFFFFFFF);
+    return 1;
+}
+
+// triggerInstantRemoteStatus 다음 프레임(bread(0x59723C) == 0)에 호출해 0x6284B8[0]을 원복한다.
+// 상태창 동기화 플래그를 켜지 않으므로 하단 상태창과 초상화는 원격 유닛으로 유지되고
+// 선택원 해제와 서버 조종은 원래 선택 유닛 기준으로 보존된다.
+// 원본이 없거나 사망해도 0x6284B8[0]에 0을 쓰지 않고 재동기화만 호출해 EUD 읽기 고정을 막는다.
+function restoreClientSelection0(origUnit) {
+    if (bread(STATUS_REFRESH) != 0) return 0;
+    if (isStatusUnitAlive(origUnit) == 0) {
+        resyncStatusFromSelection();
+        return 0;
+    }
+    dwwrite(CLIENT_SEL, origUnit);
+    return 1;
+}

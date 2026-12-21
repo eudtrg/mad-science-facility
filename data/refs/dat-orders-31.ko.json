@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-31","table":"orders","index":31,"name":"Build (Probe)","does":"Probe가 지을 자리로 가서 70(Assimilator는 88) 안에 들면 멈추고 건물을 소환함","ends":"소환하면 새 건물은 Building Is Constructed (Protoss)(48)을 받고, Probe는 지은 것이 Assimilator고 예약 오더가 없으면 Can Enter Gas Mine(82), 그 밖은 다음 오더로 넘어감","runs":"프레임마다"}

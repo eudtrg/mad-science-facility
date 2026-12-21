@@ -1,0 +1,35 @@
+// 수송선 공중 벙커 건십 시연 흐름 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    if (t > 0) {
+        // 우측 건십 편대(드랍십, 셔틀, 오버로드) 승객 24기에만 매 프레임 동기화 적용
+        // 좌측 바닐라 드랍십 승객 8기는 호출하지 않아 대조군으로 유지한다
+        for (var i = 0; i < 8; i++) {
+            T.syncGunshipPassenger(S.dropshipCrew[i]);
+            T.syncGunshipPassenger(S.shuttleCrew[i]);
+            T.syncGunshipPassenger(S.overlordCrew[i]);
+        }
+
+        // 1막: 선회 비행 개시 -> 2차 후방 웨이브 투입(비행 반대 방향 360도 사격)
+        if (t == 14) S.startPatrol();
+        if (t == 82) S.spawnRearWave();
+
+        // 2막: 우측 건십 드랍십 착륙 지점 이동 후 Order 111 하차 및 정상 보행 확인
+        if (t == 182) S.orderDropshipUnload();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

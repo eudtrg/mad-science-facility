@@ -1,0 +1,141 @@
+// inputmanager-write-100hz-camera-and-ui-events:
+// InputManager 4칸 직접 쓰기(로컬 전용, 0-로케이션 100Hz HD/SD 픽셀 카메라 + 합성 WM_MOUSEMOVE + 합성 Shift/Alt 모디파이어)
+// 2인 멀티플레이에서는 반드시 로컬 플레이어 분기(getuserplayerid() == targetPlayer) 안에서만 실행하며,
+// 로컬 값을 동기 게임 상태 분기에 절대 사용하지 않는다.
+
+const KEY_STATE_BASE   = 0x596A18; // u8[256] InputManager 키 상태 ('0'..'8' 0x30..0x38 제외 [RW*])
+const SCROLL_SPEED_TBL = 0x513B68; // u8[49]  7x7 키보드 스크롤 속도표 ([RW])
+const MOUSE_EVT_FLAGS  = 0x6CDDC0; // u8      bit 0 = 합성 WM_MOUSEMOVE 트리거 ([RW], 소비 시 자동 0 클리어)
+const MOUSE_POS_X      = 0x6CDDC4; // u32     합성/현재 커서 X ([RW])
+const MOUSE_POS_Y      = 0x6CDDC8; // u32     합성/현재 커서 Y ([RW])
+const SCREEN_X         = 0x628448; // u32     현재 화면 좌상단 X ([RO])
+const SCREEN_Y         = 0x628470; // u32     현재 화면 좌상단 Y ([RO])
+const HOTKEY_GRP_BASE  = 0x57FE60; // Game+0xD70 부대 지정 배열 (플레이어당 0x360B = 18그룹 x 12슬롯 x 4B)
+const CUNIT_BASE       = 0x59CCA8; // 논리 CUnit 배열 시작 (stride 336)
+
+const VK_SHIFT = 0x10;
+const VK_CTRL  = 0x11;
+const VK_ALT   = 0x12;
+const VK_LEFT  = 0x25;
+const VK_UP    = 0x26;
+const VK_RIGHT = 0x27;
+const VK_DOWN  = 0x28;
+
+// 49B 키보드 스크롤 속도표 백업
+const origScrollTbl = EUDArray(49);
+var scrollBackedUp  = 0;
+
+function backupScrollTable() {
+    if (scrollBackedUp != 0) return;
+    for (var i = 0; i < 49; i++) {
+        origScrollTbl[i] = bread(SCROLL_SPEED_TBL + i);
+    }
+    scrollBackedUp = 1;
+}
+
+function restoreScrollTable() {
+    if (scrollBackedUp == 0) return 0;
+    for (var i = 0; i < 49; i++) {
+        bwrite(SCROLL_SPEED_TBL + i, origScrollTbl[i]);
+    }
+    return 1;
+}
+
+function isScrollTableRestored() {
+    if (scrollBackedUp == 0) return 0;
+    for (var i = 0; i < 49; i++) {
+        if (bread(SCROLL_SPEED_TBL + i) != origScrollTbl[i]) return 0;
+    }
+    return 1;
+}
+
+// 49B(7x7) 키보드 스크롤 속도표를 원하는 픽셀 속도(1..64)로 채운다.
+function setScrollSpeedAll(pxSpeed) {
+    if (pxSpeed == 0 || pxSpeed > 64) return 0;
+    backupScrollTable();
+    for (var i = 0; i < 49; i++) {
+        bwrite(SCROLL_SPEED_TBL + i, pxSpeed);
+    }
+    return 1;
+}
+
+// 합성 키 기록 가드: 엔진이 쓰기를 무시하는 '0'..'8'(0x30..0x38) 9바이트와 범위 밖(>0xFF)을 사전 거부한다.
+function writeSynthKey(vk, pressed) {
+    if (vk > 0xFF) return 0;
+    if (vk >= 0x30 && vk <= 0x38) return 0;
+    bwrite(KEY_STATE_BASE + vk, (pressed != 0) ? 1 : 0);
+    return 1;
+}
+
+// 4방향 화살표 및 Shift/Ctrl/Alt 합성 키를 일괄 해제한다.
+function releaseAllSynthKeys() {
+    bwrite(KEY_STATE_BASE + VK_LEFT,  0);
+    bwrite(KEY_STATE_BASE + VK_UP,    0);
+    bwrite(KEY_STATE_BASE + VK_RIGHT, 0);
+    bwrite(KEY_STATE_BASE + VK_DOWN,  0);
+    bwrite(KEY_STATE_BASE + VK_SHIFT, 0);
+    bwrite(KEY_STATE_BASE + VK_CTRL,  0);
+    bwrite(KEY_STATE_BASE + VK_ALT,   0);
+}
+
+// 0x628448/0x628470 실좌표 피드백 루프 기반 100Hz 픽셀 카메라 드라이버:
+// 목표 화면 좌상단 (dstSX, dstSY)의 허용 오차(tolPx) 안에 도달하면 방향키를 0으로 해제하고 1을 반환한다.
+function drivePixelCameraTo(dstSX, dstSY, tolPx) {
+    const sx = dwread(SCREEN_X);
+    const sy = dwread(SCREEN_Y);
+    var doneX = 0;
+    var doneY = 0;
+
+    if (sx + tolPx < dstSX) {
+        bwrite(KEY_STATE_BASE + VK_RIGHT, 1);
+        bwrite(KEY_STATE_BASE + VK_LEFT,  0);
+    } else if (sx > dstSX + tolPx) {
+        bwrite(KEY_STATE_BASE + VK_LEFT,  1);
+        bwrite(KEY_STATE_BASE + VK_RIGHT, 0);
+    } else {
+        bwrite(KEY_STATE_BASE + VK_LEFT,  0);
+        bwrite(KEY_STATE_BASE + VK_RIGHT, 0);
+        doneX = 1;
+    }
+
+    if (sy + tolPx < dstSY) {
+        bwrite(KEY_STATE_BASE + VK_DOWN, 1);
+        bwrite(KEY_STATE_BASE + VK_UP,   0);
+    } else if (sy > dstSY + tolPx) {
+        bwrite(KEY_STATE_BASE + VK_UP,   1);
+        bwrite(KEY_STATE_BASE + VK_DOWN, 0);
+    } else {
+        bwrite(KEY_STATE_BASE + VK_UP,   0);
+        bwrite(KEY_STATE_BASE + VK_DOWN, 0);
+        doneY = 1;
+    }
+
+    return (doneX == 1 && doneY == 1) ? 1 : 0;
+}
+
+// 실제 마우스를 움직이지 않고 0x6CDDC4/8 좌표와 0x6CDDC0 bit 0으로 합성 WM_MOUSEMOVE 로컬 UI 이벤트를 주입한다.
+function injectSyntheticMouseMove(x, y) {
+    if (x >= 640 || y >= 480) return 0;
+    dwwrite(MOUSE_POS_X, x);
+    dwwrite(MOUSE_POS_Y, y);
+    bwrite(MOUSE_EVT_FLAGS, bread(MOUSE_EVT_FLAGS) | 1);
+    return 1;
+}
+
+// 일반 한도(1,700) 기준 CUnit 포인터를 부대 지정 태그((slot+1) | (CUnit+0xA5 << 11))로 인코딩한다.
+function encodeUnitTag(u) {
+    if (u < CUNIT_BASE) return 0;
+    const slot1 = (u - CUNIT_BASE) / 336 + 1;
+    if (slot1 == 0 || slot1 > 1700) return 0;
+    const uniq = bread(u + 0xA5);
+    return slot1 | (uniq * 2048);
+}
+
+// 플레이어 player(0..7)의 숨김 부대(groupIdx: 10..17) 슬롯(0..11)에 유닛 태그를 직접 기록한다.
+function setHiddenGroupSlot(player, groupIdx, slotIdx, u) {
+    if (player >= 8 || groupIdx < 10 || groupIdx > 17 || slotIdx >= 12) return 0;
+    const addr = HOTKEY_GRP_BASE + player * 0x360 + groupIdx * 0x30 + slotIdx * 4;
+    const tag = (u != 0) ? encodeUnitTag(u) : 0;
+    dwwrite(addr, tag);
+    return 1;
+}

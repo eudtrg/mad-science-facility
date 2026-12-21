@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-130","table":"orders","index":130,"name":"Script (Cloak Nearby Units)","does":"Sets the secondary order to Cloak Nearby Units (Freezes the casting unit)(131) to cloak nearby units. Does not set it for a Hallucination","ends":"Goes on to the next order right away","runs":"every frame"}

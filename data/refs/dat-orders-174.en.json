@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-174","table":"orders","index":174,"name":"Warp In (Unused)","does":"Warp-in animation. Advances the warp-in graphic stage when a signal comes, and when finished, turns on cloak for units that are always cloaked","ends":"Goes on to the next order when the last animation ends","runs":"once"}

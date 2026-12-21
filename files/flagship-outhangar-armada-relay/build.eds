@@ -1,0 +1,8 @@
+[main]
+input: flagship-outhangar-armada-relay-base.scx
+output: flagship-outhangar-armada-relay.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

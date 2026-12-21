@@ -1,0 +1,173 @@
+// airborne-orbital-shield-tanker-station: 공중 실드 급유기(유닛 172) 전환 및 타종족 실드 충전 핵심 기법
+// 호출 순서:
+//   1) 유닛 172 생성 전: enableAirborneTanker(FLINGY_SCIFAC)
+//   2) 타종족 대상 유닛별: enableCrossRaceShieldTarget(uid)
+//   3) 함대 역방향 호출 시: issueFollowRecharge(unitPtr, tankerPtr)
+//   4) 전역 원복 시: restoreAll()
+
+const UNITS_FLINGY_ID  = 0x6644F8; // units.dat[0]  비행체 번호 (1B x 228, DWORD 4바이트 모두 < 209 필수)
+const UNITS_HAS_SHIELD = 0x6647B0; // units.dat[6]  실드 보유 여부 (1B x 228)
+const UNITS_ELEVATION  = 0x663150; // units.dat[9]  고도 레이어 (1B x 228, >= 12 시 지상 충돌 해제)
+const UNITS_FLAGS      = 0x664080; // units.dat[22] 특수 능력 플래그 (4B x 228)
+const UNITS_RIGHTCLICK = 0x662098; // units.dat[28] 우클릭 행동 (1B x 228, 1=일반 이동/공격)
+const UNITS_GROUPFLAGS = 0x6637A0; // units.dat[44] 종족/그룹 플래그 (1B x 228, 0x04=프로토스)
+
+const UID_BATTERY      = 172;      // 프로토스 실드 배터리 (Order 67 및 Order 49 승격 고정 대상)
+const UID_INTERCEPTOR  = 73;       // 엔진 충전 차단 대상 1 (인터셉터)
+const UID_SCARAB       = 85;       // 엔진 충전 차단 대상 2 (스캐럽)
+
+// 6종 필수 애니메이션(Init, Death, Walking, WalkingToIdle, IsWorking, WorkingToIdle)을 모두 갖춘 비행체 6종
+const FLINGY_CC        = 89;       // 커맨드 센터
+const FLINGY_BARRACKS  = 91;       // 배럭스
+const FLINGY_FACTORY   = 98;       // 팩토리
+const FLINGY_ENGBAY    = 99;       // 엔지니어링 베이
+const FLINGY_SCIFAC    = 107;      // 사이언스 퍼실리티 (기본 추천)
+const FLINGY_STARPORT  = 110;      // 스타포트
+
+// Building(0x1)과 RequiresPsi(0x80000)를 제거하고 Flyer(0x4), Spellcaster(0x200000), CanMove(0x8000000) 유지
+const TANKER_FLAGS     = 0x4C200004;
+const TANKER_ELEVATION = 12;
+const RIGHTCLICK_NORM  = 1;
+
+const ORD_FOLLOW       = 49;
+const ORD_RECHARGE1    = 66;
+const ORD_RECHARGE2    = 67;
+const SEC_BATTERY      = 68;
+const ORD_LIFTOFF      = 72;
+
+// 원복용 백업 저장소
+var tankerSaved = 0;
+var bakFlingy   = 0;
+var bakFlags    = 0;
+var bakElev     = 0;
+var bakRClick   = 0;
+
+const MAX_TARGETS = 8;
+var bakTCount     = 0;
+const bakTId      = EUDArray(MAX_TARGETS);
+const bakTHasSh   = EUDArray(MAX_TARGETS);
+const bakTGroup   = EUDArray(MAX_TARGETS);
+
+// --- 안전 가드 ---
+// 이동(11/12)과 작업(19/20) 애니메이션 누락 크래시를 막기 위해 검증된 6종 비행체만 허용
+function isSafeTankerFlingy(fid) {
+    if (fid == FLINGY_CC) return 1;
+    if (fid == FLINGY_BARRACKS) return 1;
+    if (fid == FLINGY_FACTORY) return 1;
+    if (fid == FLINGY_ENGBAY) return 1;
+    if (fid == FLINGY_SCIFAC) return 1;
+    if (fid == FLINGY_STARPORT) return 1;
+    return 0;
+}
+
+// units.dat[0] 4바이트 정렬 슬롯(172..175)의 이웃 바이트가 모두 209 미만인지 확인
+function hasValidFlingyDwordNeighbors() {
+    if (bread(UNITS_FLINGY_ID + 173) >= 209) return 0;
+    if (bread(UNITS_FLINGY_ID + 174) >= 209) return 0;
+    if (bread(UNITS_FLINGY_ID + 175) >= 209) return 0;
+    return 1;
+}
+
+// 1) 실드 배터리(172)를 무파일런 비행 급유기로 전환 (반드시 유닛 172 생성 전에 호출)
+function enableAirborneTanker(flingyId) {
+    if (isSafeTankerFlingy(flingyId) == 0) return 0;
+    if (hasValidFlingyDwordNeighbors() == 0) return 0;
+
+    if (tankerSaved == 0) {
+        bakFlingy = bread(UNITS_FLINGY_ID + UID_BATTERY);
+        bakFlags  = dwread(UNITS_FLAGS + UID_BATTERY * 4);
+        bakElev   = bread(UNITS_ELEVATION + UID_BATTERY);
+        bakRClick = bread(UNITS_RIGHTCLICK + UID_BATTERY);
+        tankerSaved = 1;
+    }
+
+    bwrite(UNITS_FLINGY_ID + UID_BATTERY, flingyId);
+    dwwrite(UNITS_FLAGS + UID_BATTERY * 4, TANKER_FLAGS);
+    bwrite(UNITS_ELEVATION + UID_BATTERY, TANKER_ELEVATION);
+    bwrite(UNITS_RIGHTCLICK + UID_BATTERY, RIGHTCLICK_NORM);
+    return 1;
+}
+
+// 2) 테란/저그 유닛 종류에 실드 보유와 프로토스 종족 비트를 부여해 정식 실드 충전 허용
+function enableCrossRaceShieldTarget(uid) {
+    if (uid >= 228) return 0;
+    if (uid == UID_INTERCEPTOR || uid == UID_SCARAB) return 0;
+
+    var found = 0;
+    for (var i = 0; i < bakTCount; i++) {
+        if (bakTId[i] == uid) {
+            found = 1;
+            break;
+        }
+    }
+    if (found == 0) {
+        if (bakTCount >= MAX_TARGETS) return 0;
+        const idx = bakTCount;
+        bakTId[idx]    = uid;
+        bakTHasSh[idx] = bread(UNITS_HAS_SHIELD + uid);
+        bakTGroup[idx] = bread(UNITS_GROUPFLAGS + uid);
+        bakTCount += 1;
+    }
+
+    const oldGroup = bread(UNITS_GROUPFLAGS + uid);
+    bwrite(UNITS_HAS_SHIELD + uid, 1);
+    bwrite(UNITS_GROUPFLAGS + uid, (oldGroup & 0xF8) | 0x04);
+    return 1;
+}
+
+// 3) 함대 유닛이 공중 급유기를 직접 추적해 Order 49 -> Order 66 실드 충전을 개시하도록 지시
+function issueFollowRecharge(u, tanker) {
+    if (u == 0 || tanker == 0) return 0;
+    if (bread(u + 0x4D) == 0 || bread(tanker + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0 || dwread(tanker + 0x08) == 0) return 0;
+
+    wwrite(u + 0x58, wread(tanker + 0x28));
+    wwrite(u + 0x5A, wread(tanker + 0x2A));
+    dwwrite(u + 0x5C, tanker);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_FOLLOW);
+    return 1;
+}
+
+// 4) 공중 급유기가 지정 지점(256x256 범위)에 Order 67 실드 충전 탐색을 실행
+function issueAreaRecharge(tanker, tx, ty) {
+    if (tanker == 0) return 0;
+    if (bread(tanker + 0x4D) == 0 || dwread(tanker + 0x08) == 0) return 0;
+
+    wwrite(tanker + 0x58, tx);
+    wwrite(tanker + 0x5A, ty);
+    dwwrite(tanker + 0x5C, 0);
+    bwrite(tanker + 0x4E, 0);
+    bwrite(tanker + 0x54, 0);
+    bwrite(tanker + 0x85, 0);
+    bwrite(tanker + 0x4D, ORD_RECHARGE2);
+    return 1;
+}
+
+// 핵심 4종 급유기 불변량 검사
+function checkTankerGuards() {
+    if (isSafeTankerFlingy(bread(UNITS_FLINGY_ID + UID_BATTERY)) == 0) return 0;
+    if (bread(UNITS_ELEVATION + UID_BATTERY) < 12) return 0;
+    if (bread(UNITS_RIGHTCLICK + UID_BATTERY) == 0) return 0;
+    if ((dwread(UNITS_FLAGS + UID_BATTERY * 4) & 0x08280005) != 0x08200004) return 0;
+    return 1;
+}
+
+// 전역 DAT 원복
+function restoreAll() {
+    if (tankerSaved != 0) {
+        bwrite(UNITS_FLINGY_ID + UID_BATTERY, bakFlingy);
+        dwwrite(UNITS_FLAGS + UID_BATTERY * 4, bakFlags);
+        bwrite(UNITS_ELEVATION + UID_BATTERY, bakElev);
+        bwrite(UNITS_RIGHTCLICK + UID_BATTERY, bakRClick);
+        tankerSaved = 0;
+    }
+    for (var i = 0; i < bakTCount; i++) {
+        const uid = bakTId[i];
+        bwrite(UNITS_HAS_SHIELD + uid, bakTHasSh[i]);
+        bwrite(UNITS_GROUPFLAGS + uid, bakTGroup[i]);
+    }
+    bakTCount = 0;
+}

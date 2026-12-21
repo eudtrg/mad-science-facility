@@ -1,0 +1,26 @@
+// chk-trig-flag02-silent-outcome4-lock: 0-EUD CHK TRIG 플래그 0x02 무팝업 결과값 4 잠금 시연
+// 무대 배치, 3막 흐름, 영문 HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const action = S.nextTick();
+    if (action == 1) {
+        T.armSilentOutcome4P1();
+    } else if (action == 2) {
+        T.fireStandardDefeatOn(0);
+    } else if (action == 3) {
+        T.armSilentDrawAll();
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

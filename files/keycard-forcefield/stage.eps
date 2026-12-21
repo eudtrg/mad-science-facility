@@ -1,0 +1,452 @@
+// 시연 무대: 요새 벽, 분대, 키 입력, 화면 안내, P8 기록, F12 자체 점검
+import tech as T;
+
+// 키 입력
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// 카메라
+const CAM_X = 992;
+const CAM_Y = 996;
+
+// 유닛 종류
+const UID_MARINE = 0;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+const UID_ARMORY = 123;
+const UID_REVEALER = 101;
+
+// 이동 목표와 판정 구간
+const MOVE_X = 1140;
+const PASS_X = 1105;
+const BLOCK_X0 = 936;
+const BLOCK_X1 = 992;
+
+// 관문
+var g1 = 0;
+var g2 = 0;
+
+// 분대
+const p1u = EUDArray(3);
+const p2u = EUDArray(3);
+const sx = [824, 850, 824];
+const sy1 = [914, 928, 942];
+const sy2 = [978, 992, 1006];
+
+// 장면 상태
+var sceneId = 1;
+var sceneTick = 0;
+var resetCount = 0;
+var t = 0;
+
+// 화면 안내용 현재 값
+var liveRedPass = 0;
+var liveBluePass = 0;
+var liveRedBlock = 0;
+var liveBlueBlock = 0;
+
+// 누적 기록
+var gateValidCnt = 0;
+var s1RedPassed = 0;
+var s1BlueBlockedOk = 0;
+var s2BluePassed = 0;
+var s2RedBlockedOk = 0;
+
+// 키 눌림 표시
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+// 자체 점검 상태
+var stressTick = 0;
+var stressMask = 0;
+var stressToggleCnt = 0;
+var stressDone = 0;
+var stMarine = 0;
+var stGate = 0;
+var stGateArmed = 0;
+var bkP1C8 = 0;
+var bkP1C9 = 0;
+var bkP1C10 = 0;
+var bkP2C8 = 0;
+var bkP2C9 = 0;
+var bkP2C10 = 0;
+
+// ---------- 입력 ----------
+
+// 이번 프레임에 새로 눌렸으면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (down != 0 && keyPrev[slot] == 0) {
+        hit = 1;
+        if (slot < 3) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 24;
+        }
+    }
+    keyPrev[slot] = down;
+    return hit;
+}
+
+function pressedRedPass() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedBluePass() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// F12: 점검이 돌고 있지 않을 때만 새로 시작
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressTick = 0;
+            stressMask = 0;
+            stressToggleCnt = 0;
+            stressDone = 0;
+            stMarine = 0;
+            stGate = 0;
+            stGateArmed = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+// ---------- 유닛 생성 ----------
+
+// 한 마리를 만들고 주소를 돌려준다. 실패하면 0
+function spawnAt(uid, owner, x, y) {
+    T.setLocBox($L("Location 1"), x, y, 8);
+    var u = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(T.NEXT_UNIT) == u) return 0;
+    if (T.isAliveUnit(u) == 0) return 0;
+    return u;
+}
+
+// 화면 밖 무적 건물: 해병이 모두 사라져도 승패가 나지 않게 한다
+function spawnAnchor(uid, owner, x, y) {
+    var u = spawnAt(uid, owner, x, y);
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | T.FLAG_INVINCIBLE);
+}
+
+// 요새 벽 한 칸: P1로 만들고 중립에 넘긴 뒤 무적
+function spawnWall(x, y) {
+    var u = spawnAt(UID_ARMORY, P1, x, y);
+    if (u != 0) {
+        GiveUnits(1, UID_ARMORY, P1, $L("Location 1"), P12);
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | T.FLAG_INVINCIBLE);
+    }
+}
+
+// 이동 명령을 직접 넣는다
+function moveOrder(u, x, y) {
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 6);
+    bwrite(u + 0x85, 0);
+}
+
+// 해당 플레이어의 살아 있는 해병이면 1
+function liveMarine(u, owner) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    if (wread(u + 0x64) != UID_MARINE) return 0;
+    return 1;
+}
+
+// 빨강 3, 파랑 3을 왼쪽에 세우고 오른쪽으로 보낸다
+function spawnSquads() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+    for (var i = 0; i < 3; i++) {
+        var a = spawnAt(UID_MARINE, P1, sx[i], sy1[i]);
+        p1u[i] = a;
+        if (a != 0) moveOrder(a, MOVE_X, sy1[i]);
+        var b = spawnAt(UID_MARINE, P2, sx[i], sy2[i]);
+        p2u[i] = b;
+        if (b != 0) moveOrder(b, MOVE_X, sy2[i]);
+    }
+}
+
+function centerCamera() {
+    T.setLocBox($L("Location 1"), CAM_X, CAM_Y, 8);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// ---------- 장면 ----------
+
+function startScene(sc) {
+    sceneId = sc;
+    sceneTick = 0;
+    liveRedPass = 0;
+    liveBluePass = 0;
+    liveRedBlock = 0;
+    liveBlueBlock = 0;
+    spawnSquads();
+}
+
+function initStage() {
+    // 승패 방지용 숨은 건물
+    spawnAnchor(UID_DEPOT, P1, 176, 160);
+    spawnAnchor(UID_PYLON, P2, 256, 160);
+
+    // 시야
+    spawnAt(UID_REVEALER, P1, 864, 960);
+    spawnAt(UID_REVEALER, P1, 1120, 960);
+
+    // 위아래 벽
+    foreach (x : py_range(752, 1233, 96)) {
+        spawnWall(x, 864);
+        spawnWall(x, 1056);
+    }
+    // 좌우 벽
+    foreach (y : py_range(928, 993, 64)) {
+        spawnWall(752, y);
+        spawnWall(1232, y);
+    }
+
+    // 가운데 키카드 관문 두 칸
+    g1 = T.spawnKeycardGate($L("Location 1"), 1040, 928, T.UID_WARP_GATE, T.DEFAULT_GATE_CH);
+    g2 = T.spawnKeycardGate($L("Location 1"), 1040, 992, T.UID_WARP_GATE, T.DEFAULT_GATE_CH);
+
+    centerCamera();
+    startScene(1);
+}
+
+function resetStage() {
+    resetCount += 1;
+    if (T.isKeycardGateActive(g1) == 0) T.configureKeycardGate(g1, T.DEFAULT_GATE_CH);
+    if (T.isKeycardGateActive(g2) == 0) T.configureKeycardGate(g2, T.DEFAULT_GATE_CH);
+    startScene(1);
+}
+
+// ---------- 자체 점검 ----------
+
+function tickStress() {
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        // 동맹 표 백업 (P1, P2 x 채널 8, 9, 10)
+        bkP1C8 = bread(T.ALLIANCE_MATRIX + 0 * 12 + 8);
+        bkP1C9 = bread(T.ALLIANCE_MATRIX + 0 * 12 + 9);
+        bkP1C10 = bread(T.ALLIANCE_MATRIX + 0 * 12 + 10);
+        bkP2C8 = bread(T.ALLIANCE_MATRIX + 1 * 12 + 8);
+        bkP2C9 = bread(T.ALLIANCE_MATRIX + 1 * 12 + 9);
+        bkP2C10 = bread(T.ALLIANCE_MATRIX + 1 * 12 + 10);
+
+        // 중립이 아닌 유닛을 거르는지 볼 임시 해병
+        stMarine = spawnAt(UID_MARINE, P1, 512, 864);
+
+        // 1: 잘못된 인자는 모두 0
+        var bad = 0;
+        if (T.setGateAccess(12, 8, 1) != 0) bad += 1;
+        if (T.setGateAccess(0, 12, 1) != 0) bad += 1;
+        if (T.configureKeycardGate(0, 8) != 0) bad += 1;
+        if (T.configureKeycardGate(g1, 12) != 0) bad += 1;
+        if (T.configureKeycardGate(stMarine, 8) != 0) bad += 1;
+        if (T.spawnKeycardGate($L("Location 1"), 528, 960, T.UID_WARP_GATE, 12) != 0) bad += 1;
+        if (T.disableKeycardGate(0) != 0) bad += 1;
+        if (T.getGateChannel(g1) != T.DEFAULT_GATE_CH) bad += 1;
+        if (bad == 0) stressMask |= 1;
+
+        RemoveUnit(UID_MARINE, P1);
+
+        // 2: 채널 8, 9, 10을 번갈아 24번 뒤집기
+        for (var i = 0; i < 24; i++) {
+            var ch = 8 + (i % 3);
+            var want = i & 1;
+            T.setGateAccess(0, ch, want);
+            T.setGateAccess(1, ch, 1 - want);
+            if (T.canPassGate(0, ch) == want && T.canPassGate(1, ch) == 1 - want) {
+                stressToggleCnt += 1;
+            }
+        }
+        var restoreOk = 0;
+        T.disableKeycardGate(g1);
+        if (T.isKeycardGateActive(g1) == 0) {
+            T.configureKeycardGate(g1, T.DEFAULT_GATE_CH);
+            if (T.isKeycardGateActive(g1) == 1) restoreOk = 1;
+        }
+        if (stressToggleCnt == 24 && restoreOk == 1) stressMask |= 2;
+
+        // 4 시작: 임시 관문을 세우고 부순다
+        stGate = T.spawnKeycardGate($L("Location 1"), 528, 960, T.UID_WARP_GATE, 9);
+        if (stGate != 0) {
+            if (T.isKeycardGateActive(stGate) == 1 && T.getGateChannel(stGate) == 9) {
+                stGateArmed = 1;
+            }
+            dwwrite(stGate + 0xDC, dwread(stGate + 0xDC) & 0xFBFFFFFF);
+            T.setLocBox($L("Location 1"), wread(stGate + 0x28), wread(stGate + 0x2A), 64);
+        } else {
+            T.setLocBox($L("Location 1"), 528, 960, 64);
+        }
+        SetInvincibility(Disable, T.UID_WARP_GATE, P12, $L("Location 1"));
+        KillUnitAt(1, T.UID_WARP_GATE, $L("Location 1"), P12);
+    } else if (stressTick == 6) {
+        // 4: 부서진 관문은 살아 있지 않고, 끄기도 거부된다
+        if (stGateArmed == 1 && T.isAliveUnit(stGate) == 0 && T.disableKeycardGate(stGate) == 0) {
+            stressMask |= 4;
+        }
+
+        // 8: 동맹 표 복원과 본 관문 확인
+        bwrite(T.ALLIANCE_MATRIX + 0 * 12 + 8, bkP1C8);
+        bwrite(T.ALLIANCE_MATRIX + 0 * 12 + 9, bkP1C9);
+        bwrite(T.ALLIANCE_MATRIX + 0 * 12 + 10, bkP1C10);
+        bwrite(T.ALLIANCE_MATRIX + 1 * 12 + 8, bkP2C8);
+        bwrite(T.ALLIANCE_MATRIX + 1 * 12 + 9, bkP2C9);
+        bwrite(T.ALLIANCE_MATRIX + 1 * 12 + 10, bkP2C10);
+        var same = 0;
+        if (bread(T.ALLIANCE_MATRIX + 0 * 12 + 8) == bkP1C8) same += 1;
+        if (bread(T.ALLIANCE_MATRIX + 0 * 12 + 9) == bkP1C9) same += 1;
+        if (bread(T.ALLIANCE_MATRIX + 0 * 12 + 10) == bkP1C10) same += 1;
+        if (bread(T.ALLIANCE_MATRIX + 1 * 12 + 8) == bkP2C8) same += 1;
+        if (bread(T.ALLIANCE_MATRIX + 1 * 12 + 9) == bkP2C9) same += 1;
+        if (bread(T.ALLIANCE_MATRIX + 1 * 12 + 10) == bkP2C10) same += 1;
+        if (same == 6) {
+            if (T.isKeycardGateActive(g1) == 1 && T.isKeycardGateActive(g2) == 1) {
+                if (T.getGateChannel(g1) == T.DEFAULT_GATE_CH && T.getGateChannel(g2) == T.DEFAULT_GATE_CH) {
+                    stressMask |= 8;
+                }
+            }
+        }
+
+        if (stressMask == 15) stressDone = 1;
+
+    }
+}
+
+// ---------- 매 프레임 ----------
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+    } else {
+        sceneTick += 1;
+        // 첫 프레임 명령이 빠졌으면 한 번 더 넣는다
+        if (sceneTick == 2) {
+            for (var i = 0; i < 3; i++) {
+                var a = p1u[i];
+                if (liveMarine(a, 0) == 1 && bread(a + 0x4D) != 6) moveOrder(a, MOVE_X, sy1[i]);
+                var b = p2u[i];
+                if (liveMarine(b, 1) == 1 && bread(b + 0x4D) != 6) moveOrder(b, MOVE_X, sy2[i]);
+            }
+        }
+    }
+}
+
+// 관문이 무적·관문 비트·채널 8을 모두 갖췄으면 1
+function gateOk(g) {
+    if (T.isKeycardGateActive(g) == 0) return 0;
+    if (T.getGateChannel(g) != T.DEFAULT_GATE_CH) return 0;
+    if ((dwread(g + 0xDC) & T.FLAG_INVINCIBLE) == 0) return 0;
+    return 1;
+}
+
+// 현재 값을 세고 P8 사망 수에 남긴다
+function observe() {
+    t += 1;
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var valid = 0;
+        if (gateOk(g1) == 1) valid += 1;
+        if (gateOk(g2) == 1) valid += 1;
+        gateValidCnt = valid;
+
+        var rAlive = 0;
+        var bAlive = 0;
+        var rPass = 0;
+        var bPass = 0;
+        var rBlock = 0;
+        var bBlock = 0;
+        var rMaxX = 0;
+        var bMaxX = 0;
+        for (var i = 0; i < 3; i++) {
+            var a = p1u[i];
+            if (liveMarine(a, 0) == 1) {
+                rAlive += 1;
+                var ax = wread(a + 0x28);
+                if (ax >= PASS_X) rPass += 1;
+                if (ax >= BLOCK_X0 && ax < BLOCK_X1) rBlock += 1;
+                if (ax > rMaxX) rMaxX = ax;
+            }
+            var b = p2u[i];
+            if (liveMarine(b, 1) == 1) {
+                bAlive += 1;
+                var bx = wread(b + 0x28);
+                if (bx >= PASS_X) bPass += 1;
+                if (bx >= BLOCK_X0 && bx < BLOCK_X1) bBlock += 1;
+                if (bx > bMaxX) bMaxX = bx;
+            }
+        }
+        liveRedPass = rPass;
+        liveBluePass = bPass;
+        liveRedBlock = rBlock;
+        liveBlueBlock = bBlock;
+
+        if (sceneId == 1) {
+            if (rPass > s1RedPassed) s1RedPassed = rPass;
+            if (rPass == 3 && bAlive == 3 && bMaxX >= BLOCK_X0 && bMaxX < BLOCK_X1 && bPass == 0) s1BlueBlockedOk = 1;
+        }
+        if (sceneId == 2) {
+            if (bPass > s2BluePassed) s2BluePassed = bPass;
+            if (bPass == 3 && rAlive == 3 && rMaxX >= BLOCK_X0 && rMaxX < BLOCK_X1 && rPass == 0) s2RedBlockedOk = 1;
+        }
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, gateValidCnt, 201);
+    SetDeaths(P8, SetTo, s1RedPassed, 202);
+    SetDeaths(P8, SetTo, s1BlueBlockedOk, 203);
+    SetDeaths(P8, SetTo, s2BluePassed, 204);
+    SetDeaths(P8, SetTo, s2RedBlockedOk, 205);
+    SetDeaths(P8, SetTo, sceneId, 206);
+    SetDeaths(P8, SetTo, resetCount, 207);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressToggleCnt, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+// 노랑·흰색·초록 세 색 안내
+function drawHud() {
+    observe();
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (sceneId == 1) {
+            eprintf("\x03[Keycard Gate Ch.8]   \x07Red OPEN \x04Pass:\x07{}/3   \x04|   \x03Blue LOCK \x04Blocked:\x07{}/3", liveRedPass, liveBlueBlock);
+        } else {
+            eprintf("\x03[Keycard Flip Ch.8]   \x03Red LOCK \x04Blocked:\x07{}/3   \x04|   \x07Blue OPEN \x04Pass:\x07{}/3", liveRedBlock, liveBluePass);
+        }
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Red Pass Gate\x04   [K] Flip to Blue Pass   [L] Reset");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Red Pass Gate   \x07[K] Flip to Blue Pass\x04   [L] Reset");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Red Pass Gate   [K] Flip to Blue Pass   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Red Pass Gate   [K] Flip to Blue Pass   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

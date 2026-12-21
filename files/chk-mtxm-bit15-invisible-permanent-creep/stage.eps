@@ -1,0 +1,999 @@
+// chk-mtxm-bit15-invisible-permanent-creep: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const FIRST_ACTIVE = 0x628430;
+const ACTIVE_TILE_PTR = 0x6D1260;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_SCV = 7;
+const UID_LARVA = 35;
+const UID_EGG = 36;
+const UID_ZERGLING = 37;
+const UID_DRONE = 41;
+const UID_OVERLORD = 42;
+const UID_MUTALISK = 43;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+const UID_HATCHERY = 131;
+const UID_NYDUS = 134;
+const UID_HYDRA_DEN = 135;
+const UID_EVO_CHAMBER = 139;
+const UID_SPAWNING_POOL = 142;
+const UID_CREEP_COLONY = 143;
+const UID_EXTRACTOR = 149;
+const UID_PYLON = 156;
+
+const ST_INVINCIBLE = 0x04000000;
+
+const CAM12_X = 1024;
+const CAM12_Y = 928;
+const CAM3_X = 1024;
+const CAM3_Y = 480;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 무대 전역 상태 ----
+var t = 0;
+var act = 0;                // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- 0-EUD DAT 무수정 감시 ----
+var datFullBase = 0;
+var datFastBase = 0;
+var origActiveTile = 0;
+var datTouched = 0;
+
+// ---- 막 1 (라바 즉사 vs 투명 점막 영구 생존, 투명 울타리, 변태) ----
+var a1Step = 0;
+var a1EndHold = 0;
+var a1WantMorph = 0;
+var a1Ctrl0 = 0;
+var a1Ctrl1 = 0;
+var a1Ctrl2 = 0;
+var a1Inv0 = 0;
+var a1Inv1 = 0;
+var a1Inv2 = 0;
+var a1Inv3 = 0;
+var a1H0 = 0;
+var a1H1 = 0;
+var a1H2 = 0;
+var a1H3 = 0;
+var a1H4 = 0;
+var a1H5 = 0;
+var a1H6 = 0;
+var a1SpawnT = 0;
+var a1FenceBreak = 0;
+var act1CtrlDead = 0;
+var act1InvAlive = 0;
+var act1MorphOk = 0;
+var sbHostActive = 0;
+var sbHostT = 0;
+
+// ---- 막 2 (일반 잔디 vs 투명 점막 잔디 테란 보급고 건설 및 배럭 착륙 거부 대조) ----
+var a2Step = 0;
+var a2DispatchT = 0;
+var a2EndHold = 0;
+var a2WantDispatch = 0;
+var a2ScvCtrl = 0;
+var a2ScvInv = 0;
+var a2RaxCtrl = 0;
+var a2RaxInv = 0;
+var a2DepotCtrl = 0;
+var a2RaxCtrlLifted = 0;
+var a2RaxInvLifted = 0;
+var a2CtrlBuild = 0;
+var a2CtrlLand = 0;
+var a2InvBuildRej = 0;
+var a2InvLandRej = 0;
+var act2CtrlOk = 0;
+var act2InvRejOk = 0;
+
+// ---- 막 3 (비건설 암석 지형 비트 15 꺼짐 vs 켜짐 저그 AI 무점막 직공) ----
+var a3Step = 0;
+var a3DispatchT = 0;
+var a3EndHold = 0;
+var a3WantDispatch = 0;
+var a3ScvCtrl = 0;
+var a3DrnCtrl = 0;
+var a3DrnPool = 0;
+var a3DrnEvo = 0;
+var a3DrnHydra = 0;
+var a3CtrlScvRej = 0;
+var a3CtrlDrnRej = 0;
+var a3PoolDone = 0;
+var a3EvoDone = 0;
+var a3HydraDone = 0;
+var act3CtrlRej = 0;
+var act3ZergBuilt = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stressActs = 0;
+
+var b0Done = 0;
+var stGuardOk = 0;
+
+var b1Phase = 0;
+var b1T = 0;
+var stCreepCol = 0;
+var stHostErased = 0;
+var stHostKeep = 0;
+var stLarvaErased = 0;
+var stLarvaKeep = 0;
+var stRecedeOk = 0;
+
+var b2Phase = 0;
+var b2T = 0;
+var stScvOff = 0;
+var stDrnOff = 0;
+var stScvOn = 0;
+var stDrnPool = 0;
+var stDrnHydra = 0;
+var stScvOffRej = 0;
+var stDrnOffRej = 0;
+var stScvOnRej = 0;
+var stPoolOnOk = 0;
+var stHydraOnOk = 0;
+var stUnbuildMatrixOk = 0;
+
+var b3Done = 0;
+var stZeroDatOk = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+// 0-EUD DAT로 독립 라바를 생성하기 위한 1회성 보조 오더 78 스포너 (units.dat[53][35]==0 우회)
+function spawnLarvaHost(x, y) {
+    const h = spawnPtr(UID_MUTALISK, P1, x, y);
+    if (h != 0) {
+        const orig = wread(h + 0x64);
+        wwrite(h + 0x64, UID_HATCHERY);
+        bwrite(h + 0xCA, 0);
+        dwwrite(h + 0xD0, 0);
+        dwwrite(h + 0xD4, 0);
+        wwrite(h + 0x64, orig);
+        bwrite(h + 0xA6, 78);
+    }
+    return h;
+}
+
+function moveLarvaTo(larva, x, y) {
+    if (T.isAliveUnit(larva) == 0) return;
+    boxLoc(LOC_SRC, wread(larva + 0x28), wread(larva + 0x2A), 16);
+    boxLoc(LOC_DST, x, y, 8);
+    MoveUnit(1, UID_LARVA, P1, LOC_SRC, LOC_DST);
+}
+
+function detachLarvaFromHost(u) {
+    if (u == 0) return;
+    dwwrite(u + 0x80, 0);
+    dwwrite(u + 0x14, 0);
+}
+
+function findLarvaOfHost(h) {
+    if (h == 0) return 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && wread(u + 0x64) == UID_LARVA && dwread(u + 0x80) == h) {
+            return u;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- 0-EUD DAT 체크섬 ----
+function datSumFast() {
+    var s = 0;
+    s += dwread(T.DAT_UNIT_FLAGS + UID_SCV * 4) + dwread(T.DAT_UNIT_FLAGS + UID_LARVA * 4);
+    s += dwread(T.DAT_UNIT_FLAGS + UID_DEPOT * 4) + dwread(T.DAT_UNIT_FLAGS + UID_BARRACKS * 4);
+    s += dwread(T.DAT_UNIT_FLAGS + UID_SPAWNING_POOL * 4) + dwread(T.DAT_UNIT_FLAGS + UID_EVO_CHAMBER * 4);
+    s += dwread(T.DAT_UNIT_FLAGS + UID_HYDRA_DEN * 4) + dwread(T.DAT_UNIT_FLAGS + UID_CREEP_COLONY * 4);
+    s += dwread(T.DAT_UNIT_DIMS + UID_DEPOT * 4) + dwread(T.DAT_UNIT_DIMS + UID_SPAWNING_POOL * 4);
+    s += bread(T.DAT_UNIT_GROUP + UID_DEPOT) * 17 + bread(T.DAT_UNIT_GROUP + UID_SPAWNING_POOL) * 31;
+    return s;
+}
+
+function datSumFull() {
+    var s = 0;
+    for (var i = 0; i < 228; i++) {
+        s += dwread(T.DAT_UNIT_FLAGS + i * 4);
+        s += dwread(T.DAT_UNIT_DIMS + i * 4);
+        s += bread(T.DAT_UNIT_GROUP + i) * (i + 1);
+    }
+    return s;
+}
+
+function checkDatClean() {
+    if (t <= 2) return 0;
+    if (datTouched == 1) return 0;
+    if (datSumFast() != datFastBase) return 0;
+    if (dwread(ACTIVE_TILE_PTR) != origActiveTile) return 0;
+    return 1;
+}
+
+// ---- 무대 정리 (화면 밖 앵커와 리빌러 보존) ----
+function removeDemoUnitsIn(x1, y1, x2, y2) {
+    setloc(LOC_SRC, x1, y1, x2, y2);
+    RemoveUnitAt(All, UID_SCV, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_MUTALISK, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_LARVA, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_EGG, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_ZERGLING, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_DEPOT, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_BARRACKS, LOC_SRC, P1);
+    RemoveUnitAt(All, UID_DRONE, LOC_SRC, P3);
+    RemoveUnitAt(All, UID_SPAWNING_POOL, LOC_SRC, P3);
+    RemoveUnitAt(All, UID_EVO_CHAMBER, LOC_SRC, P3);
+    RemoveUnitAt(All, UID_HYDRA_DEN, LOC_SRC, P3);
+    RemoveUnitAt(All, UID_CREEP_COLONY, LOC_SRC, P3);
+}
+
+function clearArenaUnits() {
+    removeDemoUnitsIn(640, 256, 1408, 1120);
+}
+
+function enterSandbox() {
+    clearArenaUnits();
+    act = 4;
+    actT = 0;
+    // Zone B (0x8080) 투명 점막 잔디 위 배회 라바 3기 + 테란 신기루 고스트 체험 SCV/배럭
+    spawnLarvaHost(1120, 848);
+    spawnLarvaHost(1216, 864);
+    spawnLarvaHost(1184, 928);
+    sbHostActive = 1;
+    sbHostT = 0;
+    spawnPtr(UID_SCV, P1, 1088, 960);
+    spawnPtr(UID_BARRACKS, P1, 1184, 720);
+    // Zone C-Right (0x80C0) 비건설 암석 위 저그 스포닝풀 미리 배치 (스크롤 확인용)
+    const sbDrn = spawnPtr(UID_DRONE, P3, 1104, 424);
+    T.orderZergAiBuildTile(sbDrn, UID_SPAWNING_POOL, 33, 11);
+    lookAt(CAM12_X, CAM12_Y);
+}
+
+function tickSandboxHosts() {
+    if (sbHostActive == 0) return;
+    sbHostT += 1;
+    if (sbHostT >= 14) {
+        RemoveUnit(UID_MUTALISK, P1);
+        var u = dwread(FIRST_ACTIVE);
+        var guard = 0;
+        while (u != 0 && guard < 1700) {
+            if (bread(u + 0x4D) != 0 && wread(u + 0x64) == UID_LARVA) {
+                detachLarvaFromHost(u);
+            }
+            u = dwread(u + 0x04);
+            guard += 1;
+        }
+        sbHostActive = 0;
+    }
+}
+
+function startAct(n) {
+    clearArenaUnits();
+    act = n;
+    actT = 0;
+    if (n == 1) {
+        a1Step = 0;
+        a1EndHold = 0;
+        a1WantMorph = 0;
+        a1Ctrl0 = 0;
+        a1Ctrl1 = 0;
+        a1Ctrl2 = 0;
+        a1Inv0 = 0;
+        a1Inv1 = 0;
+        a1Inv2 = 0;
+        a1Inv3 = 0;
+        a1H0 = 0;
+        a1H1 = 0;
+        a1H2 = 0;
+        a1H3 = 0;
+        a1H4 = 0;
+        a1H5 = 0;
+        a1H6 = 0;
+        a1SpawnT = 0;
+        a1FenceBreak = 0;
+        sbHostActive = 0;
+        if (replay == 1) {
+            act1CtrlDead = 0;
+            act1InvAlive = 0;
+            act1MorphOk = 0;
+        }
+        lookAt(CAM12_X, CAM12_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2DispatchT = 0;
+        a2EndHold = 0;
+        a2WantDispatch = 0;
+        a2ScvCtrl = 0;
+        a2ScvInv = 0;
+        a2RaxCtrl = 0;
+        a2RaxInv = 0;
+        a2DepotCtrl = 0;
+        a2RaxCtrlLifted = 0;
+        a2RaxInvLifted = 0;
+        a2CtrlBuild = 0;
+        a2CtrlLand = 0;
+        a2InvBuildRej = 0;
+        a2InvLandRej = 0;
+        if (replay == 1) {
+            act2CtrlOk = 0;
+            act2InvRejOk = 0;
+        }
+        lookAt(CAM12_X, CAM12_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3DispatchT = 0;
+        a3EndHold = 0;
+        a3WantDispatch = 0;
+        a3ScvCtrl = 0;
+        a3DrnCtrl = 0;
+        a3DrnPool = 0;
+        a3DrnEvo = 0;
+        a3DrnHydra = 0;
+        a3CtrlScvRej = 0;
+        a3CtrlDrnRej = 0;
+        a3PoolDone = 0;
+        a3EvoDone = 0;
+        a3HydraDone = 0;
+        if (replay == 1) {
+            act3CtrlRej = 0;
+            act3ZergBuilt = 0;
+        }
+        lookAt(CAM3_X, CAM3_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally);
+    setcurpl(cp0);
+
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+    SetResources(P3, SetTo, 5000, OreAndGas);
+
+    dwwrite(SHARED_VIS + 0, 7);
+    dwwrite(SHARED_VIS + 4, 7);
+    dwwrite(SHARED_VIS + 8, 7);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 북서쪽(x<=320, y<=320) 앵커 건물과 점막 없는 오버로드 보급 확보
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 192, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 288, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 96, 288));
+    makeInvincible(spawnPtr(UID_OVERLORD, P1, 96, 192));
+    makeInvincible(spawnPtr(UID_OVERLORD, P1, 192, 192));
+    makeInvincible(spawnPtr(UID_OVERLORD, P3, 192, 288));
+
+    // Act 1..2, Act 3, Zone D1/D2 상시 시야
+    spawnPtr(UID_REVEALER, P1, CAM12_X, CAM12_Y);
+    spawnPtr(UID_REVEALER, P2, CAM12_X, CAM12_Y);
+    spawnPtr(UID_REVEALER, P3, CAM12_X, CAM12_Y);
+    spawnPtr(UID_REVEALER, P1, CAM3_X, CAM3_Y);
+    spawnPtr(UID_REVEALER, P2, CAM3_X, CAM3_Y);
+    spawnPtr(UID_REVEALER, P3, CAM3_X, CAM3_Y);
+    spawnPtr(UID_REVEALER, P1, 1568, 1568);
+    spawnPtr(UID_REVEALER, P3, 1568, 1568);
+    spawnPtr(UID_REVEALER, P1, 480, 1568);
+
+    datFastBase = datSumFast();
+    datFullBase = datSumFull();
+    origActiveTile = dwread(ACTIVE_TILE_PTR);
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM12_X, CAM12_Y);
+}
+
+// ---- 막 0: 시작 ----
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1: 일반 잔디(0x0080) 라바 즉사 vs 투명 점막 잔디(0x8080) 생존, 울타리 배회, 변태 ----
+function runAct1() {
+    if (a1Step == 0) {
+        // Order 78은 HAS_CREEP 구역에서만 라바를 산란하므로 Zone B(0x8080)에서 7기 생성 후 3기를 Zone A(0x0080)로 즉시 이동 대조한다
+        a1H0 = spawnLarvaHost(1104, 816);
+        a1H1 = spawnLarvaHost(1168, 816);
+        a1H2 = spawnLarvaHost(1232, 816);
+
+        a1H3 = spawnLarvaHost(1120, 864);
+        a1H4 = spawnLarvaHost(1184, 880);
+        a1H5 = spawnLarvaHost(1248, 912);
+        a1H6 = spawnLarvaHost(1184, 944);
+        a1SpawnT = 0;
+        a1Step = 10;
+    } else if (a1Step == 10) {
+        a1SpawnT += 1;
+        if (a1Ctrl0 == 0) a1Ctrl0 = findLarvaOfHost(a1H0);
+        if (a1Ctrl1 == 0) a1Ctrl1 = findLarvaOfHost(a1H1);
+        if (a1Ctrl2 == 0) a1Ctrl2 = findLarvaOfHost(a1H2);
+        if (a1Inv0 == 0) a1Inv0 = findLarvaOfHost(a1H3);
+        if (a1Inv1 == 0) a1Inv1 = findLarvaOfHost(a1H4);
+        if (a1Inv2 == 0) a1Inv2 = findLarvaOfHost(a1H5);
+        if (a1Inv3 == 0) a1Inv3 = findLarvaOfHost(a1H6);
+        if (
+            (a1Ctrl0 != 0 && a1Ctrl1 != 0 && a1Ctrl2 != 0 &&
+             a1Inv0 != 0 && a1Inv1 != 0 && a1Inv2 != 0 && a1Inv3 != 0) ||
+            a1SpawnT >= 20
+        ) {
+            RemoveUnit(UID_MUTALISK, P1);
+            detachLarvaFromHost(a1Ctrl0);
+            detachLarvaFromHost(a1Ctrl1);
+            detachLarvaFromHost(a1Ctrl2);
+            detachLarvaFromHost(a1Inv0);
+            detachLarvaFromHost(a1Inv1);
+            detachLarvaFromHost(a1Inv2);
+            detachLarvaFromHost(a1Inv3);
+            moveLarvaTo(a1Ctrl0, 816, 864);
+            moveLarvaTo(a1Ctrl1, 864, 896);
+            moveLarvaTo(a1Ctrl2, 912, 928);
+            a1SpawnT = actT;
+            a1Step = 1;
+        }
+    } else if (a1Step == 1) {
+        var cDead = 0;
+        if (a1Ctrl0 != 0 && T.isAliveUnit(a1Ctrl0) == 0) cDead += 1;
+        if (a1Ctrl1 != 0 && T.isAliveUnit(a1Ctrl1) == 0) cDead += 1;
+        if (a1Ctrl2 != 0 && T.isAliveUnit(a1Ctrl2) == 0) cDead += 1;
+        act1CtrlDead = cDead;
+
+        var iAlive = 0;
+        if (T.isInsideTileRect(a1Inv0, 33, 24, 40, 31) == 1) iAlive += 1;
+        if (T.isInsideTileRect(a1Inv1, 33, 24, 40, 31) == 1) iAlive += 1;
+        if (T.isInsideTileRect(a1Inv2, 33, 24, 40, 31) == 1) iAlive += 1;
+        if (T.isInsideTileRect(a1Inv3, 33, 24, 40, 31) == 1) iAlive += 1;
+        act1InvAlive = iAlive;
+
+        if ((actT >= a1SpawnT + 40 && cDead == 3 && iAlive == 4) || actT >= a1SpawnT + 68) {
+            if (T.isAliveUnit(a1Inv3) == 1 && wread(a1Inv3 + 0x64) == UID_LARVA) {
+                a1WantMorph = 1;
+            } else if (isMulti != 0 && replay == 0) {
+                startAct(2);
+            }
+        }
+    } else if (a1Step == 2) {
+        if (T.isAliveUnit(a1Inv0) == 0 || T.isInsideTileRect(a1Inv0, 33, 24, 40, 31) == 0) a1FenceBreak = 1;
+        if (T.isAliveUnit(a1Inv1) == 0 || T.isInsideTileRect(a1Inv1, 33, 24, 40, 31) == 0) a1FenceBreak = 1;
+        if (T.isAliveUnit(a1Inv2) == 0 || T.isInsideTileRect(a1Inv2, 33, 24, 40, 31) == 0) a1FenceBreak = 1;
+
+        if (T.isAliveUnit(a1Inv3) == 1 && wread(a1Inv3 + 0x64) == UID_EGG) {
+            if (wread(a1Inv3 + 0xAC) > 24) wwrite(a1Inv3 + 0xAC, 24);
+        }
+        if (T.isAliveUnit(a1Inv3) == 1 && wread(a1Inv3 + 0x64) == UID_ZERGLING && a1FenceBreak == 0) {
+            act1MorphOk = 1;
+            a1EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a1EndHold >= 30) startAct(2);
+        } else if (isMulti != 0 && replay == 0 && actT > 180) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2: 테란 보급고 건설과 배럭 착륙 대조 (일반 잔디 성공 vs 투명 점막 잔디 즉시 거부) ----
+function runAct2() {
+    if (a2Step == 0) {
+        a2ScvCtrl = spawnPtr(UID_SCV, P1, 784, 960);
+        a2ScvInv = spawnPtr(UID_SCV, P1, 1104, 960);
+        a2RaxCtrl = spawnPtr(UID_BARRACKS, P1, 864, 720);
+        a2RaxInv = spawnPtr(UID_BARRACKS, P1, 1184, 720);
+        a2Step = 1;
+    } else if (a2Step == 1) {
+        if (actT >= 3) a2WantDispatch = 1;
+    } else if (a2Step == 2) {
+        // 좌측 일반 잔디 SCV 보급고 착공 및 완공
+        if (a2DepotCtrl == 0 && T.isAliveUnit(a2ScvCtrl) == 1) {
+            if (bread(a2ScvCtrl + 0x4D) == T.ORDER_CONSTRUCTING && dwread(a2ScvCtrl + 0x5C) != 0) {
+                a2DepotCtrl = dwread(a2ScvCtrl + 0x5C);
+            }
+        }
+        if (a2DepotCtrl != 0 && T.isAliveUnit(a2DepotCtrl) == 1) {
+            if (wread(a2DepotCtrl + 0xAC) > 24) wwrite(a2DepotCtrl + 0xAC, 24);
+            if (T.isCompletedBuilding(a2DepotCtrl, UID_DEPOT) == 1) a2CtrlBuild = 1;
+        }
+
+        // 우측 투명 점막 잔디 SCV 보급고 건설 즉시 거부 확인
+        if (a2InvBuildRej == 0 && actT >= a2DispatchT + 6 && T.isAliveUnit(a2ScvInv) == 1) {
+            const oInv = bread(a2ScvInv + 0x4D);
+            if (oInv != T.ORDER_BUILD_TERRAN && oInv != T.ORDER_CONSTRUCTING && dwread(a2ScvInv + 0x5C) == 0) {
+                setloc(LOC_SRC, 1056, 768, 1312, 1024);
+                if (Bring(P1, Exactly, 0, UID_DEPOT, LOC_SRC)) a2InvBuildRej = 1;
+            }
+        }
+
+        // 좌측 배럭 이륙 -> 일반 잔디 착륙 성공
+        if (T.isAliveUnit(a2RaxCtrl) == 1) {
+            if ((dwread(a2RaxCtrl + 0xDC) & T.STATUS_GROUNDED) == 0) {
+                a2RaxCtrlLifted = 1;
+            } else if (a2RaxCtrlLifted == 1 && absDiff(wread(a2RaxCtrl + 0x2A), 816) <= 8) {
+                a2CtrlLand = 1;
+            }
+        }
+
+        // 우측 배럭 이륙 -> 투명 점막 잔디 착륙 거부 (공중 정지, CUnit+0x74 읽기 금지)
+        if (T.isAliveUnit(a2RaxInv) == 1) {
+            if ((dwread(a2RaxInv + 0xDC) & T.STATUS_GROUNDED) == 0) {
+                a2RaxInvLifted = 1;
+                if (actT >= a2DispatchT + 48) {
+                    const oR = bread(a2RaxInv + 0x4D);
+                    if (oR != T.ORDER_BUILDING_LAND && oR != T.ORDER_LIFT_OFF) {
+                        a2InvLandRej = 1;
+                    }
+                }
+            }
+        }
+
+        act2CtrlOk = a2CtrlBuild + a2CtrlLand;
+        act2InvRejOk = a2InvBuildRej + a2InvLandRej;
+
+        if (act2CtrlOk == 2 && act2InvRejOk == 2) {
+            a2EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a2EndHold >= 34) startAct(3);
+        } else if (isMulti != 0 && replay == 0 && actT > 260) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3: 비건설 암석 지형 비트 15 꺼짐(거부) vs 켜짐(저그 AI 무점막 직공 3채) ----
+function runAct3() {
+    if (a3Step == 0) {
+        a3ScvCtrl = spawnPtr(UID_SCV, P1, 768, 416);
+        a3DrnCtrl = spawnPtr(UID_DRONE, P3, 768, 512);
+
+        a3DrnPool = spawnPtr(UID_DRONE, P3, 1104, 424);
+        a3DrnEvo = spawnPtr(UID_DRONE, P3, 1232, 424);
+        a3DrnHydra = spawnPtr(UID_DRONE, P3, 1168, 536);
+        a3Step = 1;
+    } else if (a3Step == 1) {
+        if (actT >= 3) a3WantDispatch = 1;
+    } else if (a3Step == 2) {
+        // 좌측 비트 15 꺼진 비건설 암석(0x00C0): SCV와 저그 드론 모두 거부
+        if (a3CtrlScvRej == 0 && actT >= a3DispatchT + 6 && T.isAliveUnit(a3ScvCtrl) == 1) {
+            const oS = bread(a3ScvCtrl + 0x4D);
+            if (oS != T.ORDER_BUILD_TERRAN && oS != T.ORDER_CONSTRUCTING && dwread(a3ScvCtrl + 0x5C) == 0) {
+                setloc(LOC_SRC, 736, 320, 960, 576);
+                if (Bring(P1, Exactly, 0, UID_DEPOT, LOC_SRC)) a3CtrlScvRej = 1;
+            }
+        }
+        if (a3CtrlDrnRej == 0 && actT >= a3DispatchT + 16 && T.isAliveUnit(a3DrnCtrl) == 1) {
+            const oD = bread(a3DrnCtrl + 0x4D);
+            if (wread(a3DrnCtrl + 0x64) == UID_DRONE && oD != T.ORDER_DRONE_START_BUILD && oD != T.ORDER_DRONE_LAND && oD != T.ORDER_DRONE_BUILD) {
+                a3CtrlDrnRej = 1;
+            }
+        }
+
+        // 우측 비트 15 켜진 비건설 암석(0x80C0): 스포닝풀(142), 에볼루션 챔버(139), 히드라덴(135) 무점막 완공
+        if (T.isAliveUnit(a3DrnPool) == 1 && wread(a3DrnPool + 0x64) == UID_SPAWNING_POOL) {
+            if (bread(a3DrnPool + 0x4D) == T.ORDER_ZERG_BUILD_SELF && wread(a3DrnPool + 0xAC) > 28) wwrite(a3DrnPool + 0xAC, 28);
+            if (T.isCompletedBuilding(a3DrnPool, UID_SPAWNING_POOL) == 1) a3PoolDone = 1;
+        }
+        if (T.isAliveUnit(a3DrnEvo) == 1 && wread(a3DrnEvo + 0x64) == UID_EVO_CHAMBER) {
+            if (bread(a3DrnEvo + 0x4D) == T.ORDER_ZERG_BUILD_SELF && wread(a3DrnEvo + 0xAC) > 28) wwrite(a3DrnEvo + 0xAC, 28);
+            if (T.isCompletedBuilding(a3DrnEvo, UID_EVO_CHAMBER) == 1) a3EvoDone = 1;
+        }
+        if (T.isAliveUnit(a3DrnHydra) == 1 && wread(a3DrnHydra + 0x64) == UID_HYDRA_DEN) {
+            if (bread(a3DrnHydra + 0x4D) == T.ORDER_ZERG_BUILD_SELF && wread(a3DrnHydra + 0xAC) > 28) wwrite(a3DrnHydra + 0xAC, 28);
+            if (T.isCompletedBuilding(a3DrnHydra, UID_HYDRA_DEN) == 1) a3HydraDone = 1;
+        }
+
+        act3CtrlRej = a3CtrlScvRej + a3CtrlDrnRej;
+        act3ZergBuilt = a3PoolDone + a3EvoDone + a3HydraDone;
+
+        if (act3CtrlRej == 2 && act3ZergBuilt == 3) {
+            if (syncRng == 0) syncRng = dwread(0x51CA14);
+            a3EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a3EndHold >= 100) enterSandbox();
+        } else if (isMulti != 0 && replay == 0 && actT > 340) {
+            enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 (Deaths P8 219 == 1, 1인 전용) ----
+function actsPassed() {
+    if (act1CtrlDead != 3 || act1InvAlive != 4 || act1MorphOk != 1) return 0;
+    if (act2CtrlOk != 2 || act2InvRejOk != 2) return 0;
+    if (act3CtrlRej != 2 || act3ZergBuilt != 3) return 0;
+    return 1;
+}
+
+function stressSetup() {
+    clearArenaUnits();
+    removeDemoUnitsIn(320, 1408, 640, 1728);
+    removeDemoUnitsIn(1408, 1408, 1728, 1728);
+
+    b0Done = 0;
+    stGuardOk = 0;
+
+    b1Phase = 1;
+    b1T = 0;
+    stCreepCol = 0;
+    stHostErased = 0;
+    stHostKeep = 0;
+    stLarvaErased = 0;
+    stLarvaKeep = 0;
+    stRecedeOk = 0;
+
+    b2Phase = 1;
+    b2T = 0;
+    stScvOff = 0;
+    stDrnOff = 0;
+    stScvOn = 0;
+    stDrnPool = 0;
+    stDrnHydra = 0;
+    stScvOffRej = 0;
+    stDrnOffRej = 0;
+    stScvOnRej = 0;
+    stPoolOnOk = 0;
+    stHydraOnOk = 0;
+    stUnbuildMatrixOk = 0;
+
+    b3Done = 0;
+    stZeroDatOk = 0;
+}
+
+// Bit 0 (1): 정적 가드 판별 API 행렬 (보행 전용, 비크립, 하단 경계 제외, 건물 비대칭) + 3막 통과
+function tickStressBit0() {
+    if (b0Done == 1) return;
+    var ok = 1;
+    // 보행 비크립 타일 허용 확인
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_DIRT, 1, 32, 32, 64, 64) != 0x8020) ok = 0;
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_GRASS, 1, 33, 24, 64, 64) != 0x8080) ok = 0;
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_ROCK, 1, 35, 14, 64, 64) != 0x80C0) ok = 0;
+    if (T.isBottomBorderWiped(5, 62, 64, 64) != 0) ok = 0;
+    // 가드 1: 보행 불가 물(0x0060), 0 타일, 원판 점막 그룹(0x0010) 차단
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_WATER, 0, 32, 32, 64, 64) != 0) ok = 0;
+    if (T.encodeInvisibleCreepTile(0x0000, 1, 32, 32, 64, 64) != 0) ok = 0;
+    if (T.encodeInvisibleCreepTile(0x0010, 1, 32, 32, 64, 64) != 0) ok = 0;
+    if (T.encodeInvisibleCreepTile(0x0015, 1, 32, 32, 64, 64) != 0) ok = 0;
+    // 가드 2: 하단 경계 y==H-1 및 y==H-2 좌우 5타일 차단
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_GRASS, 1, 32, 63, 64, 64) != 0) ok = 0;
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_GRASS, 1, 4, 62, 64, 64) != 0) ok = 0;
+    if (T.encodeInvisibleCreepTile(T.TILE_BADLANDS_GRASS, 1, 59, 62, 64, 64) != 0) ok = 0;
+    // 가드 4: 점막 요구 건물만 직공 통과, 해처리/익스트랙터/테란/프로토스 제외
+    if (T.isRequiresCreepBypassUnit(UID_SPAWNING_POOL) != 1) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_EVO_CHAMBER) != 1) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_HYDRA_DEN) != 1) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_NYDUS) != 1) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_HATCHERY) != 0) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_EXTRACTOR) != 0) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_DEPOT) != 0) ok = 0;
+    if (T.isRequiresCreepBypassUnit(UID_PYLON) != 0) ok = 0;
+    if (T.isZeroCreepSpreadBuilding(UID_SPAWNING_POOL) != 1) ok = 0;
+    if (T.isZeroCreepSpreadBuilding(UID_CREEP_COLONY) != 0) ok = 0;
+
+    if (ok == 1 && stressActs == 1) stGuardOk = 1;
+    b0Done = 1;
+}
+
+// Bit 1 (2): Zone D1 실제 크립 콜로니 확산 -> 파괴 -> 후퇴 완료 후 HAS_CREEP 영구 소거(라바 즉사) vs Zone D2 생존 대조
+function tickStressBit1() {
+    b1T += 1;
+    if (b1Phase == 1) {
+        stCreepCol = spawnPtr(UID_CREEP_COLONY, P3, 1568, 1568);
+        b1T = 0;
+        b1Phase = 2;
+    } else if (b1Phase == 2) {
+        if (b1T >= 2 && b1T <= 12 && T.isAliveUnit(stCreepCol) == 1) {
+            bwrite(stCreepCol + 0xA6, T.ORDER_SPREAD_CREEP);
+            bwrite(stCreepCol + 0xCC, 0);
+        }
+        if (b1T >= 14) {
+            boxLoc(LOC_SRC, 1568, 1568, 48);
+            KillUnitAt(1, UID_CREEP_COLONY, LOC_SRC, P3);
+            b1T = 0;
+            b1Phase = 3;
+        }
+    } else if (b1Phase == 3) {
+        // 확산된 크립이 10틱/타일 속도로 완전히 후퇴하도록 160틱 대기 후 Zone D2에서 2기 산란 -> 1기만 Zone D1 이동 대조
+        if (b1T >= 160) {
+            stHostErased = spawnLarvaHost(448, 1568);
+            stHostKeep = spawnLarvaHost(512, 1568);
+            b1T = 0;
+            b1Phase = 35;
+        }
+    } else if (b1Phase == 35) {
+        if (stLarvaErased == 0) stLarvaErased = findLarvaOfHost(stHostErased);
+        if (stLarvaKeep == 0) stLarvaKeep = findLarvaOfHost(stHostKeep);
+        if ((stLarvaErased != 0 && stLarvaKeep != 0) || b1T >= 20) {
+            RemoveUnit(UID_MUTALISK, P1);
+            detachLarvaFromHost(stLarvaErased);
+            detachLarvaFromHost(stLarvaKeep);
+            moveLarvaTo(stLarvaErased, 1568, 1568);
+            b1T = 0;
+            b1Phase = 4;
+        }
+    } else if (b1Phase == 4) {
+        if (b1T >= 42) {
+            if (stLarvaErased != 0 && T.isAliveUnit(stLarvaErased) == 0 && T.isAliveUnit(stLarvaKeep) == 1) {
+                stRecedeOk = 1;
+            }
+            b1Phase = 5;
+        }
+    }
+}
+
+// Bit 2 (4): 비건설 암석 지형 비트 15 꺼짐(SCV/드론 거부) vs 켜짐(SCV 거부, 저그 AI 스포닝풀+히드라덴 성공) 대조
+function tickStressBit2() {
+    b2T += 1;
+    if (b2Phase == 1) {
+        stScvOff = spawnPtr(UID_SCV, P1, 768, 416);
+        stDrnOff = spawnPtr(UID_DRONE, P3, 768, 512);
+        stScvOn = spawnPtr(UID_SCV, P1, 1040, 512);
+        stDrnPool = spawnPtr(UID_DRONE, P3, 1104, 424);
+        stDrnHydra = spawnPtr(UID_DRONE, P3, 1232, 424);
+        b2T = 0;
+        b2Phase = 2;
+    } else if (b2Phase == 2) {
+        if (b2T >= 2) {
+            T.orderScvBuildTile(stScvOff, UID_DEPOT, 25, 12);
+            T.orderZergAiBuildTile(stDrnOff, UID_SPAWNING_POOL, 25, 15);
+            T.orderScvBuildTile(stScvOn, UID_DEPOT, 33, 15);
+            T.orderZergAiBuildTile(stDrnPool, UID_SPAWNING_POOL, 33, 11);
+            T.orderZergAiBuildTile(stDrnHydra, UID_HYDRA_DEN, 37, 11);
+            b2T = 0;
+            b2Phase = 3;
+        }
+    } else if (b2Phase == 3) {
+        if (b2T >= 16) {
+            if (stScvOffRej == 0 && T.isAliveUnit(stScvOff) == 1) {
+                const o1 = bread(stScvOff + 0x4D);
+                if (o1 != T.ORDER_BUILD_TERRAN && o1 != T.ORDER_CONSTRUCTING && dwread(stScvOff + 0x5C) == 0) stScvOffRej = 1;
+            }
+            if (stDrnOffRej == 0 && T.isAliveUnit(stDrnOff) == 1) {
+                const o2 = bread(stDrnOff + 0x4D);
+                if (wread(stDrnOff + 0x64) == UID_DRONE && o2 != T.ORDER_DRONE_START_BUILD && o2 != T.ORDER_DRONE_LAND && o2 != T.ORDER_DRONE_BUILD) stDrnOffRej = 1;
+            }
+            if (stScvOnRej == 0 && T.isAliveUnit(stScvOn) == 1) {
+                const o3 = bread(stScvOn + 0x4D);
+                if (o3 != T.ORDER_BUILD_TERRAN && o3 != T.ORDER_CONSTRUCTING && dwread(stScvOn + 0x5C) == 0) stScvOnRej = 1;
+            }
+        }
+        if (T.isAliveUnit(stDrnPool) == 1 && wread(stDrnPool + 0x64) == UID_SPAWNING_POOL) {
+            if (bread(stDrnPool + 0x4D) == T.ORDER_ZERG_BUILD_SELF && wread(stDrnPool + 0xAC) > 20) wwrite(stDrnPool + 0xAC, 20);
+            if (T.isCompletedBuilding(stDrnPool, UID_SPAWNING_POOL) == 1) stPoolOnOk = 1;
+        }
+        if (T.isAliveUnit(stDrnHydra) == 1 && wread(stDrnHydra + 0x64) == UID_HYDRA_DEN) {
+            if (bread(stDrnHydra + 0x4D) == T.ORDER_ZERG_BUILD_SELF && wread(stDrnHydra + 0xAC) > 20) wwrite(stDrnHydra + 0xAC, 20);
+            if (T.isCompletedBuilding(stDrnHydra, UID_HYDRA_DEN) == 1) stHydraOnOk = 1;
+        }
+        if (stScvOffRej == 1 && stDrnOffRej == 1 && stScvOnRej == 1 && stPoolOnOk == 1 && stHydraOnOk == 1) {
+            stUnbuildMatrixOk = 1;
+            b2Phase = 4;
+        } else if (b2T > 150) {
+            b2Phase = 4;
+        }
+    }
+}
+
+// Bit 3 (8): 전체 228종 units.dat[22/36/44] 및 ActiveTile 포인터 0B 무변조 확정
+function tickStressBit3() {
+    if (b3Done == 1) return;
+    if (checkDatClean() == 1 && datSumFull() == datFullBase) {
+        stZeroDatOk = 1;
+    }
+    b3Done = 1;
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stGuardOk == 1) m = m | 1;
+    if (stRecedeOk == 1) m = m | 2;
+    if (stUnbuildMatrixOk == 1) m = m | 4;
+    if (stZeroDatOk == 1 && checkDatClean() == 1) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressPass = 1;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    if (stressT == 1) {
+        stressActs = actsPassed();
+        stressSetup();
+    }
+    tickStressBit0();
+    tickStressBit1();
+    tickStressBit2();
+    tickStressBit3();
+    if (b0Done == 1 && b1Phase == 5 && b2Phase >= 4 && b3Done == 1) finalizeStress();
+    else if (stressT > 420) finalizeStress();
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function wantsAct1Morph() { return a1WantMorph; }
+function act1MorphLarva() { return a1Inv3; }
+function onAct1Morphed(ok) {
+    a1WantMorph = 0;
+    if (ok == 1) a1Step = 2;
+}
+
+function wantsAct2Dispatch() { return a2WantDispatch; }
+function act2CtrlScv() { return a2ScvCtrl; }
+function act2InvScv() { return a2ScvInv; }
+function act2CtrlRax() { return a2RaxCtrl; }
+function act2InvRax() { return a2RaxInv; }
+function onAct2Dispatched() {
+    a2WantDispatch = 0;
+    a2DispatchT = actT;
+    a2Step = 2;
+}
+
+function wantsAct3Dispatch() { return a3WantDispatch; }
+function act3CtrlScv() { return a3ScvCtrl; }
+function act3CtrlDrone() { return a3DrnCtrl; }
+function act3PoolDrone() { return a3DrnPool; }
+function act3EvoDrone() { return a3DrnEvo; }
+function act3HydraDrone() { return a3DrnHydra; }
+function onAct3Dispatched() {
+    a3WantDispatch = 0;
+    a3DispatchT = actT;
+    a3Step = 2;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (t > 2 && datSumFast() != datFastBase) datTouched = 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else tickSandboxHosts();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1CtrlDead, 202);
+    SetDeaths(P8, SetTo, act1InvAlive, 203);
+    SetDeaths(P8, SetTo, act1MorphOk, 204);
+    SetDeaths(P8, SetTo, act2CtrlOk, 205);
+    SetDeaths(P8, SetTo, act2InvRejOk, 206);
+    SetDeaths(P8, SetTo, act3CtrlRej, 207);
+    SetDeaths(P8, SetTo, act3ZergBuilt, 208);
+    SetDeaths(P8, SetTo, checkDatClean(), 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(0x51CA14);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Guard, recede erase, and rock build matrix  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Testing bit-15 guards, real creep recede erasure, and rock builds");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing invisible permanent creep demonstration");
+        printAt(9, "\x04Zero visible creep pixels on grass and unbuildable rock");
+        printAt(10, "\x07[J] Larva Fence   \x04[K] Terran Mirage   [L] Zerg Rock Build");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Larva Fence on Bare Grass  \x07Left Dead:{}/3  Right Alive:{}/4  Morph:{}", act1CtrlDead, act1InvAlive, act1MorphOk);
+        printAt(9, "\x04Left normal grass kills larvae; right bit-15 grass traps and morphs them");
+        printAt(10, "\x07[J] Larva Fence   \x04[K] Terran Mirage   [L] Zerg Rock Build");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Terran Build and Land Mirage  \x07Left OK:{}/2  Right Blocked:{}/2", act2CtrlOk, act2InvRejOk);
+        printAt(9, "\x04Left grass allows depot and landing; right bit-15 grass rejects both");
+        printAt(10, "\x04[J] Larva Fence   \x07[K] Terran Mirage   \x04[L] Zerg Rock Build");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Zerg AI on Unbuildable Rock  \x07Left Rej:{}/2  Right Built:{}/3", act3CtrlRej, act3ZergBuilt);
+        printAt(9, "\x04Left rock blocks all; right bit-15 rock lets Zerg AI build without creep");
+        printAt(10, "\x04[J] Larva Fence   [K] Terran Mirage   \x07[L] Zerg Rock Build");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Select SCV and press B then S over right grass for green ghost mirage");
+        printAt(10, "\x07[J] Larva Fence   \x04[K] Terran Mirage   [L] Zerg Rock Build");
+    }
+    setcurpl(cp);
+}

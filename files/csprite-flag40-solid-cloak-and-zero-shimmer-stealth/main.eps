@@ -1,0 +1,56 @@
+// csprite-flag40-solid-cloak-and-zero-shimmer-stealth: 3-tick stamp, solid cloak, 0px stealth, and materialize
+// Stage choreography, [J]/[K]/[L] sandbox, English HUD, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const req = S.nextTick();
+
+    if (req == S.REQ_ACT1_SPAWN) {
+        T.restoreImages4(); S.spawnAct1();
+    } else if (req == S.REQ_ACT1_STAMP0) {
+        T.stampTick0(S.getA1Wraith()); T.stampTick0(S.getA1Zealot());
+    } else if (req == S.REQ_ACT1_STAMP1) {
+        T.stampTick1(S.getA1Wraith()); T.stampTick1(S.getA1Zealot());
+    } else if (req == S.REQ_ACT1_STAMP2) {
+        T.stampTick2(S.getA1Wraith()); T.stampTick2(S.getA1Zealot());
+    } else if (req == S.REQ_ACT1_CLOAK) {
+        T.finishStamp(S.getA1Wraith()); T.finishStamp(S.getA1Zealot());
+        T.beginCloakRegister(S.getA1Wraith()); T.beginCloakRegister(S.getA1Zealot()); S.onAct1Cloaked();
+    } else if (req == S.REQ_ACT1_REFRESH) {
+        T.refreshCloakView(S.getA1Wraith()); T.refreshCloakView(S.getA1Zealot());
+    } else if (req == S.REQ_ACT2_SPAWN) {
+        T.restoreImages4(); S.spawnAct2();
+    } else if (req == S.REQ_ACT2_STAMP0) {
+        T.stampTick0(S.getA2Wraith()); T.stampTick0(S.getA2Vessel());
+    } else if (req == S.REQ_ACT2_STAMP1) {
+        T.stampTick1(S.getA2Wraith()); T.stampTick1(S.getA2Vessel());
+    } else if (req == S.REQ_ACT2_STAMP2) {
+        T.stampTick2(S.getA2Wraith()); T.stampTick2(S.getA2Vessel());
+    } else if (req == S.REQ_STEALTH_REG) {
+        T.finishStamp(S.getA2Wraith()); T.finishStamp(S.getA2Vessel());
+        T.beginCloakRegister(S.getA2Wraith()); T.beginCloakRegister(S.getA2Vessel());
+    } else if (req == S.REQ_STEALTH_HIDE) {
+        T.triggerZeroShimmer(S.getA2Wraith(), S.getWraithImg());
+        T.triggerVesselDomeSplit(S.getA2Vessel());
+        S.onStealthEntered();
+    } else if (req == S.REQ_MAT_STEP0) {
+        T.beginSyncedMaterialize(S.getA2Wraith()); T.beginSyncedMaterialize(S.getA2Vessel());
+    } else if (req == S.REQ_MAT_STEP1) {
+        T.finishSyncedMaterialize(S.getA2Wraith()); T.finishSyncedMaterialize(S.getA2Vessel());
+        T.restoreImages4();
+        S.onMaterialized();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

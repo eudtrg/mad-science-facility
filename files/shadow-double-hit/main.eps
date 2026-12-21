@@ -1,0 +1,639 @@
+// shadow-double-hit 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+// --- 공용 조각 (eps_kit: box_loc, spawn, alive, camera, key_edge) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (1인 시연 main.eps 전용, tech.eps 금지)
+const KEY_Q = 0x51;
+const KEY_W = 0x57;
+const KEY_E = 0x45;
+const KEY_R = 0x52;
+const KEY_STRESS = 0x7B; // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+// --- 시연 전용 상수 (표적 체력 120, 방어력 0, 비무장 통일; 마린 W0 원판 유지) ---
+const UNITS_ARMOR    = 0x65FEC8;
+const UNITS_AIR_WEAP = 0x6616E0;
+const UNITS_MAX_HP   = 0x662350;
+const UNITS_GND_WEAP = 0x6636B8;
+
+const UID_MARINE   = 0;
+const UID_VULTURE  = 2;
+const UID_WRAITH   = 8;
+const UID_REVEALER = 101;
+
+const TARGET_HP    = 120;
+const LEFT_MX      = 736;
+const LEFT_TX      = 832;
+const RIGHT_MX     = 1088;
+const RIGHT_TX     = 1184;
+const SCENE1_Y     = 936;
+const SCENE2_Y     = 880;
+const PUBLIC_END   = 336;
+
+// --- DAT 원본 스냅샷 (0틱 복원 검증용) ---
+var origFull240    = 0;
+var origDraw240    = 10;
+var origIsc240     = 275;
+var origDraw117    = 10;
+var datDirtyFrames = 0;
+var datRestoreOk   = 0;
+
+// --- 시연 상태 및 유닛 포인터 ---
+var t              = 0;
+var mL             = 0;
+var mR             = 0;
+var gL             = 0;
+var gR             = 0;
+var aL             = 0;
+var aR             = 0;
+var sbL            = 0;
+var sbR            = 0;
+var sbCooldown     = 0;
+var sbToggle       = 0;
+
+var scene          = 1; // 1: 지상 2배, 2: 이동+대공 2배, 3: 개방 샌드박스
+var s1KillTick     = 0;
+var s2Phase        = 0; // 1: 전방 이동, 2: 대공 교전
+var s2MoveTick     = 0;
+var s2ArrivedTick  = 0;
+var s2AttackTick   = 0;
+var s2StartYL      = 0;
+var s2StartYR      = 0;
+var s2MovedDist    = 0;
+var s2KillTick     = 0;
+
+// --- 공개 구간 날것 관측값 (P8 200..212) ---
+var s1LeftDmg        = 0;
+var s1RightDmg       = 0;
+var s2LeftDmg        = 0;
+var s2RightDmg       = 0;
+var liveLeftDmg      = 0;
+var liveRightDmg     = 0;
+var liveLeftHp       = TARGET_HP;
+var liveRightHp      = TARGET_HP;
+var extraCUnits      = 0;
+var openStageMarines = 0;
+
+// --- 스트레스 검증 상태 (Deaths P8 219 == 1 전용) ---
+var stressTick    = 0;
+var stPhase       = 0;
+var stPhaseTick   = 0;
+const stM         = EUDArray(6);
+var stT0          = 0;
+var stT1          = 0;
+var stNormM       = 0;
+var stNormT       = 0;
+var stSpawned     = 0;
+var stCombatHit   = 0;
+var stAll6Alive   = 0;
+var stDatExactOk  = 0;
+var stHitTick     = 0;
+var stGuardOk     = 0;
+var stKillStressOk = 0;
+var stRestoreOk   = 0;
+var stNormFirstDmg = 0;
+
+function disableWeapons(uid) {
+    bwrite(UNITS_GND_WEAP + uid, 130);
+    bwrite(UNITS_AIR_WEAP + uid, 130);
+}
+
+function pinTarget(u) {
+    if (isAlive(u) == 0) return;
+    if (bread(u + 0x4D) != 23) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, 23);
+    }
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function issueMoveOrder(u, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 24);
+    boxLoc($L("Location 2"), tx, ty, 8);
+    Order(UID_MARINE, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function isDatRestored() {
+    if (bread(T.IMAGES_FULL_ISCRIPT + T.SHADOW_IMG_MARINE) != origFull240) return 0;
+    if (bread(T.IMAGES_DRAW_FUNC + T.SHADOW_IMG_MARINE) != origDraw240) return 0;
+    if (dwread(T.IMAGES_ISCRIPT + T.SHADOW_IMG_MARINE * 4) != origIsc240) return 0;
+    if (bread(T.IMAGES_DRAW_FUNC + T.CHILD_SHADOW_IMG) != origDraw117) return 0;
+    if (T.activeShadowImg != T.NO_ACTIVE_SHADOW) return 0;
+    return 1;
+}
+
+function spawnShadowMarine(owner, x, y) {
+    if (T.beginShadowDoubleHit(T.SHADOW_IMG_MARINE) == 0) return 0;
+    const u = spawnPtr($L("Location 1"), UID_MARINE, owner, x, y);
+    T.endShadowDoubleHit(); // 생성 실패 여부와 무관하게 같은 틱 즉시 원복
+    return u;
+}
+
+function spawnShadowMarineEx(owner, x, y, drawFunc) {
+    if (T.beginShadowDoubleHitEx(T.SHADOW_IMG_MARINE, drawFunc) == 0) return 0;
+    const u = spawnPtr($L("Location 1"), UID_MARINE, owner, x, y);
+    T.endShadowDoubleHit();
+    return u;
+}
+
+function countP1CombatUnits(includeDying) {
+    var cnt = 0;
+    foreach (ptr, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(ptr + 0x64) != UID_REVEALER) {
+            if (includeDying != 0 || bread(ptr + 0x4D) != 0) {
+                cnt += 1;
+            }
+        }
+    }
+    return cnt;
+}
+
+function getHpWhole(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function onPluginStart() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 원본 DAT 스냅샷 (마린 그림자 240 및 보조 그림자 117)
+    origFull240 = bread(T.IMAGES_FULL_ISCRIPT + T.SHADOW_IMG_MARINE);
+    origDraw240 = bread(T.IMAGES_DRAW_FUNC + T.SHADOW_IMG_MARINE);
+    origIsc240  = dwread(T.IMAGES_ISCRIPT + T.SHADOW_IMG_MARINE * 4);
+    origDraw117 = bread(T.IMAGES_DRAW_FUNC + T.CHILD_SHADOW_IMG);
+
+    // 시연 전용: P2 표적(벌처/레이스)만 120 HP, 방어 0, 비무장 통일 (마린 W0 원판 유지)
+    disableWeapons(UID_VULTURE);
+    disableWeapons(UID_WRAITH);
+    dwwrite(UNITS_MAX_HP + UID_VULTURE * 4, TARGET_HP * 256);
+    bwrite(UNITS_ARMOR + UID_VULTURE, 0);
+    dwwrite(UNITS_MAX_HP + UID_WRAITH * 4, TARGET_HP * 256);
+    bwrite(UNITS_ARMOR + UID_WRAITH, 0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 800, 920, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 960, 920, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1120, 920, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 장면 1 배치: 좌 일반 마린 vs 우 그림자 박제 마린 + 120 HP 지상 표적 1쌍
+    mL = spawnPtr($L("Location 1"), UID_MARINE, P1, LEFT_MX, SCENE1_Y);
+    mR = spawnShadowMarine(P1, RIGHT_MX, SCENE1_Y);
+    gL = spawnPtr($L("Location 1"), UID_VULTURE, P2, LEFT_TX, SCENE1_Y);
+    gR = spawnPtr($L("Location 1"), UID_VULTURE, P2, RIGHT_TX, SCENE1_Y);
+    pinTarget(gL);
+    pinTarget(gR);
+
+    if (
+        isDatRestored() == 1 &&
+        origFull240 == 0 && origDraw240 == 10 && origIsc240 == 275 && origDraw117 == 10
+    ) {
+        datRestoreOk = 1;
+    }
+
+    lookAt($L("Location 1"), 960, 960);
+}
+
+function tickScene1() {
+    pinTarget(gL);
+    pinTarget(gR);
+
+    if (t == 2) {
+        attackTarget(mL, gL);
+        attackTarget(mR, gR);
+    } else if (t == 3) {
+        if (isAlive(gL) == 1 && isAlive(mL) == 1 && bread(mL + 0x4D) != 10) attackTarget(mL, gL);
+        if (isAlive(gR) == 1 && isAlive(mR) == 1 && bread(mR + 0x4D) != 10) attackTarget(mR, gR);
+    }
+
+    const hpL = getHpWhole(gL);
+    const hpR = getHpWhole(gR);
+    var dL = 0;
+    var dR = 0;
+    if (TARGET_HP > hpL) dL = TARGET_HP - hpL;
+    if (TARGET_HP > hpR) dR = TARGET_HP - hpR;
+
+    liveLeftHp   = hpL;
+    liveRightHp  = hpR;
+    liveLeftDmg  = dL;
+    liveRightDmg = dR;
+
+    if (s1KillTick == 0) {
+        s1LeftDmg  = dL;
+        s1RightDmg = dR;
+        if (isAlive(gR) == 0) {
+            s1KillTick = t;
+            s1RightDmg = TARGET_HP;
+        }
+    } else if (t >= s1KillTick + 10) {
+        // 장면 2 전환: 잔여 지상 표적만 정리하고 좌우 마린은 유지한 채 전방 이동 시작
+        RemoveUnit(UID_VULTURE, P2);
+        gL = 0;
+        gR = 0;
+        scene = 2;
+        s2Phase = 1;
+        s2MoveTick = 0;
+        s2ArrivedTick = 0;
+        s2AttackTick = 0;
+        if (isAlive(mL) == 1) s2StartYL = wread(mL + 0x2A);
+        if (isAlive(mR) == 1) s2StartYR = wread(mR + 0x2A);
+        issueMoveOrder(mL, LEFT_MX, SCENE2_Y);
+        issueMoveOrder(mR, RIGHT_MX, SCENE2_Y);
+        liveLeftHp   = TARGET_HP;
+        liveRightHp  = TARGET_HP;
+        liveLeftDmg  = 0;
+        liveRightDmg = 0;
+    }
+}
+
+function tickScene2() {
+    if (s2Phase == 1) {
+        s2MoveTick += 1;
+        if (s2MoveTick == 2) {
+            if (isAlive(mL) == 1 && bread(mL + 0x4D) != 6 && wread(mL + 0x2A) > SCENE2_Y + 8) {
+                issueMoveOrder(mL, LEFT_MX, SCENE2_Y);
+            }
+            if (isAlive(mR) == 1 && bread(mR + 0x4D) != 6 && wread(mR + 0x2A) > SCENE2_Y + 8) {
+                issueMoveOrder(mR, RIGHT_MX, SCENE2_Y);
+            }
+        }
+
+        var dYL = 0;
+        var dYR = 0;
+        if (isAlive(mL) == 1) {
+            const curYL = wread(mL + 0x2A);
+            if (s2StartYL > curYL) dYL = s2StartYL - curYL;
+        }
+        if (isAlive(mR) == 1) {
+            const curYR = wread(mR + 0x2A);
+            if (s2StartYR > curYR) dYR = s2StartYR - curYR;
+        }
+        var minD = dYL;
+        if (dYR < minD) minD = dYR;
+        if (minD > s2MovedDist) s2MovedDist = minD;
+
+        if (s2ArrivedTick == 0) {
+            var arrived = 0;
+            if (isAlive(mL) == 1 && isAlive(mR) == 1) {
+                if (wread(mL + 0x2A) <= SCENE2_Y + 8 && wread(mR + 0x2A) <= SCENE2_Y + 8) {
+                    arrived = 1;
+                }
+            }
+            if (arrived == 1 || s2MoveTick >= 24) {
+                s2ArrivedTick = s2MoveTick;
+            }
+        } else if (s2MoveTick >= s2ArrivedTick + 3) {
+            // 전방 이동과 정지(Walking -> WalkingToIdle) 완료 후 대공 표적 1쌍 배치
+            aL = spawnPtr($L("Location 1"), UID_WRAITH, P2, LEFT_TX, SCENE2_Y);
+            aR = spawnPtr($L("Location 1"), UID_WRAITH, P2, RIGHT_TX, SCENE2_Y);
+            pinTarget(aL);
+            pinTarget(aR);
+            s2Phase = 2;
+            s2AttackTick = 0;
+        }
+    } else if (s2Phase == 2) {
+        s2AttackTick += 1;
+        pinTarget(aL);
+        pinTarget(aR);
+
+        if (s2AttackTick == 1) {
+            attackTarget(mL, aL);
+            attackTarget(mR, aR);
+        } else if (s2AttackTick == 2) {
+            if (isAlive(aL) == 1 && isAlive(mL) == 1 && bread(mL + 0x4D) != 10) attackTarget(mL, aL);
+            if (isAlive(aR) == 1 && isAlive(mR) == 1 && bread(mR + 0x4D) != 10) attackTarget(mR, aR);
+        }
+
+        const hpL = getHpWhole(aL);
+        const hpR = getHpWhole(aR);
+        var dL = 0;
+        var dR = 0;
+        if (TARGET_HP > hpL) dL = TARGET_HP - hpL;
+        if (TARGET_HP > hpR) dR = TARGET_HP - hpR;
+
+        liveLeftHp   = hpL;
+        liveRightHp  = hpR;
+        liveLeftDmg  = dL;
+        liveRightDmg = dR;
+
+        if (s2KillTick == 0) {
+            s2LeftDmg  = dL;
+            s2RightDmg = dR;
+            if (isAlive(aR) == 0) {
+                s2KillTick = t;
+                s2RightDmg = TARGET_HP;
+            }
+        }
+    }
+}
+
+// 시연 종료 후 무대 개방 유지: 좌우 마린을 삭제하지 않고 자유 체험용 표적만 보충
+function tickOpenStage() {
+    pinTarget(aL);
+    pinTarget(aR);
+    pinTarget(sbL);
+    pinTarget(sbR);
+
+    openStageMarines = isAlive(mL) + isAlive(mR);
+
+    if (isAlive(aL) == 0 && isAlive(aR) == 0 && isAlive(sbL) == 0 && isAlive(sbR) == 0) {
+        sbCooldown += 1;
+        if (sbCooldown >= 24) {
+            sbCooldown = 0;
+            var uid = UID_VULTURE;
+            if (sbToggle == 1) uid = UID_WRAITH;
+            sbToggle = 1 - sbToggle;
+            sbL = spawnPtr($L("Location 1"), uid, P2, LEFT_TX, SCENE2_Y);
+            sbR = spawnPtr($L("Location 1"), uid, P2, RIGHT_TX, SCENE2_Y);
+            pinTarget(sbL);
+            pinTarget(sbR);
+        }
+    } else {
+        sbCooldown = 0;
+    }
+}
+
+// 스트레스 검증: 시연 종료(t >= 340) 후 테스트 press F12(P8 219 = 1)로만 진입
+function tickStress() {
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 1) 가드 차단 단위 확인 (117 재귀, 999 범위, drawFunc 18, 중첩 호출) + 2) 박제 마린 6기 배치
+    if (stressTick == 1) {
+        RemoveUnit(UID_MARINE, P1);
+        RemoveUnit(UID_VULTURE, P2);
+        RemoveUnit(UID_WRAITH, P2);
+        mL = 0; mR = 0; gL = 0; gR = 0; aL = 0; aR = 0; sbL = 0; sbR = 0;
+
+        const okV117 = T.isValidShadowTarget(117);
+        const okV999 = T.isValidShadowTarget(999);
+        const okV240 = T.isValidShadowTarget(240);
+        const g117   = T.beginShadowDoubleHit(117);
+        const g999   = T.beginShadowDoubleHit(999);
+        const gDr18  = T.beginShadowDoubleHitEx(240, 18);
+        const gBeg1  = T.beginShadowDoubleHit(240);
+        const gNest  = T.beginShadowDoubleHit(240);
+        const gEnd1  = T.endShadowDoubleHit();
+        const gEnd2  = T.endShadowDoubleHit();
+        if (
+            okV117 == 0 && okV999 == 0 && okV240 == 1 &&
+            g117 == 0 && g999 == 0 && gDr18 == 0 &&
+            gBeg1 == 1 && gNest == 0 && gEnd1 == 1 && gEnd2 == 0 &&
+            isDatRestored() == 1
+        ) {
+            stGuardOk = 1;
+        }
+
+        // 박제 마린 6기 동시 생성 (5기 기본 방식 3 + 1기 은폐 안전 방식 8)
+        stSpawned = 0;
+        for (var i = 0; i < 6; i++) {
+            const sy = 816 + i * 44;
+            var u = 0;
+            if (i < 5) {
+                u = spawnShadowMarine(P1, 760, sy);
+            } else {
+                u = spawnShadowMarineEx(P1, 760, sy, T.DRAW_INVIS_CLOAK_SAFE);
+            }
+            stM[i] = u;
+            if (u != 0) stSpawned += 1;
+        }
+        stT0 = spawnPtr($L("Location 1"), UID_VULTURE, P2, 856, 860);
+        stT1 = spawnPtr($L("Location 1"), UID_VULTURE, P2, 856, 992);
+        pinTarget(stT0);
+        pinTarget(stT1);
+
+        stPhase = 2;
+        stPhaseTick = 0;
+    } else if (stPhase == 2) {
+        // 2) 박제 마린 6기 동시 교전 중 표적 즉사 + 마린 전원 즉사 + 36f 생존 및 슬롯 회수
+        stPhaseTick += 1;
+        pinTarget(stT0);
+        pinTarget(stT1);
+
+        if (stPhaseTick == 1) {
+            for (var i = 0; i < 3; i++) attackTarget(stM[i], stT0);
+            for (var j = 3; j < 6; j++) attackTarget(stM[j], stT1);
+        } else if (stPhaseTick >= 2 && stPhaseTick <= 11) {
+            if (isAlive(stT1) == 0 || dwread(stT1 + 0x08) < TARGET_HP * 256) {
+                stCombatHit = 1;
+            }
+            if (stPhaseTick == 5 && isAlive(stT0) == 1) {
+                // 첫 사격 도중 표적 1기 즉사 (중도 표적 소실 내성)
+                boxLoc($L("Location 1"), wread(stT0 + 0x28), wread(stT0 + 0x2A), 24);
+                KillUnitAt(1, UID_VULTURE, $L("Location 1"), P2);
+            }
+        } else if (stPhaseTick == 12) {
+            if (isAlive(stT1) == 0 || dwread(stT1 + 0x08) < TARGET_HP * 256) {
+                stCombatHit = 1;
+            }
+            KillUnit(UID_VULTURE, P2);
+        } else if (stPhaseTick == 20) {
+            if (countP1CombatUnits(0) == 6) {
+                stAll6Alive = 1;
+            }
+            KillUnit(UID_MARINE, P1);
+        } else if (stPhaseTick == 56) {
+            // KillUnit 뒤 36프레임(>30f) 생존 + P1 전투 CUnit 0기 완전 회수 확인
+            if (
+                stSpawned == 6 && stCombatHit == 1 && stAll6Alive == 1 &&
+                countP1CombatUnits(1) == 0 && isDatRestored() == 1
+            ) {
+                stKillStressOk = 1;
+            }
+            stPhase = 3;
+            stPhaseTick = 0;
+        }
+    } else if (stPhase == 3) {
+        // 3) DAT 0틱 원복 일치 + 원복 직후 신규 일반 마린 1타(정확히 6 피해) 유지 검증
+        stPhaseTick += 1;
+        if (stPhaseTick == 1) {
+            if (
+                bread(T.IMAGES_FULL_ISCRIPT + T.SHADOW_IMG_MARINE) == 0 &&
+                bread(T.IMAGES_DRAW_FUNC + T.SHADOW_IMG_MARINE) == 10 &&
+                dwread(T.IMAGES_ISCRIPT + T.SHADOW_IMG_MARINE * 4) == 275 &&
+                bread(T.IMAGES_DRAW_FUNC + T.CHILD_SHADOW_IMG) == 10 &&
+                T.activeShadowImg == T.NO_ACTIVE_SHADOW
+            ) {
+                stDatExactOk = 1;
+            }
+            stNormM = spawnPtr($L("Location 1"), UID_MARINE, P1, 800, SCENE1_Y);
+            stNormT = spawnPtr($L("Location 1"), UID_VULTURE, P2, 896, SCENE1_Y);
+            pinTarget(stNormT);
+            stHitTick = 0;
+        } else if (stPhaseTick == 2) {
+            pinTarget(stNormT);
+            attackTarget(stNormM, stNormT);
+        } else if (stPhaseTick >= 3) {
+            pinTarget(stNormT);
+            if (stHitTick == 0) {
+                if (isAlive(stNormT) == 0 || dwread(stNormT + 0x08) < TARGET_HP * 256) {
+                    stHitTick = stPhaseTick;
+                    // 후속 2회차 사격만 막고, 누수 2연타가 있다면 +2f 본체 타격은 그대로 관측
+                    if (isAlive(stNormM) == 1) bwrite(stNormM + 0x55, 240);
+                }
+            } else if (stPhaseTick == stHitTick + 6) {
+                const remHp = getHpWhole(stNormT);
+                var dmg = 0;
+                if (TARGET_HP > remHp) dmg = TARGET_HP - remHp;
+                stNormFirstDmg = dmg;
+                if (stDatExactOk == 1 && dmg == 6 && isDatRestored() == 1) {
+                    stRestoreOk = 1;
+                }
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+// 맵은 날것 관측 수치만 P8 200..212에 기록하고, 합격 판정은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, datRestoreOk, 200);
+    SetDeaths(P8, SetTo, s1LeftDmg, 201);
+    SetDeaths(P8, SetTo, s1RightDmg, 202);
+    SetDeaths(P8, SetTo, s2LeftDmg, 203);
+    SetDeaths(P8, SetTo, s2RightDmg, 204);
+    SetDeaths(P8, SetTo, stGuardOk, 205);
+    SetDeaths(P8, SetTo, stKillStressOk, 206);
+    SetDeaths(P8, SetTo, stRestoreOk, 207);
+    SetDeaths(P8, SetTo, extraCUnits, 208);
+    SetDeaths(P8, SetTo, t, 209);
+    SetDeaths(P8, SetTo, s2MovedDist, 210);
+    SetDeaths(P8, SetTo, stNormFirstDmg, 211);
+    SetDeaths(P8, SetTo, openStageMarines, 212);
+}
+
+function beforeTriggerExec() {
+    t += 1;
+    tickKeyFlash();
+
+    if (isDatRestored() == 0) {
+        datDirtyFrames += 1;
+        datRestoreOk = 0;
+    }
+
+    if (t >= 340) {
+        pollStressKey();
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const curP1 = countP1CombatUnits(1);
+        if (curP1 > 2) extraCUnits = curP1 - 2;
+        else extraCUnits = 0;
+        openStageMarines = isAlive(mL) + isAlive(mR);
+
+        if (scene == 1) {
+            tickScene1();
+        } else if (scene == 2) {
+            tickScene2();
+            if (t > PUBLIC_END && s2KillTick > 0) {
+                scene = 3;
+            }
+        } else {
+            tickOpenStage();
+        }
+
+        // 실시간 고대비 3색 하단 중앙 HUD (1줄 단일 슬롯, 유닛 및 +42px 아래 영역과 충분한 여백 유지)
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (scene == 1) {
+            eprintf("\x03[1/2 Ground] \x04Norm {}dmg({}HP) | \x072x {}dmg({}HP)  \x04CUnit:+{} DAT:{}f",
+                liveLeftDmg, liveLeftHp, liveRightDmg, liveRightHp, extraCUnits, datDirtyFrames);
+        } else if (scene == 2) {
+            if (s2Phase == 1) {
+                eprintf("\x03[2/2 Move+Air] \x04Forward Walk {}px | \x07Shadow 2x Ready  \x04CUnit:+{} DAT:{}f",
+                    s2MovedDist, extraCUnits, datDirtyFrames);
+            } else {
+                eprintf("\x03[2/2 Move+Air] \x04Norm {}dmg({}HP) | \x072x {}dmg({}HP)  \x04CUnit:+{} DAT:{}f",
+                    liveLeftDmg, liveLeftHp, liveRightDmg, liveRightHp, extraCUnits, datDirtyFrames);
+            }
+        } else {
+            eprintf("\x03[Free Play] \x04Left: Normal (6/shot) | \x07Right: Shadow 2x (12/shot)  \x04CUnit:+{} DAT:{}f",
+                extraCUnits, datDirtyFrames);
+        }
+        setcurpl(cp);
+    } else {
+        tickStress();
+    }
+
+    observe();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0); // 매 프레임 실행 (하이퍼 트리거)
+}

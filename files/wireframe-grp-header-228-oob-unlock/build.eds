@@ -1,0 +1,8 @@
+[main]
+input: wireframe-grp-header-228-oob-unlock-base.scx
+output: wireframe-grp-header-228-oob-unlock.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: order116-universal-burrow-cloak-base.scx
+output: order116-universal-burrow-cloak.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

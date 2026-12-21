@@ -1,0 +1,8 @@
+[main]
+input: destructible-disruption-web-base.scx
+output: destructible-disruption-web.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

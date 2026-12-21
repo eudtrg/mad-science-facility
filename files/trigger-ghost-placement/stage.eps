@@ -1,0 +1,647 @@
+// Demo stage: spawns, scene controls, HUD, P8 telemetry, and F12 self-test.
+import tech as T;
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const SEL_P1 = 0x6284E8;
+const RES_ORE_P1 = 0x57F0F0;
+const RES_GAS_P1 = 0x57F120;
+const NEXT_UNIT = 0x628438;
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+const HERO_X = 800;
+const HERO_Y = 1040;
+
+var hero = 0;
+var t = 0;
+
+// Scene state
+var sceneId = 1;
+var sceneTick = 0;
+var s1NeedArm = 1;
+var s1Summoned = 0;
+var s1PlaceCount = 0;
+var s2NeedArm = 0;
+var s2OpenedNow = 0;
+var s2EverOpened = 0;
+var s2ArmedTick = 0;
+var s2CancelSent = 0;
+var s2CancelledNow = 0;
+var s2ForceCancelCount = 0;
+var totalOpens = 0;
+var resetCount = 0;
+
+// Last intercepted click
+var lastSnapX = 0;
+var lastSnapY = 0;
+var lastCapOrd = 0;
+var lastCapTpl = 0;
+
+// Invariants
+var maxHeroDrift = 0;
+var unwantedSpawns = 0;
+var resSpent = 0;
+
+// Key edge state
+const prevKey = EUDArray(4);
+var flashKey = 0;
+var flashTicks = 0;
+
+// Internal F12 self-test
+var stressMask = 0;
+var stressCycles = 0;
+var stressDone = 0;
+var stPhase = 0;
+var stSub = 0;
+var stWait = 0;
+var stCycleIdx = 0;
+var stRowMismatch = 0;
+var mm1 = 0;
+var mm2 = 0;
+
+// Vanilla snapshots captured before tech setup
+var bkPlace81 = 0;
+var bkPlace125 = 0;
+var bkMin81 = 0;
+var bkGas81 = 0;
+var bkSup81 = 0;
+var bkAvail81 = 0;
+var bkReq81 = 0;
+var bkMin125 = 0;
+var bkGas125 = 0;
+var bkSup125 = 0;
+var bkAvail125 = 0;
+var bkReq125 = 0;
+var bkUReqTerm = 0;
+var bkOReqTerm = 0;
+var bkOrdReq30 = 0;
+const bkRow0 = EUDArray(3);
+const bkRow230 = EUDArray(3);
+const bkArr1 = EUDArray(5);
+const bkArr2 = EUDArray(5);
+const bkArrCnl = EUDArray(5);
+
+// ---------------------------------------------------------------- helpers
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function putDw(addr, v) {
+    dwwrite(addr, v);
+    if (dwread(addr) != v) return 1;
+    return 0;
+}
+
+function putW(addr, v) {
+    wwrite(addr, v);
+    if (wread(addr) != v) return 1;
+    return 0;
+}
+
+function putB(addr, v) {
+    bwrite(addr, v);
+    if (bread(addr) != v) return 1;
+    return 0;
+}
+
+function isStressMode() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 1;
+    return 0;
+}
+
+function getHero() {
+    if (isStressMode() == 1) return 0;
+    return hero;
+}
+
+function isHeroSelected() {
+    if (T.isAliveUnit(hero) == 0) return 0;
+    if (dwread(SEL_P1) == hero) return 1;
+    return 0;
+}
+
+// ---------------------------------------------------------------- vanilla snapshots
+
+function saveVanilla() {
+    bkPlace81 = dwread(T.PLACE_SIZE + T.TPL_UNIT * 4);
+    bkPlace125 = dwread(T.PLACE_SIZE + T.TPL_BLDG * 4);
+
+    bkMin81 = wread(T.COST_MIN + T.TPL_UNIT * 2);
+    bkGas81 = wread(T.COST_GAS + T.TPL_UNIT * 2);
+    bkSup81 = bread(T.COST_SUP + T.TPL_UNIT);
+    bkAvail81 = bread(T.UNIT_AVAIL + T.TPL_UNIT);
+    bkReq81 = wread(T.UNIT_REQ_OFF + T.TPL_UNIT * 2);
+
+    bkMin125 = wread(T.COST_MIN + T.TPL_BLDG * 2);
+    bkGas125 = wread(T.COST_GAS + T.TPL_BLDG * 2);
+    bkSup125 = bread(T.COST_SUP + T.TPL_BLDG);
+    bkAvail125 = bread(T.UNIT_AVAIL + T.TPL_BLDG);
+    bkReq125 = wread(T.UNIT_REQ_OFF + T.TPL_BLDG * 2);
+
+    bkUReqTerm = wread(T.UNIT_REQ_DAT + T.EMPTY_U_REQ * 2);
+    bkOReqTerm = wread(T.ORD_REQ_DAT + T.EMPTY_O_REQ * 2);
+    bkOrdReq30 = wread(T.ORD_REQ_OFF + T.ORD_BUILD * 2);
+
+    bkRow0[0] = dwread(T.S_BUTTON);
+    bkRow0[1] = dwread(T.S_BUTTON + 4);
+    bkRow0[2] = dwread(T.S_BUTTON + 8);
+    bkRow230[0] = dwread(T.S_BUTTON_PLACE);
+    bkRow230[1] = dwread(T.S_BUTTON_PLACE + 4);
+    bkRow230[2] = dwread(T.S_BUTTON_PLACE + 8);
+
+    for (var i = 0; i < 5; i += 1) {
+        bkArr1[i] = dwread(T.ARR_PLC1 + i * 4);
+        bkArr2[i] = dwread(T.ARR_PLC2 + i * 4);
+        bkArrCnl[i] = dwread(T.ARR_CNL + i * 4);
+    }
+}
+
+function restoreVanilla() {
+    var mm = 0;
+    mm += putDw(T.PLACE_SIZE + T.TPL_UNIT * 4, bkPlace81);
+    mm += putDw(T.PLACE_SIZE + T.TPL_BLDG * 4, bkPlace125);
+
+    mm += putW(T.COST_MIN + T.TPL_UNIT * 2, bkMin81);
+    mm += putW(T.COST_GAS + T.TPL_UNIT * 2, bkGas81);
+    mm += putB(T.COST_SUP + T.TPL_UNIT, bkSup81);
+    mm += putB(T.UNIT_AVAIL + T.TPL_UNIT, bkAvail81);
+    mm += putW(T.UNIT_REQ_OFF + T.TPL_UNIT * 2, bkReq81);
+
+    mm += putW(T.COST_MIN + T.TPL_BLDG * 2, bkMin125);
+    mm += putW(T.COST_GAS + T.TPL_BLDG * 2, bkGas125);
+    mm += putB(T.COST_SUP + T.TPL_BLDG, bkSup125);
+    mm += putB(T.UNIT_AVAIL + T.TPL_BLDG, bkAvail125);
+    mm += putW(T.UNIT_REQ_OFF + T.TPL_BLDG * 2, bkReq125);
+
+    mm += putW(T.UNIT_REQ_DAT + T.EMPTY_U_REQ * 2, bkUReqTerm);
+    mm += putW(T.ORD_REQ_DAT + T.EMPTY_O_REQ * 2, bkOReqTerm);
+    mm += putW(T.ORD_REQ_OFF + T.ORD_BUILD * 2, bkOrdReq30);
+
+    mm += putDw(T.S_BUTTON, bkRow0[0]);
+    mm += putDw(T.S_BUTTON + 4, bkRow0[1]);
+    mm += putDw(T.S_BUTTON + 8, bkRow0[2]);
+    mm += putDw(T.S_BUTTON_PLACE, bkRow230[0]);
+    mm += putDw(T.S_BUTTON_PLACE + 4, bkRow230[1]);
+    mm += putDw(T.S_BUTTON_PLACE + 8, bkRow230[2]);
+
+    for (var i = 0; i < 5; i += 1) {
+        mm += putDw(T.ARR_PLC1 + i * 4, bkArr1[i]);
+        mm += putDw(T.ARR_PLC2 + i * 4, bkArr2[i]);
+        mm += putDw(T.ARR_CNL + i * 4, bkArrCnl[i]);
+    }
+    return mm;
+}
+
+function rowsMatchVanilla() {
+    var mm = 0;
+    if (dwread(T.S_BUTTON) != bkRow0[0]) mm += 1;
+    if (dwread(T.S_BUTTON + 4) != bkRow0[1]) mm += 1;
+    if (dwread(T.S_BUTTON + 8) != bkRow0[2]) mm += 1;
+    if (dwread(T.S_BUTTON_PLACE) != bkRow230[0]) mm += 1;
+    if (dwread(T.S_BUTTON_PLACE + 4) != bkRow230[1]) mm += 1;
+    if (dwread(T.S_BUTTON_PLACE + 8) != bkRow230[2]) mm += 1;
+    return mm;
+}
+
+// ---------------------------------------------------------------- stage setup
+
+function startScene(id) {
+    sceneId = id;
+    sceneTick = 0;
+    if (id == 1) {
+        s1NeedArm = 1;
+        s1Summoned = 0;
+    } else {
+        s2NeedArm = 1;
+        s2OpenedNow = 0;
+        s2ArmedTick = 0;
+        s2CancelSent = 0;
+        s2CancelledNow = 0;
+    }
+}
+
+function initStage() {
+    saveVanilla();
+
+    // Mutual ally keeps P2 obstacles blue and stationary while still turning tiles red.
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    SetResources(P1, SetTo, 0, OreAndGas);
+
+    setLocBox($L("Location 1"), HERO_X, HERO_Y, 8);
+    hero = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", $L("Location 1"), P1);
+    if (T.isAliveUnit(hero) == 0) {
+        hero = 0;
+    }
+
+    setLocBox($L("Location 1"), 1136, 944, 8);
+    CreateUnit(1, "Protoss Pylon", $L("Location 1"), P2);
+    setLocBox($L("Location 1"), 1200, 992, 8);
+    CreateUnit(1, "Zerg Ultralisk", $L("Location 1"), P2);
+    setLocBox($L("Location 1"), 1168, 1024, 8);
+    CreateUnit(1, "Zerg Zergling", $L("Location 1"), P2);
+
+    setLocBox($L("Location 1"), CAM_X, CAM_Y, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+
+    startScene(1);
+}
+
+function haltHero() {
+    if (T.isAliveUnit(hero) == 1) {
+        const hx = wread(hero + 0x28);
+        const hy = wread(hero + 0x2A);
+        setLocBox($L("Location 1"), hx, hy, 2);
+        Order("Terran Marine", P1, $L("Anywhere"), Move, $L("Location 1"));
+    }
+}
+
+// ---------------------------------------------------------------- keys
+
+function keyPressed(slot, vk) {
+    const now = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (now != 0 && prevKey[slot] == 0) hit = 1;
+    prevKey[slot] = now;
+    return hit;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, VK_F12) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressMask = 0;
+            stressCycles = 0;
+            stressDone = 0;
+            stPhase = 0;
+            stSub = 0;
+            stWait = 0;
+            stCycleIdx = 0;
+            stRowMismatch = 0;
+            mm1 = 0;
+            mm2 = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function flash(key) {
+    flashKey = key;
+    flashTicks = 24;
+}
+
+// ---------------------------------------------------------------- requests & events
+
+function wantsOpenReaver() {
+    if (isStressMode() == 1) return 0;
+    if (sceneId == 1 && s1NeedArm == 1 && t >= 4) {
+        if (isHeroSelected() == 1) {
+            s1NeedArm = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+function wantsOpenBunker() {
+    if (isStressMode() == 1) return 0;
+    if (sceneId == 2 && s2NeedArm == 1) {
+        if (isHeroSelected() == 1) {
+            s2NeedArm = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+function wantsForceCancel() {
+    if (isStressMode() == 1) return 0;
+    if (sceneId == 2 && s2OpenedNow == 1 && s2CancelSent == 0) {
+        if (sceneTick >= s2ArmedTick + 46) {
+            if (T.isPlacementActive() == 1 && T.isTrampolineBusy() == 0 && T.isCardSettled(0) == 1) {
+                s2CancelSent = 1;
+                if (T.isAliveUnit(hero) == 1) {
+                    const hx = wread(hero + 0x28);
+                    const hy = wread(hero + 0x2A);
+                    setLocBox($L("Location 2"), hx, hy, 8);
+                    CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+                }
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+function onGhostOpened() {
+    if (isStressMode() == 0) {
+        totalOpens += 1;
+        if (sceneId == 2) {
+            s2EverOpened = 1;
+            s2CancelledNow = 0;
+            if (s2OpenedNow == 0) {
+                s2OpenedNow = 1;
+                s2ArmedTick = sceneTick;
+            }
+        }
+    }
+}
+
+function onGhostForceClosed() {
+    if (isStressMode() == 0 && sceneId == 2 && s2CancelSent == 1 && s2CancelledNow == 0) {
+        s2ForceCancelCount += 1;
+        s2CancelledNow = 1;
+    }
+}
+
+function onPlacementIntercepted(tpl, sx, sy, ord) {
+    lastSnapX = sx;
+    lastSnapY = sy;
+    lastCapOrd = ord;
+    lastCapTpl = tpl;
+    haltHero();
+    if (isStressMode() == 0) {
+        setLocBox($L("Location 2"), sx, sy, 8);
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+        if (tpl == T.TPL_UNIT) {
+            s1PlaceCount += 1;
+            s1Summoned = 1;
+            CreateUnit(1, "Protoss Reaver", $L("Location 2"), P1);
+        }
+    }
+}
+
+function doReset() {
+    resetCount += 1;
+    RemoveUnit("Protoss Reaver", P1);
+    if (T.isAliveUnit(hero) == 1) {
+        const hx = wread(hero + 0x28);
+        const hy = wread(hero + 0x2A);
+        if (hx != HERO_X || hy != HERO_Y) {
+            setLocBox($L("Location 1"), HERO_X, HERO_Y, 8);
+            MoveUnit(1, "Terran Marine", P1, $L("Anywhere"), $L("Location 1"));
+            setLocBox($L("Location 1"), HERO_X, HERO_Y, 2);
+            Order("Terran Marine", P1, $L("Anywhere"), Move, $L("Location 1"));
+        }
+    }
+    startScene(1);
+}
+
+function checkInvariants() {
+    if (T.isAliveUnit(hero) == 1) {
+        const hx = wread(hero + 0x28);
+        const hy = wread(hero + 0x2A);
+        var d = absDiff(hx, HERO_X);
+        d += absDiff(hy, HERO_Y);
+        if (d > maxHeroDrift) maxHeroDrift = d;
+    }
+    if (Command(P1, AtLeast, 1, T.TPL_UNIT) || Command(P1, AtLeast, 1, T.TPL_BLDG)) {
+        unwantedSpawns += 1;
+    }
+    if (dwread(RES_ORE_P1) != 0 || dwread(RES_GAS_P1) != 0) {
+        resSpent = 1;
+    }
+}
+
+// ---------------------------------------------------------------- F12 self-test
+
+function runGuardChecks() {
+    var passed = 0;
+    if (T.configureTemplate(12, T.TPL_UNIT, 64, 64) == 0) passed += 1;
+    if (T.configureTemplate(0, 228, 64, 64) == 0) passed += 1;
+    if (T.configureTemplate(0, T.TPL_UNIT, 0, 64) == 0) passed += 1;
+    if (T.prepareTrampolineSlot(0, T.TRAMP_BUILD, T.TPL_UNIT) == 0) passed += 1;
+    if (T.prepareTrampolineSlot(T.ARR_PLC1, T.TRAMP_BUILD, 228) == 0) passed += 1;
+    if (T.armGhostPlacement(12, T.HERO_UID, T.ARR_PLC1) == 0) passed += 1;
+    if (T.armGhostPlacement(0, 228, T.ARR_PLC1) == 0) passed += 1;
+    if (T.armGhostPlacement(0, T.HERO_UID, 0) == 0) passed += 1;
+    if (T.armForceCancel(12) == 0) passed += 1;
+    if (T.requestGhostPlacement(12, T.HERO_UID, T.ARR_PLC1) == 0) passed += 1;
+    if (T.interceptPlacement(0, T.TPL_UNIT) == 0) passed += 1;
+    if (T.interceptPlacement(hero, 228) == 0) passed += 1;
+    return passed;
+}
+
+function stressIdle() {
+    if (T.isPlacementActive() == 0 && T.isTrampolineBusy() == 0 && T.isCardSettled(0) == 1) return 1;
+    return 0;
+}
+
+function tickStress() {
+    if (stPhase == 0) {
+        if (runGuardChecks() == 12) stressMask = stressMask | 1;
+        stWait = 0;
+        if (stressIdle() == 1) {
+            stPhase = 2;
+            stCycleIdx = 0;
+            stSub = 0;
+        } else {
+            if (T.isPlacementActive() == 1 && T.isTrampolineBusy() == 0) T.armForceCancel(0);
+            stPhase = 1;
+        }
+    } else if (stPhase == 1) {
+        stWait += 1;
+        if (T.isPlacementActive() == 1 && T.isTrampolineBusy() == 0 && T.isCardSettled(0) == 1) {
+            T.armForceCancel(0);
+        }
+        if (stressIdle() == 1 || stWait >= 24) {
+            stPhase = 2;
+            stCycleIdx = 0;
+            stSub = 0;
+            stWait = 0;
+        }
+    } else if (stPhase == 2) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stressIdle() == 1 && isHeroSelected() == 1) {
+                var arr = T.ARR_PLC1;
+                if (stCycleIdx == 1) arr = T.ARR_PLC2;
+                T.armGhostPlacement(0, T.HERO_UID, arr);
+                stSub = 1;
+                stWait = 0;
+            }
+        } else if (stSub == 1) {
+            if (T.isPlacementActive() == 1 && T.isTrampolineBusy() == 0 && T.isCardSettled(0) == 1) {
+                if (dwread(T.S_BUTTON) != bkRow0[0]) stRowMismatch += 1;
+                if (dwread(T.S_BUTTON + 4) != bkRow0[1]) stRowMismatch += 1;
+                if (dwread(T.S_BUTTON + 8) != bkRow0[2]) stRowMismatch += 1;
+                T.armForceCancel(0);
+                stSub = 2;
+                stWait = 0;
+            }
+        } else {
+            if (stressIdle() == 1) {
+                if (dwread(T.S_BUTTON_PLACE) != bkRow230[0]) stRowMismatch += 1;
+                if (dwread(T.S_BUTTON_PLACE + 4) != bkRow230[1]) stRowMismatch += 1;
+                if (dwread(T.S_BUTTON_PLACE + 8) != bkRow230[2]) stRowMismatch += 1;
+                stressCycles += 1;
+                stCycleIdx += 1;
+                stSub = 0;
+                stWait = 0;
+                if (stCycleIdx == 3) {
+                    if (stressCycles == 3 && stRowMismatch == 0) stressMask = stressMask | 2;
+                    stPhase = 3;
+                }
+            }
+        }
+        if (stWait >= 28) stPhase = 3;
+    } else if (stPhase == 3) {
+        if (T.isAliveUnit(hero) == 1) {
+            const hx0 = wread(hero + 0x28);
+            const hy0 = wread(hero + 0x2A);
+            bwrite(hero + 0x4D, T.ORD_BUILD);
+            bwrite(hero + 0x4E, 0);
+            wwrite(hero + 0x98, T.TPL_UNIT);
+            wwrite(hero + 0x58, 1024);
+            wwrite(hero + 0x5A, 1024);
+
+            var ok = T.interceptPlacement(hero, T.TPL_UNIT);
+            if (T.getLastSnapX() != 1024) ok = 0;
+            if (T.getLastSnapY() != 1024) ok = 0;
+            if (wread(hero + 0x98) != T.QUEUE_EMPTY) ok = 0;
+            if (bread(hero + 0x4D) != T.ORD_GUARD) ok = 0;
+            if (bread(hero + 0x4E) != 0) ok = 0;
+            if (wread(hero + 0x28) != hx0) ok = 0;
+            if (wread(hero + 0x2A) != hy0) ok = 0;
+            if (Command(P1, AtLeast, 1, T.TPL_UNIT)) ok = 0;
+            if (Command(P1, AtLeast, 1, T.TPL_BLDG)) ok = 0;
+            if (ok == 1) stressMask = stressMask | 4;
+        }
+        stPhase = 4;
+    } else if (stPhase == 4) {
+        mm1 = restoreVanilla();
+        T.refreshCommandCard();
+        stPhase = 5;
+    } else if (stPhase == 5) {
+        mm2 = rowsMatchVanilla();
+        T.initTrampoline(T.HERO_UID);
+        T.configureTemplate(0, T.TPL_UNIT, 64, 64);
+        T.configureTemplate(0, T.TPL_BLDG, 96, 64);
+        var rearmOk = 1;
+        if (dwread(T.PLACE_SIZE + T.TPL_UNIT * 4) != 64 + 64 * 65536) rearmOk = 0;
+        if (wread(T.UNIT_REQ_OFF + T.TPL_UNIT * 2) != T.EMPTY_U_REQ) rearmOk = 0;
+        if (mm1 == 0 && mm2 == 0 && rearmOk == 1) stressMask = stressMask | 8;
+        if (stressMask == 15) stressDone = 1;
+        stPhase = 6;
+    }
+}
+
+// ---------------------------------------------------------------- per-tick update
+
+function updateStage() {
+    t += 1;
+    pollStressKey();
+
+    const goJ = keyPressed(0, VK_J);
+    const goK = keyPressed(1, VK_K);
+    const goL = keyPressed(2, VK_L);
+
+    if (isStressMode() == 1) {
+        tickStress();
+        return;
+    }
+
+    sceneTick += 1;
+    if (goJ == 1) {
+        startScene(1);
+        flash(1);
+    }
+    if (goK == 1) {
+        startScene(2);
+        flash(2);
+    }
+    if (goL == 1) {
+        doReset();
+        flash(3);
+    }
+    if (flashTicks > 0) flashTicks -= 1;
+    checkInvariants();
+}
+
+// ---------------------------------------------------------------- observation & HUD
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, totalOpens, 201);
+    SetDeaths(P8, SetTo, s1PlaceCount, 202);
+    SetDeaths(P8, SetTo, lastSnapX, 203);
+    SetDeaths(P8, SetTo, lastSnapY, 204);
+    SetDeaths(P8, SetTo, s2ForceCancelCount, 205);
+    SetDeaths(P8, SetTo, T.isPlacementActive(), 206);
+    SetDeaths(P8, SetTo, sceneId, 207);
+    SetDeaths(P8, SetTo, maxHeroDrift, 208);
+    SetDeaths(P8, SetTo, unwantedSpawns, 209);
+    SetDeaths(P8, SetTo, resSpent, 210);
+    SetDeaths(P8, SetTo, isHeroSelected(), 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressCycles, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, s2EverOpened, 216);
+    SetDeaths(P8, SetTo, lastCapOrd, 217);
+    SetDeaths(P8, SetTo, lastCapTpl, 218);
+}
+
+// Top line avoids lower-center collision with StarCraft's Select Location banner.
+function drawStatus() {
+    const placing = T.isPlacementActive();
+    if (sceneId == 1) {
+        if (placing == 1) {
+            printAt(0, "\x03[2x2 Reaver Ghost]  \x040M/0G Marine  \x07Mode: Placing  \x04Summons: \x07{}  \x04Walk: \x07{}px", s1PlaceCount, maxHeroDrift);
+        } else if (s1Summoned == 1) {
+            printAt(0, "\x03[2x2 Reaver Ghost]  \x07Snap-Summoned ({},{})  \x04Walk: \x07{}px  \x04Summons: \x07{}", lastSnapX, lastSnapY, maxHeroDrift, s1PlaceCount);
+        } else {
+            printAt(0, "\x03[2x2 Reaver Ghost]  \x04Select Marine to Auto-Open Ghost  \x04Walk: \x07{}px", maxHeroDrift);
+        }
+    } else {
+        if (placing == 1) {
+            printAt(0, "\x03[3x2 Bunker Ghost]  \x07Mode: Placing  \x04Auto Cancel (0 ESC)  \x04Cancels: \x07{}", s2ForceCancelCount);
+        } else if (s2CancelledNow == 1) {
+            printAt(0, "\x03[3x2 Bunker Ghost]  \x07Closed (0 ESC)  \x04Normal Card Restored  \x04Cancels: \x07{}", s2ForceCancelCount);
+        } else {
+            printAt(0, "\x03[3x2 Bunker Ghost]  \x04Select Marine for 3x2 Ghost  \x04Cancels: \x07{}", s2ForceCancelCount);
+        }
+    }
+}
+
+function drawLegend() {
+    var hi = sceneId;
+    if (flashTicks > 0) hi = flashKey;
+    if (hi == 3) {
+        printAt(10, "\x04[J] 2x2 Reaver Ghost   \x04[K] 3x2 Bunker & Cancel   \x07[L] Reset   \x03| Hover & Left-Click");
+    } else if (hi == 2) {
+        printAt(10, "\x04[J] 2x2 Reaver Ghost   \x07[K] 3x2 Bunker & Cancel   \x04[L] Reset   \x03| Hover & Left-Click");
+    } else {
+        printAt(10, "\x07[J] 2x2 Reaver Ghost   \x04[K] 3x2 Bunker & Cancel   \x04[L] Reset   \x03| Hover & Left-Click");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawStatus();
+        drawLegend();
+        setcurpl(cp);
+    }
+}

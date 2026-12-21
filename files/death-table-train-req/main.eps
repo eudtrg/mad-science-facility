@@ -1,0 +1,72 @@
+// death-table-train-req 진입점: [J] 데스 하나, [K] 두 데스의 합, [L] 규칙 플래그로 배럭 생산 조건을 바꾼다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const cmd = S.pollCommand();
+
+    if (cmd == 1) {
+        T.saveBarracksReqs();
+    } else if (cmd >= 10) {
+        T.restoreBarracksReqs();
+    }
+
+    // [J] 프로브 데스 하나가 마린 조건: 0이면 잠기고 1이면 열린다
+    if (cmd == 10) {
+        T.setMarineReqDeath(S.UID_PROBE);
+        SetDeaths(P1, SetTo, 0, S.UID_PROBE);
+    } else if (cmd == 11) {
+        T.setMarineReqDeath(S.UID_PROBE);
+        SetDeaths(P1, SetTo, 1, S.UID_PROBE);
+    }
+
+    // [K] 질럿 데스 + 드라군 데스의 32비트 합이 파이어뱃 조건: 3 + (-3)은 잠기고 4 + (-3)은 열린다
+    if (cmd == 20) {
+        T.setFirebatReqDeathSum(S.UID_ZEALOT, S.UID_DRAGOON);
+        SetDeaths(P1, SetTo, 0, S.UID_ZEALOT);
+        SetDeaths(P1, SetTo, 0, S.UID_DRAGOON);
+    } else if (cmd == 21) {
+        T.setFirebatReqDeathSum(S.UID_ZEALOT, S.UID_DRAGOON);
+        SetDeaths(P1, SetTo, 3, S.UID_ZEALOT);
+        SetDeaths(P1, SetTo, 0xFFFFFFFD, S.UID_DRAGOON);
+    } else if (cmd == 22) {
+        T.setFirebatReqDeathSum(S.UID_ZEALOT, S.UID_DRAGOON);
+        SetDeaths(P1, SetTo, 4, S.UID_ZEALOT);
+        SetDeaths(P1, SetTo, 0xFFFFFFFD, S.UID_DRAGOON);
+    }
+
+    // [L] 규칙 플래그: 0x1000은 스팀팩 연구 조건을 통과시키고, 0x2000은 데스 값에 1을 먼저 더한다
+    if (cmd == 30) {
+        T.setMarineReqTech(0);
+        T.setReqRuleFlags(0);
+    } else if (cmd == 31) {
+        T.setMarineReqTech(0);
+        T.setReqRuleFlags(0x1000);
+    } else if (cmd == 32) {
+        T.setMarineReqDeath(S.UID_PROBE);
+        SetDeaths(P1, SetTo, 0xFFFFFFFF, S.UID_PROBE);
+        T.setReqRuleFlags(0);
+    } else if (cmd == 33) {
+        T.setMarineReqDeath(S.UID_PROBE);
+        SetDeaths(P1, SetTo, 0xFFFFFFFF, S.UID_PROBE);
+        T.setReqRuleFlags(0x2000);
+    } else if (cmd == 34) {
+        T.setMarineReqDeath(S.UID_PROBE);
+        SetDeaths(P1, SetTo, 0, S.UID_PROBE);
+        T.setReqRuleFlags(0x2000);
+    }
+
+    if (cmd >= 10) {
+        T.refreshCommandCard();
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

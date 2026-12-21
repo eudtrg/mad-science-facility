@@ -1,0 +1,645 @@
+// realtime-terrain-swap 무대 스폰, 동기 전투, 로컬/동기 키 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const L_CAM = 1;
+const L_WORK = 2;
+const L_SRC = 3;
+const L_DST = 4;
+
+const NEXT_UNIT = 0x628438;
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_STRIDE = 336;
+
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const LOC_TABLE = 0x58DC60;
+
+const PKT_RELAY = Db(b"\x13\x00\x11\x09\x01\x00\x00\x14\x00\x00\x00\x00\x00\x00\xE4\x00\x00\x13\x01\x11");
+
+const MARINE = 0;
+const GOLIATH = 3;
+const WRAITH = 8;
+const DROPSHIP = 11;
+const ZERGLING = 37;
+const ZEALOT = 65;
+
+const squadP1 = EUDArray(8);
+const lingsP8 = EUDArray(5);
+const marineStartX = EUDArray(4);
+const marineStartY = EUDArray(4);
+const _keyPrev = EUDArray(8);
+
+var wraith = 0;
+var wraithMode2StartX = 0;
+var wraithLeg = 0;
+var wraithMoved = 0;
+
+var sigUnit = 0;
+var lastSigX = 0;
+var lastSigY = 0;
+var locSigSeq = 0;
+
+var t = 0;
+var syncMode = 0;
+var locTheme = 0;
+var locWavePhase = 0;
+var themesSeenMask = 0;
+var offmapTicks = 0;
+var offmapVisited = 0;
+var restoreCount = 0;
+var combatKills = 0;
+var p1MoveEvents = 0;
+
+var locFlashSlot = 255;
+var locFlashTick = 0;
+
+var stressMode = 0;
+var stressTick = 0;
+var stressGuardMask = 0;
+var stressSwapCount = 0;
+var stressSpawnOk = 0;
+var stressDone = 0;
+var stressUnit = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function rectLoc(loc, l, tp, r, b) {
+    const a = LOC_TABLE + (loc - 1) * 20;
+    dwwrite(a, l);
+    dwwrite(a + 4, tp);
+    dwwrite(a + 8, r);
+    dwwrite(a + 12, b);
+}
+
+function boxLoc(loc, x, y, r) {
+    var l = 0;
+    var tp = 0;
+    if (x >= r) l = x - r;
+    if (y >= r) tp = y - r;
+    rectLoc(loc, l, tp, x + r, y + r);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function posX(u) {
+    return wread(u + 0x28);
+}
+
+function posY(u) {
+    return wread(u + 0x2A);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    const before = dwread(NEXT_UNIT);
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (wread(before + 0x64) == 4) return dwread(before + 0x70);
+    return before;
+}
+
+function resumeUnit(u) {
+    if (isAlive(u) == 1) {
+        const fl = dwread(u + 0xDC);
+        if ((fl & 0x20000) == 0) dwwrite(u + 0xDC, fl + 0x20000);
+        if (bread(u + 0x4D) == 23) {
+            bwrite(u + 0x4D, 3);
+            bwrite(u + 0x4E, 0);
+        }
+        const sub = dwread(u + 0x70);
+        if (sub != 0 && isAlive(sub) == 1 && bread(sub + 0x4D) == 23) {
+            bwrite(sub + 0x4D, 67);
+            bwrite(sub + 0x4E, 0);
+        }
+    }
+}
+
+function resumeLingAttack() {
+    for (var i = 0; i < 8; i++) {
+        resumeUnit(squadP1[i]);
+    }
+    for (var j = 0; j < 5; j++) {
+        resumeUnit(lingsP8[j]);
+    }
+    rectLoc(L_SRC, 0, 512, 2048, 1024);
+    boxLoc(L_DST, 1008, 752, 16);
+    Order(ZERGLING, P8, L_SRC, Attack, L_DST);
+}
+
+function orderWraithPatrol() {
+    if (isAlive(wraith) == 0) return;
+    boxLoc(L_SRC, posX(wraith), posY(wraith), 16);
+    if (wraithLeg == 0) {
+        boxLoc(L_DST, 1216, 640, 16);
+        wraithLeg = 1;
+    } else {
+        boxLoc(L_DST, 832, 640, 16);
+        wraithLeg = 0;
+    }
+    Order(WRAITH, P1, L_SRC, Move, L_DST);
+}
+
+function haltUnit(u) {
+    if (isAlive(u) == 1) {
+        bwrite(u + 0x4D, 23);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x97, 0);
+        dwwrite(u + 0x5C, 0);
+        dwwrite(u + 0x38, 0);
+        dwwrite(u + 0x3C, 0);
+        const fl = dwread(u + 0xDC);
+        if ((fl & 0x20000) != 0) dwwrite(u + 0xDC, fl - 0x20000);
+        const sub = dwread(u + 0x70);
+        if (sub != 0 && isAlive(sub) == 1) {
+            bwrite(sub + 0x4D, 23);
+            bwrite(sub + 0x4E, 0);
+            dwwrite(sub + 0x5C, 0);
+        }
+    }
+}
+
+function haltGround() {
+    for (var i = 0; i < 8; i++) {
+        haltUnit(squadP1[i]);
+    }
+    for (var j = 0; j < 5; j++) {
+        haltUnit(lingsP8[j]);
+    }
+}
+
+function countAliveSquad() {
+    var n = 0;
+    for (var i = 0; i < 8; i++) {
+        if (isAlive(squadP1[i]) == 1) n += 1;
+    }
+    return n;
+}
+
+function computeUnitCoordHash() {
+    var h = 7;
+    for (var i = 0; i < 8; i++) {
+        const u = squadP1[i];
+        if (isAlive(u) == 1) {
+            h = (h * 31 + posX(u) + posY(u)) & 0xFFFF;
+        }
+    }
+    if (isAlive(wraith) == 1) {
+        h = (h * 31 + posX(wraith) + posY(wraith)) & 0xFFFF;
+    }
+    return h;
+}
+
+function initStage() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P8, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P8, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(P8);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+
+    // 좌측 P1 클릭/이동 체험 마린 4기 (화면 (64..96, 128..176))
+    squadP1[0] = spawnPtr(MARINE, P1, 768, 704);
+    squadP1[1] = spawnPtr(MARINE, P1, 800, 704);
+    squadP1[2] = spawnPtr(MARINE, P1, 768, 752);
+    squadP1[3] = spawnPtr(MARINE, P1, 800, 752);
+    marineStartX[0] = 768;
+    marineStartY[0] = 704;
+    marineStartX[1] = 800;
+    marineStartY[1] = 704;
+    marineStartX[2] = 768;
+    marineStartY[2] = 752;
+    marineStartX[3] = 800;
+    marineStartY[3] = 752;
+
+    // 중앙 P1 지상 전투 소대 (골리앗 2기 + 질럿 2기)
+    squadP1[4] = spawnPtr(GOLIATH, P1, 944, 720);
+    squadP1[5] = spawnPtr(GOLIATH, P1, 944, 784);
+    squadP1[6] = spawnPtr(ZEALOT, P1, 1008, 720);
+    squadP1[7] = spawnPtr(ZEALOT, P1, 1008, 784);
+
+    // 상단 순찰 레이스 (맵 밖 8장면 모드에서도 정상 비행)
+    wraith = spawnPtr(WRAITH, P1, 832, 640);
+    wraithMode2StartX = 832;
+    wraithLeg = 0;
+
+    // 화면 밖 동기 신호 중계용 드랍십
+    sigUnit = spawnPtr(DROPSHIP, P1, 96, 64);
+    if (sigUnit != 0) {
+        lastSigX = wread(sigUnit + 0x58);
+        lastSigY = wread(sigUnit + 0x5A);
+    }
+
+    // 우측 P8 저글링 5기 (지상 전투 유지)
+    lingsP8[0] = spawnPtr(ZERGLING, P8, 1200, 704);
+    lingsP8[1] = spawnPtr(ZERGLING, P8, 1232, 720);
+    lingsP8[2] = spawnPtr(ZERGLING, P8, 1200, 752);
+    lingsP8[3] = spawnPtr(ZERGLING, P8, 1232, 784);
+    lingsP8[4] = spawnPtr(ZERGLING, P8, 1200, 800);
+    resumeLingAttack();
+    orderWraithPatrol();
+
+    // 카메라를 18..29줄 전장에 맞춤 (맵 안 16..31줄과 맵 밖 17..31줄 공통 영역)
+    lookAt(L_CAM, 1024, 768);
+
+    syncMode = 0;
+    locTheme = 0;
+    locWavePhase = 0;
+    themesSeenMask = 1;
+    T.freezeSightCounter();
+}
+
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    const prev = _keyPrev[slot];
+    _keyPrev[slot] = cur;
+    if (cur >= 1 && prev == 0) {
+        locFlashSlot = slot;
+        locFlashTick = 20;
+        return 1;
+    }
+    return 0;
+}
+
+function relaySyncCode(code) {
+    if (isAlive(sigUnit) == 0) return;
+    if (dwread(NET_BUF_MAX) <= dwread(NET_BUF_USED) + 22) return;
+    const tag = (((sigUnit - CUNIT_BASE) / CUNIT_STRIDE + 1) + bread(sigUnit + 0xA5) * 2048) & 0xFFFF;
+    locSigSeq = (locSigSeq % 12) + 1;
+    wwrite(PKT_RELAY + 5, tag);
+    wwrite(PKT_RELAY + 8, 256 + code * 32);
+    wwrite(PKT_RELAY + 10, 96 + locSigSeq * 24);
+    QueueGameCommand(PKT_RELAY, 20);
+}
+
+function pollStressKey() {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER)) & 0xFF;
+    if (me == 0 && stressMode == 0) {
+        if (keyPressed(3, VK_F12) == 1) {
+            relaySyncCode(4);
+        }
+    }
+}
+
+function pollLocalKeys() {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER)) & 0xFF;
+    if (keyPressed(0, VK_J) == 1) {
+        if (syncMode == 1) {
+            locTheme = (locTheme + 1) % 4;
+        } else if (syncMode == 2) {
+            if (me == 0) relaySyncCode(5);
+        } else if (me == 0) {
+            locTheme = 1;
+            relaySyncCode(3);
+        }
+    }
+    if (me == 0 && stressMode == 0) {
+        if (keyPressed(1, VK_K) == 1) relaySyncCode(1);
+        if (keyPressed(2, VK_L) == 1) relaySyncCode(2);
+    }
+}
+
+function consumeSyncCommand() {
+    if (isAlive(sigUnit) == 0) return 0;
+    const sx = wread(sigUnit + 0x58);
+    const sy = wread(sigUnit + 0x5A);
+    if (sx == lastSigX && sy == lastSigY) return 0;
+    if (sx >= 288 && sx <= 416 && sy >= 120) {
+        lastSigX = sx;
+        lastSigY = sy;
+        return (sx - 256) / 32;
+    }
+    return 0;
+}
+
+function getLocalScene() {
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER)) & 0xFF;
+    if (stressMode >= 1) return locTheme;
+    if (syncMode == 1) {
+        if (locTheme == 0) themesSeenMask = themesSeenMask | 1;
+        else if (locTheme == 1) themesSeenMask = themesSeenMask | 2;
+        else if (locTheme == 2) themesSeenMask = themesSeenMask | 4;
+        else themesSeenMask = themesSeenMask | 8;
+        return locTheme;
+    }
+    if (syncMode == 2) {
+        return ((offmapTicks / 8) + locWavePhase) % 8;
+    }
+    return 0;
+}
+
+function tickStress() {
+    t += 1;
+    stressTick += 1;
+    const me = dwread_epd(EPD(T.LOCAL_PLAYER)) & 0xFF;
+
+    if (stressTick == 1) {
+        haltGround();
+        if (T.isSafeStrideSize(1024, 128) == 0 && T.applyStrideLayout(1024, 128) == 0) {
+            stressGuardMask = stressGuardMask | 1;
+        }
+        if (T.isSafeStrideSize(512, 128) == 0 && T.applyStrideLayout(512, 128) == 0) {
+            stressGuardMask = stressGuardMask | 2;
+        }
+        if (T.isSafeStrideSize(32, 32) == 0 && T.isSafeStrideSize(256, 0) == 0) {
+            stressGuardMask = stressGuardMask | 4;
+        }
+        if (T.enableInmapSwap() == 1 && T.applyLocalSceneOffset(4, 4) == 0 && T.applyLocalSceneOffset(255, 4) == 0) {
+            stressGuardMask = stressGuardMask | 8;
+        }
+        if (T.enableOffmapWave() == 1 && T.applyLocalSceneOffset(8, 8) == 0 && T.applyLocalSceneOffset(0, 0) == 0) {
+            stressGuardMask = stressGuardMask | 16;
+        }
+    } else if (stressTick >= 2 && stressTick <= 17) {
+        const cyc = stressTick - 2;
+        const phase = cyc % 3;
+        if (phase == 0) {
+            T.enableInmapSwap();
+            locTheme = (cyc + me) % 4;
+            T.applyLocalSceneOffset(locTheme, 4);
+            if (T.readMapWidth() == 256 && T.readMapHeight() == 32) stressSwapCount += 1;
+        } else if (phase == 1) {
+            T.enableOffmapWave();
+            locTheme = cyc % 8;
+            T.applyLocalSceneOffset(locTheme, 8);
+            if (T.readMapWidth() == 512 && T.readMapHeight() == 32) stressSwapCount += 1;
+        } else {
+            T.freezeSightCounter();
+            T.restoreMapLayout();
+            locTheme = 0;
+            if (T.readMapWidth() == 64 && T.readMapHeight() == 128) stressSwapCount += 1;
+        }
+    } else if (stressTick == 18 || stressTick == 19) {
+        T.enableInmapSwap();
+        locTheme = (me == 0) ? 2 : 3;
+        T.applyLocalSceneOffset(locTheme, 4);
+    } else if (stressTick == 20) {
+        T.enableInmapSwap();
+        locTheme = (me == 0) ? 2 : 3;
+        T.applyLocalSceneOffset(locTheme, 4);
+        stressUnit = spawnPtr(MARINE, P1, 1088, 640);
+        if (stressUnit != 0 && isAlive(stressUnit) == 1) stressSpawnOk = 1;
+    } else if (stressTick >= 21 && stressTick <= 27) {
+        T.enableInmapSwap();
+        T.applyLocalSceneOffset(locTheme, 4);
+    } else if (stressTick == 28) {
+        if (isAlive(stressUnit) == 1) {
+            boxLoc(L_WORK, posX(stressUnit), posY(stressUnit), 16);
+            RemoveUnitAt(1, MARINE, L_WORK, P1);
+            stressUnit = 0;
+        }
+        T.enableInmapSwap();
+        locTheme = (me == 0) ? 2 : 3;
+        T.applyLocalSceneOffset(locTheme, 4);
+        if (stressGuardMask == 31 && stressSwapCount == 16 && stressSpawnOk == 1 && countAliveSquad() == 8) {
+            stressDone = 1;
+        }
+    } else if (stressTick > 28) {
+        T.enableInmapSwap();
+        T.clampLocalCameraY(L_CAM, T.PLAY_MIN_Y, T.PLAY_MAX_Y);
+        T.applyLocalSceneOffset(locTheme, 4);
+    }
+}
+
+function applySyncCommand(cmd) {
+    if (cmd == 1) {
+        if (syncMode == 2) {
+            syncMode = 1;
+            resumeLingAttack();
+        } else {
+            syncMode = 2;
+            offmapTicks = 0;
+            haltGround();
+            if (isAlive(wraith) == 1) {
+                wraithMode2StartX = posX(wraith);
+                if (wraithMode2StartX < 1024) wraithLeg = 0;
+                else wraithLeg = 1;
+                orderWraithPatrol();
+            }
+            T.clampLocalCameraY(L_CAM, T.OFFMAP_MIN_Y, T.OFFMAP_MAX_Y);
+        }
+    } else if (cmd == 2) {
+        syncMode = 0;
+        restoreCount += 1;
+        locTheme = 0;
+        locWavePhase = 0;
+        T.freezeSightCounter();
+        T.restoreMapLayout();
+        resumeLingAttack();
+    } else if (cmd == 3) {
+        syncMode = 1;
+        T.enableInmapSwap();
+        resumeLingAttack();
+    } else if (cmd == 4) {
+        stressMode = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+        stressTick = 0;
+        stressGuardMask = 0;
+        stressSwapCount = 0;
+        stressSpawnOk = 0;
+        stressDone = 0;
+    } else if (cmd == 5) {
+        locWavePhase = (locWavePhase + 1) % 8;
+    }
+}
+
+function groundMaintenance() {
+    if (T.readMapWidth() >= T.STRIDE_OFFMAP) return;
+    for (var i = 0; i < 5; i++) {
+        const z = lingsP8[i];
+        if (isAlive(z) == 0) {
+            combatKills += 1;
+            lingsP8[i] = spawnPtr(ZERGLING, P8, 1216, 704 + i * 24);
+            resumeLingAttack();
+        }
+    }
+
+    if (t % 48 == 0) {
+        var needOrder = 0;
+        for (var j = 0; j < 5; j++) {
+            const w = lingsP8[j];
+            if (isAlive(w) == 1) {
+                const od = bread(w + 0x4D);
+                if (od == 2 || od == 3) needOrder = 1;
+            }
+        }
+        if (needOrder == 1) resumeLingAttack();
+    }
+
+    if (t % 8 == 0) {
+        for (var k = 0; k < 8; k++) {
+            const u = squadP1[k];
+            if (isAlive(u) == 1) {
+                if (k < 4) {
+                    if (dwread(u + 0x08) < 25 * 256) dwwrite(u + 0x08, 40 * 256);
+                } else {
+                    if (dwread(u + 0x08) < 40 * 256) dwwrite(u + 0x08, 80 * 256);
+                }
+                if (k >= 6 && dwread(u + 0x60) < 20 * 256) dwwrite(u + 0x60, 60 * 256);
+            }
+        }
+    }
+
+    for (var m = 0; m < 4; m++) {
+        const mu = squadP1[m];
+        if (isAlive(mu) == 1) {
+            var moved = 0;
+            if (bread(mu + 0x4D) == 6) moved = 1;
+            if (absDiff(posX(mu), marineStartX[m]) >= 16) moved = 1;
+            if (absDiff(posY(mu), marineStartY[m]) >= 16) moved = 1;
+            if (moved == 1) {
+                p1MoveEvents += 1;
+                marineStartX[m] = posX(mu);
+                marineStartY[m] = posY(mu);
+            }
+        }
+    }
+}
+
+function stepFrame() {
+    pollStressKey();
+    if (stressMode == 0 && t >= 4) {
+        pollLocalKeys();
+    }
+
+    const cmd = consumeSyncCommand();
+    applySyncCommand(cmd);
+
+    if (stressMode >= 1) {
+        tickStress();
+        return 99;
+    }
+
+    t += 1;
+    if (t == 60 && syncMode == 0 && restoreCount == 0) {
+        syncMode = 1;
+    }
+
+    if (isAlive(sigUnit) == 1 && posX(sigUnit) > 480) {
+        boxLoc(L_SRC, posX(sigUnit), posY(sigUnit), 16);
+        boxLoc(L_DST, 96, 64, 8);
+        MoveUnit(1, DROPSHIP, P1, L_SRC, L_DST);
+    }
+
+    if (t % 64 == 0) {
+        orderWraithPatrol();
+    }
+    if (syncMode == 2 && isAlive(wraith) == 1) {
+        if (absDiff(posX(wraith), wraithMode2StartX) >= 24) wraithMoved = 1;
+    }
+
+    if (syncMode == 2) {
+        offmapTicks += 1;
+        if (offmapTicks >= 16) offmapVisited = 1;
+    } else {
+        groundMaintenance();
+    }
+
+    return syncMode;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, getLocalScene(), 201);
+    SetDeaths(P8, SetTo, T.readScreenTileX(), 202);
+    SetDeaths(P8, SetTo, syncMode, 203);
+    SetDeaths(P8, SetTo, T.readMapWidth(), 204);
+    SetDeaths(P8, SetTo, T.readMapHeight(), 205);
+    SetDeaths(P8, SetTo, countAliveSquad(), 206);
+    SetDeaths(P8, SetTo, combatKills, 207);
+    SetDeaths(P8, SetTo, p1MoveEvents, 208);
+    SetDeaths(P8, SetTo, computeUnitCoordHash(), 209);
+    SetDeaths(P8, SetTo, offmapVisited, 210);
+    SetDeaths(P8, SetTo, restoreCount, 211);
+    SetDeaths(P8, SetTo, themesSeenMask, 212);
+    SetDeaths(P8, SetTo, stressGuardMask, 213);
+    SetDeaths(P8, SetTo, stressSwapCount, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressSpawnOk, 216);
+    SetDeaths(P8, SetTo, wraithMoved, 217);
+    if (dwread(T.SIGHT_TIMER) >= 90000) SetDeaths(P8, SetTo, 1, 218);
+    else SetDeaths(P8, SetTo, 0, 218);
+    SetDeaths(P8, SetTo, stressMode, 219);
+}
+
+function drawHud() {
+    if (locFlashTick > 0) {
+        locFlashTick -= 1;
+        if (locFlashTick == 0) locFlashSlot = 255;
+    }
+
+    if (stressMode == 0) {
+        const me = dwread_epd(EPD(T.LOCAL_PLAYER)) & 0xFF;
+        const scene = getLocalScene();
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (me == 0) {
+            if (syncMode == 1) {
+                if (scene == 0) eprintf("\x03[P1 View] \x04Theme: \x07Grass (1/4)   \x04Mode: \x03Combat 4-Scene");
+                else if (scene == 1) eprintf("\x03[P1 View] \x04Theme: \x07Crater (2/4)   \x04Mode: \x03Combat 4-Scene");
+                else if (scene == 2) eprintf("\x03[P1 View] \x04Theme: \x07River (3/4)   \x04Mode: \x03Combat 4-Scene");
+                else eprintf("\x03[P1 View] \x04Theme: \x07Stone (4/4)   \x04Mode: \x03Combat 4-Scene");
+            } else if (syncMode == 2) {
+                eprintf("\x03[P1 View] \x04Off-Map Wave \x07#{}/8   \x04Zero-Revealer", scene + 1);
+            } else {
+                eprintf("\x03[P1 View] \x04Theme: \x07Original Grass   \x04Mode: \x03Restored");
+            }
+        } else {
+            if (syncMode == 1) {
+                if (scene == 0) eprintf("\x03[P2 View] \x04Theme: \x07Grass (1/4)   \x04Mode: \x03Combat 4-Scene");
+                else if (scene == 1) eprintf("\x03[P2 View] \x04Theme: \x07Crater (2/4)   \x04Mode: \x03Combat 4-Scene");
+                else if (scene == 2) eprintf("\x03[P2 View] \x04Theme: \x07River (3/4)   \x04Mode: \x03Combat 4-Scene");
+                else eprintf("\x03[P2 View] \x04Theme: \x07Stone (4/4)   \x04Mode: \x03Combat 4-Scene");
+            } else if (syncMode == 2) {
+                eprintf("\x03[P2 View] \x04Off-Map Wave \x07#{}/8   \x04Zero-Revealer", scene + 1);
+            } else {
+                eprintf("\x03[P2 View] \x04Theme: \x07Original Grass   \x04Mode: \x03Restored");
+            }
+        }
+
+        if (locFlashSlot == 0) {
+            printAt(10, "\x07[J] Theme   \x04[K] Off-Map Wave   [L] Reset");
+        } else if (locFlashSlot == 1 || syncMode == 2) {
+            printAt(10, "\x04[J] Theme   \x07[K] Off-Map Wave   \x04[L] Reset");
+        } else if (locFlashSlot == 2 || syncMode == 0) {
+            printAt(10, "\x04[J] Theme   [K] Off-Map Wave   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Theme   [K] Off-Map Wave   [L] Reset");
+        }
+
+        setcurpl(cp);
+    }
+
+    observe();
+}

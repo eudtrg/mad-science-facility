@@ -1,0 +1,54 @@
+// weapon34-fog-stealth-sniper: 무기 34(Irradiate) 직통 단일 명중 변환으로 비은폐 안개 무공개 및 무경보 저격 구현
+// - 무기 34 피해 경로는 공격자 안개 공개와 피격 음성 및 미니맵 경보 핑을 모두 생략한다.
+// - weapons.dat[16][34](cooldown)는 반드시 1 이상 유지해 이레디에이트 틱 0 나눗셈 크래시를 차단한다.
+
+const WEAPON_STEALTH   = 34;         // Irradiate 무기 슬롯
+const FLINGY_C10_HIT   = 143;        // C-10 히트스파크 (behavior=2 표적 즉시 생성, 투사체 궤적 없음)
+
+const WEAPONS_FLINGY   = 0x656CA8;   // weapons.dat[1]  그래픽 flingy (4B x 130)
+const WEAPONS_TFLAGS   = 0x657998;   // weapons.dat[3]  표적 플래그 (2B x 130, 3 = Air|Ground)
+const WEAPONS_MAX_RNG  = 0x657470;   // weapons.dat[5]  최대 사거리 (4B x 130)
+const WEAPONS_DMG_TYPE = 0x657258;   // weapons.dat[7]  피해 분류 (1B x 130, 3 = Normal)
+const WEAPONS_BEHAVIOR = 0x656670;   // weapons.dat[8]  탄환 행동 (1B x 130, 2 = Appear on Target)
+const WEAPONS_EXPLODE  = 0x6566F8;   // weapons.dat[10] 폭발 분류 (1B x 130, 15 = 직통 단일 명중)
+const WEAPONS_DAMAGE   = 0x656EB0;   // weapons.dat[14] 피해량 (2B x 130)
+const WEAPONS_COOLDOWN = 0x656FB8;   // weapons.dat[16] 재공격 대기 (1B x 130, >= 1 필수)
+
+const UNITS_GND_WEAP   = 0x6636B8;   // units.dat[17] 지상 무기 (1B x 228)
+const UNITS_AIR_WEAP   = 0x6616E0;   // units.dat[19] 공중 무기 (1B x 228)
+const UNITS_SEEK_RNG   = 0x662DB8;   // units.dat[23] 탐색 사거리 (1B x 228, 타일 단위)
+
+// 무기 34를 무궤적 직통 단일 명중 저격 무기로 변환하고 unitId에 장착한다.
+function enableStealthSniper(unitId, damage, rangePx, cooldown) {
+    if (unitId >= 228) return 0;
+    if (cooldown < 1) { cooldown = 1; } // 0 나눗셈 크래시 차단 가드
+
+    dwwrite(WEAPONS_FLINGY   + WEAPON_STEALTH * 4, FLINGY_C10_HIT);
+    wwrite(WEAPONS_TFLAGS    + WEAPON_STEALTH * 2, 3);
+    dwwrite(WEAPONS_MAX_RNG  + WEAPON_STEALTH * 4, rangePx);
+    bwrite(WEAPONS_DMG_TYPE  + WEAPON_STEALTH, 3);
+    bwrite(WEAPONS_BEHAVIOR  + WEAPON_STEALTH, 2);
+    bwrite(WEAPONS_EXPLODE   + WEAPON_STEALTH, 15);
+    wwrite(WEAPONS_DAMAGE    + WEAPON_STEALTH * 2, damage);
+    bwrite(WEAPONS_COOLDOWN  + WEAPON_STEALTH, cooldown);
+
+    bwrite(UNITS_GND_WEAP + unitId, WEAPON_STEALTH);
+    bwrite(UNITS_AIR_WEAP + unitId, WEAPON_STEALTH);
+
+    var seekTiles = (rangePx + 31) / 32 + 1;
+    if (seekTiles > 11) seekTiles = 11;
+    bwrite(UNITS_SEEK_RNG + unitId, seekTiles);
+    return 1;
+}
+
+// 무기 34를 바닐라 Irradiate 기본값으로 복원한다.
+function restoreWeapon34() {
+    dwwrite(WEAPONS_FLINGY   + WEAPON_STEALTH * 4, 172);
+    wwrite(WEAPONS_TFLAGS    + WEAPON_STEALTH * 2, 67);
+    dwwrite(WEAPONS_MAX_RNG  + WEAPON_STEALTH * 4, 288);
+    bwrite(WEAPONS_DMG_TYPE  + WEAPON_STEALTH, 4);
+    bwrite(WEAPONS_BEHAVIOR  + WEAPON_STEALTH, 2);
+    bwrite(WEAPONS_EXPLODE   + WEAPON_STEALTH, 9);
+    wwrite(WEAPONS_DAMAGE    + WEAPON_STEALTH * 2, 250);
+    bwrite(WEAPONS_COOLDOWN  + WEAPON_STEALTH, 75);
+}

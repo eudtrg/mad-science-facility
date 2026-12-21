@@ -1,0 +1,8 @@
+[main]
+input: companion-link-precision-give-base.scx
+output: companion-link-precision-give.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

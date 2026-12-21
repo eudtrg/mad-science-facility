@@ -1,0 +1,225 @@
+// aiscript-safe-upgrade-stop-hotswap:
+// 1) *0x68C104 24KB RW 꼬리에 start_town(0x03) + upgrade(0x07)/tech(0x08)를 배치해
+//    컴퓨터 P1~P8이 옵저버 추적기에 정식 등록된 Order 75/76 업그레이드·연구를 크래시 0%로 수행한다.
+// 2) 패치 포인트 1바이트 stop(0x24)으로 CAIScript 100슬롯 누수 없이 실행 중 AI를 안전 정지·일괄 회수하고,
+//    goto(0x00 lo hi) 3바이트 덮어쓰기로 추가 슬롯 소비 0 핫스왑을 구현한다.
+// 절대 금지: call(0x40)/return(0x41) 동시 사용(단일 전역 반환 슬롯 충돌), 진행 중 건물 GiveUnits, P9~P12 RunAIScript.
+
+const AISCRIPT_PTR = 0x68C104;
+
+const OP_GOTO       = 0x00;
+const OP_WAIT       = 0x02;
+const OP_START_TOWN = 0x03;
+const OP_UPGRADE    = 0x07; // 5B: 07 <lv:u8> <upgId:u16 LE> <prio:u8>
+const OP_TECH       = 0x08; // 4B: 08 <techId:u16 LE> <prio:u8>
+const OP_STOP           = 0x24; // 1B: CAIScript 언링크 + 프리리스트 반환
+const OP_START_CAMPAIGN = 0x38; // 1B: PlayerAI 플래그 0x20 설정 (캠페인 AI 모드: 미네랄<600 일꾼 우선순위 150 가로채기 차단)
+const OP_GIVE_MONEY     = 0x52; // 1B: 자원 < 500이면 광물/가스 +2000 (관측 프로브)
+
+var aiBase    = 0;
+var pb3fEntry = 0;
+var pb3fOrig0 = 0;
+var pb3fOrig1 = 0;
+var pb3fOrig2 = 0;
+var pb3fOrig3 = 0;
+var tailBase  = 0;
+var ready     = 0;
+
+// 사전 배치된 꼬리 슬롯 오프셋 (전부 < 0xFFF0 16비트 오프셋)
+var offUpgStart   = 0;
+var offUpgPatch   = 0;
+var offSwapStart  = 0;
+var offSwapPatch  = 0;
+var offSwapBranch = 0;
+var offSwapEndP   = 0;
+var offPulse      = 0;
+var offLeakStart  = 0;
+var offLeakPatch  = 0;
+
+function writeGotoAt(off, dstOff) {
+    if (ready == 0 || off == 0 || dstOff >= 0xFFF0) return 0;
+    bwrite(aiBase + off + 0, OP_GOTO);
+    bwrite(aiBase + off + 1, dstOff & 0xFF);
+    bwrite(aiBase + off + 2, (dstOff / 256) & 0xFF);
+    return 1;
+}
+
+// 패치 포인트 1바이트를 stop(0x24)으로 덮어 다음 틱 CAIScript 슬롯을 안전 반납한다.
+function patchStopAt(off) {
+    if (ready == 0 || off == 0) return 0;
+    bwrite(aiBase + off, OP_STOP);
+    return 1;
+}
+
+// 패치 포인트 3바이트를 goto(0x00 lo hi)로 덮어 슬롯 추가 소비 0으로 실행 중 AI를 핫스왑한다.
+function patchHotSwapGoto(patchOff, targetOff) {
+    return writeGotoAt(patchOff, targetOff);
+}
+
+// *0x68C104 비정렬 헤더에서 "PB3F"와 끝 센티널을 찾아 꼬리 버퍼에 4종 안전 바이트코드를 설치한다.
+function initAiTailRuntime() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    const hdrOff = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var foundEnd  = 0;
+    for (var i = 0; i < 512; i++) {
+        const lo = wread(aiBase + off);
+        const hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            foundEnd = off;
+            break;
+        }
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (foundPb3f == 0 || foundEnd == 0) return 0;
+
+    const base = (foundEnd + 24) & 0xFFFFFFFC;
+    if (base >= 0xFF00) return 0;
+
+    pb3fEntry = foundPb3f;
+    pb3fOrig0 = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1 = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2 = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3 = bread(aiBase + pb3fEntry + 7);
+    tailBase  = base;
+    ready     = 1;
+
+    // 1) 슬롯 A: start_campaign(0x38) -> start_town(0x03) -> upgrade(lv=1, 보병 방어력 0, prio 210) -> tech(스팀팩 0, prio 200) -> wait 1 -> [patch: goto wait / stop]
+    //    주의: 테란 업글 ID 7(보병 공격력)은 엔진의 일꾼 ID(SCV=7) 오비교 버그로 광물 패치 없는 타운에서 탈락하므로 ID 0/16을 사용한다.
+    var cur = tailBase;
+    offUpgStart = cur;
+    bwrite(aiBase + cur, OP_START_CAMPAIGN); cur += 1;
+    bwrite(aiBase + cur, OP_START_TOWN); cur += 1;
+    bwrite(aiBase + cur + 0, OP_UPGRADE);
+    bwrite(aiBase + cur + 1, 1);   // level 1 (<= 3)
+    bwrite(aiBase + cur + 2, 0);   // Terran Infantry Armor (id = 0, Engineering Bay)
+    bwrite(aiBase + cur + 3, 0);
+    bwrite(aiBase + cur + 4, 210); // priority > 150
+    cur += 5;
+    bwrite(aiBase + cur + 0, OP_TECH);
+    bwrite(aiBase + cur + 1, 0);   // Stim Packs (id = 0, Academy)
+    bwrite(aiBase + cur + 2, 0);
+    bwrite(aiBase + cur + 3, 200); // priority > 150
+    cur += 4;
+    const upgLoop = cur;
+    bwrite(aiBase + cur + 0, OP_WAIT);
+    bwrite(aiBase + cur + 1, 1);
+    bwrite(aiBase + cur + 2, 0);
+    cur += 3;
+    offUpgPatch = cur;
+    writeGotoAt(offUpgPatch, upgLoop);
+    cur += 4;
+
+    // 2) 슬롯 B (핫스왑용): start_campaign -> start_town -> [idle wait 1 -> patchSwap: goto idle] / [Branch B: give_money -> upgrade(보병 방어력 0, prio 220) -> wait 1 -> patchSwapEnd]
+    offSwapStart = cur;
+    bwrite(aiBase + cur, OP_START_CAMPAIGN); cur += 1;
+    bwrite(aiBase + cur, OP_START_TOWN); cur += 1;
+    const swapIdle = cur;
+    bwrite(aiBase + cur + 0, OP_WAIT);
+    bwrite(aiBase + cur + 1, 1);
+    bwrite(aiBase + cur + 2, 0);
+    cur += 3;
+    offSwapPatch = cur;
+    writeGotoAt(offSwapPatch, swapIdle);
+    cur += 4;
+
+    offSwapBranch = cur;
+    bwrite(aiBase + cur, OP_GIVE_MONEY); cur += 1;
+    bwrite(aiBase + cur + 0, OP_UPGRADE);
+    bwrite(aiBase + cur + 1, 1);   // level 1
+    bwrite(aiBase + cur + 2, 16);  // U-238 Shells (id = 16, Academy)
+    bwrite(aiBase + cur + 3, 0);
+    bwrite(aiBase + cur + 4, 220); // priority > 150
+    cur += 5;
+    const swapHold = cur;
+    bwrite(aiBase + cur + 0, OP_WAIT);
+    bwrite(aiBase + cur + 1, 1);
+    bwrite(aiBase + cur + 2, 0);
+    cur += 3;
+    offSwapEndP = cur;
+    writeGotoAt(offSwapEndP, swapHold);
+    cur += 4;
+
+    // 3) 슬롯 C (즉시 정지 프로브): give_money(0x52) -> stop(0x24) (슬롯 즉시 반납)
+    offPulse = cur;
+    bwrite(aiBase + cur + 0, OP_GIVE_MONEY);
+    bwrite(aiBase + cur + 1, OP_STOP);
+    cur += 4;
+
+    // 4) 슬롯 D (누수 대조 -> 1바이트 0x24 일괄 회수용): wait 1 -> [patchLeak: goto self / stop]
+    offLeakStart = cur;
+    bwrite(aiBase + cur + 0, OP_WAIT);
+    bwrite(aiBase + cur + 1, 1);
+    bwrite(aiBase + cur + 2, 0);
+    cur += 3;
+    offLeakPatch = cur;
+    writeGotoAt(offLeakPatch, offLeakStart);
+    return 1;
+}
+
+// P1~P8(player < 8) 가드 후 "PB3F" 헤더를 0프레임 브래킷 치환해 지정 로케이션에서 RunAIScriptAt으로 기동한다.
+function launchTailScriptAt(player, targetOff, loc) {
+    if (ready == 0 && initAiTailRuntime() == 0) return 0;
+    if (player >= 8 || targetOff == 0 || targetOff >= 0xFFF0) return 0;
+
+    const patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, targetOff & 0xFF);
+    bwrite(patchAddr + 1, (targetOff / 256) & 0xFF);
+    bwrite(patchAddr + 2, 0);
+    bwrite(patchAddr + 3, 0);
+
+    const prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", loc);
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+// P1~P8(player < 8) 가드 후 "PB3F" 헤더를 0프레임 브래킷 치환해 꼬리 오프셋으로 RunAIScript를 기동한다.
+function launchTailScript(player, targetOff) {
+    if (ready == 0 && initAiTailRuntime() == 0) return 0;
+    if (player >= 8 || targetOff == 0 || targetOff >= 0xFFF0) return 0;
+
+    const patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, targetOff & 0xFF);
+    bwrite(patchAddr + 1, (targetOff / 256) & 0xFF);
+    bwrite(patchAddr + 2, 0);
+    bwrite(patchAddr + 3, 0);
+
+    const prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScript("PB3F");
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+function armUpgLoop() {
+    return writeGotoAt(offUpgPatch, offUpgPatch - 3);
+}
+
+function armSwapIdle() {
+    writeGotoAt(offSwapPatch, offSwapPatch - 3);
+    writeGotoAt(offSwapEndP, offSwapEndP - 3);
+    return 1;
+}
+
+function armLeakLoop() {
+    return writeGotoAt(offLeakPatch, offLeakStart);
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-6","table":"orders","index":6,"name":"Ignore (Normal)","does":"대상 유닛(CUnit+0x5C)이 있으면 그 유닛에게, 없으면 대상 좌표(CUnit+0x58)로 이동함. 가는 길에 공격하지 않음","ends":"목표에 닿으면 다음 오더로 넘어감. AI 유닛은 이때 자동 표적도 지움","runs":"9프레임마다"}

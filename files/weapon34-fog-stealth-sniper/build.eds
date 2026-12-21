@@ -1,0 +1,8 @@
+[main]
+input: weapon34-fog-stealth-sniper-base.scx
+output: weapon34-fog-stealth-sniper.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

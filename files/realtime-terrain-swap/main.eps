@@ -1,0 +1,30 @@
+// 64x128 행 인터리브 실시간 지형 교체와 맵 밖 무리빌러 확장 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const mode = S.stepFrame();
+
+    // 1: 맵 안 4장면 전투(256x32), 2: 맵 밖 8장면 물결(512x32), 0: 원본 64x128 복원
+    if (mode == 1) {
+        T.enableInmapSwap();
+        T.clampLocalCameraY(S.L_CAM, T.PLAY_MIN_Y, T.PLAY_MAX_Y);
+        T.applyLocalSceneOffset(S.getLocalScene(), T.INMAP_SCENES);
+    } else if (mode == 2) {
+        T.enableOffmapWave();
+        T.clampLocalCameraY(S.L_CAM, T.OFFMAP_MIN_Y, T.OFFMAP_MAX_Y);
+        T.applyLocalSceneOffset(S.getLocalScene(), T.OFFMAP_SCENES);
+    } else if (mode == 0) {
+        T.freezeSightCounter();
+        T.restoreMapLayout();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

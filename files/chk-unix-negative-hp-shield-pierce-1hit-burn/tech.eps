@@ -1,0 +1,97 @@
+// chk-unix-negative-hp-shield-pierce-1hit-burn: Pure 0-EUD CHK UNIx read-only helpers
+// Zero runtime DAT writes: negative maxHP and PUNI production guards load from CHK
+
+const UNIT_MAX_HP_BASE = 0x662350; // units.dat[8] maxHP u32[228] (read-only contract check)
+const UNIT_COUNT = 228;
+
+const UID_MARINE = 0;
+const UID_ARCHON = 68;             // UNIx maxHP = 0xFFFF9C00 (-100 * 256), shield = 350
+const UID_DEPOT = 109;             // UNIx maxHP = 0xFFFFFFFF (-1), Terran building
+
+const OFF_HP = 0x08;               // CUnit HP fixed-point (1/256, 4B signed)
+const OFF_SPRITE = 0x0C;           // CUnit sprite pointer (4B)
+const OFF_ORDER = 0x4D;            // CUnit current order ID (1B, 0=dead)
+const OFF_SHIELD = 0x60;           // CUnit shield fixed-point (1/256, 4B)
+const OFF_STATUS = 0xDC;           // CUnit statusFlags bitmask (4B)
+
+const SIGN_BIT = 0x80000000;
+const STATUS_INVINCIBLE = 0x04000000;
+
+// Read raw 32-bit fixed-point maxHP from units.dat[8] (read-only)
+function readUnitMaxHpRaw(uid) {
+    if (uid >= UNIT_COUNT) return 0;
+    return dwread(UNIT_MAX_HP_BASE + uid * 4);
+}
+
+// Return 1 when a 32-bit fixed-point HP word carries the signed negative bit
+function isNegativeFixed(rawFixed) {
+    if (rawFixed >= SIGN_BIT) return 1;
+    return 0;
+}
+
+// Compute positive magnitude of a negative 32-bit two's-complement fixed-point value
+function calcNegFixedMagnitude(rawFixed) {
+    if (rawFixed < SIGN_BIT) return 0;
+    return (0xFFFFFFFF - rawFixed) + 1;
+}
+
+// Compute integer HP magnitude for a negative 1/256 fixed-point value
+function calcNegHpIntAbs(rawFixed) {
+    if (rawFixed < SIGN_BIT) return 0;
+    return calcNegFixedMagnitude(rawFixed) / 256;
+}
+
+// Verify CHK UNIx loaded exact negative maxHP values into units.dat[8] (read-only)
+function verifyUnixNegHpContract(archonRaw, depotRaw) {
+    if (readUnitMaxHpRaw(UID_ARCHON) != archonRaw) return 0;
+    if (readUnitMaxHpRaw(UID_DEPOT) != depotRaw) return 0;
+    return 1;
+}
+
+// 4-way liveness guard for CUnit pointer (handles negative non-zero HP safely)
+function isUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0) return 0;
+    if (dwread(u + OFF_HP) == 0) return 0;
+    if (dwread(u + OFF_SPRITE) == 0) return 0;
+    return 1;
+}
+
+// Read raw 32-bit CUnit HP fixed-point word (0 if dead)
+function readUnitHpRaw(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return dwread(u + OFF_HP);
+}
+
+// Return 1 if an alive unit currently holds a negative signed HP value
+function isUnitHpNegative(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return isNegativeFixed(dwread(u + OFF_HP));
+}
+
+// Read current order ID of an alive unit (0 if dead)
+function readUnitOrder(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return bread(u + OFF_ORDER);
+}
+
+// Read integer shield of an alive unit (0 if dead)
+function readUnitShield(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    const fixed = dwread(u + OFF_SHIELD);
+    if (fixed == 0) return 0;
+    return (fixed + 255) / 256;
+}
+
+// Read integer shield directly from CUnit slot right on the alive-to-dead transition tick
+function readUnitShieldRawAtDeath(u) {
+    if (u == 0) return 0;
+    return dwread(u + OFF_SHIELD) / 256;
+}
+
+// Return 1 if an alive unit has the Invincible status bit set
+function isUnitInvincible(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if ((dwread(u + OFF_STATUS) & STATUS_INVINCIBLE) != 0) return 1;
+    return 0;
+}

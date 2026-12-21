@@ -1,0 +1,8 @@
+[main]
+input: order161-king-faction-defection-base.scx
+output: order161-king-faction-defection.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

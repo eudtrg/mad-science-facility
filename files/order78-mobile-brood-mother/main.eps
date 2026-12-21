@@ -1,0 +1,67 @@
+// order78-mobile-brood-mother: 보조 오더 78을 단 1바이트만 써 임의 유닛을 이동식 유충 모체로 전환하는 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 오버로드와 울트라리스크에 보조 오더 78을 붙여 유충 산란과 256px 이동 3유충 제한 초과, 물가 생존을 시연한다
+    if (S.wantsAct1Attach() == 1) {
+        const r1 = T.attachBroodMother(S.act1Overlord());
+        const r2 = T.attachBroodMother(S.act1Ultralisk());
+        S.onAct1Attached(r1, r2);
+    }
+
+    // 막 2: 타 종족 모체(배틀크루저, 아콘, 벙커) 부착 및 저그 보급 0에서의 오버로드 선변태 -> 저글링 변태
+    if (S.wantsAct2Attach() == 1) {
+        const r1 = T.attachBroodMother(S.act2Bc());
+        const r2 = T.attachBroodMother(S.act2Archon());
+        const r3 = T.attachBroodMother(S.act2Bunker());
+        S.onAct2Attached(r1, r2, r3);
+    }
+    if (S.wantsAct2ZeroTest() == 1) {
+        T.orderLarvaMorphRaw(S.act2ArchonLarva(), T.UID_ZERGLING);
+        S.onAct2ZeroTestIssued();
+    }
+    if (S.wantsAct2OverlordMorph() == 1) {
+        const ok = T.orderLarvaMorph(S.act2BcLarva(), T.UID_OVERLORD);
+        S.onAct2OverlordMorphIssued(ok);
+    }
+    if (S.wantsAct2ZerglingMorph() == 1) {
+        const ok1 = T.orderLarvaMorph(S.act2ArchonLarva(), T.UID_ZERGLING);
+        const ok2 = T.orderLarvaMorph(S.act2BunkerLarva(), T.UID_ZERGLING);
+        S.onAct2ZerglingMorphIssued(ok1, ok2);
+    }
+
+    // 막 3: 비크립 선회 생존 vs 정지 자살 대조 및 모체 격추 정리
+    if (S.wantsAct3Attach() == 1) {
+        const r1 = T.attachBroodMother(S.act3Mover());
+        const r2 = T.attachBroodMother(S.act3Stopper());
+        S.onAct3Attached(r1, r2);
+    }
+    if (S.wantsAct3Detach() == 1) {
+        T.detachBroodMother(S.act3Mover());
+        T.detachBroodMother(S.act3Stopper());
+        S.onAct3Detached();
+    }
+
+    // 막 4: 샌드박스 5종 모체 부착
+    if (S.wantsSandboxAttach() == 1) {
+        for (var i = 0; i < 5; i++) {
+            T.attachBroodMother(S.sandboxMother(i));
+        }
+        S.onSandboxAttached();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

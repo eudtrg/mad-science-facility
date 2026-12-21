@@ -1,0 +1,360 @@
+// 시연 무대: 좌측 대조 마린 vs 우측 링 폭발 마린, 키 입력, 3색 HUD, P8 관측, F12 자체 점검
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const BULLET_CNT = 0x64DEBC;
+
+// 키 입력 (1인 체험 전용)
+const VK_ARRAY   = 0x596A18;
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// 카메라 및 대조 배치 좌표 (64x64 평지 중앙)
+const CAM_X   = 1008;
+const CAM_Y   = 960;
+const CTRL_X  = 880;
+const CTRL_Y  = 960;
+const BURST_X = 1136;
+const BURST_Y = 960;
+
+// 실시간 교체 스킨 순환표 (Yamato 544 -> Recall 391 -> Scanner 546)
+const skinImgs = [544, 391, 546];
+const keyPrev  = EUDArray(4);
+
+var anchor         = 0;
+var ctrlMarine     = 0;
+var burstMarine    = 0;
+var baseCUnitCount = 0;
+
+var t               = 0;
+var skinMode        = 0;
+var burstRequested  = 0;
+var burstDispatched = 0;
+var burstRecovered  = 0;
+var skinSwapCount   = 0;
+var resetCount      = 0;
+
+var keyFlashSlot  = 255;
+var keyFlashTimer = 0;
+
+// F12 스트레스 검증 상태
+var stressTick       = 0;
+var stressMask       = 0;
+var stressDispatches = 0;
+var stressRecovered  = 0;
+var stressDone       = 0;
+var stBadGuard       = 0;
+var stLing           = 0;
+var stDead           = 0;
+var stRaynor         = 0;
+var stBaseUnits      = 0;
+var stDeltaBad       = 0;
+var stCtrlBad        = 0;
+
+function setLocBox(x, y, r) {
+    setloc($L("Location 1"), x - r, y - r, x + r, y + r);
+}
+
+function spawnAt(uid, x, y) {
+    setLocBox(x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (T.isAliveUnit(u) == 0) return 0;
+    return u;
+}
+
+function countUnits() {
+    var c = 0;
+    foreach (u : EUDLoopCUnit()) {
+        c += 1;
+    }
+    return c;
+}
+
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var ret = 0;
+    if (down >= 1 && keyPrev[slot] == 0) {
+        ret = 1;
+        if (slot <= 2) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 18;
+        }
+    }
+    keyPrev[slot] = down;
+    return ret;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressTick       = 0;
+            stressMask       = 0;
+            stressDispatches = 0;
+            stressRecovered  = 0;
+            stressDone       = 0;
+            stBadGuard       = 0;
+            stLing           = 0;
+            stDead           = 0;
+            stRaynor         = 0;
+            stBaseUnits      = 0;
+            stDeltaBad       = 0;
+            stCtrlBad        = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // 승패 방지용 화면 밖 무적 건물과 중앙 시야
+    anchor = spawnAt(109, 160, 160);
+    if (anchor != 0) dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | 0x04000000);
+    spawnAt(101, CAM_X, CAM_Y);
+
+    // 좌측: 평범한 대조군 마린 / 우측: 비개조 링 폭발 시연 마린
+    ctrlMarine = spawnAt(0, CTRL_X, CTRL_Y);
+    if (ctrlMarine != 0) SetInvincibility(Enable, 0, P1, $L("Location 1"));
+
+    burstMarine = spawnAt(0, BURST_X, BURST_Y);
+    if (burstMarine != 0) SetInvincibility(Enable, 0, P1, $L("Location 1"));
+
+    baseCUnitCount = countUnits();
+    skinMode        = 0;
+    burstRequested  = 0;
+    burstDispatched = 0;
+    burstRecovered  = 0;
+    skinSwapCount   = 0;
+    resetCount      = 0;
+
+    setLocBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function getBurstMarine() {
+    return burstMarine;
+}
+
+function getSkinImg() {
+    return skinImgs[skinMode];
+}
+
+function pressedFire() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedSwapSkin() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function cycleSkin() {
+    skinMode = (skinMode + 1) % 3;
+    skinSwapCount += 1;
+    return skinImgs[skinMode];
+}
+
+function onBurstRequested() {
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+    burstRequested += 1;
+}
+
+function onBurstDispatched() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressDispatches += 1;
+        return;
+    }
+    burstDispatched += 1;
+}
+
+function onBurstRecovered() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressRecovered += 1;
+        return;
+    }
+    burstRecovered += 1;
+}
+
+function resetStage() {
+    resetCount += 1;
+    skinMode = 0;
+    burstRequested = 0;
+    burstDispatched = 0;
+    burstRecovered = 0;
+}
+
+// F12 자체 점검 단계
+function tickStress() {
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        // 1: 잘못된 스킨(>=999), NULL 포인터, 비마린(저글링), 사망 마린 가드 확인
+        T.restoreRingBurstDat();
+        T.initRingBurstDat();
+        T.setRingSkin(T.IMG_YAMATO_HIT);
+        T.resetGuard(burstMarine);
+
+        stBadGuard = 0;
+        stBadGuard += T.setRingSkin(999);
+        stBadGuard += T.setRingSkin(1200);
+        stBadGuard += T.triggerRingBurst(0, T.IMG_YAMATO_HIT);
+
+        stLing = spawnAt(37, 1260, 900);
+        stDead = spawnAt(0, 1260, 1020);
+        setLocBox(1260, 1020, 8);
+        KillUnitAt(1, 0, $L("Location 1"), P1);
+    } else if (stressTick == 2) {
+        stBadGuard += T.triggerRingBurst(stLing, T.IMG_YAMATO_HIT);
+        stBadGuard += T.canFireRingBurst(stDead);
+        if (stLing != 0 && stDead != 0 && stBadGuard == 0) {
+            stressMask |= 1;
+        }
+        RemoveUnit(37, P1);
+    } else if (stressTick == 24) {
+        // 2: stDead 사망 정리(17f) 완료 후 5연속 재발사 + 실시간 스킨 교체 + 0 CUnit/0 CBullet 확인
+        stBaseUnits = countUnits();
+        stDeltaBad = 0;
+        stCtrlBad = 0;
+        stressDispatches = 0;
+        stressRecovered = 0;
+        T.triggerRingBurst(burstMarine, T.IMG_YAMATO_HIT);
+    } else if (stressTick == 28) {
+        T.triggerRingBurst(burstMarine, T.IMG_RECALL_FX);
+    } else if (stressTick == 32) {
+        T.triggerRingBurst(burstMarine, T.IMG_SCANNER_VANILLA);
+    } else if (stressTick == 36) {
+        T.triggerRingBurst(burstMarine, T.IMG_YAMATO_HIT);
+    } else if (stressTick == 40) {
+        T.triggerRingBurst(burstMarine, T.IMG_RECALL_FX);
+    }
+
+    if (stressTick >= 25 && stressTick <= 78) {
+        if (countUnits() != stBaseUnits) stDeltaBad = 1;
+        if (dwread(BULLET_CNT) != 0) stDeltaBad = 1;
+        const co = bread(ctrlMarine + 0x4D);
+        if (co < 2 || co > 3) stCtrlBad = 1;
+    }
+
+    if (stressTick == 44) {
+        if (stressDispatches == 5 && stDeltaBad == 0 && stCtrlBad == 0) {
+            stressMask |= 2;
+        }
+    } else if (stressTick == 80) {
+        // 4: 5번째 링 자동 복귀(anim 12 -> Order 3) + 짐 레이너 마린(uid 20, 공통 iscript 78) 발동 확인
+        stRaynor = spawnAt(20, 1136, 1040);
+    } else if (stressTick == 81) {
+        if (stRaynor != 0) T.triggerRingBurst(stRaynor, T.IMG_YAMATO_HIT);
+    } else if (stressTick == 86) {
+        const bo = bread(burstMarine + 0x4D);
+        if (stressRecovered >= 1 && stressDispatches == 6 && bo >= 2 && bo <= 3) {
+            stressMask |= 4;
+        }
+        RemoveUnit(20, P1);
+    } else if (stressTick == 90) {
+        // 8: DAT 원판 복원(0, 25, 7, 546) 및 CUnit 무누수 최종 확인
+        T.restoreRingBurstDat();
+        var datOk = 1;
+        if (bread(T.ORDERS_WPN_TGT + T.CAST_ORDER) != 0) datOk = 0;
+        if (bread(T.ORDERS_TECH + T.CAST_ORDER) != 25) datOk = 0;
+        if (bread(T.ORDERS_ANIM + T.CAST_ORDER) != 7) datOk = 0;
+        if (wread(T.SPRITES_IMAGE + T.SPRITE_RING * 2) != 546) datOk = 0;
+        if (countUnits() != baseCUnitCount) datOk = 0;
+        if (datOk == 1) stressMask |= 8;
+
+        T.initRingBurstDat();
+        T.setRingSkin(T.IMG_YAMATO_HIT);
+        if (stressMask == 15) stressDone = 1;
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+}
+
+function isStageReadyNow() {
+    if (T.isAliveUnit(ctrlMarine) == 0) return 0;
+    if (T.isAliveUnit(burstMarine) == 0) return 0;
+    if (bread(T.ORDERS_WPN_TGT + T.CAST_ORDER) != 0) return 0;
+    if (bread(T.ORDERS_TECH + T.CAST_ORDER) != T.TECH_NONE) return 0;
+    return 1;
+}
+
+function observe() {
+    t += 1;
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, isStageReadyNow(), 201);
+    SetDeaths(P8, SetTo, burstRequested, 202);
+    SetDeaths(P8, SetTo, burstDispatched, 203);
+    SetDeaths(P8, SetTo, burstRecovered, 204);
+    SetDeaths(P8, SetTo, wread(T.SPRITES_IMAGE + T.SPRITE_RING * 2), 205);
+    SetDeaths(P8, SetTo, bread(T.ORDERS_ANIM + T.CAST_ORDER), 206);
+
+    const uNow = countUnits();
+    var uDelta = 999;
+    if (uNow >= baseCUnitCount) uDelta = uNow - baseCUnitCount;
+    SetDeaths(P8, SetTo, uDelta, 207);
+    SetDeaths(P8, SetTo, dwread(BULLET_CNT), 208);
+
+    var ctrlOrd = 0;
+    if (T.isAliveUnit(ctrlMarine) == 1) ctrlOrd = bread(ctrlMarine + 0x4D);
+    SetDeaths(P8, SetTo, ctrlOrd, 209);
+
+    var burstOrd = 0;
+    if (T.isAliveUnit(burstMarine) == 1) burstOrd = bread(burstMarine + 0x4D);
+    SetDeaths(P8, SetTo, burstOrd, 210);
+
+    SetDeaths(P8, SetTo, skinSwapCount, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressDispatches, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+function drawHud() {
+    observe();
+
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (skinMode == 0) {
+            eprintf("\x03[Ring Burst]   \x04Left: Control   \x04Right: \x07Yamato Ring   \x04Bursts: \x07{}", burstDispatched);
+        } else if (skinMode == 1) {
+            eprintf("\x03[Ring Burst]   \x04Left: Control   \x04Right: \x07Recall Vortex   \x04Bursts: \x07{}", burstDispatched);
+        } else {
+            eprintf("\x03[Ring Burst]   \x04Left: Control   \x04Right: \x07Scanner Ring   \x04Bursts: \x07{}", burstDispatched);
+        }
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Fire 9-Shot Ring   \x04[K] Swap Skin   [L] Reset");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Fire 9-Shot Ring   \x07[K] Swap Skin   \x04[L] Reset");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Fire 9-Shot Ring   [K] Swap Skin   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Fire 9-Shot Ring   [K] Swap Skin   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

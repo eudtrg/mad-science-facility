@@ -1,0 +1,63 @@
+// 스펠 오버레이 대역 1틱 개별 제거와 원격 사망 애니메이션 기폭 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 1. 직전 프레임에 예약한 기폭 장전 및 오버레이 부착을 마무리하고 전역 DAT와 유닛 상태를 원복한다.
+    const doneArm = T.finishArmOverlay();
+    const doneAtt = T.finishAttachOverlay();
+    S.finishStep(doneArm, doneAtt);
+
+    // 2. 대기 중인 오버레이 작업이 있으면 프레임당 1건씩 부착 또는 기폭 스크립트 장전을 수행한다.
+    const target = S.nextAttachUnit();
+    if (target != 0) {
+        const img = S.nextAttachImg();
+        const scr = S.nextAttachScr();
+        var ok = 0;
+        if (scr != 0) ok = T.armDetonateOverlay(target, img, scr);
+        else          ok = T.attachOverlay(target, img);
+        S.commitAttachStep(ok);
+    }
+
+    // 3. [J] 우측 실험군에서 디펜시브 매트릭스(371) 오버레이만 1틱 무피해 제거한다.
+    if (S.pressedStripDMatrix() == 1) {
+        var cnt = 0;
+        for (var i = 0; i < 3; i++) {
+            cnt += T.detachDMatrix(S.rightUnit(i));
+        }
+        S.recordDMatrixStrip(cnt);
+    }
+
+    // 4. [K] 우측 실험군의 장전된 락다운(361) 오버레이만 원격 기폭해 살아 있는 유닛 위에서 폭발시킨다.
+    if (S.pressedDetonate() == 1) {
+        var cnt = 0;
+        for (var i = 0; i < 3; i++) {
+            cnt += T.detonateLock(S.rightUnit(i));
+        }
+        S.recordLockDetonate(cnt);
+    }
+
+    // 5. [L] 남은 인스네어(384)를 무피해 제거하거나, 모두 비었으면 우측 실험군에 3겹을 다시 장전한다.
+    if (S.pressedEnsnareOrRearm() == 1) {
+        if (S.hasRightEnsnare() == 1) {
+            var cnt = 0;
+            for (var i = 0; i < 3; i++) {
+                cnt += T.detachEnsnare(S.rightUnit(i));
+            }
+            S.recordEnsnareStrip(cnt);
+        } else {
+            S.queueRearmRight();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

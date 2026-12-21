@@ -1,0 +1,366 @@
+// chk-unix-negative-hp-shield-pierce-1hit-burn: 3-act stage, English HUD, [J]/[K]/[L], P8 telemetry
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_TARGET = $L("Location 2");
+const LOC_CAM = $L("Location 3");
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const UID_MARINE = 0;
+const UID_ARCHON = 68;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+
+const ACT1_HOSTILE_TICK = 45;
+const ACT1_LEN = 160;
+const ACT2_SPAWN_TICK = 35;
+const ACT2_INV_SPAWN_TICK = 85;
+const ACT2_LEN = 150;
+
+const _keyPrev = EUDArray(4);
+const hud = StringBuffer(1024);
+
+var tick = 0;
+var act = 1;
+var actTick = 0;
+var contractFlag = 0;
+var curArchonNeg = 0;
+var curDepotNeg = 0;
+
+// Act 1 tracking: P1 Archon (-100 HP / 350 Shield) vs P3 Marine (1-hit pierce kill)
+var archon1 = 0;
+var act1InitHpNeg = 0;
+var act1InitShield = 0;
+var act1ArchonShield = 0;
+var act1PreHostileAlive = 0;
+var act1ArchonDead = 0;
+var act1ShieldAtDeath = 0;
+var act1KillTick = 0;
+var act1Done = 0;
+
+// Act 2 tracking: Left normal -1 HP Depot (1-tick burn) vs Right Invincible -1 HP Depot (also pierces Invincible!)
+var depotBurn = 0;
+var depotInv = 0;
+var act2BurnSpawned = 0;
+var act2BurnSpawnTick = 0;
+var act2BurnInitHpNeg = 0;
+var act2BurnDead = 0;
+var act2BurnLifeTicks = 0;
+var act2InvSpawned = 0;
+var act2InvSpawnTick = 0;
+var act2InvInitHpNeg = 0;
+var act2InvBurnDead = 0;
+var act2InvLifeTicks = 0;
+var act2Done = 0;
+
+// Act 3 tracking: Sandbox live status
+var archon3 = 0;
+var depot3 = 0;
+var act3ArchonAlive = 0;
+var act3DepotAlive = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(loc, uid, owner, x, y, r) {
+    boxLoc(loc, x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setupVision() {
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 864, 960, 8);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 1184, 960, 8);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P3, 864, 960, 8);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P3, 1184, 960, 8);
+}
+
+function setAlliances(p3Hostile) {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    if (p3Hostile != 0) SetAllianceStatus(P3, Enemy);
+    else                SetAllianceStatus(P3, Ally);
+
+    setcurpl(P3);
+    if (p3Hostile != 0) {
+        SetAllianceStatus(P1, Enemy);
+        SetAllianceStatus(P2, Enemy);
+    } else {
+        SetAllianceStatus(P1, Ally);
+        SetAllianceStatus(P2, Ally);
+    }
+    setcurpl(cp);
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_ARCHON, P1);
+    RemoveUnit(UID_DEPOT, P1);
+    RemoveUnit(UID_MARINE, P3);
+    archon1 = 0;
+    depotBurn = 0;
+    depotInv = 0;
+    archon3 = 0;
+    depot3 = 0;
+}
+
+function enterAct1() {
+    clearStageUnits();
+    setAlliances(0);
+    act = 1;
+    actTick = 0;
+    act1InitHpNeg = 0;
+    act1InitShield = 0;
+    act1ArchonShield = 0;
+    act1PreHostileAlive = 0;
+    act1ArchonDead = 0;
+    act1ShieldAtDeath = 0;
+    act1KillTick = 0;
+    act1Done = 0;
+
+    // P1 Archon (-100 HP / 350 Shield) at world (928, 928) -> screen (224, 160)
+    archon1 = spawnPtr(LOC_SPAWN, UID_ARCHON, P1, 928, 928, 8);
+    if (archon1 != 0) {
+        act1InitHpNeg = T.isUnitHpNegative(archon1);
+        act1InitShield = T.readUnitShield(archon1);
+        act1ArchonShield = act1InitShield;
+        act1PreHostileAlive = T.isUnitAlive(archon1);
+    }
+
+    // P3 Marine (6 dmg, range 128 px) at world (1056, 928) -> screen (352, 160)
+    spawnPtr(LOC_SPAWN, UID_MARINE, P3, 1056, 928, 8);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function enterAct2() {
+    clearStageUnits();
+    setAlliances(0);
+    act = 2;
+    actTick = 0;
+    depotBurn = 0;
+    depotInv = 0;
+    act2BurnSpawned = 0;
+    act2BurnSpawnTick = 0;
+    act2BurnInitHpNeg = 0;
+    act2BurnDead = 0;
+    act2BurnLifeTicks = 0;
+    act2InvSpawned = 0;
+    act2InvSpawnTick = 0;
+    act2InvInitHpNeg = 0;
+    act2InvBurnDead = 0;
+    act2InvLifeTicks = 0;
+    act2Done = 0;
+
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function enterAct3() {
+    clearStageUnits();
+    setAlliances(1);
+    act = 3;
+    actTick = 0;
+    act3ArchonAlive = 0;
+    act3DepotAlive = 0;
+
+    // Sandbox: Left normal Archon (-100 HP) + Mid Invincible Archon (-100 HP, survives Marine weapon!)
+    archon3 = spawnPtr(LOC_SPAWN, UID_ARCHON, P1, 880, 928, 8);
+    depot3 = spawnPtr(LOC_SPAWN, UID_ARCHON, P1, 976, 928, 8);
+    boxLoc(LOC_SPAWN, 976, 928, 16);
+    SetInvincibility(Enable, UID_ARCHON, P1, LOC_SPAWN);
+
+    // Sandbox: Hostile P3 Marine at screen (464, 160), 288 px away (outside auto-aggro)
+    spawnPtr(LOC_SPAWN, UID_MARINE, P3, 1168, 928, 8);
+
+    act3ArchonAlive = T.isUnitAlive(archon3);
+    act3DepotAlive = T.isUnitAlive(depot3);
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+}
+
+function initStage(contractOk) {
+    contractFlag = contractOk;
+    setupVision();
+    enterAct1();
+}
+
+function nextTick() {
+    tick += 1;
+    actTick += 1;
+}
+
+function updateAct1() {
+    if (actTick == ACT1_HOSTILE_TICK) {
+        setAlliances(1);
+        boxLoc(LOC_SPAWN, 1056, 928, 32);
+        boxLoc(LOC_TARGET, 928, 928, 32);
+        Order(UID_MARINE, P3, LOC_SPAWN, Attack, LOC_TARGET);
+    }
+
+    if (act1ArchonDead == 0 && archon1 != 0) {
+        if (T.isUnitAlive(archon1) != 0) {
+            act1ArchonShield = T.readUnitShield(archon1);
+            if (actTick < ACT1_HOSTILE_TICK) act1PreHostileAlive = 1;
+        } else {
+            act1ArchonDead = 1;
+            act1KillTick = actTick;
+            act1ShieldAtDeath = T.readUnitShieldRawAtDeath(archon1);
+        }
+    }
+
+    if (actTick >= ACT1_LEN) {
+        act1Done = 1;
+    }
+}
+
+function updateAct2() {
+    if (actTick == ACT2_SPAWN_TICK) {
+        // Left: Normal P1 Supply Depot (-1 HP) at tile-aligned (912, 960) -> screen (208, 192)
+        depotBurn = spawnPtr(LOC_SPAWN, UID_DEPOT, P1, 912, 960, 48);
+        if (depotBurn != 0) {
+            act2BurnSpawned = 1;
+            act2BurnSpawnTick = actTick;
+            act2BurnInitHpNeg = T.isUnitHpNegative(depotBurn);
+        }
+    }
+
+    if (act2BurnSpawned != 0 && act2BurnDead == 0) {
+        if (T.isUnitAlive(depotBurn) == 0) {
+            act2BurnDead = 1;
+            act2BurnLifeTicks = actTick - act2BurnSpawnTick;
+        }
+    }
+
+    if (actTick == ACT2_INV_SPAWN_TICK) {
+        // Right: Invincible P1 Supply Depot (-1 HP) -> Terran burn bypasses Invincible and kills in 1 tick!
+        depotInv = spawnPtr(LOC_SPAWN, UID_DEPOT, P1, 1136, 960, 48);
+        boxLoc(LOC_SPAWN, 1136, 960, 48);
+        SetInvincibility(Enable, UID_DEPOT, P1, LOC_SPAWN);
+        if (depotInv != 0) {
+            act2InvSpawned = 1;
+            act2InvSpawnTick = actTick;
+            act2InvInitHpNeg = T.isUnitHpNegative(depotInv);
+        }
+    }
+
+    if (act2InvSpawned != 0 && act2InvBurnDead == 0) {
+        if (T.isUnitAlive(depotInv) == 0) {
+            act2InvBurnDead = 1;
+            act2InvLifeTicks = actTick - act2InvSpawnTick;
+        }
+    }
+
+    if (actTick >= ACT2_LEN) {
+        act2Done = 1;
+    }
+}
+
+function updateStage(contractOk, archonNeg, depotNeg) {
+    contractFlag = contractOk;
+    curArchonNeg = archonNeg;
+    curDepotNeg = depotNeg;
+
+    if (keyPressed(0, KEY_J) != 0) {
+        enterAct1();
+        return;
+    }
+    if (keyPressed(1, KEY_K) != 0) {
+        enterAct2();
+        return;
+    }
+    if (keyPressed(2, KEY_L) != 0) {
+        enterAct3();
+        return;
+    }
+
+    if (act == 1) {
+        updateAct1();
+    } else if (act == 2) {
+        updateAct2();
+    } else {
+        act3ArchonAlive = T.isUnitAlive(archon3);
+        act3DepotAlive = T.isUnitAlive(depot3);
+    }
+}
+
+function drawHud() {
+    SetDeaths(P8, SetTo, tick, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1InitHpNeg, 202);
+    SetDeaths(P8, SetTo, act1InitShield, 203);
+    SetDeaths(P8, SetTo, act1PreHostileAlive, 204);
+    SetDeaths(P8, SetTo, act1ArchonDead, 205);
+    SetDeaths(P8, SetTo, act1ShieldAtDeath, 206);
+    SetDeaths(P8, SetTo, act2BurnSpawned, 207);
+    SetDeaths(P8, SetTo, act2BurnInitHpNeg, 208);
+    SetDeaths(P8, SetTo, act2BurnDead, 209);
+    SetDeaths(P8, SetTo, contractFlag, 210);
+    SetDeaths(P8, SetTo, act1Done, 211);
+    SetDeaths(P8, SetTo, act2Done, 212);
+    SetDeaths(P8, SetTo, act2BurnLifeTicks, 213);
+    SetDeaths(P8, SetTo, act2InvBurnDead, 214);
+    SetDeaths(P8, SetTo, act2InvLifeTicks, 215);
+    SetDeaths(P8, SetTo, act1KillTick, 216);
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printAt(8, "\x03[ACT 1/3] UNIx Negative HP: Archon (-100 HP / 350 Shield)");
+        if (act1ArchonDead != 0) {
+            hud.printfAt(9, "\x04Killed in 1 Hit   Shield Left at Death: {} / 350", act1ShieldAtDeath);
+        } else if (actTick < ACT1_HOSTILE_TICK) {
+            hud.printfAt(9, "\x04Shield: {} / 350   Ally Preview Before Marine Fires", act1ArchonShield);
+        } else {
+            hud.printfAt(9, "\x04Shield: {} / 350   Marine Hostile and Firing", act1ArchonShield);
+        }
+    } else if (act == 2) {
+        hud.printAt(8, "\x03[ACT 2/3] UNIx -1 HP Supply Depot: 1-Tick Burn Pierces Invincible");
+        if (act2BurnSpawned == 0) {
+            hud.printAt(9, "\x04Spawning Left Normal (-1 HP) then Right Invincible (-1 HP)...");
+        } else if (act2InvSpawned == 0) {
+            hud.printfAt(9, "\x04Left Normal Exploded in {} Tick   Right Invincible Next...", act2BurnLifeTicks);
+        } else {
+            hud.printfAt(9, "\x04Left Normal: {} Tick   Right Invincible: {} Tick (Burn Pierces!)", act2BurnLifeTicks, act2InvLifeTicks);
+        }
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Sandbox: -100 HP Archon (Normal vs Invincible)");
+        hud.printfAt(9, "\x04Normal Archon: {}   Invincible Archon: {}   P3 Marine Ready", act3ArchonAlive, act3DepotAlive);
+    }
+    if (act == 1) {
+        hud.printAt(10, "\x07[J] Archon 1-Hit Pierce   \x04[K] Depot Auto-Burn   \x04[L] Sandbox");
+    } else if (act == 2) {
+        hud.printAt(10, "\x04[J] Archon 1-Hit Pierce   \x07[K] Depot Auto-Burn   \x04[L] Sandbox");
+    } else {
+        hud.printAt(10, "\x04[J] Archon 1-Hit Pierce   \x04[K] Depot Auto-Burn   \x07[L] Sandbox");
+    }
+    setcurpl(cp);
+}

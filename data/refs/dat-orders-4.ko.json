@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-4","table":"orders","index":4,"name":"Guard (Subunit)","does":"서브유닛(터렛)의 경계. 매번 본체 자리로 자기 위치를 맞춘 뒤 Guard (Player)(3)과 같이 표적을 찾음","ends":"표적이 생기면 units.dat 대상 공격 명령으로 넘어감(AI가 맡은 Siege Tank 시즈 모드는 경우에 따라 Tank Mode(99)). 표적이 없으면 머묾","runs":"프레임마다"}

@@ -1,0 +1,254 @@
+// order32-zeroloc-warpgate-unit-factory:
+// 전역 DAT 수정 0B, 로케이션 0개, CreateUnit 0회로
+// Order 32 -> Order 29(st=3) -> Order 48(st=1) 3틱 시퀀스를 구동해
+// 프로토스 전투유닛과 캠페인 영웅 21종을 셔틀이나 파일런 반경 70px 안에 현장 워프인한다.
+
+const ORDER_GUARD          = 2;
+const ORDER_INFEST         = 29;
+const ORDER_BUILD_PROTOSS2 = 32;
+const ORDER_WARP_IN        = 48;
+
+// 읽기 전용 DAT 및 플레이어 자원/보급 주소 (전역 쓰기 0B)
+const DAT_SHIELD     = 0x660E00; // units.dat[7]  (2B, 최대 실드)
+const DAT_HP         = 0x662350; // units.dat[8]  (4B, 최대 체력 * 256)
+const DAT_HUMAN_IDLE = 0x662268; // units.dat[13] (1B, 사람 기본 명령)
+const DAT_MIN_COST   = 0x663888; // units.dat[40] (2B, 광물 비용)
+const DAT_GAS_COST   = 0x65FD00; // units.dat[41] (2B, 가스 비용)
+const DAT_SUP_REQ    = 0x663CE8; // units.dat[46] (1B, 소비 보급량, 반단위)
+
+const PLR_MINERALS   = 0x57F0F0; // 플레이어 광물 (4B * player)
+const PLR_GAS        = 0x57F120; // 플레이어 가스 (4B * player)
+const PLR_PSI_AVAIL  = 0x582264; // 프로토스 보급 가용량 (4B * player)
+const PLR_PSI_USED   = 0x582294; // 프로토스 보급 사용량 (4B * player)
+const PLR_PSI_MAX    = 0x5822C4; // 프로토스 보급 최대치 (4B * player)
+
+const MAX_WARP_DIST_SQ = 4624;   // 68^2 (엔진 70px 한계에 2px 여유 확보)
+const MAX_SLOTS        = 8;
+
+const slotCaster = EUDArray(MAX_SLOTS);
+const slotUnit   = EUDArray(MAX_SLOTS);
+const slotUid    = EUDArray(MAX_SLOTS);
+const slotState  = EUDArray(MAX_SLOTS); // 0 비어있음, 1 T+1 회수/승격 대기, 2 T+2 Order 48 점화 대기
+
+var lastSpawnedUnit  = 0;
+var lastPromotedUnit = 0;
+var lastFailReason   = 0; // 0 정상, 1 Order 32 생성 실패, 2 Order 29 승격 실패
+var totalWarpStarted = 0;
+var lastCasterOrder  = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 가드 6: 워프인 호환 프로토스 21종 화이트리스트 (블랙리스트 7종과 어시밀레이터 157 원천 거부)
+function isValidWarpProtossUid(uid) {
+    if (uid == 60) return 1; // 커세어
+    if (uid >= 64 && uid <= 67) return 1; // 프로브, 질럿, 드라군, 하이 템플러
+    if (uid >= 69 && uid <= 72) return 1; // 셔틀, 스카웃, 아비터, 캐리어
+    if (uid >= 77 && uid <= 84) return 1; // 페닉스(2), 태사다르, 모조, 워브링어, 간트리서, 리버, 옵저버
+    if (uid >= 86 && uid <= 88) return 1; // 단모스, 알다리스, 아르타니스
+    if (uid == 98) return 1; // 라자갈
+    return 0;
+}
+
+// 가드 5: 배치 상자 32px 미만으로 타일 검사를 0회 루프로 우회하는 6종 구분
+function isZeroLoopTileUid(uid) {
+    if (uid == 64 || uid == 65 || uid == 67 || uid == 77 || uid == 79 || uid == 87) return 1;
+    return 0;
+}
+
+// 가드 2: 광물, 가스, 프로토스 보급 사전 충족 확인
+function hasWarpCost(owner, uid) {
+    if (owner >= 8) return 0;
+    if (isValidWarpProtossUid(uid) == 0) return 0;
+    var minNeed = wread(DAT_MIN_COST + uid * 2);
+    var gasNeed = wread(DAT_GAS_COST + uid * 2);
+    var supNeed = bread(DAT_SUP_REQ + uid);
+    if (dwread(PLR_MINERALS + owner * 4) < minNeed) return 0;
+    if (dwread(PLR_GAS + owner * 4) < gasNeed) return 0;
+    if (supNeed > 0) {
+        var avail = dwread(PLR_PSI_AVAIL + owner * 4);
+        var maxPsi = dwread(PLR_PSI_MAX + owner * 4);
+        var cap = (avail < maxPsi) ? avail : maxPsi;
+        var used = dwread(PLR_PSI_USED + owner * 4);
+        if (used + supNeed > cap) return 0;
+    }
+    return 1;
+}
+
+function isWithinWarpRange(caster, tx, ty) {
+    if (isAliveUnit(caster) == 0) return 0;
+    var ux = wread(caster + 0x28);
+    var uy = wread(caster + 0x2A);
+    var adx = (tx >= ux) ? (tx - ux) : (ux - tx);
+    var ady = (ty >= uy) ? (ty - uy) : (uy - ty);
+    if (adx > 68 || ady > 68) return 0;
+    if (adx * adx + ady * ady > MAX_WARP_DIST_SQ) return 0;
+    return 1;
+}
+
+function isCasterBusy(caster) {
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        if (slotState[i] == 1 && slotCaster[i] == caster) return 1;
+    }
+    return 0;
+}
+
+function resetWarpSlots() {
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        slotCaster[i] = 0;
+        slotUnit[i] = 0;
+        slotUid[i] = 0;
+        slotState[i] = 0;
+    }
+    lastSpawnedUnit = 0;
+    lastPromotedUnit = 0;
+    lastFailReason = 0;
+}
+
+// T 틱: 시전자 U에 Order 32 투입 (전역 DAT 0B, 로케이션 0개, CreateUnit 0회)
+function beginWarpUnit(caster, uid, tx, ty, clampMode) {
+    if (isAliveUnit(caster) == 0) return 0;
+    if (isValidWarpProtossUid(uid) == 0) return 0;
+    if (isCasterBusy(caster) == 1) return 0;
+
+    var owner = bread(caster + 0x4C);
+    if (hasWarpCost(owner, uid) == 0) return 0;
+
+    // 가드 1: 거리 70px 검사 또는 반경 내 클램프
+    var ux = wread(caster + 0x28);
+    var uy = wread(caster + 0x2A);
+    var adx = (tx >= ux) ? (tx - ux) : (ux - tx);
+    var ady = (ty >= uy) ? (ty - uy) : (uy - ty);
+    if (adx > 68 || ady > 68 || adx * adx + ady * ady > MAX_WARP_DIST_SQ) {
+        if (clampMode == 0) return 0;
+        var m = (adx >= ady) ? adx : ady;
+        var sx = adx * 56 / m;
+        var sy = ady * 56 / m;
+        if (sx * sx + sy * sy > 4096) {
+            sx = sx * 4 / 5;
+            sy = sy * 4 / 5;
+        }
+        tx = (tx >= ux) ? (ux + sx) : (ux - sx);
+        ty = (ty >= uy) ? (uy + sy) : (uy - sy);
+    }
+    if (tx < 32) tx = 32;
+    else if (tx > 2015) tx = 2015;
+    if (ty < 32) ty = 32;
+    else if (ty > 2015) ty = 2015;
+
+    var slot = MAX_SLOTS;
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        if (slotState[i] == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= MAX_SLOTS) return 0;
+
+    // 이동 중 비트와 목표 좌표를 정지 스냅해 Order 31 case 2 탈락을 차단
+    var curPos = dwread(caster + 0x28);
+    dwwrite(caster + 0x10, curPos);
+    dwwrite(caster + 0x18, curPos);
+    dwwrite(caster + 0x1C, curPos);
+    bwrite(caster + 0x20, bread(caster + 0x20) & 0xF9);
+
+    wwrite(caster + 0x98, uid);
+    bwrite(caster + 0xA4, 0);
+    wwrite(caster + 0x58, tx);
+    wwrite(caster + 0x5A, ty);
+    dwwrite(caster + 0x5C, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, ORDER_BUILD_PROTOSS2);
+
+    slotCaster[slot] = caster;
+    slotUnit[slot] = 0;
+    slotUid[slot] = uid;
+    slotState[slot] = 1;
+    lastSpawnedUnit = 0;
+    lastFailReason = 0;
+    return 1;
+}
+
+// 매 프레임 T+1(시전자 회수 + 숨김 해제) 및 T+2(승격 검증 + Order 48 점화) 진행
+function stepWarpGates() {
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        var st = slotState[i];
+        if (st == 1) {
+            var u = slotCaster[i];
+            var v = 0;
+            if (isAliveUnit(u) == 1) {
+                v = dwread(u + 0x5C);
+                // 가드 2: T+1 즉시 시전자 유휴 회수 (Order 31 case 3 비프로브 오동작 차단)
+                var cUid = wread(u + 0x64);
+                var idleOrd = bread(DAT_HUMAN_IDLE + cUid);
+                if (idleOrd == 0) idleOrd = ORDER_GUARD;
+                dwwrite(u + 0x5C, 0);
+                bwrite(u + 0x4E, 0);
+                bwrite(u + 0x85, 0);
+                bwrite(u + 0x4D, idleOrd);
+                lastCasterOrder = bread(u + 0x4D);
+            }
+            if (v == 0 || isAliveUnit(v) == 0) {
+                lastSpawnedUnit = 0;
+                lastFailReason = 1;
+                slotCaster[i] = 0;
+                slotUnit[i] = 0;
+                slotState[i] = 0;
+            } else {
+                // 가드 3: 숨김 목록 -> 가시 목록 승격 예약 (Order 29 state=3, +0xAC=0)
+                bwrite(v + 0x4D, ORDER_INFEST);
+                bwrite(v + 0x4E, 3);
+                wwrite(v + 0xAC, 0);
+                slotUnit[i] = v;
+                slotState[i] = 2;
+                lastSpawnedUnit = v;
+                lastFailReason = 0;
+            }
+        } else if (st == 2) {
+            var v2 = slotUnit[i];
+            if (isAliveUnit(v2) == 0) {
+                slotCaster[i] = 0;
+                slotUnit[i] = 0;
+                slotState[i] = 0;
+            } else if (bread(v2 + 0x4D) == ORDER_INFEST) {
+                // 가드 4: 폐쇄 지형에서 Order 29 승격이 실패한 경우 Order 48 점화 중단
+                lastFailReason = 2;
+                slotCaster[i] = 0;
+                slotUnit[i] = 0;
+                slotState[i] = 0;
+            } else {
+                // 정상 승격 확인 후 Order 48 state=1 점화 (+0xAC=1로 완공 시 100% 체력/실드 보장)
+                bwrite(v2 + 0x4D, ORDER_WARP_IN);
+                bwrite(v2 + 0x4E, 1);
+                bwrite(v2 + 0x4F, bread(v2 + 0x4F) | 1);
+                wwrite(v2 + 0xAC, 1);
+                slotCaster[i] = 0;
+                slotUnit[i] = 0;
+                slotState[i] = 0;
+                lastPromotedUnit = v2;
+                totalWarpStarted += 1;
+            }
+        }
+    }
+}
+
+// ---- 상태 조회 ----
+function getLastSpawnedUnit() { return lastSpawnedUnit; }
+function getLastPromotedUnit() { return lastPromotedUnit; }
+function getLastFailReason() { return lastFailReason; }
+function getTotalWarpStarted() { return totalWarpStarted; }
+function getLastCasterOrder() { return lastCasterOrder; }
+function isUnitFullStats(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 1) == 0) return 0;
+    var uid = wread(u + 0x64);
+    var maxHp = dwread(DAT_HP + uid * 4);
+    var maxSh = wread(DAT_SHIELD + uid * 2) * 256;
+    if (dwread(u + 0x08) < maxHp) return 0;
+    if (dwread(u + 0x60) < maxSh) return 0;
+    return 1;
+}

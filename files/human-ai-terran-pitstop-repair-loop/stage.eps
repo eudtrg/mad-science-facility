@@ -1,0 +1,1461 @@
+// human-ai-terran-pitstop-repair-loop: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT     = 0x628438;
+const FIRST_ACTIVE  = 0x628430;
+const SHARED_VIS    = 0x57F1EC;
+const FOG_TICK      = 0x51CE98;
+const VK_ARRAY      = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+const P1_MINERALS   = 0x57F0F0;
+const P1_GAS        = 0x57F120;
+
+const DAT_UNIT_FLAGS = 0x664080;
+const DAT_UNIT_DIMS  = 0x662860;
+const DAT_UNIT_GROUP = 0x6637A0;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE        = 0;
+const UID_GOLIATH       = 3;
+const UID_SCV           = 7;
+const UID_DROPSHIP      = 11;
+const UID_BATTLECRUISER = 12;
+const UID_DT            = 61;
+const UID_REVEALER      = 101;
+const UID_DEPOT         = 109;
+const UID_BEACON        = 195;
+
+const HP_SCV_MAX = 60 * 256;
+const HP_GOL_MAX = 125 * 256;
+const HP_DS_MAX  = 150 * 256;
+const HP_BC_MAX  = 500 * 256;
+
+const ST_IN_TRANSPORT = 0x00000040;
+const ORD_PLAYER_GUARD = 3;
+const ORD_ENTER_TRANS  = 92;
+
+// 64x64 Badlands 지형 기준 좌표 (서쪽 바다 x=128..447, 해안선 x=448)
+const COAST_SCV_X = 480;   // 해안선에서 1타일(32px) 동쪽 ([F12] H2 교착 검증)
+const COAST_BC_X  = 288;   // 바다 위 5타일 서쪽
+const BAY1_X      = 736;   // 1차 개활지 정비소 (해안선에서 9타일=288px 이격)
+const FRONT_X     = 1216;  // 동쪽 전선 (Bay 1에서 15타일=480px 이격, 별도 리전)
+const BAY2_X      = 1568;  // 2차 동쪽 정비소 (전선에서 11타일=352px, 동쪽 외곽 15타일 이격)
+const STAGE_Y     = 928;
+
+const CAM_FRONT_X = 1120;
+const CAM_BAY1_X  = 912;
+const CAM_RET_X   = 1088;
+const CAM_DUAL_X  = 1152;
+
+const _keyPrev = EUDArray(4);
+const a1Mar    = EUDArray(4);
+const a1Units  = EUDArray(3);
+const a1MaxHp  = EUDArray(3);
+const a1Recall = EUDArray(3);
+const a1Full   = EUDArray(3);
+const a1Saw14  = EUDArray(3);
+const a1Ret    = EUDArray(3);
+const stOpenMar = EUDArray(2);
+
+// ---- 전역 무대 상태 ----
+var t       = 0;
+var act     = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT    = 0;
+var replay  = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- main.eps 기법 요청 슬롯 ----
+var reqBayInstall    = 0;
+var reqBayX          = BAY1_X;
+var reqBayY          = STAGE_Y;
+var reqBayR          = 48;
+var queuedScvAfterBay = 0;
+var reqScvAct        = 0;
+
+var reqMechBegin     = 0;
+var reqMechUid       = 0;
+var reqFrontX        = FRONT_X;
+var reqFrontY        = STAGE_Y;
+var reqMechFinish    = 0;
+var reqMechFinishUid = 0;
+var holdDsAfterFinish = 0;
+
+// ---- 불변식 감시 ----
+var datFastBase = 0;
+var datFullBase = 0;
+var datTouched  = 0;
+var pb3fBroken  = 0;
+var swapCleanOk = 1;
+
+// ---- 무대 활성 개체 ----
+var scv1A = 0;
+var scv1B = 0;
+var scv2  = 0;
+var a1Bc  = 0;
+var a1Gol = 0;
+var a1Ds  = 0;
+
+// ---- 막 1 상태 및 관측 ----
+var a1Step           = 0;
+var a1WaitT          = 0;
+var a1MinStart       = 0;
+var a1GasStart       = 0;
+var a1SawUnload      = 0;
+var a1SawBiRepair    = 0;
+var a1CamPhase       = 0;
+var a1EndHold        = 0;
+var act1UnloadOk       = 0;
+var act1RecallCount    = 0;
+var act1RepairAndResOk = 0;
+var act1ReturnCount    = 0;
+
+// ---- 막 2 상태 및 관측 ----
+var a2Step           = 0;
+var a2WaitT          = 0;
+var a2Bc             = 0;
+var a2Gol            = 0;
+var a2Victim         = 0;
+var a2Survivor       = 0;
+var a2SurvMaxHp      = 0;
+var a2PostKillT      = 0;
+var a2EndHold        = 0;
+var act2SuccessionOk  = 0;
+var act2MidKillSafeOk = 0;
+
+// ---- 막 3 상태 및 관측 ----
+var a3Step           = 0;
+var a3WaitT          = 0;
+var a3WestGol        = 0;
+var a3WestBc         = 0;
+var a3EastGol        = 0;
+var a3EastBc         = 0;
+var a3WestRecall     = 0;
+var a3WestWeld       = 0;
+var a3EastRecall     = 0;
+var a3EastWeld       = 0;
+var a3EndHold        = 0;
+var act3SplitRepairOk = 0;
+var allActsComplete   = 0;
+
+// ---- [F12] 추가 점검 상태 (H1 / H2) ----
+var stressMask        = 0;
+var stressDone        = 0;
+var stPhase           = 0;
+var stWaitT           = 0;
+var stBit0Ok          = 0;
+var stBit1Ok          = 0;
+var stBit2Ok          = 0;
+var stBit3Ok          = 0;
+var h1SwapContrastOk  = 0;
+var h2CoastDeadlockOk = 0;
+var h2OpenVanillaOk   = 0;
+var h2Res0RecoveryOk  = 0;
+var h2ReserveSafeOk   = 0;
+
+var stScv1          = 0;
+var stScv2          = 0;
+var stH1Zero        = 0;
+var stH1One         = 0;
+var stH1ZeroX0      = 0;
+var stH1ZeroY0      = 0;
+var stH1OneSaw49    = 0;
+var stH1ZeroMoved   = 0;
+var stCoastScv      = 0;
+var stCoastBc       = 0;
+var stCoastSaw49    = 0;
+var stCoastSaw34    = 0;
+var stOpenScv       = 0;
+var stOpenDs        = 0;
+var stOpenSaw111    = 0;
+var stOpenSaw49     = 0;
+var stOpenSaw34     = 0;
+var stOpenSaw14     = 0;
+var stOpenUnloaded  = 0;
+var stR0Gol         = 0;
+var stR0StallClean  = 1;
+var stR0MinBefore   = 0;
+var stR0Recovered   = 0;
+var stResSawScv2    = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function clampCoord(v, lo, hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | T.ST_INVINCIBLE);
+}
+
+function clearInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & T.ST_CLEAR_INVINCIBLE);
+}
+
+function orderBoardTransport(u, tr) {
+    if (T.isAliveUnit(u) == 0 || T.isAliveUnit(tr) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_IN_TRANSPORT) != 0) return 1;
+    dwwrite(u + 0x5C, tr);
+    wwrite(u + 0x58, wread(tr + 0x28));
+    wwrite(u + 0x5A, wread(tr + 0x2A));
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x4D, ORD_ENTER_TRANS);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+function isBoardedIn(u, tr) {
+    if (T.isAliveUnit(u) == 1 && (dwread(u + 0xDC) & ST_IN_TRANSPORT) != 0 && dwread(u + 0x80) == tr) {
+        return 1;
+    }
+    return 0;
+}
+
+function countBoardedA1(tr) {
+    var cnt = 0;
+    for (var i = 0; i < 4; i++) {
+        cnt += isBoardedIn(a1Mar[i], tr);
+    }
+    return cnt;
+}
+
+function countBoardedOpen(tr) {
+    var cnt = 0;
+    for (var i = 0; i < 2; i++) {
+        cnt += isBoardedIn(stOpenMar[i], tr);
+    }
+    return cnt;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// ---- units.dat 0B 무변조 체크섬 ----
+function datSumFast() {
+    var s = 0;
+    s += dwread(DAT_UNIT_FLAGS + UID_SCV * 4) + dwread(DAT_UNIT_FLAGS + UID_GOLIATH * 4);
+    s += dwread(DAT_UNIT_FLAGS + UID_DROPSHIP * 4) + dwread(DAT_UNIT_FLAGS + UID_BATTLECRUISER * 4);
+    s += dwread(DAT_UNIT_DIMS + UID_SCV * 4) + dwread(DAT_UNIT_DIMS + UID_BATTLECRUISER * 4);
+    s += bread(DAT_UNIT_GROUP + UID_SCV) * 17 + bread(DAT_UNIT_GROUP + UID_DT) * 31;
+    return s;
+}
+
+function datSumFull() {
+    var s = 0;
+    for (var i = 0; i < 228; i++) {
+        s += dwread(DAT_UNIT_FLAGS + i * 4);
+        s += dwread(DAT_UNIT_DIMS + i * 4);
+        s += bread(DAT_UNIT_GROUP + i) * (i + 1);
+    }
+    return s;
+}
+
+function checkDatClean() {
+    if (t <= 1) return 1;
+    if (datTouched == 1) return 0;
+    if (datSumFast() != datFastBase) return 0;
+    return 1;
+}
+
+function checkInvariants() {
+    if (T.isReady() == 0) return 0;
+    if (pb3fBroken == 1) return 0;
+    if (T.isPb3fRestored() == 0) return 0;
+    if (T.isHumanSlot(P1) == 0) return 0;
+    if (checkDatClean() == 0) return 0;
+    if (swapCleanOk == 0) return 0;
+    return 1;
+}
+
+function queueBayInstall(x, y, r, primaryScv) {
+    reqBayX = x;
+    reqBayY = y;
+    reqBayR = r;
+    queuedScvAfterBay = primaryScv;
+    reqBayInstall = 1;
+}
+
+function queueMechAttach(u, origUid, fx, fy) {
+    reqMechBegin = u;
+    reqMechUid = origUid;
+    reqFrontX = fx;
+    reqFrontY = fy;
+}
+
+// ---- 무대 정리 ----
+function clearCombatUnits(clearScvs) {
+    RemoveUnit(UID_BATTLECRUISER, P1);
+    RemoveUnit(UID_GOLIATH, P1);
+    RemoveUnit(UID_DROPSHIP, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_DT, P1);
+    RemoveUnit(UID_MARINE, P3);
+    if (clearScvs == 1) {
+        RemoveUnit(UID_SCV, P1);
+        scv1A = 0;
+        scv1B = 0;
+        scv2  = 0;
+    }
+    a1Bc = 0;
+    a1Gol = 0;
+    a1Ds = 0;
+    a2Bc = 0;
+    a2Gol = 0;
+    a3WestGol = 0;
+    a3WestBc = 0;
+    a3EastGol = 0;
+    a3EastBc = 0;
+    for (var i = 0; i < 4; i++) a1Mar[i] = 0;
+    for (var j = 0; j < 3; j++) {
+        a1Units[j] = 0;
+        a1Recall[j] = 0;
+        a1Full[j] = 0;
+        a1Saw14[j] = 0;
+        a1Ret[j] = 0;
+    }
+    reqBayInstall = 0;
+    queuedScvAfterBay = 0;
+    reqScvAct = 0;
+    reqMechBegin = 0;
+    reqMechFinish = 0;
+    holdDsAfterFinish = 0;
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    lookAt(CAM_DUAL_X, STAGE_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    if (n == 1) {
+        clearCombatUnits(1);
+        a1Step = 0;
+        a1WaitT = 0;
+        a1SawUnload = 0;
+        a1SawBiRepair = 0;
+        a1CamPhase = 0;
+        a1EndHold = 0;
+        if (replay == 1) {
+            act1UnloadOk = 0;
+            act1RecallCount = 0;
+            act1RepairAndResOk = 0;
+            act1ReturnCount = 0;
+        }
+        lookAt(CAM_FRONT_X, STAGE_Y);
+    } else if (n == 2) {
+        RemoveUnit(UID_MARINE, P3);
+        RemoveUnit(UID_MARINE, P1);
+        RemoveUnit(UID_DROPSHIP, P1);
+        a1Ds = 0;
+        a2Step = 0;
+        a2WaitT = 0;
+        a2Victim = 0;
+        a2Survivor = 0;
+        a2SurvMaxHp = 0;
+        a2PostKillT = 0;
+        a2EndHold = 0;
+        if (replay == 1) {
+            act2SuccessionOk = 0;
+            act2MidKillSafeOk = 0;
+        }
+        lookAt(CAM_BAY1_X, STAGE_Y);
+    } else if (n == 3) {
+        RemoveUnit(UID_MARINE, P3);
+        a3Step = 0;
+        a3WaitT = 0;
+        a3WestRecall = 0;
+        a3WestWeld = 0;
+        a3EastRecall = 0;
+        a3EastWeld = 0;
+        a3EndHold = 0;
+        if (replay == 1) {
+            act3SplitRepairOk = 0;
+        }
+        lookAt(CAM_DUAL_X, STAGE_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    // 화면 밖 북서쪽 승패 방지 무적 건물 (모든 정비소에서 750px 이상 격리)
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P1, 160, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 256, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P3, 352, 160));
+
+    // 리빌러는 정비소 로케이션(y=880..976)에 겹치지 않도록 북(y=704)/남(y=1152)에만 배치
+    spawnPtr(UID_REVEALER, P1, 384, 704);
+    spawnPtr(UID_REVEALER, P1, 736, 704);
+    spawnPtr(UID_REVEALER, P1, 1152, 704);
+    spawnPtr(UID_REVEALER, P1, 1568, 704);
+    spawnPtr(UID_REVEALER, P1, 384, 1152);
+    spawnPtr(UID_REVEALER, P1, 736, 1152);
+    spawnPtr(UID_REVEALER, P1, 1152, 1152);
+    spawnPtr(UID_REVEALER, P1, 1568, 1152);
+
+    spawnPtr(UID_REVEALER, P2, 384, 704);
+    spawnPtr(UID_REVEALER, P2, 736, 704);
+    spawnPtr(UID_REVEALER, P2, 1152, 704);
+    spawnPtr(UID_REVEALER, P2, 1568, 704);
+    spawnPtr(UID_REVEALER, P2, 384, 1152);
+    spawnPtr(UID_REVEALER, P2, 736, 1152);
+    spawnPtr(UID_REVEALER, P2, 1152, 1152);
+    spawnPtr(UID_REVEALER, P2, 1568, 1152);
+
+    // 중립(P12) 시각용 패드 비컨 (소유자 P12이므로 P1 start_areatown에서 완전히 제외됨)
+    var b1 = spawnBldgPtr(UID_BEACON, P1, BAY1_X, STAGE_Y);
+    makeInvincible(b1);
+    boxLoc(LOC_SRC, BAY1_X, STAGE_Y, 48);
+    GiveUnits(1, UID_BEACON, P1, LOC_SRC, P12);
+
+    var bf = spawnBldgPtr(UID_BEACON, P1, FRONT_X, STAGE_Y);
+    makeInvincible(bf);
+    boxLoc(LOC_SRC, FRONT_X, STAGE_Y, 48);
+    GiveUnits(1, UID_BEACON, P1, LOC_SRC, P12);
+
+    var b2 = spawnBldgPtr(UID_BEACON, P1, BAY2_X, STAGE_Y);
+    makeInvincible(b2);
+    boxLoc(LOC_SRC, BAY2_X, STAGE_Y, 48);
+    GiveUnits(1, UID_BEACON, P1, LOC_SRC, P12);
+
+    datFastBase = datSumFast();
+    datFullBase = datSumFull();
+
+    a1MaxHp[0] = HP_BC_MAX;
+    a1MaxHp[1] = HP_GOL_MAX;
+    a1MaxHp[2] = HP_DS_MAX;
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_FRONT_X, STAGE_Y);
+}
+
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1 ([J]): 50% 피해 -> 드랍십 4마린 하차(Order 111) -> 개활지 SCV 회항(Order 49) -> 용접(Order 34, 실자원 차감) -> 완치 전선 복귀(Order 14) ----
+function runAct1() {
+    if (a1Step == 0) {
+        scv1B = spawnPtr(UID_SCV, P1, BAY1_X - 48, STAGE_Y - 36);
+        scv1A = spawnPtr(UID_SCV, P1, BAY1_X + 48, STAGE_Y + 36);
+        bwrite(scv1B + 0x54, 15);
+        queueBayInstall(BAY1_X, STAGE_Y, 96, scv1A);
+
+        a1Bc  = spawnPtr(UID_BATTLECRUISER, P1, FRONT_X + 32, STAGE_Y - 64);
+        a1Gol = spawnPtr(UID_GOLIATH, P1, FRONT_X - 48, STAGE_Y);
+        a1Ds  = spawnPtr(UID_DROPSHIP, P1, FRONT_X, STAGE_Y + 48);
+        a1Units[0] = a1Bc;
+        a1Units[1] = a1Gol;
+        a1Units[2] = a1Ds;
+        a1WaitT = 0;
+        a1Step = 1;
+    } else if (a1Step == 1) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            a1WaitT += 1;
+            if (a1WaitT >= 10) {
+                // scv1A가 주 수리 슬롯을 선점한 뒤 예비 scv1B 활성화 + 전선 1호 배틀크루저 부착
+                reqScvAct = scv1B;
+                queueMechAttach(a1Bc, UID_BATTLECRUISER, FRONT_X, STAGE_Y);
+                a1Step = 2;
+            }
+        }
+    } else if (a1Step == 2) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            queueMechAttach(a1Gol, UID_GOLIATH, FRONT_X, STAGE_Y);
+            a1Step = 3;
+        }
+    } else if (a1Step == 3) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            holdDsAfterFinish = a1Ds;
+            queueMechAttach(a1Ds, UID_DROPSHIP, FRONT_X, STAGE_Y);
+            a1Step = 4;
+        }
+    } else if (a1Step == 4) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            a1Mar[0] = spawnPtr(UID_MARINE, P1, FRONT_X - 16, STAGE_Y + 36);
+            a1Mar[1] = spawnPtr(UID_MARINE, P1, FRONT_X + 16, STAGE_Y + 36);
+            a1Mar[2] = spawnPtr(UID_MARINE, P1, FRONT_X - 16, STAGE_Y + 60);
+            a1Mar[3] = spawnPtr(UID_MARINE, P1, FRONT_X + 16, STAGE_Y + 60);
+            for (var i = 0; i < 4; i++) {
+                orderBoardTransport(a1Mar[i], a1Ds);
+            }
+            a1WaitT = 0;
+            a1Step = 5;
+        }
+    } else if (a1Step == 5) {
+        a1WaitT += 1;
+        var boarded = countBoardedA1(a1Ds);
+        if (boarded < 4 && (a1WaitT % 8) == 0 && a1WaitT < 40) {
+            for (var i = 0; i < 4; i++) {
+                orderBoardTransport(a1Mar[i], a1Ds);
+            }
+        }
+        if (boarded == 4 || a1WaitT >= 44) {
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            a1MinStart = dwread(P1_MINERALS);
+            a1GasStart = dwread(P1_GAS);
+
+            // 50% 피해 주입 + 영상 연출용 개별 수리 속도 조정 (전역 units.dat 무변조)
+            if (T.isAliveUnit(a1Bc) == 1) {
+                dwwrite(a1Bc + 0x08, 250 * 256);
+                wwrite(a1Bc + 0xA8, 2560);
+                bwrite(a1Bc + 0x54, 0);
+            }
+            if (T.isAliveUnit(a1Gol) == 1) {
+                dwwrite(a1Gol + 0x08, 62 * 256);
+                wwrite(a1Gol + 0xA8, 768);
+                bwrite(a1Gol + 0x54, 0);
+            }
+            if (T.isAliveUnit(a1Ds) == 1) {
+                dwwrite(a1Ds + 0x08, 75 * 256);
+                wwrite(a1Ds + 0xA8, 768);
+                bwrite(a1Ds + 0x4D, T.ORDER_COMPUTER_AI);
+                bwrite(a1Ds + 0x4E, 0);
+                bwrite(a1Ds + 0x54, 0);
+                bwrite(a1Ds + 0x85, 0);
+            }
+            a1WaitT = 0;
+            a1Step = 6;
+        }
+    } else if (a1Step == 6) {
+        a1WaitT += 1;
+        if (T.isAliveUnit(a1Ds) == 1 && bread(a1Ds + 0x4D) == T.ORDER_UNLOAD) {
+            a1SawUnload = 1;
+        }
+        if (a1SawUnload == 1 && countBoardedA1(a1Ds) == 0) {
+            act1UnloadOk = 1;
+        }
+
+        for (var i = 0; i < 3; i++) {
+            var u = a1Units[i];
+            if (T.isAliveUnit(u) == 1) {
+                var ord = bread(u + 0x4D);
+                if (a1Recall[i] == 0 && ord == T.ORDER_FOLLOW && dwread(u + 0x5C) == scv1A) {
+                    a1Recall[i] = 1;
+                    act1RecallCount += 1;
+                }
+                if (a1Full[i] == 0 && dwread(u + 0x08) >= a1MaxHp[i]) {
+                    a1Full[i] = 1;
+                }
+                if (a1Full[i] == 1 && ord == T.ORDER_ATTACK_MOVE) {
+                    a1Saw14[i] = 1;
+                }
+                if (a1Ret[i] == 0 && a1Full[i] == 1 && (a1Saw14[i] == 1 || wread(u + 0x28) >= 1072) && wread(u + 0x28) >= 1040) {
+                    a1Ret[i] = 1;
+                    act1ReturnCount += 1;
+                }
+            }
+        }
+
+        if (T.isAliveUnit(scv1A) == 1 && bread(scv1A + 0x4D) == T.ORDER_REPAIR) {
+            var tgt = dwread(scv1A + 0x5C);
+            if (tgt != 0 && dwread(tgt + 0x5C) == scv1A) {
+                a1SawBiRepair = 1;
+            }
+        }
+        if (a1SawBiRepair == 1 && dwread(P1_MINERALS) < a1MinStart && dwread(P1_GAS) < a1GasStart) {
+            act1RepairAndResOk = 1;
+        }
+
+        // 카메라 순차 연출: 전선 하차 -> 정비소 용접 -> 전선 복귀
+        if (a1CamPhase == 0 && (act1UnloadOk == 1 || a1SawBiRepair == 1)) {
+            lookAt(CAM_BAY1_X, STAGE_Y);
+            a1CamPhase = 1;
+        } else if (a1CamPhase == 1 && a1Full[0] == 1 && a1Full[1] == 1 && a1Full[2] == 1) {
+            lookAt(CAM_RET_X, STAGE_Y);
+            a1CamPhase = 2;
+        }
+
+        if (act1UnloadOk == 1 && act1RecallCount == 3 && act1RepairAndResOk == 1 && act1ReturnCount == 3) {
+            a1EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a1EndHold >= 16) startAct(2);
+        } else if (isMulti != 0 && replay == 0 && actT >= 420) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2 ([K]): 1번 SCV 격추 -> 예비 SCV 자동 승계 + 수리 진행 중 메카닉 1기 격추 무크래시 ----
+function runAct2() {
+    if (a2Step == 0) {
+        var needBay = 0;
+        if (replay == 1 || T.isAliveUnit(scv1A) == 0 || T.isAliveUnit(scv1B) == 0 || T.isAliveUnit(scv2) == 1) {
+            needBay = 1;
+        }
+        if (needBay == 1) {
+            clearCombatUnits(1);
+            scv1B = spawnPtr(UID_SCV, P1, BAY1_X - 48, STAGE_Y - 36);
+            scv1A = spawnPtr(UID_SCV, P1, BAY1_X + 48, STAGE_Y + 36);
+            bwrite(scv1B + 0x54, 15);
+            queueBayInstall(BAY1_X, STAGE_Y, 96, scv1A);
+            a2Bc  = spawnPtr(UID_BATTLECRUISER, P1, FRONT_X - 32, STAGE_Y - 48);
+            a2Gol = spawnPtr(UID_GOLIATH, P1, FRONT_X - 80, STAGE_Y + 32);
+            a2WaitT = 0;
+            a2Step = 10;
+        } else {
+            // 막 1 직후 연속 진행: 기존 Bay 1(scv1A + 예비 scv1B)과 기존 전선 BC/골리앗 그대로 이어받기
+            if (absDiff(wread(scv1A + 0x28), BAY1_X + 16) > 96) {
+                boxLoc(LOC_SRC, wread(scv1A + 0x28), wread(scv1A + 0x2A), 16);
+                boxLoc(LOC_DST, BAY1_X + 16, STAGE_Y + 16, 16);
+                MoveUnit(1, UID_SCV, P1, LOC_SRC, LOC_DST);
+                reqScvAct = scv1A;
+            }
+            a2Bc  = a1Bc;
+            a2Gol = a1Gol;
+            if (T.isAliveUnit(a2Bc) == 0 || T.isAliveUnit(a2Gol) == 0) {
+                RemoveUnit(UID_BATTLECRUISER, P1);
+                RemoveUnit(UID_GOLIATH, P1);
+                a2Bc  = spawnPtr(UID_BATTLECRUISER, P1, FRONT_X - 32, STAGE_Y - 48);
+                a2Gol = spawnPtr(UID_GOLIATH, P1, FRONT_X - 80, STAGE_Y + 32);
+                queueMechAttach(a2Bc, UID_BATTLECRUISER, FRONT_X, STAGE_Y);
+                a2Step = 11;
+            } else {
+                a2Step = 1;
+            }
+        }
+    } else if (a2Step == 10) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            a2WaitT += 1;
+            if (a2WaitT >= 10) {
+                reqScvAct = scv1B;
+                queueMechAttach(a2Bc, UID_BATTLECRUISER, FRONT_X, STAGE_Y);
+                a2Step = 11;
+            }
+        }
+    } else if (a2Step == 11) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            queueMechAttach(a2Gol, UID_GOLIATH, FRONT_X, STAGE_Y);
+            a2Step = 12;
+        }
+    } else if (a2Step == 12) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            a2Step = 1;
+        }
+    } else if (a2Step == 1) {
+        // 두 메카닉에 50% 피해 주입해 Bay 1로 회항 유도
+        if (T.isAliveUnit(a2Bc) == 1) {
+            dwwrite(a2Bc + 0x08, 250 * 256);
+            wwrite(a2Bc + 0xA8, 2560);
+            bwrite(a2Bc + 0x54, 0);
+        }
+        if (T.isAliveUnit(a2Gol) == 1) {
+            dwwrite(a2Gol + 0x08, 62 * 256);
+            wwrite(a2Gol + 0xA8, 768);
+            bwrite(a2Gol + 0x54, 0);
+        }
+        a2WaitT = 0;
+        a2Step = 2;
+    } else if (a2Step == 2) {
+        a2WaitT += 1;
+        var welding = 0;
+        if (T.isAliveUnit(scv1A) == 1 && bread(scv1A + 0x4D) == T.ORDER_REPAIR && dwread(scv1A + 0x5C) != 0) {
+            if (bread(scv1A + 0x4E) >= 7 || a2WaitT >= 48) welding = 1;
+        }
+        if (welding == 1 || a2WaitT >= 96) {
+            // 1번 정비 SCV 실전 격추: 예비 SCV 및 메카닉만 잠시 보호해 오사 차단
+            makeInvincible(scv1B);
+            makeInvincible(a2Bc);
+            makeInvincible(a2Gol);
+            if (T.isAliveUnit(scv1A) == 1) {
+                clearInvincible(scv1A);
+                dwwrite(scv1A + 0x08, 12 * 256);
+                var sx = wread(scv1A + 0x28);
+                var sy = wread(scv1A + 0x2A);
+                for (var m = 0; m < 4; m++) {
+                    var mx = clampCoord(sx - 44, 512, 1400);
+                    var my = clampCoord(sy + m * 20 - 30, 760, 1080);
+                    var em = spawnPtr(UID_MARINE, P3, mx, my);
+                    makeInvincible(em);
+                }
+                boxLoc(LOC_SRC, clampCoord(sx - 44, 512, 1400), sy, 80);
+                boxLoc(LOC_DST, sx, sy, 32);
+                Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+            }
+            a2WaitT = 0;
+            a2Step = 3;
+        }
+    } else if (a2Step == 3) {
+        a2WaitT += 1;
+        if (T.isAliveUnit(scv1A) == 0) {
+            RemoveUnit(UID_MARINE, P3);
+            clearInvincible(scv1B);
+            clearInvincible(a2Bc);
+            clearInvincible(a2Gol);
+            scv1A = 0;
+            // 예비 SCV가 용접할 피해를 확실히 확보
+            if (T.isAliveUnit(a2Bc) == 1 && dwread(a2Bc + 0x08) > 350 * 256) {
+                dwwrite(a2Bc + 0x08, 250 * 256);
+            }
+            if (T.isAliveUnit(a2Gol) == 1 && dwread(a2Gol + 0x08) > 90 * 256) {
+                dwwrite(a2Gol + 0x08, 62 * 256);
+            }
+            a2WaitT = 0;
+            a2Step = 4;
+        } else if (a2WaitT >= 36) {
+            boxLoc(LOC_SRC, wread(scv1A + 0x28), wread(scv1A + 0x2A), 12);
+            KillUnitAt(1, UID_SCV, LOC_SRC, P1);
+        }
+    } else if (a2Step == 4) {
+        a2WaitT += 1;
+        if (T.isAliveUnit(scv1B) == 1 && bread(scv1B + 0x4D) == T.ORDER_REPAIR) {
+            var tgt = dwread(scv1B + 0x5C);
+            if (tgt != 0 && dwread(tgt + 0x5C) == scv1B) {
+                act2SuccessionOk = 1;
+                a2Victim = tgt;
+                if (tgt == a2Gol) {
+                    a2Survivor = a2Bc;
+                    a2SurvMaxHp = HP_BC_MAX;
+                } else {
+                    a2Survivor = a2Gol;
+                    a2SurvMaxHp = HP_GOL_MAX;
+                }
+                a2WaitT = 0;
+                a2Step = 5;
+            }
+        }
+        if (isMulti != 0 && replay == 0 && actT >= 360) startAct(3);
+    } else if (a2Step == 5) {
+        a2WaitT += 1;
+        var sparkReady = 0;
+        if (T.isAliveUnit(scv1B) == 1 && bread(scv1B + 0x4D) == T.ORDER_REPAIR && bread(scv1B + 0x4E) >= 7 && a2WaitT >= 12) {
+            sparkReady = 1;
+        }
+        if (sparkReady == 1 || a2WaitT >= 60) {
+            // 수리 진행 중 메카닉 1기 즉시 격추 -> 0% 크래시 및 생존 메카닉 자동 전환 확인
+            if (T.isAliveUnit(a2Survivor) == 1 && dwread(a2Survivor + 0x08) >= a2SurvMaxHp) {
+                dwwrite(a2Survivor + 0x08, a2SurvMaxHp / 2);
+                bwrite(a2Survivor + 0x54, 0);
+            }
+            if (T.isAliveUnit(a2Victim) == 1) {
+                boxLoc(LOC_SRC, wread(a2Victim + 0x28), wread(a2Victim + 0x2A), 32);
+                if (a2Victim == a2Gol) KillUnitAt(1, UID_GOLIATH, LOC_SRC, P1);
+                else KillUnitAt(1, UID_BATTLECRUISER, LOC_SRC, P1);
+            }
+            a2PostKillT = 0;
+            a2Step = 6;
+        }
+    } else if (a2Step == 6) {
+        a2PostKillT += 1;
+        if (T.isAliveUnit(a2Victim) == 0 && T.isAliveUnit(scv1B) == 1 && T.isAliveUnit(a2Survivor) == 1) {
+            if (a2PostKillT >= 16 && dwread(a2Survivor + 0x08) >= a2SurvMaxHp) {
+                act2MidKillSafeOk = 1;
+                a2EndHold += 1;
+                if (isMulti != 0 && replay == 0 && a2EndHold >= 16) startAct(3);
+            }
+        }
+        if (isMulti != 0 && replay == 0 && actT >= 420) startAct(3);
+    }
+}
+
+// ---- 막 3 ([L]): 동쪽 2차 정비소 별도 04 24 개설 -> 서/동 피격 메카닉 최근접 정비소 자동 분산 회항 ----
+function runAct3() {
+    if (a3Step == 0) {
+        clearCombatUnits(0);
+        if (T.isAliveUnit(scv2) == 1) {
+            boxLoc(LOC_SRC, wread(scv2 + 0x28), wread(scv2 + 0x2A), 32);
+            RemoveUnitAt(1, UID_SCV, LOC_SRC, P1);
+            scv2 = 0;
+        }
+        if (T.isAliveUnit(scv1B) == 1) {
+            // 막 2에서 승계한 예비 SCV를 1차 서쪽 정비소 주력 SCV로 유지
+            if (absDiff(wread(scv1B + 0x28), BAY1_X) > 128) {
+                boxLoc(LOC_SRC, wread(scv1B + 0x28), wread(scv1B + 0x2A), 32);
+                boxLoc(LOC_DST, BAY1_X, STAGE_Y, 24);
+                MoveUnit(1, UID_SCV, P1, LOC_SRC, LOC_DST);
+                reqScvAct = scv1B;
+            }
+            a3Step = 10;
+        } else {
+            RemoveUnit(UID_SCV, P1);
+            scv1A = 0;
+            scv1B = spawnPtr(UID_SCV, P1, BAY1_X, STAGE_Y);
+            queueBayInstall(BAY1_X, STAGE_Y, 48, scv1B);
+            a3Step = 10;
+        }
+    } else if (a3Step == 10) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            // 동쪽 2차 정비소 SCV에 별도 04 24 분리 호출
+            scv2 = spawnPtr(UID_SCV, P1, BAY2_X, STAGE_Y);
+            queueBayInstall(BAY2_X, STAGE_Y, 48, scv2);
+            a3WestGol = spawnPtr(UID_GOLIATH, P1, 1040, STAGE_Y + 32);
+            a3WestBc  = spawnPtr(UID_BATTLECRUISER, P1, 1024, STAGE_Y - 48);
+            a3EastGol = spawnPtr(UID_GOLIATH, P1, 1264, STAGE_Y + 32);
+            a3EastBc  = spawnPtr(UID_BATTLECRUISER, P1, 1280, STAGE_Y - 48);
+            a3Step = 11;
+        }
+    } else if (a3Step == 11) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            queueMechAttach(a3WestGol, UID_GOLIATH, 1040, STAGE_Y);
+            a3Step = 12;
+        }
+    } else if (a3Step == 12) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            queueMechAttach(a3WestBc, UID_BATTLECRUISER, 1040, STAGE_Y);
+            a3Step = 13;
+        }
+    } else if (a3Step == 13) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            queueMechAttach(a3EastGol, UID_GOLIATH, 1264, STAGE_Y);
+            a3Step = 14;
+        }
+    } else if (a3Step == 14) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            queueMechAttach(a3EastBc, UID_BATTLECRUISER, 1264, STAGE_Y);
+            a3WaitT = 0;
+            a3Step = 15;
+        }
+    } else if (a3Step == 15) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            a3WaitT += 1;
+            if (a3WaitT >= 2) {
+                // 서/동 전선 메카닉 4기 동시 50% 피해 -> 각자 최근접 정비소(서=scv1B, 동=scv2)로 자동 분산
+                if (T.isAliveUnit(a3WestGol) == 1) {
+                    dwwrite(a3WestGol + 0x08, 62 * 256);
+                    wwrite(a3WestGol + 0xA8, 768);
+                    bwrite(a3WestGol + 0x54, 0);
+                }
+                if (T.isAliveUnit(a3WestBc) == 1) {
+                    dwwrite(a3WestBc + 0x08, 250 * 256);
+                    wwrite(a3WestBc + 0xA8, 2560);
+                    bwrite(a3WestBc + 0x54, 0);
+                }
+                if (T.isAliveUnit(a3EastGol) == 1) {
+                    dwwrite(a3EastGol + 0x08, 62 * 256);
+                    wwrite(a3EastGol + 0xA8, 768);
+                    bwrite(a3EastGol + 0x54, 0);
+                }
+                if (T.isAliveUnit(a3EastBc) == 1) {
+                    dwwrite(a3EastBc + 0x08, 250 * 256);
+                    wwrite(a3EastBc + 0xA8, 2560);
+                    bwrite(a3EastBc + 0x54, 0);
+                }
+                a3Step = 16;
+            }
+        }
+    } else if (a3Step == 16) {
+        if (T.isAliveUnit(a3WestGol) == 1 && bread(a3WestGol + 0x4D) == T.ORDER_FOLLOW && dwread(a3WestGol + 0x5C) == scv1B) {
+            a3WestRecall = 1;
+        }
+        if (T.isAliveUnit(a3WestBc) == 1 && bread(a3WestBc + 0x4D) == T.ORDER_FOLLOW && dwread(a3WestBc + 0x5C) == scv1B) {
+            a3WestRecall = 1;
+        }
+        if (T.isAliveUnit(a3EastGol) == 1 && bread(a3EastGol + 0x4D) == T.ORDER_FOLLOW && dwread(a3EastGol + 0x5C) == scv2) {
+            a3EastRecall = 1;
+        }
+        if (T.isAliveUnit(a3EastBc) == 1 && bread(a3EastBc + 0x4D) == T.ORDER_FOLLOW && dwread(a3EastBc + 0x5C) == scv2) {
+            a3EastRecall = 1;
+        }
+
+        if (T.isAliveUnit(scv1B) == 1 && bread(scv1B + 0x4D) == T.ORDER_REPAIR) {
+            var wt = dwread(scv1B + 0x5C);
+            if (wt == a3WestGol || wt == a3WestBc) a3WestWeld = 1;
+        }
+        if (T.isAliveUnit(scv2) == 1 && bread(scv2 + 0x4D) == T.ORDER_REPAIR) {
+            var et = dwread(scv2 + 0x5C);
+            if (et == a3EastGol || et == a3EastBc) a3EastWeld = 1;
+        }
+
+        var wHealed = 0;
+        if (T.isAliveUnit(a3WestGol) == 1 && dwread(a3WestGol + 0x08) >= HP_GOL_MAX &&
+            T.isAliveUnit(a3WestBc) == 1 && dwread(a3WestBc + 0x08) >= HP_BC_MAX) {
+            wHealed = 1;
+        }
+        var eHealed = 0;
+        if (T.isAliveUnit(a3EastGol) == 1 && dwread(a3EastGol + 0x08) >= HP_GOL_MAX &&
+            T.isAliveUnit(a3EastBc) == 1 && dwread(a3EastBc + 0x08) >= HP_BC_MAX) {
+            eHealed = 1;
+        }
+
+        if (a3WestRecall == 1 && a3WestWeld == 1 && a3EastRecall == 1 && a3EastWeld == 1) {
+            act3SplitRepairOk = 1;
+        }
+        if (act3SplitRepairOk == 1 && wHealed == 1 && eHealed == 1) {
+            allActsComplete = 1;
+            a3EndHold += 1;
+            if (isMulti != 0 && replay == 0 && a3EndHold >= 24) enterSandbox();
+        } else if (isMulti != 0 && replay == 0 && actT >= 380) {
+            if (act3SplitRepairOk == 1) allActsComplete = 1;
+            enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 파괴 및 대조 검증 모드 (H1: 1틱 vs 0틱 스왑 / H2: 해안 교착 vs 개활지 바닐라, 자원0 고착->복구, 예비 SCV 승계) ----
+function actsPassed() {
+    if (act1UnloadOk != 1 || act1RecallCount < 3 || act1RepairAndResOk != 1 || act1ReturnCount < 3) return 0;
+    if (act2SuccessionOk != 1 || act2MidKillSafeOk != 1) return 0;
+    if (act3SplitRepairOk != 1) return 0;
+    return 1;
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1 && checkInvariants() == 1) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressDone = 1;
+    else stressDone = 2;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone != 0) return;
+
+    // Bit 0 (1): 3막 통과 + PB3F 원복 + units.dat 0B 전수 + API 가드(P9..P12, 비SCV, 비메카닉, 실제 DT 존재)
+    if (stPhase == 0) {
+        clearCombatUnits(1);
+        SetResources(P1, SetTo, 5000, OreAndGas);
+
+        var gOk = 1;
+        if (actsPassed() != 1) gOk = 0;
+        if (checkInvariants() != 1) gOk = 0;
+        if (datSumFull() != datFullBase) gOk = 0;
+
+        boxLoc(LOC_DST, BAY1_X, STAGE_Y, 48);
+        if (T.installRepairBayFor(8, LOC_DST) != 0) gOk = 0;
+        if (T.installRepairBayFor(11, LOC_DST) != 0) gOk = 0;
+        if (T.runMoveDtAt(8, LOC_DST) != 0) gOk = 0;
+
+        var tmpMar = spawnPtr(UID_MARINE, P1, BAY1_X, STAGE_Y);
+        if (tmpMar == 0 || T.activateRepairScv(tmpMar) != 0 || T.beginAttachMilitaryAi(tmpMar, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_MARINE, P1);
+
+        var tmpScv = spawnPtr(UID_SCV, P1, BAY1_X, STAGE_Y);
+        if (tmpScv == 0 || T.beginAttachMilitaryAi(tmpScv, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_SCV, P1);
+
+        var tmpDt  = spawnPtr(UID_DT, P1, BAY1_X - 32, STAGE_Y);
+        var tmpGol = spawnPtr(UID_GOLIATH, P1, BAY1_X + 32, STAGE_Y);
+        if (tmpDt == 0 || tmpGol == 0 || T.beginAttachMilitaryAi(tmpGol, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_DT, P1);
+        RemoveUnit(UID_GOLIATH, P1);
+
+        if (gOk == 1) stBit0Ok = 1;
+
+        // Bit 1 (H1) 준비: 개활지 Bay 1 SCV + 쌍둥이 골리앗 2기(1틱 부착군 vs 0틱 대조군)
+        stScv1 = spawnPtr(UID_SCV, P1, BAY1_X + 48, STAGE_Y + 36);
+        queueBayInstall(BAY1_X, STAGE_Y, 96, stScv1);
+        stH1Zero = spawnPtr(UID_GOLIATH, P1, FRONT_X - 32, STAGE_Y - 48);
+        stH1One  = spawnPtr(UID_GOLIATH, P1, FRONT_X - 32, STAGE_Y + 48);
+        stWaitT = 0;
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1 (2) — H1: 0틱 같은 프레임 스왑 대조군(0기 부착) vs 1틱 스왑 부착군(Order 49 회항 + CUnit+0x60==0)
+    if (stPhase == 10) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            // 대조군: 같은 프레임에서 0x3D 스왑 -> 26 24 호출 -> 즉시 원복 (다음 프레임 T6 실행 시 0기 부착)
+            boxLoc(LOC_DST, FRONT_X, STAGE_Y, 64);
+            dwwrite(stH1Zero + 0xDC, dwread(stH1Zero + 0xDC) | T.ST_INVINCIBLE);
+            wwrite(stH1Zero + 0x64, T.UID_DT);
+            T.runMoveDtAt(P1, LOC_DST);
+            wwrite(stH1Zero + 0x64, UID_GOLIATH);
+            dwwrite(stH1Zero + 0xDC, dwread(stH1Zero + 0xDC) & T.ST_CLEAR_INVINCIBLE);
+            dwwrite(stH1Zero + 0x60, 0);
+            stWaitT = 0;
+            stPhase = 11;
+        }
+        return;
+    }
+    if (stPhase == 11) {
+        stWaitT += 1;
+        if (stWaitT >= 2) {
+            // 처리군: 정식 1틱 0x3D 스왑 부착
+            queueMechAttach(stH1One, UID_GOLIATH, FRONT_X, STAGE_Y);
+            stPhase = 12;
+        }
+        return;
+    }
+    if (stPhase == 12) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            stH1ZeroX0 = wread(stH1Zero + 0x28);
+            stH1ZeroY0 = wread(stH1Zero + 0x2A);
+            stH1OneSaw49 = 0;
+            stH1ZeroMoved = 0;
+            dwwrite(stH1Zero + 0x08, 62 * 256);
+            dwwrite(stH1One + 0x08, 62 * 256);
+            bwrite(stH1One + 0x54, 0);
+            stWaitT = 0;
+            stPhase = 13;
+        }
+        return;
+    }
+    if (stPhase == 13) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stH1One) == 1 && bread(stH1One + 0x4D) == T.ORDER_FOLLOW && dwread(stH1One + 0x5C) == stScv1) {
+            stH1OneSaw49 = 1;
+        }
+        if (T.isAliveUnit(stH1Zero) == 1) {
+            if (bread(stH1Zero + 0x4D) == T.ORDER_FOLLOW || dwread(stH1Zero + 0x5C) == stScv1 ||
+                absDiff(wread(stH1Zero + 0x28), stH1ZeroX0) > 4 || absDiff(wread(stH1Zero + 0x2A), stH1ZeroY0) > 4 ||
+                dwread(stH1Zero + 0x08) != 62 * 256) {
+                stH1ZeroMoved = 1;
+            }
+        }
+        if (stWaitT >= 48) {
+            var oneClean = 0;
+            if (T.isAliveUnit(stH1One) == 1 && wread(stH1One + 0x64) == UID_GOLIATH && dwread(stH1One + 0x60) == 0) {
+                oneClean = 1;
+            }
+            if (stH1OneSaw49 == 1 && stH1ZeroMoved == 0 && oneClean == 1) {
+                h1SwapContrastOk = 1;
+                stBit1Ok = 1;
+            }
+            // Bit 2A (H2-Coast) 준비: 기존 SCV 전원 제거 후 해안 1타일 SCV 단독 배치
+            clearCombatUnits(1);
+            stCoastScv = spawnPtr(UID_SCV, P1, COAST_SCV_X, STAGE_Y);
+            queueBayInstall(COAST_SCV_X, STAGE_Y, 40, stCoastScv);
+            // 배틀크루저는 개활지에서 1틱 부착 후 바다 위(288, 928)로 이동
+            stCoastBc = spawnPtr(UID_BATTLECRUISER, P1, 896, STAGE_Y);
+            stWaitT = 0;
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Bit 2A (H2-Coast): 해안 2타일 이내 SCV에서 공중 배틀크루저 정박 교착(Order 34 미진입, HP 미상승)
+    if (stPhase == 20) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            queueMechAttach(stCoastBc, UID_BATTLECRUISER, 896, STAGE_Y);
+            stPhase = 21;
+        }
+        return;
+    }
+    if (stPhase == 21) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            boxLoc(LOC_SRC, wread(stCoastBc + 0x28), wread(stCoastBc + 0x2A), 48);
+            boxLoc(LOC_DST, COAST_BC_X, STAGE_Y, 24);
+            MoveUnit(1, UID_BATTLECRUISER, P1, LOC_SRC, LOC_DST);
+            dwwrite(stCoastBc + 0x08, 250 * 256);
+            bwrite(stCoastBc + 0x4D, T.ORDER_COMPUTER_AI);
+            bwrite(stCoastBc + 0x4E, 0);
+            bwrite(stCoastBc + 0x54, 0);
+            bwrite(stCoastBc + 0x85, 0);
+            stCoastSaw49 = 0;
+            stCoastSaw34 = 0;
+            stWaitT = 0;
+            stPhase = 22;
+        }
+        return;
+    }
+    if (stPhase == 22) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stCoastBc) == 1 && bread(stCoastBc + 0x4D) == T.ORDER_FOLLOW && dwread(stCoastBc + 0x5C) == stCoastScv) {
+            stCoastSaw49 = 1;
+        }
+        if (T.isAliveUnit(stCoastScv) == 1 && bread(stCoastScv + 0x4D) == T.ORDER_REPAIR) {
+            stCoastSaw34 = 1;
+        }
+        if (stWaitT >= 84) {
+            if (stCoastSaw49 == 1 && stCoastSaw34 == 0 &&
+                T.isAliveUnit(stCoastBc) == 1 && wread(stCoastBc + 0x28) < 448 &&
+                dwread(stCoastBc + 0x08) <= 250 * 256) {
+                h2CoastDeadlockOk = 1;
+            }
+            // Bit 2B (H2-Open): 4타일+ 개활지 SCV + 바닐라 hpGain 무수정 드랍십 하차/수리/전선복귀
+            clearCombatUnits(1);
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stOpenScv = spawnPtr(UID_SCV, P1, BAY1_X + 48, STAGE_Y + 36);
+            queueBayInstall(BAY1_X, STAGE_Y, 96, stOpenScv);
+            stOpenDs = spawnPtr(UID_DROPSHIP, P1, FRONT_X, STAGE_Y);
+            stPhase = 23;
+        }
+        return;
+    }
+    if (stPhase == 23) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            holdDsAfterFinish = stOpenDs;
+            queueMechAttach(stOpenDs, UID_DROPSHIP, FRONT_X, STAGE_Y);
+            stPhase = 24;
+        }
+        return;
+    }
+    if (stPhase == 24) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            stOpenMar[0] = spawnPtr(UID_MARINE, P1, FRONT_X - 16, STAGE_Y);
+            stOpenMar[1] = spawnPtr(UID_MARINE, P1, FRONT_X + 16, STAGE_Y);
+            orderBoardTransport(stOpenMar[0], stOpenDs);
+            orderBoardTransport(stOpenMar[1], stOpenDs);
+            stWaitT = 0;
+            stPhase = 25;
+        }
+        return;
+    }
+    if (stPhase == 25) {
+        stWaitT += 1;
+        var b2 = countBoardedOpen(stOpenDs);
+        if (b2 < 2 && (stWaitT % 8) == 0 && stWaitT < 56) {
+            orderBoardTransport(stOpenMar[0], stOpenDs);
+            orderBoardTransport(stOpenMar[1], stOpenDs);
+        }
+        if (b2 == 2 || stWaitT >= 64) {
+            // 바닐라 CUnit+0xA8 무수정 상태로 10HP 손실(약 50프레임 순수 바닐라 용접)
+            dwwrite(stOpenDs + 0x08, 140 * 256);
+            bwrite(stOpenDs + 0x4D, T.ORDER_COMPUTER_AI);
+            bwrite(stOpenDs + 0x4E, 0);
+            bwrite(stOpenDs + 0x54, 0);
+            bwrite(stOpenDs + 0x85, 0);
+            stOpenSaw111 = 0;
+            stOpenSaw49 = 0;
+            stOpenSaw34 = 0;
+            stOpenSaw14 = 0;
+            stOpenUnloaded = 0;
+            stWaitT = 0;
+            stPhase = 26;
+        }
+        return;
+    }
+    if (stPhase == 26) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stOpenDs) == 1) {
+            var dsOrd = bread(stOpenDs + 0x4D);
+            if (dsOrd == T.ORDER_UNLOAD) stOpenSaw111 = 1;
+            if (stOpenSaw111 == 1 && countBoardedOpen(stOpenDs) == 0) stOpenUnloaded = 1;
+            if (dsOrd == T.ORDER_FOLLOW && dwread(stOpenDs + 0x5C) == stOpenScv) stOpenSaw49 = 1;
+            if ((dwread(stOpenDs + 0x08) + 255) >= HP_DS_MAX && (dsOrd == T.ORDER_ATTACK_MOVE || dsOrd == 6 || wread(stOpenDs + 0x28) >= 1040)) stOpenSaw14 = 1;
+        }
+        if (T.isAliveUnit(stOpenScv) == 1 && bread(stOpenScv + 0x4D) == T.ORDER_REPAIR && dwread(stOpenScv + 0x5C) == stOpenDs) {
+            stOpenSaw34 = 1;
+        }
+        var done2B = 0;
+        if (stOpenUnloaded == 1 && stOpenSaw49 == 1 && stOpenSaw34 == 1 && stOpenSaw14 == 1 &&
+            T.isAliveUnit(stOpenDs) == 1 && (dwread(stOpenDs + 0x08) + 255) >= HP_DS_MAX) {
+            h2OpenVanillaOk = 1;
+            done2B = 1;
+        }
+        if (done2B == 1 || stWaitT >= 420) {
+            if (h2CoastDeadlockOk == 1 && h2OpenVanillaOk == 1) stBit2Ok = 1;
+            // Bit 3 (H2-Res0 + H2-Reserve) 준비: Bay 1 SCV 2기(주+예비 68px 이격) + 바닐라 골리앗 1기
+            clearCombatUnits(1);
+            stScv2 = spawnPtr(UID_SCV, P1, BAY1_X - 48, STAGE_Y - 36);
+            stScv1 = spawnPtr(UID_SCV, P1, BAY1_X + 48, STAGE_Y + 36);
+            bwrite(stScv2 + 0x54, 15);
+            queueBayInstall(BAY1_X, STAGE_Y, 96, stScv1);
+            stR0Gol = spawnPtr(UID_GOLIATH, P1, BAY1_X + 80, STAGE_Y + 16);
+            stWaitT = 0;
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 3A (H2-Res0): 자원 0 고갈 시 60프레임 수리 고착(0HP 회복) -> 자원 보충 시 바닐라 완치 자동 복구
+    if (stPhase == 30) {
+        if (reqBayInstall == 0 && reqScvAct == 0) {
+            stWaitT += 1;
+            if (stWaitT >= 10) {
+                reqScvAct = stScv2;
+                queueMechAttach(stR0Gol, UID_GOLIATH, FRONT_X, STAGE_Y);
+                stPhase = 31;
+            }
+        }
+        return;
+    }
+    if (stPhase == 31) {
+        if (reqMechBegin == 0 && reqMechFinish == 0) {
+            SetResources(P1, SetTo, 0, OreAndGas);
+            dwwrite(stR0Gol + 0x08, 115 * 256);
+            bwrite(stR0Gol + 0x4D, T.ORDER_COMPUTER_AI);
+            bwrite(stR0Gol + 0x4E, 0);
+            bwrite(stR0Gol + 0x54, 0);
+            bwrite(stR0Gol + 0x85, 0);
+            stR0StallClean = 1;
+            stWaitT = 0;
+            stPhase = 32;
+        }
+        return;
+    }
+    if (stPhase == 32) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stR0Gol) == 1 && dwread(stR0Gol + 0x08) != 115 * 256) {
+            stR0StallClean = 0;
+        }
+        if (stWaitT >= 60) {
+            // 자원 보충 후 15프레임 내 자동 복구 확인
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stR0MinBefore = dwread(P1_MINERALS);
+            stR0Recovered = 0;
+            stWaitT = 0;
+            stPhase = 33;
+        }
+        return;
+    }
+    if (stPhase == 33) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stR0Gol) == 1 && (dwread(stR0Gol + 0x08) + 255) >= HP_GOL_MAX && dwread(P1_MINERALS) < stR0MinBefore) {
+            stR0Recovered = 1;
+            if (stR0StallClean == 1) h2Res0RecoveryOk = 1;
+            // Bit 3B (H2-Reserve): 1번 SCV 격추 -> 15프레임 주기 예비 SCV2 자동 승계 대기 -> 손상 주입 후 완치 검증
+            if (T.isAliveUnit(stScv1) == 1) {
+                boxLoc(LOC_SRC, wread(stScv1 + 0x28), wread(stScv1 + 0x2A), 12);
+                KillUnitAt(1, UID_SCV, LOC_SRC, P1);
+            }
+            stResSawScv2 = 0;
+            stWaitT = 0;
+            stPhase = 35;
+        } else if (stWaitT >= 240) {
+            finalizeStress();
+            stPhase = 40;
+        }
+        return;
+    }
+    if (stPhase == 35) {
+        stWaitT += 1;
+        if (stWaitT >= 18) {
+            if (T.isAliveUnit(stR0Gol) == 1) {
+                dwwrite(stR0Gol + 0x08, 115 * 256);
+                bwrite(stR0Gol + 0x4D, T.ORDER_COMPUTER_AI);
+                bwrite(stR0Gol + 0x4E, 0);
+                bwrite(stR0Gol + 0x54, 0);
+                bwrite(stR0Gol + 0x85, 0);
+            }
+            stWaitT = 0;
+            stPhase = 34;
+        }
+        return;
+    }
+    if (stPhase == 34) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stScv2) == 1 && bread(stScv2 + 0x4D) == T.ORDER_REPAIR && dwread(stScv2 + 0x5C) == stR0Gol) {
+            stResSawScv2 = 1;
+        }
+        if (stResSawScv2 == 1 && T.isAliveUnit(stScv1) == 0 && T.isAliveUnit(stScv2) == 1 &&
+            T.isAliveUnit(stR0Gol) == 1 && (dwread(stR0Gol + 0x08) + 255) >= HP_GOL_MAX) {
+            h2ReserveSafeOk = 1;
+            if (h2Res0RecoveryOk == 1) stBit3Ok = 1;
+            finalizeStress();
+            stPhase = 40;
+        } else if (stWaitT >= 320) {
+            finalizeStress();
+            stPhase = 40;
+        }
+        return;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingMechFinish() { return reqMechFinish; }
+function pendingMechOrigUid() { return reqMechFinishUid; }
+function onMechFinished() {
+    var u = reqMechFinish;
+    var uid = reqMechFinishUid;
+    reqMechFinish = 0;
+    reqMechFinishUid = 0;
+    if (T.isAliveUnit(u) == 1) {
+        if (wread(u + 0x64) != uid || dwread(u + 0x60) != 0) swapCleanOk = 0;
+        if (u == holdDsAfterFinish) {
+            holdDsAfterFinish = 0;
+            bwrite(u + 0x4D, ORD_PLAYER_GUARD);
+            bwrite(u + 0x4E, 0);
+        }
+    }
+}
+
+function pendingScvActivate() { return reqScvAct; }
+function onScvActivated() { reqScvAct = 0; }
+
+function wantsBayInstall() { return reqBayInstall; }
+function bayLocation() {
+    boxLoc(LOC_DST, reqBayX, reqBayY, reqBayR);
+    return LOC_DST;
+}
+function onBayInstalled(ok) {
+    reqBayInstall = 0;
+    var scv = queuedScvAfterBay;
+    queuedScvAfterBay = 0;
+    if (ok == 1 && scv != 0) reqScvAct = scv;
+}
+
+function pendingMechBegin() { return reqMechBegin; }
+function frontLocation() {
+    boxLoc(LOC_DST, reqFrontX, reqFrontY, 64);
+    return LOC_DST;
+}
+function onMechBegun(ok) {
+    var u = reqMechBegin;
+    var uid = reqMechUid;
+    reqMechBegin = 0;
+    reqMechUid = 0;
+    if (ok == 1 && u != 0) {
+        reqMechFinish = u;
+        reqMechFinishUid = uid;
+    }
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (t > 1 && datSumFast() != datFastBase) datTouched = 1;
+    if (T.isReady() == 1 && T.isPb3fRestored() == 0) pb3fBroken = 1;
+
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1UnloadOk, 202);
+    SetDeaths(P8, SetTo, act1RecallCount, 203);
+    SetDeaths(P8, SetTo, act1RepairAndResOk, 204);
+    SetDeaths(P8, SetTo, act1ReturnCount, 205);
+    SetDeaths(P8, SetTo, act2SuccessionOk, 206);
+    SetDeaths(P8, SetTo, act2MidKillSafeOk, 207);
+    SetDeaths(P8, SetTo, act3SplitRepairOk, 208);
+    SetDeaths(P8, SetTo, checkInvariants(), 209);
+    SetDeaths(P8, SetTo, h1SwapContrastOk, 210);
+    SetDeaths(P8, SetTo, h2CoastDeadlockOk, 211);
+    SetDeaths(P8, SetTo, h2OpenVanillaOk, 212);
+    SetDeaths(P8, SetTo, h2Res0RecoveryOk, 213);
+    SetDeaths(P8, SetTo, h2ReserveSafeOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04H1 swap contrast and H2 coast, resource, reserve checks  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Testing 1-tick vs 0-tick swap, coast deadlock, zero-resource stall, and succession");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing human Terran pitstop repair bays");
+        printAt(9, "\x04Pure human slot with zero move triggers and autonomous SCV welding");
+        printAt(10, "\x07[J] Fleet Pitstop   \x04[K] Reserve SCV & Kill   [L] Dual Bay Split");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Auto Unload, Pitstop Weld & Return  \x07Unload:{}  Recall:{}/3  Return:{}/3", act1UnloadOk, act1RecallCount, act1ReturnCount);
+        printAt(9, "\x04Dropship unloads 4 Marines, damaged fleet flies to open bay, welds to full, returns");
+        printAt(10, "\x07[J] Fleet Pitstop   \x04[K] Reserve SCV & Kill   [L] Dual Bay Split");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Reserve SCV Succession & Mid-Weld Kill  \x07Succession:{}  MidKillSafe:{}", act2SuccessionOk, act2MidKillSafeOk);
+        printAt(9, "\x04Primary SCV falls, reserve SCV takes over welding, and mid-repair kill stays stable");
+        printAt(10, "\x04[J] Fleet Pitstop   \x07[K] Reserve SCV & Kill   \x04[L] Dual Bay Split");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Dual Repair Bay Nearest-Bay Split  \x07DualSplit:{}", act3SplitRepairOk);
+        printAt(9, "\x04East bay opens separately; west and east damaged units split to nearest SCV bay");
+        printAt(10, "\x04[J] Fleet Pitstop   [K] Reserve SCV & Kill   \x07[L] Dual Bay Split");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Damaged Terran mechs automatically return to the nearest open repair bay");
+        printAt(10, "\x07[J] Fleet Pitstop   \x04[K] Reserve SCV & Kill   [L] Dual Bay Split");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,47 @@
+// valkyrie-void-stealth-skymine: 발키리 우주 협곡 상공 영구 은폐 공중 기뢰 부설 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const MAGAZINE = 5;
+
+function onPluginStart() {
+    // 1) 12개 결합 주소 1회 패치 (명령 카드, 기술, 요구조건, 오더, 스파이더 마인, W6)
+    T.initSkyMineLayer(0);
+    // 2) 기본 탄두: 스테이시스 필드
+    T.setSkyMineWarhead(T.EXP_STASIS);
+    // 3) 서쪽 갑판 발키리 배치 후 기뢰 5발 장전
+    const valk = S.initStage();
+    T.loadSkyMineMagazine(valk, MAGAZINE);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // [J] 기뢰 탄두 순환: 스테이시스 -> EMP -> 인스네어 -> 마엘스트롬 -> 적 범위 피해
+    if (S.pressedWarhead() == 1) {
+        T.setSkyMineWarhead(S.nextWarhead());
+    }
+
+    // [K] 동쪽 적 공중 편대 투입 + 발키리 탄창 재장전
+    if (S.pressedWave() == 1) {
+        S.spawnEnemyWave();
+        T.loadSkyMineMagazine(S.getValkyrie(), MAGAZINE);
+    }
+
+    // [L] 전체 초기화 (탄두는 스테이시스로 복귀)
+    if (S.pressedReset() == 1) {
+        S.resetStage();
+        T.setSkyMineWarhead(S.currentWarhead());
+    }
+
+    // 초기화 뒤 새 발키리가 나오면 탄창 장전
+    const fresh = S.updateStage();
+    if (fresh != 0) {
+        T.loadSkyMineMagazine(fresh, MAGAZINE);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

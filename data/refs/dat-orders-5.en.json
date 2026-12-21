@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-5","table":"orders","index":5,"name":"Guard (Bunker)","does":"Has no handler. A unit set to this number does nothing. Units inside a Bunker get this order","ends":"Does not end on its own","runs":"not processed"}

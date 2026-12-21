@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-107","table":"orders","index":107,"name":"Hold Position (Normal)","does":"그 자리에 서서 움직이지 않고 사거리 안 표적만 공격함. 오더 타이머(CUnit+0x54)가 0이 될 때마다 표적을 다시 찾음","ends":"스스로 끝나지 않음","runs":"9프레임마다"}

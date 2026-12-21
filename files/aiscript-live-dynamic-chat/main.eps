@@ -1,0 +1,66 @@
+// aiscript.bin 꼬리 버퍼와 Opcode 0x27 실시간 동적 정식 채팅 시연 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+// STRx 슬롯을 소비하지 않는 정적 UTF-8 문자열 조각 (Db)
+const PFX_LIVE  = Db("[Live #");
+const SEP_FRM   = Db("] Frame ");
+const SEP_HP    = Db(" | Marine HP ");
+const SEP_ORE   = Db(" | Ore ");
+const TAG_P1    = Db("[P1] Terran Marine (");
+const TAG_P2    = Db("[P2] Zerg Hydralisk (");
+const TAG_P3    = Db("[P3] Protoss Dragoon (");
+const TAG_P4    = Db("[P4] Terran Vulture (");
+const SEP_COMMA = Db(", ");
+const SUF_UNITS = Db(") units=");
+const BURST_1   = Db("[Burst 1/3] \x07초록 \x03노랑 \x1F청록 \x11주황 \x04다중 색코드");
+const BURST_2   = Db("[Burst 2/3] \x1F한글 UTF-8 \x04+ \x07100% %s%d%n \x04포맷 안전");
+const BURST_3   = Db("[Burst 3/3] \x071프레임 3슬롯 동시 송출 \x03(STRx 0)");
+
+function onPluginStart() {
+    S.initStage();
+    T.initDynamicChat();
+}
+
+function beforeTriggerExec() {
+    // [J] P1 본인 명의(초록 본문): 현재 프레임, 마린 체력, 미네랄을 실시간 조립해 송출한다.
+    if (S.pressedDynamicStats() == 1) {
+        var seq = S.nextSeq();
+        if (T.beginChat() == 1) {
+            T.putStr(PFX_LIVE);   T.putUInt(seq);
+            T.putStr(SEP_FRM);    T.putUInt(S.frameCount());
+            T.putStr(SEP_HP);     T.putUInt(S.heroHp());
+            T.putStr(SEP_ORE);    T.putUInt(S.playerMinerals(P1));
+            T.sendChat(P1);
+        }
+    }
+
+    // [K] 발신자를 P2(파랑) -> P3(청록) -> P4(보라) -> P1(빨강/본인) 순으로 순환 송출한다.
+    if (S.pressedCycleSender() == 1) {
+        var p = S.nextSender();
+        if (T.beginChat() == 1) {
+            if (p == P1)      T.putStr(TAG_P1);
+            else if (p == P2) T.putStr(TAG_P2);
+            else if (p == P3) T.putStr(TAG_P3);
+            else              T.putStr(TAG_P4);
+            T.putUInt(S.repX(p)); T.putStr(SEP_COMMA);
+            T.putUInt(S.repY(p)); T.putStr(SUF_UNITS);
+            T.putUInt(S.repAliveCount(p));
+            T.sendChat(p);
+        }
+    }
+
+    // [L] 한 프레임 3슬롯 버스트: LIFO 역순 실행을 보정해 P4 -> P3 -> P2 순으로 넣어 정순 출력.
+    if (S.pressedBurst() == 1) {
+        T.sendStr(P4, BURST_3);
+        T.sendStr(P3, BURST_2);
+        T.sendStr(P2, BURST_1);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

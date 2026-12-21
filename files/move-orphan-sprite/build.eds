@@ -1,0 +1,8 @@
+[main]
+input: move-orphan-sprite-base.scx
+output: move-orphan-sprite.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

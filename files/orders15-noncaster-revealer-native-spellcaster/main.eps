@@ -1,0 +1,63 @@
+// orders15-noncaster-revealer-native-spellcaster:
+// 전용 주문 오더(180/181/185)와 orders.dat[15] 슬롯(32/150/177)으로
+// 맵 리빌러 360도 원격 시전, 벌처 마인·예약 이동 보존 EMP, 드라군 0틱 즉발 마법을 시연하는 3막 의사코드 진입점
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.enableNoncasterSpells();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 1막 및 샌드박스: 맵 리빌러(anim 32) 360도 동적 무기 교체 원격 시전
+    if (S.wantsRevealerCast() == 1) {
+        T.issueRevealerSpell(
+            S.revealerUnit(),
+            S.revealerTarget(),
+            S.revealerTargetX(),
+            S.revealerTargetY(),
+            S.revealerWeapon(),
+            S.friendlyPlayerMask()
+        );
+        S.onRevealerCastIssued();
+    }
+
+    // 2막 및 샌드박스: 벌처(anim 150) 원판 공격·마인·Shift 예약 이동 유지 EMP 시전
+    if (S.wantsVultureCast() == 1) {
+        T.issueVultureSpell(
+            S.vultureUnit(),
+            S.vultureTarget(),
+            S.vultureTargetX(),
+            S.vultureTargetY(),
+            S.vultureWeapon(),
+            S.friendlyPlayerMask()
+        );
+        S.onVultureCastIssued();
+    }
+
+    // 3막 및 샌드박스: 드라군(anim 177) 0틱 즉발 락다운·야마토 시전
+    if (S.wantsDragoonCast() == 1) {
+        T.issueDragoonSpell(
+            S.dragoonUnit(),
+            S.dragoonTarget(),
+            S.dragoonTargetX(),
+            S.dragoonTargetY(),
+            S.dragoonWeapon(),
+            S.friendlyPlayerMask()
+        );
+        S.onDragoonCastIssued();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

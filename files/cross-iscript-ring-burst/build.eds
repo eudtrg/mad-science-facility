@@ -1,0 +1,8 @@
+[main]
+input: cross-iscript-ring-burst-base.scx
+output: cross-iscript-ring-burst.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

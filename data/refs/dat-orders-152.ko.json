@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-152","table":"orders","index":152,"name":"Patrol (Normal)","does":"대상 좌표(CUnit+0x58)와 출발 자리 사이를 오감. 자동 표적이 생기거나 오더 타이머(CUnit+0x54)가 0이 될 때 적을 찾으면 순찰을 대기열에 남기고 공격함. Medic은 치료할 유닛을 찾아 치료함","ends":"스스로 끝나지 않음. 한쪽 끝에 닿으면 지금 자리를 좌표로 152를 대기열에 다시 넣고 다음 152로 넘어가며, 적은 units.dat 대상 공격 명령, Medic 치료는 Use Ability (Heal)(176)을 앞에 끼워 넘어감","runs":"9프레임마다"}

@@ -1,0 +1,35 @@
+// silo-order37-direct-owner-conduit:
+// 전역 DAT 수정과 GiveUnits와 로케이션 없이 무적 핵 사일로와 더미 팩토리 한 쌍에
+// 보조 명령 37을 1프레임 투입해 선택과 부대지정과 팀색 분리를 보존하며 소유권을 이전한다.
+// 무대 배치, 3막 연출, 샌드박스, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 프레임 T+1 최선두: 사일로 포인터 정리 및 T..T+1 무적 보호 원복
+    T.cleanupSiloConduits();
+
+    S.updateStage();
+
+    // 무대가 예약한 소유권 이전 요청을 안전 가드 검증 후 직통 관로에 투입
+    var batch = S.pendingTransferCount();
+    if (batch > 0) {
+        for (var i = 0; i < batch; i++) {
+            T.transferViaSiloConduit(S.pendingTransferUnit(i), S.pendingTransferDst(i));
+        }
+        S.clearPendingTransfers();
+    }
+
+    // 대기열에 남은 이전 요청이 있으면 비어 있는 관로에 즉시 장전
+    T.flushQueuedTransfers();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

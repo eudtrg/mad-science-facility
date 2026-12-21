@@ -1,0 +1,952 @@
+import tech as T;
+
+// Input and memory constants
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_H = 0x48;
+const KEY_STRESS = 0x7B;
+const NEXT_UNIT_SLOT = 0x628438;
+const SEL_SLOT0 = 0x6284E8;
+const LOC1 = $L("Location 1");
+const LOC2 = $L("Location 2");
+
+const ORD_MOVE = 6;
+const ORD_ENTER_TRANSPORT = 92;
+const ORD_HOLD = 107;
+const INVINCIBLE = 0x04000000;
+const WAIT_BOARD = 35;
+const WAIT_UNLOAD = 18;
+const RETRY_UNLOAD = 24;
+
+// Signal relays (synced)
+const sigDrop = EUDArray(5);
+const sigU = EUDArray(5);
+const sigArmed = EUDArray(5);
+var sigReady = 0;
+
+// Local-only key state, used for edge detection and HUD only
+const locPrev = EUDArray(5);
+var locFlashKey = 0;
+var locFlashTimer = 0;
+
+// Common synced state
+var t = 0;
+var sceneId = 0;
+var sceneTick = 0;
+var resetCount = 0;
+var hero = 0;
+var selInit = 0;
+var selDrops = 0;
+var selOk = 0;
+
+// Scene J
+var jDrop = 0;
+var jP2M = 0;
+var jP1M = 0;
+var jP1F = 0;
+var jPhase = 0;
+var jPhaseTick = 0;
+var jBoardStart = 0;
+var jHandshakeTicks = 0;
+var jMixedReady = 0;
+var jP2Blocked = 0;
+var jP1Dropped = 0;
+var jP2Stayed = 0;
+var liveP1Drop = 0;
+var liveP2In = 0;
+var liveJBlocked = 0;
+
+// Scene K
+var kCtrlDrop = 0;
+var kCtrlM = 0;
+var kCtrlPhase = 0;
+var kCtrlTick = 0;
+var kTechDrop = 0;
+var kTechP2M = 0;
+var kTechP1M = 0;
+var kTechP1F = 0;
+var kTechPhase = 0;
+var kTechTick = 0;
+var kTechStart = 0;
+var kGiveStoleOwner = 0;
+var kGiveBlockedP1 = 0;
+var kTechDropped = 0;
+var liveKDrop = 0;
+
+// Scene H
+var wDrop = 0;
+var wP2M = 0;
+var wP1M = 0;
+var wPhase = 0;
+var wTick = 0;
+var wStart = 0;
+var liveWBlueDrop = 0;
+var liveWRedIn = 0;
+var liveWP1Blk = 0;
+var p2Win2Ok = 0;
+
+// Stress
+var stressMode = 0;
+var stressMask = 0;
+var stressCycles = 0;
+var stressDone = 0;
+var stDrop = 0;
+var stP2M = 0;
+var stP1M = 0;
+var stPhase = 0;
+var stTick = 0;
+var stSub = 0;
+var stStart = 0;
+
+// ---------------------------------------------------------------- helpers
+
+function setBox(loc, l, top, r, b) {
+    setloc(loc, l, top, r, b);
+}
+
+function boxAtUnit(loc, u, rad) {
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    setloc(loc, x - rad, y - rad, x + rad, y + rad);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    return T.isAliveUnit(u);
+}
+
+function inside(u, tr) {
+    if (u == 0) return 0;
+    if (tr == 0) return 0;
+    return T.isInsideTransport(u, tr);
+}
+
+// Returns 1 (not ready) when the transport is missing
+function cooldown(tr) {
+    if (tr == 0) return 1;
+    return T.getTransportUnloadCooldown(tr);
+}
+
+function spawnUnit(uid, pl, x, y) {
+    setloc(LOC1, x - 8, y - 8, x + 8, y + 8);
+    const ptr = dwread(NEXT_UNIT_SLOT);
+    CreateUnit(1, uid, LOC1, pl);
+    if (dwread(NEXT_UNIT_SLOT) == ptr) return 0;
+    if (ptr == 0) return 0;
+    if (T.isAliveUnit(ptr) == 0) return 0;
+    return ptr;
+}
+
+function spawnBeacon(x, y) {
+    setloc(LOC1, x - 8, y - 8, x + 8, y + 8);
+    const ptr = dwread(NEXT_UNIT_SLOT);
+    CreateUnit(1, "Terran Beacon", LOC1, P1);
+    if (dwread(NEXT_UNIT_SLOT) == ptr) return 0;
+    boxAtUnit(LOC1, ptr, 24);
+    GiveUnits(1, "Terran Beacon", P1, LOC1, P12);
+    return ptr;
+}
+
+function setInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function holdUnit(u) {
+    if (alive(u) == 0) return;
+    bwrite(u + 0x4D, ORD_HOLD);
+    bwrite(u + 0x4E, 0);
+}
+
+function moveOrder(u, x, y) {
+    if (alive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+    bwrite(u + 0x85, 0);
+}
+
+function reboard(u, tr) {
+    if (alive(u) == 0) return;
+    if (alive(tr) == 0) return;
+    if (bread(u + 0x4D) != ORD_ENTER_TRANSPORT) T.orderBoardTransport(u, tr);
+}
+
+function spawnIdleDrop(pl, x, y) {
+    const d = spawnUnit(11, pl, x, y);
+    if (d != 0) T.holdTransportIdle(d);
+    return d;
+}
+
+function spawnHeld(uid, pl, x, y) {
+    const u = spawnUnit(uid, pl, x, y);
+    holdUnit(u);
+    return u;
+}
+
+function spawnRelay(k, pl, x) {
+    const dr = spawnUnit(11, pl, x, 96);
+    setInvincible(dr);
+    const gh = spawnUnit(1, pl, x, 96);
+    setInvincible(gh);
+    sigDrop[k] = dr;
+    sigU[k] = gh;
+    sigArmed[k] = 0;
+    if (dr != 0) {
+        T.holdTransportIdle(dr);
+        if (gh != 0) T.orderBoardTransport(gh, dr);
+    }
+}
+
+// ---------------------------------------------------------------- arena
+
+function resetSceneVars() {
+    // Reset active handles, phase timers, and live HUD counters only;
+    // keep cumulative verification latches across scene switches.
+    jDrop = 0; jP2M = 0; jP1M = 0; jP1F = 0;
+    jPhase = 0; jPhaseTick = 0; jBoardStart = 0;
+    liveP1Drop = 0; liveP2In = 0; liveJBlocked = 0;
+    kCtrlDrop = 0; kCtrlM = 0; kCtrlPhase = 0; kCtrlTick = 0;
+    kTechDrop = 0; kTechP2M = 0; kTechP1M = 0; kTechP1F = 0;
+    kTechPhase = 0; kTechTick = 0; kTechStart = 0;
+    liveKDrop = 0;
+    wDrop = 0; wP2M = 0; wP1M = 0; wPhase = 0; wTick = 0; wStart = 0;
+    liveWBlueDrop = 0; liveWRedIn = 0; liveWP1Blk = 0;
+    sceneTick = 0;
+}
+
+function clearArenaUnits() {
+    // Restore original owners before any removal
+    if (alive(jDrop) == 1) T.finishSharedBoarding(jDrop, 1);
+    if (alive(kTechDrop) == 1) T.finishSharedBoarding(kTechDrop, 1);
+    if (alive(wDrop) == 1) T.finishSharedBoarding(wDrop, 1);
+
+    setBox(LOC2, 720, 780, 1360, 1100);
+    RemoveUnitAt(All, 11, LOC2, P1);
+    RemoveUnitAt(All, 11, LOC2, P2);
+    RemoveUnitAt(All, 0, LOC2, P1);
+    RemoveUnitAt(All, 0, LOC2, P2);
+    RemoveUnitAt(All, 32, LOC2, P1);
+    RemoveUnitAt(All, 38, LOC2, P3);
+    RemoveUnitAt(All, "Terran Beacon", LOC2, P12);
+}
+
+// ---------------------------------------------------------------- scene J
+
+function stepJ() {
+    if (jPhase == 1) {
+        if (sceneTick == 2) {
+            T.orderBoardTransport(jP2M, jDrop);
+            jPhase = 2;
+        }
+        return 0;
+    }
+    if (alive(jDrop) == 0) return 0;
+    if (jPhase == 2) {
+        if (inside(jP2M, jDrop) == 1) {
+            jBoardStart = sceneTick;
+            jPhase = 3;
+            return 1;
+        }
+        reboard(jP2M, jDrop);
+        return 0;
+    }
+    if (jPhase == 3) {
+        const inM = inside(jP1M, jDrop);
+        const inF = inside(jP1F, jDrop);
+        var done = 0;
+        if (inM == 1) { if (inF == 1) done = 1; }
+        if (sceneTick - jBoardStart >= WAIT_BOARD) done = 1;
+        if (done == 1) {
+            if (jHandshakeTicks == 0) jHandshakeTicks = sceneTick - jBoardStart;
+            moveOrder(jDrop, 1152, 960);
+            jPhase = 4;
+            jPhaseTick = 0;
+            return 2;
+        }
+        T.beginSharedBoarding(jDrop, 1, 0);
+        if (inM == 0) reboard(jP1M, jDrop);
+        if (inF == 0) reboard(jP1F, jDrop);
+        return 0;
+    }
+    if (jPhase == 4) {
+        jPhaseTick += 1;
+        if (jPhaseTick == 1) {
+            var ok = 1;
+            if (bread(jDrop + 0x4C) != 1) ok = 0;
+            if (alive(jP1M) == 1) { if (bread(jP1M + 0x4C) != 0) ok = 0; } else ok = 0;
+            if (alive(jP1F) == 1) { if (bread(jP1F + 0x4C) != 0) ok = 0; } else ok = 0;
+            if (alive(jP2M) == 1) { if (bread(jP2M + 0x4C) != 1) ok = 0; } else ok = 0;
+            if (inside(jP1M, jDrop) != 1) ok = 0;
+            if (inside(jP1F, jDrop) != 1) ok = 0;
+            if (inside(jP2M, jDrop) != 1) ok = 0;
+            if (ok == 1) jMixedReady = 1;
+        }
+        if (wread(jDrop + 0x28) >= 1136) {
+            if (cooldown(jDrop) == 0) {
+                jPhase = 5;
+                jPhaseTick = 0;
+                return 3;
+            }
+        }
+        return 0;
+    }
+    if (jPhase == 5) {
+        jPhaseTick += 1;
+        if (jPhaseTick >= WAIT_UNLOAD) {
+            if (cooldown(jDrop) == 0) {
+                if (inside(jP2M, jDrop) == 1) {
+                    liveJBlocked = 1;
+                    jP2Blocked = 1;
+                }
+                jPhase = 6;
+                jPhaseTick = 0;
+                return 4;
+            }
+        }
+        return 0;
+    }
+    if (jPhase == 6) {
+        jPhaseTick += 1;
+        var outM = 0;
+        if (inside(jP1M, jDrop) == 0) { if (cooldown(jDrop) == 0) outM = 1; }
+        if (outM == 1) {
+            liveP1Drop = 1;
+            if (jP1Dropped < 1) jP1Dropped = 1;
+            jPhase = 7;
+            jPhaseTick = 0;
+            return 5;
+        }
+        if (jPhaseTick == RETRY_UNLOAD) {
+            if (inside(jP1M, jDrop) == 1) return 4;
+        }
+        return 0;
+    }
+    if (jPhase == 7) {
+        jPhaseTick += 1;
+        if (inside(jP1F, jDrop) == 0) {
+            liveP1Drop = 2;
+            jP1Dropped = 2;
+            if (inside(jP2M, jDrop) == 1) {
+                if (bread(jDrop + 0x4C) == 1) jP2Stayed = 1;
+            }
+            moveOrder(jDrop, 1024, 880);
+            jPhase = 8;
+            return 0;
+        }
+        if (jPhaseTick == RETRY_UNLOAD) return 5;
+        return 0;
+    }
+    if (jPhase == 8) {
+        if (wread(jDrop + 0x28) <= 1044) {
+            T.holdTransportIdle(jDrop);
+            jPhase = 9;
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- scene K
+
+function stepKCtrl() {
+    if (kCtrlPhase == 1) {
+        if (sceneTick == 2) {
+            T.orderBoardTransport(kCtrlM, kCtrlDrop);
+            kCtrlPhase = 2;
+        }
+    } else if (kCtrlPhase == 2) {
+        if (inside(kCtrlM, kCtrlDrop) == 1) {
+            boxAtUnit(LOC1, kCtrlDrop, 32);
+            GiveUnits(1, 11, P1, LOC1, P2);
+            kCtrlPhase = 3;
+        } else {
+            reboard(kCtrlM, kCtrlDrop);
+        }
+    } else if (kCtrlPhase == 3) {
+        if (alive(kCtrlM) == 1) {
+            if (bread(kCtrlM + 0x4C) == 1) kGiveStoleOwner = 1;
+        }
+        moveOrder(kCtrlDrop, 944, 916);
+        kCtrlPhase = 4;
+    } else if (kCtrlPhase == 4) {
+        if (alive(kCtrlDrop) == 1) {
+            if (wread(kCtrlDrop + 0x28) >= 936) {
+                T.holdTransportIdle(kCtrlDrop);
+                T.sendUnloadPacket(kCtrlM, 0);
+                kCtrlTick = 0;
+                kCtrlPhase = 5;
+            }
+        }
+    } else if (kCtrlPhase == 5) {
+        kCtrlTick += 1;
+        if (kCtrlTick >= WAIT_UNLOAD) {
+            if (inside(kCtrlM, kCtrlDrop) == 1) kGiveBlockedP1 = 1;
+            kCtrlPhase = 6;
+        }
+    }
+}
+
+function stepKTech() {
+    if (kTechPhase == 1) {
+        if (sceneTick == 2) {
+            T.orderBoardTransport(kTechP2M, kTechDrop);
+            kTechPhase = 2;
+        }
+        return;
+    }
+    if (alive(kTechDrop) == 0) return;
+    if (kTechPhase == 2) {
+        if (inside(kTechP2M, kTechDrop) == 1) {
+            T.beginSharedBoarding(kTechDrop, 1, 0);
+            T.orderBoardTransport(kTechP1M, kTechDrop);
+            T.orderBoardTransport(kTechP1F, kTechDrop);
+            kTechStart = sceneTick;
+            kTechPhase = 3;
+        } else {
+            reboard(kTechP2M, kTechDrop);
+        }
+    } else if (kTechPhase == 3) {
+        var both = 0;
+        if (inside(kTechP1M, kTechDrop) == 1) {
+            if (inside(kTechP1F, kTechDrop) == 1) both = 1;
+        }
+        if (sceneTick - kTechStart >= WAIT_BOARD) both = 1;
+        if (both == 1) {
+            T.finishSharedBoarding(kTechDrop, 1);
+            kTechPhase = 4;
+        } else {
+            T.beginSharedBoarding(kTechDrop, 1, 0);
+            reboard(kTechP1M, kTechDrop);
+            reboard(kTechP1F, kTechDrop);
+        }
+    } else if (kTechPhase == 4) {
+        if (bread(kTechDrop + 0x4C) != 1) {
+            T.finishSharedBoarding(kTechDrop, 1);
+        } else {
+            moveOrder(kTechDrop, 1168, 916);
+            kTechPhase = 5;
+        }
+    } else if (kTechPhase == 5) {
+        if (wread(kTechDrop + 0x28) >= 1156) {
+            T.holdTransportIdle(kTechDrop);
+            if (cooldown(kTechDrop) == 0) {
+                T.sendUnloadPassenger(kTechP1M);
+                kTechTick = 0;
+                kTechPhase = 6;
+            }
+        }
+    } else if (kTechPhase == 6) {
+        kTechTick += 1;
+        var outM = 0;
+        if (inside(kTechP1M, kTechDrop) == 0) { if (cooldown(kTechDrop) == 0) outM = 1; }
+        if (outM == 1) {
+            liveKDrop = 1;
+            if (kTechDropped < 1) kTechDropped = 1;
+            T.sendUnloadPassenger(kTechP1F);
+            kTechTick = 0;
+            kTechPhase = 7;
+        } else if (kTechTick == RETRY_UNLOAD) {
+            if (inside(kTechP1M, kTechDrop) == 1) T.sendUnloadPassenger(kTechP1M);
+        }
+    } else if (kTechPhase == 7) {
+        kTechTick += 1;
+        if (inside(kTechP1F, kTechDrop) == 0) {
+            liveKDrop = 2;
+            if (inside(kTechP2M, kTechDrop) == 1) {
+                if (kTechDropped < 2) kTechDropped = 2;
+            }
+            moveOrder(kTechDrop, 1168, 868);
+            kTechPhase = 8;
+        } else if (kTechTick == RETRY_UNLOAD) {
+            T.sendUnloadPassenger(kTechP1F);
+        }
+    } else if (kTechPhase == 8) {
+        if (wread(kTechDrop + 0x2A) <= 876) {
+            T.holdTransportIdle(kTechDrop);
+            kTechPhase = 9;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- scene H
+
+function stepH() {
+    if (wPhase == 1) {
+        if (sceneTick == 2) {
+            T.orderBoardTransport(wP2M, wDrop);
+            wPhase = 2;
+        }
+        return;
+    }
+    if (alive(wDrop) == 0) return;
+    if (wPhase == 2) {
+        if (inside(wP2M, wDrop) == 1) {
+            T.beginSharedBoarding(wDrop, 1, 0);
+            T.orderBoardTransport(wP1M, wDrop);
+            wStart = sceneTick;
+            wPhase = 3;
+        } else {
+            reboard(wP2M, wDrop);
+        }
+    } else if (wPhase == 3) {
+        var aboard = 0;
+        if (inside(wP1M, wDrop) == 1) aboard = 1;
+        if (sceneTick - wStart >= WAIT_BOARD) aboard = 1;
+        if (aboard == 1) {
+            T.finishSharedBoarding(wDrop, 1);
+            wTick = 0;
+            wPhase = 4;
+        } else {
+            T.beginSharedBoarding(wDrop, 1, 0);
+            reboard(wP1M, wDrop);
+        }
+    } else if (wPhase == 4) {
+        wTick += 1;
+        if (wTick == 1) {
+            if (bread(wDrop + 0x4C) != 1) T.finishSharedBoarding(wDrop, 1);
+            T.holdTransportIdle(wDrop);
+            T.sendUnloadPacket(wP1M, 1);
+        }
+        if (wTick >= WAIT_UNLOAD) {
+            if (cooldown(wDrop) == 0) {
+                if (inside(wP1M, wDrop) == 1) liveWP1Blk = 1;
+                T.sendUnloadPassenger(wP2M);
+                wTick = 0;
+                wPhase = 5;
+            }
+        }
+    } else if (wPhase == 5) {
+        wTick += 1;
+        var blueOut = 0;
+        if (inside(wP2M, wDrop) == 0) { if (inside(wP1M, wDrop) == 1) blueOut = 1; }
+        if (blueOut == 1) {
+            liveWBlueDrop = 1;
+            p2Win2Ok = 1;
+            wPhase = 6;
+        } else if (wTick == RETRY_UNLOAD) {
+            if (inside(wP2M, wDrop) == 1) T.sendUnloadPassenger(wP2M);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- stress
+
+function runGuards() {
+    var g = 0;
+    if (T.isAliveUnit(0) == 0) g += 1;
+    if (T.isAliveUnit(T.CUNIT_BASE + 1) == 0) g += 1;
+    if (T.encodeUnitTag(0) == 0) g += 1;
+    if (T.beginSharedBoarding(0, 1, 0) == 0) g += 1;
+    if (T.beginSharedBoarding(stP1M, 1, 0) == 0) g += 1;
+    if (T.beginSharedBoarding(stDrop, 1, 12) == 0) g += 1;
+    if (T.finishSharedBoarding(0, 1) == 0) g += 1;
+    // stP1M is outside transport, so guard returns 0 identically on all clients before local check
+    if (T.sendUnloadPacket(stP1M, 0) == 0) g += 1;
+    if (g == 8) stressMask |= 1;
+}
+
+function stepStress() {
+    stTick += 1;
+    if (stPhase >= 1 && stPhase <= 11) {
+        if (alive(stDrop) == 0) {
+            stPhase = 13;
+            return;
+        }
+    }
+    if (stPhase == 1) {
+        if (stTick == 2) {
+            T.orderBoardTransport(stP2M, stDrop);
+            stPhase = 2;
+        }
+    } else if (stPhase == 2) {
+        if (inside(stP2M, stDrop) == 1) {
+            runGuards();
+            stPhase = 3;
+        } else if (stTick >= 240) {
+            stPhase = 13;
+        } else {
+            reboard(stP2M, stDrop);
+        }
+    } else if (stPhase == 3) {
+        T.beginSharedBoarding(stDrop, 1, 0);
+        T.orderBoardTransport(stP1M, stDrop);
+        stStart = stTick;
+        stPhase = 4;
+    } else if (stPhase == 4) {
+        if (inside(stP1M, stDrop) == 1) {
+            T.finishSharedBoarding(stDrop, 1);
+            stSub = 0;
+            stPhase = 5;
+        } else if (stTick - stStart >= WAIT_BOARD) {
+            T.finishSharedBoarding(stDrop, 1);
+            stPhase = 7;
+        } else {
+            T.beginSharedBoarding(stDrop, 1, 0);
+            reboard(stP1M, stDrop);
+        }
+    } else if (stPhase == 5) {
+        if (bread(stDrop + 0x4C) != 1) {
+            T.finishSharedBoarding(stDrop, 1);
+        } else if (cooldown(stDrop) == 0) {
+            T.sendUnloadPassenger(stP1M);
+            stSub = 0;
+            stPhase = 6;
+        }
+    } else if (stPhase == 6) {
+        stSub += 1;
+        var outM = 0;
+        if (inside(stP1M, stDrop) == 0) { if (cooldown(stDrop) == 0) outM = 1; }
+        if (outM == 1) {
+            if (inside(stP2M, stDrop) == 1) {
+                stressCycles += 1;
+                if (stressCycles >= 4) {
+                    stressMask |= 2;
+                    stPhase = 7;
+                } else {
+                    stPhase = 3;
+                }
+            } else {
+                stPhase = 7;
+            }
+        } else if (stSub == RETRY_UNLOAD) {
+            if (inside(stP1M, stDrop) == 1) T.sendUnloadPassenger(stP1M);
+        } else if (stSub >= 240) {
+            stPhase = 7;
+        }
+    } else if (stPhase == 7) {
+        if (T.beginSharedBoarding(stDrop, 1, 0) == 1) {
+            if (bread(stDrop + 0x4C) == 0) {
+                T.finishSharedBoarding(stDrop, 1);
+            }
+        }
+        stPhase = 8;
+    } else if (stPhase == 8) {
+        if (bread(stDrop + 0x4C) == 1) {
+            if (inside(stP2M, stDrop) == 1) stressMask |= 4;
+        }
+        stPhase = 9;
+    } else if (stPhase == 9) {
+        T.beginSharedBoarding(stDrop, 1, 0);
+        T.orderBoardTransport(stP1M, stDrop);
+        stStart = stTick;
+        stPhase = 10;
+    } else if (stPhase == 10) {
+        if (inside(stP1M, stDrop) == 1) {
+            T.finishSharedBoarding(stDrop, 1);
+            stPhase = 11;
+        } else if (stTick - stStart >= WAIT_BOARD) {
+            T.finishSharedBoarding(stDrop, 1);
+            stPhase = 13;
+        } else {
+            T.beginSharedBoarding(stDrop, 1, 0);
+            reboard(stP1M, stDrop);
+        }
+    } else if (stPhase == 11) {
+        var ok = 1;
+        if (bread(stDrop + 0x4C) != 1) ok = 0;
+        if (inside(stP1M, stDrop) != 1) ok = 0;
+        if (inside(stP2M, stDrop) != 1) ok = 0;
+        if (ok == 1) {
+            boxAtUnit(LOC1, stDrop, 48);
+            KillUnitAt(1, 11, LOC1, P2);
+            stSub = 0;
+            stPhase = 12;
+        } else {
+            stPhase = 13;
+        }
+    } else if (stPhase == 12) {
+        stSub += 1;
+        var gone = 1;
+        if (alive(stDrop) != 0) gone = 0;
+        if (alive(stP1M) != 0) gone = 0;
+        if (alive(stP2M) != 0) gone = 0;
+        if (gone == 1) {
+            stressMask |= 8;
+            stPhase = 13;
+        } else if (stSub >= 60) {
+            stPhase = 13;
+        }
+    }
+    if (stressMask == 15) stressDone = 1;
+}
+
+// ---------------------------------------------------------------- scene control
+
+function startSharedScene() {
+    clearArenaUnits();
+    resetSceneVars();
+    spawnBeacon(1152, 960);
+    const hy = spawnUnit(38, 2, 1232, 960);
+    if (hy != 0) dwwrite(hy + 0x08, 260 * 256);
+    holdUnit(hy);
+    jDrop = spawnIdleDrop(1, 864, 932);
+    jP2M = spawnHeld(0, 1, 864, 944);
+    jP1M = spawnHeld(0, 0, 848, 944);
+    jP1F = spawnHeld(32, 0, 880, 944);
+    jPhase = 1;
+    sceneId = 1;
+}
+
+function startContrastScene() {
+    clearArenaUnits();
+    resetSceneVars();
+    kCtrlDrop = spawnIdleDrop(0, 880, 916);
+    kCtrlM = spawnHeld(0, 0, 880, 932);
+    kTechDrop = spawnIdleDrop(1, 1072, 916);
+    kTechP2M = spawnHeld(0, 1, 1072, 932);
+    kTechP1M = spawnHeld(0, 0, 1056, 932);
+    kTechP1F = spawnHeld(32, 0, 1088, 932);
+    kCtrlPhase = 1;
+    kTechPhase = 1;
+    sceneId = 2;
+}
+
+function startP2UnloadScene() {
+    clearArenaUnits();
+    resetSceneVars();
+    wDrop = spawnIdleDrop(1, 1024, 932);
+    wP2M = spawnHeld(0, 1, 1024, 944);
+    wP1M = spawnHeld(0, 0, 1008, 944);
+    wPhase = 1;
+    sceneId = 3;
+}
+
+function resetStage() {
+    resetCount += 1;
+    startSharedScene();
+}
+
+function enterStressMode() {
+    if (stressMode != 0) return;
+    clearArenaUnits();
+    resetSceneVars();
+    stressMode = 1;
+    sceneId = 9;
+    stressMask = 0;
+    stressCycles = 0;
+    stressDone = 0;
+    stDrop = spawnIdleDrop(1, 512, 920);
+    stP2M = spawnUnit(0, 1, 512, 936);
+    stP1M = spawnUnit(0, 0, 496, 936);
+    stTick = 0;
+    stSub = 0;
+    stPhase = 1;
+}
+
+function stepScene() {
+    t += 1;
+    var act = 0;
+    if (stressMode != 0) {
+        stepStress();
+    } else if (sceneId == 1) {
+        sceneTick += 1;
+        act = stepJ();
+    } else if (sceneId == 2) {
+        sceneTick += 1;
+        stepKCtrl();
+        stepKTech();
+    } else if (sceneId == 3) {
+        sceneTick += 1;
+        stepH();
+    }
+    return act;
+}
+
+function getSharedDrop() { return jDrop; }
+function getSharedP1Marine() { return jP1M; }
+function getSharedP1Firebat() { return jP1F; }
+function getSharedP2Marine() { return jP2M; }
+
+// ---------------------------------------------------------------- input relay
+
+function consumeSyncCommand() {
+    var cmd = 0;
+    var ready = 0;
+    for (var k = 0; k < 5; k++) {
+        const dr = sigDrop[k];
+        const gh = sigU[k];
+        if (dr != 0) {
+            if (gh != 0) {
+                const inn = T.isInsideTransport(gh, dr);
+                if (sigArmed[k] == 0) {
+                    if (inn == 1) {
+                        sigArmed[k] = 1;
+                    } else if (bread(gh + 0x4D) != ORD_ENTER_TRANSPORT) {
+                        T.orderBoardTransport(gh, dr);
+                    }
+                } else if (inn == 0) {
+                    if (cmd == 0) {
+                        sigArmed[k] = 0;
+                        T.orderBoardTransport(gh, dr);
+                        cmd = k + 1;
+                    }
+                }
+            }
+        }
+        if (sigArmed[k] == 1) {
+            if (cooldown(dr) == 0) ready += 1;
+        }
+    }
+    sigReady = ready;
+    return cmd;
+}
+
+// Local-only: sends a packet, touches only local key and flash state
+function pollKey(k, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (locPrev[k] == 0) {
+            if (sigArmed[k] == 1) {
+                if (T.getTransportUnloadCooldown(sigDrop[k]) == 0) {
+                    if (stressMode == 0) {
+                        T.sendUnloadPassenger(sigU[k]);
+                        locFlashKey = k + 1;
+                        locFlashTimer = 24;
+                    }
+                }
+            }
+        }
+        locPrev[k] = 1;
+    } else {
+        locPrev[k] = 0;
+    }
+}
+
+function pollStressKey() {
+    pollKey(3, KEY_STRESS);
+}
+
+function pollLocalControl() {
+    const me = dwread(T.LOCAL_PLAYER_ID) & 0xFF;
+    if (locFlashTimer > 0) locFlashTimer -= 1;
+    if (me == 0) {
+        pollKey(0, KEY_J);
+        pollKey(1, KEY_K);
+        pollKey(2, KEY_L);
+        pollStressKey();
+    } else if (me == 1) {
+        pollKey(4, KEY_H);
+    }
+}
+
+// ---------------------------------------------------------------- observe and HUD
+
+function observe() {
+    const curSel = dwread(SEL_SLOT0);
+    if (selInit == 0) {
+        if (hero != 0) {
+            if (curSel == hero) selInit = 1;
+        }
+    } else if (curSel != hero) {
+        selDrops += 1;
+    }
+    if (selInit == 1 && selDrops == 0) selOk = 1;
+    else selOk = 0;
+
+    liveP2In = inside(jP2M, jDrop);
+    liveWRedIn = inside(wP1M, wDrop);
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, sceneId, 201);
+    SetDeaths(P8, SetTo, jMixedReady, 202);
+    SetDeaths(P8, SetTo, jP2Blocked, 203);
+    SetDeaths(P8, SetTo, jP1Dropped, 204);
+    SetDeaths(P8, SetTo, jP2Stayed, 205);
+    SetDeaths(P8, SetTo, jHandshakeTicks, 206);
+    SetDeaths(P8, SetTo, selOk, 207);
+    SetDeaths(P8, SetTo, selDrops, 208);
+    SetDeaths(P8, SetTo, kGiveStoleOwner, 209);
+    SetDeaths(P8, SetTo, kGiveBlockedP1, 210);
+    SetDeaths(P8, SetTo, kTechDropped, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressCycles, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, p2Win2Ok, 216);
+    SetDeaths(P8, SetTo, jPhase, 217);
+    SetDeaths(P8, SetTo, sigReady, 218);
+    SetDeaths(P8, SetTo, stressMode, 219);
+}
+
+function drawKeyHint() {
+    var hl = sceneId;
+    if (locFlashTimer > 0) {
+        if (locFlashKey == 3) hl = 4;
+    }
+    if (hl == 1) {
+        printAt(10, "\x07[J] Shared Drop\x04   [K] GiveUnits Contrast   [L] Reset");
+    } else if (hl == 2) {
+        printAt(10, "\x04[J] Shared Drop   \x07[K] GiveUnits Contrast\x04   [L] Reset");
+    } else if (hl == 4) {
+        printAt(10, "\x04[J] Shared Drop   [K] GiveUnits Contrast   \x07[L] Reset");
+    } else if (hl == 3) {
+        printAt(10, "\x04[J] Shared Drop   [K] GiveUnits Contrast   [L] Reset   \x07[H] P2 Unload");
+    } else {
+        printAt(10, "\x04[J] Shared Drop   [K] GiveUnits Contrast   [L] Reset");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (stressMode != 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (sceneId == 1) {
+        eprintf("\x03[Shared Transport]   \x04Red Drop:\x07{}/2   \x04Blue Aboard:\x07{}   \x04Ally Blocked:\x07{}", liveP1Drop, liveP2In, liveJBlocked);
+    } else if (sceneId == 2) {
+        eprintf("\x03[GiveUnits vs Handshake]   \x04GiveUnits:\x070/1   \x04|   \x04Handshake:\x07{}/2", liveKDrop);
+    } else if (sceneId == 3) {
+        eprintf("\x03[P2 Unload Check]   \x04Blue Drop:\x07{}/1   \x04Red Aboard:\x07{}   \x04P1 Blocked:\x07{}", liveWBlueDrop, liveWRedIn, liveWP1Blk);
+    }
+    drawKeyHint();
+    setcurpl(cp);
+}
+
+// ---------------------------------------------------------------- init
+
+function initStage() {
+    const cp = getcurpl();
+    setcurpl(0);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(1);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    SetAllianceStatus(P3, Ally);
+    setcurpl(2);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+
+    setInvincible(spawnUnit(109, 0, 160, 160));
+    setInvincible(spawnUnit(109, 1, 256, 160));
+    setInvincible(spawnUnit(109, 2, 352, 160));
+
+    spawnUnit(101, 0, 832, 960);
+    spawnUnit(101, 0, 1024, 960);
+    spawnUnit(101, 0, 1216, 960);
+    spawnUnit(101, 1, 832, 960);
+    spawnUnit(101, 1, 1024, 960);
+    spawnUnit(101, 1, 1216, 960);
+
+    for (var k = 0; k < 5; k++) {
+        var pl = 0;
+        if (k == 4) pl = 1;
+        spawnRelay(k, pl, 96 + k * 64);
+    }
+
+    hero = spawnUnit(65, 0, 800, 1040);
+    setInvincible(hero);
+    holdUnit(hero);
+
+    setloc(LOC1, 1008, 944, 1040, 976);
+    setcurpl(getuserplayerid());
+    CenterView(LOC1);
+    setcurpl(cp);
+
+    startSharedScene();
+}

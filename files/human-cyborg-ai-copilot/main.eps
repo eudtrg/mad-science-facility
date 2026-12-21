@@ -1,0 +1,48 @@
+// 사람 슬롯(2)을 컴퓨터 슬롯(1)으로 전환해 수동 조종을 유지하는 사이보그 AI 부조종사 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 사람 슬롯(2) 상태에서 카메라(CenterView)와 Tier 1 자유 조종 유닛을 배치한다.
+    S.initStage();
+
+    // 2) 잠시 컴퓨터 슬롯(1)으로 전환해 GuardAI가 자동 장착되는 Tier 2 유닛(보호 마린, 드랍십)을 배치한다.
+    T.enableCyborgCopilot(0);
+    S.spawnTier2Guards();
+
+    // 3) 바닐라 사람 슬롯(2)으로 복귀해 무반응 대조 상태에서 시연을 시작한다.
+    T.disableCyborgCopilot(0);
+}
+
+function beforeTriggerExec() {
+    // [J] 사이보그 부조종사 1틱 ON/OFF 토글: 바닐라 무반응(2) <-> 5대 자동 AI 부조종사(1)
+    if (S.pressedToggleCopilot() == 1) {
+        if (T.isCyborgCopilotOn(0) == 1) T.disableCyborgCopilot(0);
+        else                             T.enableCyborgCopilot(0);
+    }
+
+    // [K] 적 기습 웨이브 투입 + 에너지 보충 (코파일럿 반응 반복 체험)
+    if (S.pressedAmbushWave() == 1) {
+        S.spawnAmbushWave();
+    }
+
+    // [L] 아군과 적군 무대 초기화 (현재 ON/OFF 상태 유지)
+    if (S.pressedResetStage() == 1) {
+        S.beginResetStage();
+    }
+    if (S.readyResetStage() == 1) {
+        var keepOn = T.isCyborgCopilotOn(0);
+        T.disableCyborgCopilot(0);
+        S.spawnTier1Actors();
+        T.enableCyborgCopilot(0);
+        S.spawnTier2Guards();
+        if (keepOn == 0) T.disableCyborgCopilot(0);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

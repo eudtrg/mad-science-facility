@@ -1,0 +1,67 @@
+// 일시정지 카운트다운 기반 창별 로컬 3필드 상단 HUD
+// 카운트다운 일시정지 칸(Game+0xFF5C)을 1로 고정하면 엔진은 남은 시간(Game+0xE604)을 줄이지 않고
+// 16프레임마다 상단 중앙 위젯에 그대로 그리기만 한다. 두 칸은 동기 체크섬에 들어가지 않으므로
+// 일시정지를 건 뒤에는 남은 시간 칸을 창마다 다르게 써도 된다.
+// 표준 카운트다운 트리거(설정, 일시정지, 해제 액션과 남은 시간 조건)는 맵 전체에서 쓰지 않는다.
+
+const COUNTDOWN_VALUE = 0x58D6F4; // Game+0xE604 남은 시간(초), 0이면 위젯 숨김
+const COUNTDOWN_PAUSE = 0x58F04C; // Game+0xFF5C 카운트다운 일시정지, 0이 아니면 감소 정지
+const LOCAL_PLAYER_ID = 0x512684; // 로컬 플레이어 번호 (0..7)
+
+const STANDARD_CAP  = 359999;     // 표준 카운트다운 설정 액션이 자르는 상한 (99:59:59)
+const MAX_RAW_VALUE = 0xFFFFFFFF; // 직접 쓰기 최대값 (1193046:28:15)
+const MAX_HOURS     = 1193046;
+
+// 모든 클라이언트가 같은 프레임에 1회 호출한다. 이후 0으로 되돌리지 않는다.
+function initPausedCountdownHud() {
+    dwwrite(COUNTDOWN_PAUSE, 1);
+}
+
+function isCountdownPaused() {
+    if (dwread(COUNTDOWN_PAUSE) != 0) return 1;
+    return 0;
+}
+
+// 분, 초는 60 미만, 전체 값은 uint32 최대(1193046:28:15) 이하만 허용한다.
+function isValidTriHud(h, m, s) {
+    if (m >= 60 || s >= 60) return 0;
+    if (h < MAX_HOURS) return 1;
+    if (h > MAX_HOURS) return 0;
+    if (m < 28) return 1;
+    if (m == 28 && s <= 15) return 1;
+    return 0;
+}
+
+function packTriHud(h, m, s) {
+    if (isValidTriHud(h, m, s) == 0) return 0;
+    return h * 3600 + m * 60 + s;
+}
+
+// 아래 쓰기 함수는 로컬 분기 안에서 불러도 된다. 일시정지가 꺼져 있으면 쓰지 않는다.
+function writeLocalRawCountdown(rawVal) {
+    if (isCountdownPaused() == 0) return 0;
+    dwwrite(COUNTDOWN_VALUE, rawVal);
+    return 1;
+}
+
+function writeLocalTriHud(h, m, s) {
+    if (isCountdownPaused() == 0 || isValidTriHud(h, m, s) == 0) return 0;
+    dwwrite(COUNTDOWN_VALUE, h * 3600 + m * 60 + s);
+    return 1;
+}
+
+function hideLocalCountdownHud() {
+    if (isCountdownPaused() == 0) return 0;
+    dwwrite(COUNTDOWN_VALUE, 0);
+    return 1;
+}
+
+// targetPlayer(0..7) 창에서만 기록한다.
+function writeLocalTriHudForPlayer(targetPlayer, h, m, s) {
+    if ((dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF) != targetPlayer) return 0;
+    return writeLocalTriHud(h, m, s);
+}
+
+function readLocalCountdownValue() {
+    return dwread(COUNTDOWN_VALUE);
+}

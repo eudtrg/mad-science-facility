@@ -1,0 +1,586 @@
+// direct-outcome-latch-bypass 무대 배치, 트리거 실행 프로브, 3막 패드 상태 머신, HUD, P8 관측 모듈
+// 모든 분기는 동기 상태 변수로만 움직이고, 로컬 플레이어 값은 HUD와 카메라 출력 대상에만 쓴다.
+import tech as T;
+
+const L_CAM = 1;
+const L_WORK = 2;
+
+const LOC_TABLE = 0x58DC60;
+const NEXT_UNIT = 0x628438;
+const RNG_SEED = 0x51CA14;          // 공유 난수 시드 (동기)
+const GAME_FRAME = 0x57F23C;        // Game+0x14C 경기 프레임 수
+const PLAYER_TYPE = 0x57EEE8;       // Player+0x8 슬롯 종류 (36B 간격, 1 컴퓨터, 2 사람)
+const LB_SHOW_COMPUTERS = 0x58D708; // Game+0xE618 결과 칸 바로 뒤 리더보드 칸 (시작값 1)
+const TRIG_LIST = 0x51A280;         // 플레이어별 트리거 목록 (12B 간격, +8 첫 노드)
+const EMPTY_HEAD_P2 = 0xFFAE5D6F;   // P2 빈 목록 표지
+const EMPTY_HEAD_P3 = 0xFFAE5D63;   // P3 빈 목록 표지
+const PROBE_UNIT = 199;             // 트리거 실행 프로브 카운터 (대상 플레이어 Deaths)
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x59CCA8 + 1700 * 336;
+const CUNIT_STRIDE = 336;
+
+const CAM_X = 1024;
+const CAM_Y = 984;
+
+const MARINE = 0;
+const VULTURE = 2;
+const REVEALER = 101;
+const TERRAN_BEACON = 195;
+
+const SLOT_HUMAN = 2;
+const INVINCIBLE = 0x04000000;
+
+// 46프레임 승패 창 확인 주기 사이의 1막 안전 구간 (나머지 7에 쓰고 37에 되돌림)
+const POPUP_CYCLE = 46;
+const SAFE_PHASE = 7;
+const SOFT_HOLD_FRAMES = 30;
+const REVIVE_HOLD_FRAMES = 24;
+const ACT2_LATCH_FRAMES = 56;
+const ACT3_LATCH_FRAMES = 64;
+const SQUAD_MOVED_X = 1144;
+
+// 하단 패드 감지 사각형 (월드 좌표)
+const PAD_TOP = 1000;
+const PAD_BOTTOM = 1080;
+const PAD1_LEFT = 800;
+const PAD1_RIGHT = 896;
+const PAD2_LEFT = 976;
+const PAD2_RIGHT = 1072;
+const PAD3_LEFT = 1152;
+const PAD3_RIGHT = 1248;
+
+// main.eps가 받는 결과 쓰기 요청
+const ACT_NONE = 0;
+const ACT_SOFT_DEFEAT = 1;
+const ACT_REVIVE = 2;
+const ACT_VICTORY = 3;
+
+// 동기 무대 상태 (모든 창이 같은 값)
+var t = 0;
+var phase = 0;
+var p2IsHuman = 0;
+var softTarget = 2;
+var targetListEpd = 0;
+var targetEmptyHead = 0;
+
+var p1MarineA = 0;
+var p1MarineB = 0;
+var squadA = 0;
+var squadB = 0;
+var p1Runner = 0;
+var p2Runner = 0;
+
+var pendingAct = 0;
+var pendingTarget = 0;
+var padPrev1 = 0;
+var padPrev2 = 0;
+var padPrev3 = 0;
+var padReq2 = 0;
+var padReq3 = 0;
+var activePad = 0;
+
+var initAllZeroOk = 0;
+var guardPlayerMask = 0;
+var guardValMask = 0;
+
+var act1State = 0;          // 0 대기, 1 안전 위상 대기, 2 소프트 패배 유지, 3 부활 측정, 4 완료
+var act1Elapsed = 0;
+var act1SoftFrames = 0;
+var act1TrigBefore = 0;
+var act1TypeBefore = 0;
+var act1PausedDelta = 0;
+var act1UnitsDuring = 0;
+var act1TypeIntact = 0;
+var act1TrigListIntact = 0;
+var act1TrigAtRevive = 0;
+var act1ReviveFrames = 0;
+var act1ResumedDelta = 0;
+var act1Done = 0;
+
+var act2Started = 0;
+var act2WaitFrames = 0;
+var act2P2Moved = 0;
+var act2TargetAlive = 0;
+var act3Started = 0;
+var act3WaitFrames = 0;
+
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+var syncStateHash = 0;
+
+// --- 공용 유틸 ---
+
+function rectLoc(loc, l, tp, r, b) {
+    const a = LOC_TABLE + (loc - 1) * 20;
+    dwwrite(a, l);
+    dwwrite(a + 4, tp);
+    dwwrite(a + 8, r);
+    dwwrite(a + 12, b);
+}
+
+function boxLoc(loc, x, y, r) {
+    rectLoc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_CAM, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_CAM);
+    setcurpl(cp);
+}
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    var before = dwread(NEXT_UNIT);
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function setInvincible(u) {
+    if (isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+function spawnGuarded(uid, owner, x, y) {
+    var u = spawnPtr(uid, owner, x, y);
+    setInvincible(u);
+    return u;
+}
+
+// P1로 만든 비콘 1기만 중립(P12)으로 넘겨 양쪽 유닛이 밟는 패드로 쓴다.
+function spawnPad(x, y) {
+    var u = spawnPtr(TERRAN_BEACON, P1, x, y);
+    if (u == 0) return 0;
+    GiveUnits(1, TERRAN_BEACON, P1, L_WORK, P12);
+    setInvincible(u);
+    return u;
+}
+
+function countAliveOwned(a, b, owner) {
+    var n = 0;
+    if (isAliveUnit(a) == 1) {
+        if (bread(a + 0x4C) == owner) n += 1;
+    }
+    if (isAliveUnit(b) == 1) {
+        if (bread(b + 0x4C) == owner) n += 1;
+    }
+    return n;
+}
+
+// Deaths(대상, 199) = 대상 플레이어 트리거 목록이 실제로 실행된 프레임 수
+function readTargetProbe() {
+    return dwread_epd(PROBE_UNIT * 12 + softTarget);
+}
+
+function foldHash(h, v) {
+    return (h * 31 + v) & 0xFFFF;
+}
+
+function computeSyncStateHash() {
+    var h = 11;
+    h = foldHash(h, t);
+    h = foldHash(h, dwread_epd(EPD(GAME_FRAME)));
+    h = foldHash(h, dwread_epd(EPD(T.OUTCOME_TABLE)));
+    h = foldHash(h, dwread_epd(EPD(T.OUTCOME_TABLE + 4)));
+    h = foldHash(h, dwread_epd(PROBE_UNIT * 12 + 1));
+    h = foldHash(h, dwread_epd(PROBE_UNIT * 12 + 2));
+    h = foldHash(h, bread(PLAYER_TYPE + softTarget * 36));
+    h = foldHash(h, act1PausedDelta);
+    if (isAliveUnit(squadA) == 1) h = foldHash(h, dwread(squadA + 0x28));
+    if (isAliveUnit(squadB) == 1) h = foldHash(h, dwread(squadB + 0x28));
+    if (isAliveUnit(p1Runner) == 1) h = foldHash(h, dwread(p1Runner + 0x28));
+    if (isAliveUnit(p2Runner) == 1) h = foldHash(h, dwread(p2Runner + 0x28));
+    if (h == 0) h = 1;
+    return h;
+}
+
+function latchSyncSnapshot() {
+    var seed = dwread_epd(EPD(RNG_SEED));
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed >> 16) & 0xFFFF;
+    syncStateHash = computeSyncStateHash();
+}
+
+// --- 초기 가드 검사 ---
+
+function outcomeTableClear() {
+    if (dwread_epd(EPD(T.OUTCOME_TABLE)) != 0) return 0;
+    if (dwread_epd(EPD(T.OUTCOME_TABLE + 4)) != 0) return 0;
+    return 1;
+}
+
+// 범위 밖 번호에 승리 값을 넣어 보고, 거부 반환과 결과 칸, 리더보드 칸 무변경을 함께 본다.
+function rejectsPlayer(p) {
+    var lb0 = dwread_epd(EPD(LB_SHOW_COMPUTERS));
+    if (T.setPlayerOutcome(p, T.OUTCOME_VICTORY) != 0) return 0;
+    if (dwread_epd(EPD(LB_SHOW_COMPUTERS)) != lb0) return 0;
+    if (outcomeTableClear() == 0) return 0;
+    return 1;
+}
+
+function rejectsValue(v) {
+    if (T.setPlayerOutcome(0, v) != 0) return 0;
+    if (outcomeTableClear() == 0) return 0;
+    return 1;
+}
+
+function runGuardChecks() {
+    if (outcomeTableClear() == 1 && dwread_epd(EPD(LB_SHOW_COMPUTERS)) == 1) initAllZeroOk = 1;
+
+    if (rejectsPlayer(8) == 1) guardPlayerMask |= 1;
+    if (rejectsPlayer(9) == 1) guardPlayerMask |= 2;
+    if (rejectsPlayer(255) == 1 && rejectsPlayer(0xFFFFFFFF) == 1) guardPlayerMask |= 4;
+    if (dwread_epd(EPD(LB_SHOW_COMPUTERS)) == 1) guardPlayerMask |= 8;
+
+    if (rejectsValue(1) == 1) guardValMask |= 1;
+    if (rejectsValue(4) == 1) guardValMask |= 2;
+    if (rejectsValue(5) == 1) guardValMask |= 4;
+    if (rejectsValue(99) == 1) guardValMask |= 8;
+    if (outcomeTableClear() == 1) guardValMask |= 16;
+}
+
+// --- 트리거 실행 프로브 ---
+
+// 메인 코드는 첫 활성 플레이어(P1) 트리거 안에서만 돌므로, P2와 P3 목록 맨 앞에 독립 프로브를 붙여
+// 결과 칸 2가 그 플레이어의 트리거 실행을 실제로 건너뛰는지 프레임 단위로 센다.
+function installTriggerProbes() {
+    PushTriggerScope();
+    const p2Probe = RawTrigger(actions=SetDeaths(P2, Add, 1, PROBE_UNIT));
+    const p3Probe = RawTrigger(actions=SetDeaths(P3, Add, 1, PROBE_UNIT));
+    PopTriggerScope();
+
+    var h2 = dwread_epd(EPD(TRIG_LIST + 1 * 12 + 8));
+    if (h2 != 0 && h2 != EMPTY_HEAD_P2 && h2 != p2Probe) {
+        dwwrite_epd(EPD(p2Probe) + 1, h2);
+        dwwrite_epd(EPD(TRIG_LIST + 1 * 12 + 8), p2Probe);
+    }
+
+    var h3 = dwread_epd(EPD(TRIG_LIST + 2 * 12 + 8));
+    if (h3 != 0 && h3 != EMPTY_HEAD_P3 && h3 != p3Probe) {
+        dwwrite_epd(EPD(p3Probe) + 1, h3);
+        dwwrite_epd(EPD(TRIG_LIST + 2 * 12 + 8), p3Probe);
+    }
+}
+
+// --- 무대 ---
+
+function setupAlliances() {
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    RunAIScript("Turn ON Shared Vision for Player 3");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    RunAIScript("Turn ON Shared Vision for Player 3");
+    setcurpl(P3);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(cp);
+}
+
+function spawnStage() {
+    // 하단 패드 3기 (화면 y = 246, x = 144, 320, 496)
+    spawnPad(848, 1040);
+    spawnPad(1024, 1040);
+    spawnPad(1200, 1040);
+
+    // 상단 분대: 왼쪽 P1, 오른쪽 결과를 바꿀 대상 플레이어 (win2는 P2, solo는 P3)
+    p1MarineA = spawnGuarded(MARINE, P1, 864, 848);
+    p1MarineB = spawnGuarded(MARINE, P1, 864, 896);
+    squadA = spawnGuarded(MARINE, softTarget, 1184, 848);
+    squadB = spawnGuarded(MARINE, softTarget, 1184, 896);
+
+    // 패드를 밟는 러너 (패드 1, 패드 3 바로 위)
+    p1Runner = spawnGuarded(VULTURE, P1, 848, 976);
+    if (p2IsHuman == 1) p2Runner = spawnGuarded(VULTURE, P2, 1200, 976);
+
+    // 무대 전체 시야
+    spawnPtr(REVEALER, P1, 832, 864);
+    spawnPtr(REVEALER, P1, 1216, 864);
+    if (p2IsHuman == 1) {
+        spawnPtr(REVEALER, P2, 832, 864);
+        spawnPtr(REVEALER, P2, 1216, 864);
+    }
+}
+
+// --- 패드 감지 ---
+
+function unitInPad(u, left, right) {
+    if (isAliveUnit(u) == 0) return 0;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    if (x >= left && x <= right && y >= PAD_TOP && y <= PAD_BOTTOM) return 1;
+    return 0;
+}
+
+function padOccupied(left, right) {
+    if (unitInPad(p1Runner, left, right) == 1) return 1;
+    if (unitInPad(p2Runner, left, right) == 1) return 1;
+    if (unitInPad(p1MarineA, left, right) == 1) return 1;
+    if (unitInPad(p1MarineB, left, right) == 1) return 1;
+    if (unitInPad(squadA, left, right) == 1) return 1;
+    if (unitInPad(squadB, left, right) == 1) return 1;
+    return 0;
+}
+
+// --- 3막 상태 머신 ---
+
+function queueAction(act, target) {
+    pendingAct = act;
+    pendingTarget = target;
+}
+
+function refreshOutcomePhase() {
+    if (act2Started == 1 && act3Started == 1) {
+        phase = 6;
+    } else {
+        phase = 5;
+    }
+}
+
+function tryStartAct1() {
+    if (act1State != 0 && act1State != 4) return;
+    if (T.getPlayerOutcome(softTarget) != T.OUTCOME_RUNNING) return;
+    act1State = 1;
+    act1Done = 0;
+    phase = 1;
+    activePad = 1;
+}
+
+// 1막: 안전 위상에서 2를 쓰고 30프레임 동안 프로브 정지, 유닛, 슬롯, 트리거 목록을 본 뒤 0으로 되돌린다.
+function tickAct1() {
+    var alive = 0;
+    var head = 0;
+    var probeNow = 0;
+    if (act1State == 1) {
+        if (dwread_epd(EPD(GAME_FRAME)) % POPUP_CYCLE == SAFE_PHASE) {
+            act1TrigBefore = readTargetProbe();
+            act1TypeBefore = bread(PLAYER_TYPE + softTarget * 36);
+            act1UnitsDuring = countAliveOwned(squadA, squadB, softTarget);
+            act1Elapsed = 0;
+            act1SoftFrames = 0;
+            act1PausedDelta = 0;
+            act1ResumedDelta = 0;
+            act1TypeIntact = 1;
+            act1TrigListIntact = 1;
+            queueAction(ACT_SOFT_DEFEAT, softTarget);
+            act1State = 2;
+            phase = 2;
+        }
+    } else if (act1State == 2) {
+        act1Elapsed += 1;
+        if (T.getPlayerOutcome(softTarget) == T.OUTCOME_DEFEAT) act1SoftFrames += 1;
+        alive = countAliveOwned(squadA, squadB, softTarget);
+        if (alive < act1UnitsDuring) act1UnitsDuring = alive;
+        if (bread(PLAYER_TYPE + softTarget * 36) != act1TypeBefore) act1TypeIntact = 0;
+        head = dwread_epd(targetListEpd);
+        if (head == 0 || head == targetEmptyHead) act1TrigListIntact = 0;
+        // 결과 값과 상관없이 30프레임째에는 반드시 되돌려 다음 확인 주기를 피한다.
+        if (act1Elapsed >= SOFT_HOLD_FRAMES) {
+            probeNow = readTargetProbe();
+            act1PausedDelta = probeNow - act1TrigBefore;
+            act1TrigAtRevive = probeNow;
+            act1ReviveFrames = 0;
+            queueAction(ACT_REVIVE, softTarget);
+            act1State = 3;
+            phase = 3;
+        }
+    } else if (act1State == 3) {
+        act1ReviveFrames += 1;
+        act1ResumedDelta = readTargetProbe() - act1TrigAtRevive;
+        if (act1ReviveFrames >= REVIVE_HOLD_FRAMES) {
+            act1Done = 1;
+            act1State = 4;
+            phase = 4;
+            if (act2Started == 1 || act3Started == 1) refreshOutcomePhase();
+            latchSyncSnapshot();
+        }
+    }
+}
+
+function tickAct2() {
+    if (act2Started == 0) return;
+    act2WaitFrames += 1;
+    act2TargetAlive = countAliveOwned(squadA, squadB, softTarget);
+    if (isAliveUnit(squadA) == 1) {
+        if (wread(squadA + 0x28) <= SQUAD_MOVED_X) {
+            if (T.getPlayerOutcome(0) == T.OUTCOME_VICTORY) act2P2Moved = 1;
+        }
+    }
+    if (act2WaitFrames == ACT2_LATCH_FRAMES) latchSyncSnapshot();
+}
+
+function tickAct3() {
+    if (act3Started == 0) return;
+    act3WaitFrames += 1;
+    if (act3WaitFrames == ACT3_LATCH_FRAMES) latchSyncSnapshot();
+}
+
+// 패드 2, 3 요청은 1막이 도는 동안 미뤄 두고, 한 프레임에 결과 쓰기 하나만 넘긴다.
+function dispatchPadRequests() {
+    if (pendingAct != ACT_NONE) return;
+    if (act1State >= 1 && act1State <= 3) return;
+    if (padReq2 == 1) {
+        padReq2 = 0;
+        if (T.getPlayerOutcome(0) == T.OUTCOME_RUNNING) {
+            queueAction(ACT_VICTORY, 0);
+            act2Started = 1;
+            act2WaitFrames = 0;
+            activePad = 2;
+            refreshOutcomePhase();
+        }
+        return;
+    }
+    if (padReq3 == 1) {
+        padReq3 = 0;
+        if (T.getPlayerOutcome(softTarget) == T.OUTCOME_RUNNING) {
+            queueAction(ACT_VICTORY, softTarget);
+            act3Started = 1;
+            act3WaitFrames = 0;
+            activePad = 3;
+            refreshOutcomePhase();
+        }
+    }
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    // P2가 사람 슬롯이면 2창 시연(대상 P2), 아니면 1인 시연(대상 P3 컴퓨터)
+    if (bread(PLAYER_TYPE + 1 * 36) == SLOT_HUMAN) {
+        p2IsHuman = 1;
+        softTarget = 1;
+        targetListEpd = EPD(TRIG_LIST + 1 * 12 + 8);
+        targetEmptyHead = EMPTY_HEAD_P2;
+    } else {
+        p2IsHuman = 0;
+        softTarget = 2;
+        targetListEpd = EPD(TRIG_LIST + 2 * 12 + 8);
+        targetEmptyHead = EMPTY_HEAD_P3;
+    }
+
+    runGuardChecks();
+    installTriggerProbes();
+    setupAlliances();
+    spawnStage();
+    lookAt(CAM_X, CAM_Y);
+    latchSyncSnapshot();
+}
+
+function stepFrame() {
+    var on1 = 0;
+    var on2 = 0;
+    var on3 = 0;
+    t += 1;
+
+    on1 = padOccupied(PAD1_LEFT, PAD1_RIGHT);
+    on2 = padOccupied(PAD2_LEFT, PAD2_RIGHT);
+    on3 = padOccupied(PAD3_LEFT, PAD3_RIGHT);
+    if (on1 == 1 && padPrev1 == 0) tryStartAct1();
+    if (on2 == 1 && padPrev2 == 0) padReq2 = 1;
+    if (on3 == 1 && padPrev3 == 0) padReq3 = 1;
+    padPrev1 = on1;
+    padPrev2 = on2;
+    padPrev3 = on3;
+
+    tickAct2();
+    tickAct3();
+    tickAct1();
+    dispatchPadRequests();
+}
+
+function pollActionRequest() {
+    var act = pendingAct;
+    pendingAct = ACT_NONE;
+    return act;
+}
+
+function getActionTarget() {
+    return pendingTarget;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, T.getPlayerOutcome(0), 202);
+    SetDeaths(P8, SetTo, T.getPlayerOutcome(1), 203);
+    SetDeaths(P8, SetTo, T.getPlayerOutcome(2), 204);
+    SetDeaths(P8, SetTo, dwread_epd(EPD(LB_SHOW_COMPUTERS)), 205);
+    SetDeaths(P8, SetTo, guardPlayerMask, 206);
+    SetDeaths(P8, SetTo, guardValMask, 207);
+    SetDeaths(P8, SetTo, softTarget, 208);
+    SetDeaths(P8, SetTo, act1SoftFrames, 209);
+    SetDeaths(P8, SetTo, act1TrigBefore, 210);
+    SetDeaths(P8, SetTo, act1PausedDelta, 211);
+    SetDeaths(P8, SetTo, act1UnitsDuring, 212);
+    SetDeaths(P8, SetTo, act1TypeIntact, 213);
+    SetDeaths(P8, SetTo, act1TrigListIntact, 214);
+    SetDeaths(P8, SetTo, act1ResumedDelta, 215);
+    SetDeaths(P8, SetTo, act1Done, 216);
+    SetDeaths(P8, SetTo, act2WaitFrames, 217);
+    SetDeaths(P8, SetTo, act2P2Moved, 218);
+    SetDeaths(P8, SetTo, act2TargetAlive, 219);
+    SetDeaths(P8, SetTo, act3WaitFrames, 220);
+    SetDeaths(P8, SetTo, readTargetProbe(), 221);
+    SetDeaths(P8, SetTo, syncRngLo16, 222);
+    SetDeaths(P8, SetTo, syncRngHi16, 223);
+    SetDeaths(P8, SetTo, syncStateHash, 224);
+    SetDeaths(P8, SetTo, initAllZeroOk, 225);
+    setcurpl(0);
+}
+
+// 모든 창이 매 프레임 같은 순서로 HUD 두 줄을 그리고 관측을 남긴다 (분기는 동기 값만 사용).
+function drawHud() {
+    var tp = softTarget + 1;
+    var alive = countAliveOwned(squadA, squadB, softTarget);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (phase == 1) {
+        eprintf("\x03Act 1   \x04Aligning Safe Window for P{} Soft Defeat", tp);
+    } else if (phase == 2) {
+        eprintf("\x03Act 1   \x04P{} Soft Defeat Active   \x07Units: {}/2 Alive   Trig: PAUSED", tp, alive);
+    } else if (phase == 3 || phase == 4) {
+        eprintf("\x03Act 1   \x07P{} Revived to Active   \x04Units: {}/2 Alive   Trig: RUNNING", tp, alive);
+    } else if (phase == 5 && act2Started == 1) {
+        eprintf("\x03Act 2   \x07P1 Victory   \x04P{} Still Active (No Cascade Defeat)", tp);
+    } else if (phase == 5) {
+        eprintf("\x03Act 2   \x07P{} Victory   \x04P1 Still Active (No Cascade Defeat)", tp);
+    } else if (phase == 6) {
+        eprintf("\x03Act 3   \x07P1 Victory   P{} Victory   \x04All-Win (No Draw)", tp);
+    } else {
+        eprintf("\x03Outcome Bypass   \x04P1: Active   P{}: Active   \x07Trig: Running", tp);
+    }
+
+    if (activePad == 1) {
+        printAt(10, "\x04Move Runner to Pad: \x07[1] Soft Defeat & Revive   \x04[2] Solo Victory P1   [3] Co-op Victory P{}", tp);
+    } else if (activePad == 2) {
+        printAt(10, "\x04Move Runner to Pad: [1] Soft Defeat & Revive   \x07[2] Solo Victory P1   \x04[3] Co-op Victory P{}", tp);
+    } else if (activePad == 3) {
+        printAt(10, "\x04Move Runner to Pad: [1] Soft Defeat & Revive   [2] Solo Victory P1   \x07[3] Co-op Victory P{}", tp);
+    } else {
+        printAt(10, "\x04Move Runner to Pad: [1] Soft Defeat & Revive   [2] Solo Victory P1   [3] Co-op Victory P{}", tp);
+    }
+
+    setcurpl(cp);
+    observe();
+}

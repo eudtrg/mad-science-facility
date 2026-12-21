@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-8","table":"orders","index":8,"name":"Attack","does":"Has no handler. A unit set to this number does nothing. This is the value used when right-clicking an enemy, and it is replaced with the units.dat Attack Unit Order when given to a unit","ends":"Does not end on its own","runs":"not processed"}

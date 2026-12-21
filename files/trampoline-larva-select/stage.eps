@@ -1,0 +1,634 @@
+// Map stage: unit layout, the two interactive scenes, key input,
+// HUD, P8 counters and the F12 self-test.
+import tech as T;
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const NEXT_UNIT = 0x628438;
+const OWNER_P1 = 0;
+const OWNER_P2 = 1;
+const HOLD_TICKS = 16;
+const FLASH_TICKS = 24;
+const RETRY_TICKS = 48;
+
+// Units
+const squad = EUDArray(6);
+const squadType = EUDArray(6);
+const startX = EUDArray(6);
+var scv = 0;
+var enemy = 0;
+var zerg0 = 0;
+var zerg1 = 0;
+
+// Scene flow
+var t = 0;
+var sceneId = 0;
+var phase = 0;
+var sceneState = 0;
+var selectHold = 0;
+var fireReq = 0;
+var fireDone = 0;
+var triggerRep = 0;
+var armTick = 0;
+
+// Counters
+var s1ForceSelected = 0;
+var s1MovedMax = 0;
+var liveMoved = 0;
+var sawEnemySel = 0;
+var s2Snatched = 0;
+var s2KillsMax = 0;
+var liveKills = 0;
+var s1MarkTicks = 0;
+var s2MarkTicks = 0;
+var tankHpAfterSelect = 0;
+var residualLarvaErr = 0;
+var intactSquad = 0;
+var resetCount = 0;
+var rowRestoreErr = 0;
+
+// Vanilla copies taken before the trampoline is installed
+const bkRow7 = EUDArray(3);
+const bkRow39 = EUDArray(3);
+const bkArr = EUDArray(5);
+
+// Keys: slot 0 = J, 1 = K, 2 = L, 3 = F12
+const keyPrev = EUDArray(4);
+const keyFlash = EUDArray(4);
+
+// Self-test
+var stressTick = 0;
+var stressFinalized = 0;
+var stressMask = 0;
+var stressMaxSel = 0;
+var stressDone = 0;
+var stressArmed12 = 0;
+var stressDblRej = 0;
+var stressRow3Ok = 0;
+const extra = EUDArray(6);
+const squad12 = EUDArray(12);
+const squad12Type = EUDArray(12);
+const squad12Hp = EUDArray(12);
+const singleArr = EUDArray(1);
+
+// ---------------------------------------------------------------- helpers
+
+function stressOn() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 1;
+    return 0;
+}
+
+function setPhase(p) {
+    phase = p;
+    sceneState = sceneId * 10 + p;
+}
+
+function boxLoc(x, y, r) {
+    setloc($L("Location 1"), x - r, y - r, x + r, y + r);
+}
+
+function spawnAt(uid, owner, x, y) {
+    boxLoc(x, y, 2);
+    const ptr = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == ptr) return 0;
+    return ptr;
+}
+
+function placeRevealer(x) {
+    boxLoc(x, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+}
+
+function fullHpOf(uid) {
+    if (uid == 0) return 40 * 256;
+    if (uid == 32) return 50 * 256;
+    return 150 * 256;
+}
+
+function scvAlive() {
+    if (T.isAliveUnit(scv) == 0) return 0;
+    if (wread(scv + 0x64) != 7) return 0;
+    if (bread(scv + 0x4C) != 0) return 0;
+    return 1;
+}
+
+function rowEquals(row, bk: EUDArray) {
+    const slot = T.S_BUTTON + row * 12;
+    if (dwread(slot) != bk[0]) return 0;
+    if (dwread(slot + 4) != bk[1]) return 0;
+    if (dwread(slot + 8) != bk[2]) return 0;
+    return 1;
+}
+
+function squadSelected() {
+    if (T.isArmed() != 0) return 0;
+    if (T.countSyncSel(0) != 6) return 0;
+    const rep = T.getSyncRep(0);
+    if (T.isAliveUnit(rep) == 0) return 0;
+    if (bread(rep + 0x4C) != 0) return 0;
+    return 1;
+}
+
+function isDown(u) {
+    if (u == 0) return 0;
+    if (T.isAliveUnit(u) == 0) return 1;
+    return 0;
+}
+
+// Marine, Marine, Firebat, Firebat, Siege Tank, Siege Tank in two columns.
+function spawnSquad(x0, x1) {
+    squad[0] = spawnAt(0, OWNER_P1, x0, 912);
+    squad[1] = spawnAt(0, OWNER_P1, x0, 960);
+    squad[2] = spawnAt(32, OWNER_P1, x0, 1008);
+    squad[3] = spawnAt(32, OWNER_P1, x1, 912);
+    squad[4] = spawnAt(5, OWNER_P1, x1, 960);
+    squad[5] = spawnAt(5, OWNER_P1, x1, 1008);
+    squadType[0] = 0;
+    squadType[1] = 0;
+    squadType[2] = 32;
+    squadType[3] = 32;
+    squadType[4] = 5;
+    squadType[5] = 5;
+}
+
+function recordStartX() {
+    for (var i = 0; i < 6; i += 1) {
+        const u = squad[i];
+        startX[i] = 0;
+        if (T.isAliveUnit(u) == 1) startX[i] = wread(u + 0x28);
+    }
+}
+
+// ---------------------------------------------------------------- keys
+
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (down != 0 && keyPrev[slot] == 0) {
+        hit = 1;
+        keyFlash[slot] = FLASH_TICKS;
+    }
+    keyPrev[slot] = down;
+    return hit;
+}
+
+function tickKeyFlash() {
+    for (var i = 0; i < 4; i += 1) {
+        if (keyFlash[i] > 0) keyFlash[i] = keyFlash[i] - 1;
+    }
+}
+
+function pressedSquadScene() {
+    const hit = keyPressed(0, VK_J);
+    if (stressOn() == 1) return 0;
+    return hit;
+}
+
+function pressedSnatchScene() {
+    const hit = keyPressed(1, VK_K);
+    if (stressOn() == 1) return 0;
+    return hit;
+}
+
+function pressedReset() {
+    const hit = keyPressed(2, VK_L);
+    if (stressOn() == 1) return 0;
+    return hit;
+}
+
+function pollStressKey() {
+    const hit = keyPressed(3, VK_F12);
+    if (hit == 0) return;
+    if (stressOn() == 1) return;
+    stressTick = 0;
+    stressFinalized = 0;
+    stressMask = 0;
+    stressMaxSel = 0;
+    stressDone = 0;
+    stressArmed12 = 0;
+    stressDblRej = 0;
+    stressRow3Ok = 0;
+    SetDeaths(P8, SetTo, 1, 219);
+}
+
+// ---------------------------------------------------------------- setup
+
+function startScene(id) {
+    RemoveUnit("Any unit", P2);
+    RemoveUnit(0, P1);
+    RemoveUnit(32, P1);
+    RemoveUnit(5, P1);
+    enemy = 0;
+    zerg0 = 0;
+    zerg1 = 0;
+    if (id == 1) {
+        RemoveUnit(7, P1);
+        scv = 0;
+    }
+    if (scvAlive() == 0) scv = spawnAt(7, OWNER_P1, 848, 960);
+
+    sceneId = id;
+    selectHold = 0;
+    fireReq = 0;
+    fireDone = 0;
+    triggerRep = 0;
+    liveMoved = 0;
+    liveKills = 0;
+    for (var i = 0; i < 6; i += 1) startX[i] = 0;
+    setPhase(0);
+
+    if (id == 1) {
+        spawnSquad(896, 944);
+    } else {
+        spawnSquad(1064, 1104);
+        enemy = spawnAt(39, OWNER_P2, 1176, 960);
+        if (T.isAliveUnit(enemy) == 1) {
+            dwwrite(enemy + 0xDC, dwread(enemy + 0xDC) | 0x04000000);
+        }
+    }
+}
+
+function initStage() {
+    for (var i = 0; i < 3; i += 1) {
+        bkRow7[i] = dwread(T.S_BUTTON + 7 * 12 + i * 4);
+        bkRow39[i] = dwread(T.S_BUTTON + 39 * 12 + i * 4);
+    }
+    for (var j = 0; j < 5; j += 1) {
+        bkArr[j] = dwread(T.ARR_LARVA + j * 4);
+    }
+
+    placeRevealer(864);
+    placeRevealer(1024);
+    placeRevealer(1184);
+
+    boxLoc(1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+
+    startScene(1);
+}
+
+function resetStage() {
+    resetCount += 1;
+    startScene(1);
+}
+
+// ---------------------------------------------------------------- select handshake
+
+function shouldFireSelect() {
+    if (stressOn() == 1) return 0;
+    if (fireReq == 1 && fireDone == 0) return 1;
+    return 0;
+}
+
+function getTriggerRep() {
+    return triggerRep;
+}
+
+function beginSelect() {
+    fireDone = 1;
+    fireReq = 0;
+    armTick = t;
+}
+
+function finishSelect() {
+    if (stressOn() == 1) return;
+    if (fireDone == 0) return;
+    if (sceneId == 1) s1MarkTicks = t - armTick;
+    else if (sceneId == 2) s2MarkTicks = t - armTick;
+    const tank = squad[4];
+    if (T.isAliveUnit(tank) == 1) tankHpAfterSelect = dwread(tank + 0x08) / 256;
+}
+
+// ---------------------------------------------------------------- scenes
+
+function releaseEnemy() {
+    if (T.isAliveUnit(enemy) == 1) {
+        dwwrite(enemy + 0xDC, dwread(enemy + 0xDC) & 0xFBFFFFFF);
+        dwwrite(enemy + 0x08, 160 * 256);
+        bwrite(enemy + 0x54, 0);
+        bwrite(enemy + 0x4D, 2);
+    }
+    zerg0 = spawnAt(37, OWNER_P2, 1232, 932);
+    zerg1 = spawnAt(37, OWNER_P2, 1232, 988);
+}
+
+function checkSelectResult() {
+    if (squadSelected() == 1) {
+        if (sceneId == 1) {
+            s1ForceSelected = 1;
+            setPhase(2);
+        } else {
+            s2Snatched = 1;
+            setPhase(2);
+            releaseEnemy();
+        }
+        return;
+    }
+    // Selection never arrived: let the player try again.
+    if (T.isArmed() == 0 && t > armTick + RETRY_TICKS) {
+        fireDone = 0;
+        fireReq = 0;
+        selectHold = 0;
+        setPhase(0);
+    }
+}
+
+function stepHold(target, held) {
+    if (fireDone == 1) {
+        checkSelectResult();
+        return;
+    }
+    if (held == 0) {
+        selectHold = 0;
+        fireReq = 0;
+        setPhase(0);
+        return;
+    }
+    if (selectHold < HOLD_TICKS) selectHold += 1;
+    if (selectHold == HOLD_TICKS && fireReq == 0) {
+        if (sceneId == 1) recordStartX();
+        triggerRep = target;
+        fireReq = 1;
+    }
+}
+
+function updateScene1() {
+    if (phase == 0) {
+        if (scv != 0 && T.getSyncRep(0) == scv && T.countSyncSel(0) == 1) {
+            selectHold = 0;
+            setPhase(1);
+        }
+    } else if (phase == 1) {
+        var held = 0;
+        if (scv != 0 && T.getSyncRep(0) == scv) held = 1;
+        stepHold(scv, held);
+    } else if (phase == 2) {
+        var movedCnt = 0;
+        for (var i = 0; i < 6; i += 1) {
+            const u = squad[i];
+            if (T.isAliveUnit(u) == 1) {
+                if (wread(u + 0x28) >= startX[i] + 80) movedCnt += 1;
+            }
+        }
+        liveMoved = movedCnt;
+        if (movedCnt > s1MovedMax) s1MovedMax = movedCnt;
+        if (movedCnt == 6) setPhase(3);
+    }
+}
+
+function enemyHeld() {
+    if (T.isAliveUnit(enemy) == 0) return 0;
+    if (T.getSyncRep(0) != enemy) return 0;
+    if (bread(enemy + 0x4C) != 1) return 0;
+    return 1;
+}
+
+function updateScene2() {
+    if (phase <= 1) {
+        if (T.isAliveUnit(enemy) == 1) {
+            bwrite(enemy + 0x4D, 107);
+            bwrite(enemy + 0x54, 80);
+        }
+    }
+
+    if (phase == 0) {
+        if (enemyHeld() == 1) {
+            sawEnemySel = 1;
+            selectHold = 0;
+            setPhase(1);
+        }
+    } else if (phase == 1) {
+        stepHold(enemy, enemyHeld());
+    } else if (phase == 2) {
+        const kills = isDown(enemy) + isDown(zerg0) + isDown(zerg1);
+        liveKills = kills;
+        if (kills > s2KillsMax) s2KillsMax = kills;
+        if (kills >= 2) setPhase(3);
+    }
+}
+
+function checkInvariants() {
+    if (T.isArmed() != 0) return;
+    if (rowEquals(7, bkRow7) == 0) rowRestoreErr += 1;
+    if (rowEquals(39, bkRow39) == 0) rowRestoreErr += 1;
+
+    var intact = 0;
+    for (var i = 0; i < 6; i += 1) {
+        const u = squad[i];
+        if (T.isAliveUnit(u) == 1) {
+            const ty = wread(u + 0x64);
+            if (ty == T.LARVA_UID) residualLarvaErr += 1;
+            if (ty == squadType[i]) intact += 1;
+        }
+    }
+    intactSquad = intact;
+}
+
+// ---------------------------------------------------------------- F12 self-test
+
+function fillSlot(idx, u, uid) {
+    squad12[idx] = u;
+    squad12Type[idx] = uid;
+    squad12Hp[idx] = fullHpOf(uid);
+}
+
+function unitsClean() {
+    for (var i = 0; i < 12; i += 1) {
+        const u = squad12[i];
+        if (T.isAliveUnit(u) == 0) return 0;
+        if (wread(u + 0x64) != squad12Type[i]) return 0;
+        if (dwread(u + 0x08) != squad12Hp[i]) return 0;
+        if (dwread(u + 0x80) != 0) return 0;
+    }
+    return 1;
+}
+
+function larvaCount12() {
+    var c = 0;
+    for (var i = 0; i < 12; i += 1) {
+        const u = squad12[i];
+        if (T.isAliveUnit(u) == 1) {
+            if (wread(u + 0x64) == T.LARVA_UID) c += 1;
+        }
+    }
+    return c;
+}
+
+function stressGuards() {
+    singleArr[0] = squad[0];
+    var rej = 0;
+    if (T.armForceSelect(8, 7, scv, squad, 6) == 0) rej += 1;
+    if (T.armForceSelect(0, 250, scv, squad, 6) == 0) rej += 1;
+    if (T.armForceSelect(0, 7, 0, squad, 6) == 0) rej += 1;
+    if (T.armForceSelect(0, 7, scv, squad, 0) == 0) rej += 1;
+    if (T.armForceSelect(0, 7, scv, squad, 13) == 0) rej += 1;
+    if (T.armForceSelect(0, 244, scv, squad, 6) == 0) rej += 1;
+    if (T.armForceSelect(0, 0, scv, singleArr, 1) == 0) rej += 1;
+    if (T.countSyncSel(8) == 0) rej += 1;
+    if (rej == 8) stressMask = stressMask | 1;
+}
+
+function stressSpawnExtra() {
+    extra[0] = spawnAt(0, OWNER_P1, 768, 912);
+    extra[1] = spawnAt(0, OWNER_P1, 768, 960);
+    extra[2] = spawnAt(32, OWNER_P1, 768, 1008);
+    extra[3] = spawnAt(32, OWNER_P1, 808, 912);
+    extra[4] = spawnAt(5, OWNER_P1, 808, 1008);
+    extra[5] = spawnAt(5, OWNER_P1, 848, 904);
+    for (var i = 0; i < 6; i += 1) {
+        fillSlot(i, squad[i], squadType[i]);
+        fillSlot(i + 6, extra[i], squadType[i]);
+    }
+}
+
+function stressCapacity() {
+    const cnt12 = T.countSyncSel(0);
+    if (cnt12 > stressMaxSel) stressMaxSel = cnt12;
+    if (stressArmed12 == 12 && stressDblRej == 0 && stressRow3Ok == 1) {
+        if (cnt12 == 12 && unitsClean() == 1) stressMask = stressMask | 2;
+    }
+}
+
+function stressCycles() {
+    var mism = 0;
+    var testRow = 39;
+    for (var c = 0; c < 10; c += 1) {
+        if (testRow == 7) testRow = 39;
+        else testRow = 7;
+        if (T.armForceSelect(0, testRow, scv, squad12, 12) != 12) mism += 1;
+        T.tickRestore();
+        if (rowEquals(7, bkRow7) == 0) mism += 1;
+        if (rowEquals(39, bkRow39) == 0) mism += 1;
+        if (unitsClean() == 0) mism += 1;
+    }
+
+    for (var i = 0; i < 5; i += 1) {
+        dwwrite(T.ARR_LARVA + i * 4, bkArr[i]);
+    }
+    for (var j = 0; j < 5; j += 1) {
+        if (dwread(T.ARR_LARVA + j * 4) != bkArr[j]) mism += 1;
+    }
+    T.initTrampoline();
+    if (dwread(T.ARR_LARVA + 4) != T.ACT_SELECT_LARVA) mism += 1;
+
+    if (mism == 0) stressMask = stressMask | 4;
+}
+
+function stressTeardown() {
+    var bad = 0;
+    if (rowEquals(7, bkRow7) == 0) bad += 1;
+    if (rowEquals(39, bkRow39) == 0) bad += 1;
+    if (T.isArmed() != 0) bad += 1;
+    if (larvaCount12() != 0) bad += 1;
+    if (bad == 0) stressMask = stressMask | 8;
+}
+
+function tickStress() {
+    if (stressFinalized == 1) return;
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        stressGuards();
+        stressSpawnExtra();
+    } else if (stressTick == 2) {
+        stressArmed12 = T.armForceSelect(0, 7, scv, squad12, 12);
+        stressDblRej = T.armForceSelect(0, 7, scv, squad12, 6);
+    } else if (stressTick == 3) {
+        // The restore already ran at the top of this tick.
+        stressRow3Ok = rowEquals(7, bkRow7);
+    } else if (stressTick >= 5) {
+        const cntNow = T.countSyncSel(0);
+        if (cntNow > stressMaxSel) stressMaxSel = cntNow;
+        if (cntNow == 12 || stressTick >= 24) {
+            stressCapacity();
+            stressCycles();
+            stressTeardown();
+            if (stressMask == 15) stressDone = 1;
+            stressFinalized = 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- per tick
+
+function updateStage() {
+    t += 1;
+    tickKeyFlash();
+    pollStressKey();
+    if (stressOn() == 1) {
+        tickStress();
+        return;
+    }
+    if (sceneId == 1) updateScene1();
+    else if (sceneId == 2) updateScene2();
+    checkInvariants();
+}
+
+// ---------------------------------------------------------------- counters and HUD
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, s1ForceSelected, 201);
+    SetDeaths(P8, SetTo, s1MovedMax, 202);
+    SetDeaths(P8, SetTo, sawEnemySel, 203);
+    SetDeaths(P8, SetTo, s2Snatched, 204);
+    SetDeaths(P8, SetTo, s2KillsMax, 205);
+    SetDeaths(P8, SetTo, sceneState, 206);
+    SetDeaths(P8, SetTo, s1MarkTicks, 207);
+    SetDeaths(P8, SetTo, s2MarkTicks, 208);
+    SetDeaths(P8, SetTo, tankHpAfterSelect, 209);
+    SetDeaths(P8, SetTo, residualLarvaErr, 210);
+    SetDeaths(P8, SetTo, intactSquad, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressMaxSel, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, rowRestoreErr, 216);
+}
+
+function litKey() {
+    if (keyFlash[0] > 0) return 1;
+    if (keyFlash[1] > 0) return 2;
+    if (keyFlash[2] > 0) return 3;
+    return sceneId;
+}
+
+function drawStatus() {
+    if (sceneId == 1) {
+        if (phase == 0) eprintf("\x03[Force Select]   \x04Click the SCV on the left");
+        else if (phase == 1) eprintf("\x03[Force Select]   \x07SCV Selected   \x04Arming 6-Unit Select (\x07{}\x04/16)", selectHold);
+        else if (phase == 2) eprintf("\x03[Force Select]   \x076 Mixed Selected   \x04Right-click east to move   \x04Moved:\x07{}/6", liveMoved);
+        else eprintf("\x03[Force Select]   \x07Moved:\x04{}/6   \x04Tank HP:\x07{}   \x04Press [K] for Enemy Recapture", liveMoved, tankHpAfterSelect);
+    } else {
+        if (phase == 0) eprintf("\x03[Enemy Recapture]   \x04Click the enemy Ultralisk on the right");
+        else if (phase == 1) eprintf("\x03[Enemy Recapture]   \x07Enemy Selected   \x04Snatching back (\x07{}\x04/16)", selectHold);
+        else if (phase == 2) eprintf("\x03[Enemy Recapture]   \x07Squad Recaptured   \x04Right-click enemy to attack   \x04Kills:\x07{}/3", liveKills);
+        else eprintf("\x03[Enemy Recapture]   \x07Recaptured 6/6   \x04Kills:\x07{}/3   \x04Press [L] to reset", liveKills);
+    }
+}
+
+function drawKeyBar() {
+    const lit = litKey();
+    if (lit == 1) printAt(10, "\x07[J] 6-Unit Select   \x04[K] Enemy Recapture   [L] Reset   \x03| Mouse: Click / Right-Click");
+    else if (lit == 2) printAt(10, "\x04[J] 6-Unit Select   \x07[K] Enemy Recapture   \x04[L] Reset   \x03| Mouse: Click / Right-Click");
+    else if (lit == 3) printAt(10, "\x04[J] 6-Unit Select   [K] Enemy Recapture   \x07[L] Reset   \x03| Mouse: Click / Right-Click");
+    else printAt(10, "\x04[J] 6-Unit Select   [K] Enemy Recapture   [L] Reset   \x03| Mouse: Click / Right-Click");
+}
+
+function drawHud() {
+    observe();
+    if (stressOn() == 1) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    drawStatus();
+    drawKeyBar();
+    setcurpl(cp);
+}

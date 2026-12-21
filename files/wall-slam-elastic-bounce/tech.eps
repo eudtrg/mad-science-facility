@@ -1,0 +1,155 @@
+// Engine-native 2D glide helpers.
+// Constant-velocity launch, wall-impact detection, rectangle reflection,
+// wall-slam impact and clean normal-walk restoration.
+// Only per-unit fields are touched; no global data tables are written.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+const DUMMY_TARGET_XY = 16;
+const DEFAULT_TOP_SPEED = 0x2000;
+const ORDER_HOLD = 0x6B;
+
+const WALL_BOT = 1;
+const WALL_RIGHT = 2;
+const WALL_TOP = 4;
+const WALL_LEFT = 8;
+
+// 1 when u points at a live unit slot, else 0.
+// Range checks come first so no field is read from an invalid pointer.
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Puts the unit into native constant-velocity glide along (vx, vy).
+// speed is the vector length in 1/256 px per frame.
+function launchVector(u, speed, vx, vy) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (speed == 0) return 0;
+
+    if (bread(u + 0x4D) != ORDER_HOLD) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x85, 0);
+        bwrite(u + 0x4D, ORDER_HOLD);
+    }
+
+    var topSpd = DEFAULT_TOP_SPEED;
+    if (speed > DEFAULT_TOP_SPEED) topSpd = speed;
+
+    bwrite(u + 0x27, 3);
+    bwrite(u + 0x22, 1);
+    wwrite(u + 0x48, 0);
+    dwwrite(u + 0x34, topSpd);
+    wwrite(u + 0x10, DUMMY_TARGET_XY);
+    wwrite(u + 0x12, DUMMY_TARGET_XY);
+    wwrite(u + 0x18, DUMMY_TARGET_XY);
+    wwrite(u + 0x1A, DUMMY_TARGET_XY);
+    bwrite(u + 0x23, 0);
+    bwrite(u + 0x4A, 0);
+    dwwrite(u + 0x38, speed);
+    dwwrite(u + 0x3C, speed);
+    dwwrite(u + 0x40, vx);
+    dwwrite(u + 0x44, vy);
+    bwrite(u + 0x20, (bread(u + 0x20) & 0x08) | 0x06);
+    bwrite(u + 0x97, 0x09);
+    return 1;
+}
+
+// The engine zeroes current speed when the glide is blocked by a wall.
+function isWallImpact(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (dwread(u + 0x38) == 0) return 1;
+    return 0;
+}
+
+// Decides which wall(s) of the clear rectangle were struck.
+// dirX / dirY: 1 = moving right / down, 0 = moving left / up.
+// Returns a mask of WALL_* bits; near-equal distances near a corner set both.
+function reflectRectFlags(u, dirX, dirY, leftX, topY, rightX, botY) {
+    if (isAliveUnit(u) == 0) return 0;
+
+    const px = wread(u + 0x28);
+    const py = wread(u + 0x2A);
+
+    var dX = 0;
+    if (dirX == 1) {
+        if (px < rightX) dX = rightX - px;
+    } else {
+        if (px > leftX) dX = px - leftX;
+    }
+
+    var dY = 0;
+    if (dirY == 1) {
+        if (py < botY) dY = botY - py;
+    } else {
+        if (py > topY) dY = py - topY;
+    }
+
+    var hitMask = 0;
+    if (dX <= dY + 12 && dY <= dX + 12 && dX <= 28 && dY <= 28) {
+        if (dirX == 1) hitMask |= WALL_RIGHT;
+        else hitMask |= WALL_LEFT;
+        if (dirY == 1) hitMask |= WALL_BOT;
+        else hitMask |= WALL_TOP;
+    } else if (dX < dY) {
+        if (dirX == 1) hitMask |= WALL_RIGHT;
+        else hitMask |= WALL_LEFT;
+    } else {
+        if (dirY == 1) hitMask |= WALL_BOT;
+        else hitMask |= WALL_TOP;
+    }
+    return hitMask;
+}
+
+// Halts glide motion and parks the move targets on the current position.
+function stopPhysics(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x20, 0);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    const posXY = dwread(u + 0x28);
+    dwwrite(u + 0x10, posXY);
+    dwwrite(u + 0x18, posXY);
+    return 1;
+}
+
+// Returns the unit to its stock movement profile so normal orders work again.
+function restoreNormal(u, origMoveType, origTurn, origAccel, origTopSpd) {
+    if (isAliveUnit(u) == 0) return 0;
+    var safeTurn = 1;
+    if (origTurn != 0) safeTurn = origTurn;
+    bwrite(u + 0x27, origMoveType);
+    bwrite(u + 0x22, safeTurn);
+    wwrite(u + 0x48, origAccel);
+    dwwrite(u + 0x34, origTopSpd);
+    stopPhysics(u);
+    bwrite(u + 0x97, 0x0B);
+    return 1;
+}
+
+// Wall-slam: restore stock movement, apply burst damage, then stun.
+// HP never drops below 1 so the unit stays alive.
+function applyWallSlam(u, origMoveType, origTurn, origAccel, origTopSpd, shieldDmg, hpDmg, stunTicks) {
+    if (isAliveUnit(u) == 0) return 0;
+    restoreNormal(u, origMoveType, origTurn, origAccel, origTopSpd);
+
+    const sDmg256 = shieldDmg * 256;
+    const curS = dwread(u + 0x60);
+    if (curS > sDmg256) dwwrite(u + 0x60, curS - sDmg256);
+    else dwwrite(u + 0x60, 0);
+
+    const hDmg256 = hpDmg * 256;
+    const curH = dwread(u + 0x08);
+    if (curH > hDmg256 + 256) dwwrite(u + 0x08, curH - hDmg256);
+    else dwwrite(u + 0x08, 256);
+
+    bwrite(u + 0x117, stunTicks);
+    return 1;
+}

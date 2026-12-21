@@ -1,0 +1,164 @@
+// 같은 P1 저글링이 발업, 아드레날린을 받았는지 CUnit 비트와 속도로 읽어 확인한다. 메모리 쓰기는 없다.
+// 맵 준비는 build_thg2_split.py가 한다: THG2 저글링 6기, PUPx P1 업그레이드 27, 28 시작 1 최대 1, UNIT 저글링 4기.
+// 맵 로더가 THG2 -> PUPx -> UNIT 순서로 돌아서 THG2 저글링만 두 비트 없이 태어나고, 게임 내내 그대로 남는다.
+
+const CUNIT_BASE   = 0x59CCA8; // CUnit 1700칸 시작
+const CUNIT_END    = 0x6283E8; // CUnit 1700칸 끝
+const CUNIT_STRIDE = 336;
+const FIRST_ACTIVE = 0x628430; // 활성 유닛 목록 머리
+const MAX_UNITS    = 1700;
+
+const UPG_AVAIL  = 0x58D088; // 업그레이드 최대 레벨, 플레이어당 46칸 (업그레이드 0..45)
+const UPG_RES    = 0x58D2B0; // 업그레이드 현재 레벨, 플레이어당 46칸
+const UPG_STRIDE = 46;
+const UPG_SPEED   = 27; // Metabolic Boost
+const UPG_ADRENAL = 28; // Adrenal Glands
+
+const FLAG_SPEED_UPG    = 0x10000000; // CUnit+0xDC: 이동 속도 업그레이드를 받고 태어남
+const FLAG_COOLDOWN_UPG = 0x20000000; // CUnit+0xDC: 공격 속도 업그레이드를 받고 태어남
+const FLAG_BURROWED     = 0x10;
+const FLAG_IN_TRANSPORT = 0x40;
+
+const UID_ZERGLING = 37;
+
+function isUnitPtr(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function hasSpeedUpgradeBit(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_SPEED_UPG) != 0) return 1;
+    return 0;
+}
+
+function hasCooldownUpgradeBit(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_COOLDOWN_UPG) != 0) return 1;
+    return 0;
+}
+
+// 0 = 둘 다 없음, 1 = 이동 속도만, 2 = 공격 속도만, 3 = 둘 다
+function getUpgradeBitPair(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    const flags = dwread(u + 0xDC);
+    var pair = 0;
+    if ((flags & FLAG_SPEED_UPG) != 0) pair += 1;
+    if ((flags & FLAG_COOLDOWN_UPG) != 0) pair += 2;
+    return pair;
+}
+
+function isBurrowed(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_BURROWED) != 0) return 1;
+    return 0;
+}
+
+function isInTransport(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) != 0) return 1;
+    return 0;
+}
+
+// 1/256 픽셀 단위 최고 속도. 인스네어가 걸리고 풀릴 때만 다시 계산된다
+function getTopSpeed(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    return dwread(u + 0x34);
+}
+
+// 인스네어 남은 시간, 8프레임마다 1씩 준다 (걸리면 75)
+function getEnsnareTimer(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    return bread(u + 0x116);
+}
+
+function getGroundCooldown(u) {
+    if (isUnitPtr(u) == 0) return 0;
+    return bread(u + 0x55);
+}
+
+// 그 플레이어의 발업, 아드레날린이 현재 1, 최대 1이면 1. 연구 완료 처리가 다시 돌 수 없는 상태다
+function isPupxLocked(playerId) {
+    if (playerId >= 12) return 0;
+    const base = playerId * UPG_STRIDE;
+    if (bread(UPG_RES + base + UPG_SPEED) != 1) return 0;
+    if (bread(UPG_RES + base + UPG_ADRENAL) != 1) return 0;
+    if (bread(UPG_AVAIL + base + UPG_SPEED) != 1) return 0;
+    if (bread(UPG_AVAIL + base + UPG_ADRENAL) != 1) return 0;
+    return 1;
+}
+
+function isP1Zergling(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4C) != 0) return 0;
+    if (wread(u + 0x64) != UID_ZERGLING) return 0;
+    return 1;
+}
+
+// 같은 P1 저글링인데 thg2Unit은 두 비트가 없고 unitChunkUnit은 둘 다 있으며 더 빠르면 1
+function isSplitPair(thg2Unit, unitChunkUnit) {
+    if (isP1Zergling(thg2Unit) == 0) return 0;
+    if (isP1Zergling(unitChunkUnit) == 0) return 0;
+    if (isPupxLocked(0) == 0) return 0;
+    if (getUpgradeBitPair(thg2Unit) != 0) return 0;
+    if (getUpgradeBitPair(unitChunkUnit) != 3) return 0;
+    if (getTopSpeed(unitChunkUnit) <= getTopSpeed(thg2Unit)) return 0;
+    return 1;
+}
+
+// arr를 x 오름차순으로 유지하며 u를 끼운다. 꽉 찼으면 맨 오른쪽보다 왼쪽일 때만 넣는다
+function insertByX(arr, count, maxCount, u) {
+    const out = EUDArray.cast(arr);
+    const x = wread(u + 0x28);
+    var i = count;
+    if (count >= maxCount) {
+        if (wread(out[maxCount - 1] + 0x28) <= x) return count;
+        i = maxCount - 1;
+    }
+    while (i > 0) {
+        var prev = out[i - 1];
+        if (wread(prev + 0x28) <= x) break;
+        out[i] = prev;
+        i -= 1;
+    }
+    out[i] = u;
+    if (count < maxCount) return count + 1;
+    return count;
+}
+
+// 맵이 깔아 둔 P1 저글링을 처음 y로 나눠 담는다. splitY 위는 THG2 줄, 아래는 UNIT 줄이다.
+// 프레임 0에 부른다. 반환값은 THG2 수 * 256 + UNIT 수
+function collectPreplacedZerglings(thg2Arr, maxThg2, unitArr, maxUnit, splitY) {
+    const outThg2 = EUDArray.cast(thg2Arr);
+    const outUnit = EUDArray.cast(unitArr);
+    for (var k = 0; k < maxThg2; k++) {
+        outThg2[k] = 0;
+    }
+    for (var m = 0; m < maxUnit; m++) {
+        outUnit[m] = 0;
+    }
+
+    var thg2Count = 0;
+    var unitCount = 0;
+    var u = dwread(FIRST_ACTIVE);
+    for (var n = 0; n < MAX_UNITS; n++) {
+        if (isUnitPtr(u) == 0) break;
+        if (bread(u + 0x4C) == 0 && wread(u + 0x64) == UID_ZERGLING) {
+            if (wread(u + 0x2A) < splitY) {
+                thg2Count = insertByX(outThg2, thg2Count, maxThg2, u);
+            } else {
+                unitCount = insertByX(outUnit, unitCount, maxUnit, u);
+            }
+        }
+        u = dwread(u + 0x04);
+    }
+    return thg2Count * 256 + unitCount;
+}

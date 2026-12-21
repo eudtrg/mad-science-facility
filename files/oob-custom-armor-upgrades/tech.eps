@@ -1,0 +1,98 @@
+// oob-custom-armor-upgrades: 방어력 업그레이드 3중 배열 정합 커스텀 아이콘과 라벨 및 510 방어
+//
+// 사용 순서:
+//   1) initCustomArmor(uid, u, iconId, lblId)
+//      - 읽기 0회인 upgrades.dat[9](0x655BFC)에 아이콘, upgrades.dat[11](0x655B3C)에 라벨 선기록
+//      - 이후 units.dat[25][uid](0x6635D0)에 범위 밖 번호 u(126..155) 기록
+//   2) setCustomArmorLv(p, u, lv) 또는 setUnitCustomArmorLv(uid, p, u, lv)
+//      - 미사용 브루드워 업그레이드 칸(0x58F2FE + 15*p + u)에 0..255 방어 단계 기록 및 상태창 갱신
+//
+// 인원별 안전 대역:
+//   - 6인 이하(P1..P6): u = 136..149 (14종, P7..P12 미사용 칸 점유)
+//   - 5인 이하(P1..P5): u = 126..140 (15종, 중립 칸 미접촉)
+//   - 1인(P1):          u = 126..155 (30종)
+
+const UPG_RACE_ADDR       = 0x655BFC; // upgrades.dat[9] (61B, 엔진 읽기 0회 -> 커스텀 방어 아이콘)
+const UPG_BW_ADDR         = 0x655B3C; // upgrades.dat[11] (61B, 엔진 읽기 0회 -> 커스텀 방어 라벨)
+const UNIT_ARMOR_UPG_ADDR = 0x6635D0; // units.dat[25] (유닛별 방어 업그레이드 번호)
+const BW_UPG_BASE         = 0x58F2FE; // 브루드워 업그레이드 단계 기저 (0x58F2FE + 15*p + u)
+const IS_EXPANSION_ADDR   = 0x58F440; // 확장팩 여부 (울트라/토라스크 +2 가산 판정)
+const UI_REFRESH_ADDR     = 0x59723C; // 선택 상태창 뱃지/아이콘 즉시 갱신 플래그
+
+const OOB_MIN      = 126;
+const OOB_MAX      = 155;
+const MAX_ICON_ID  = 389;  // 390 이상은 상태창 아틀라스 색인 범위 초과 크래시 유발
+const MIN_LABEL_ID = 1;
+const MAX_LABEL_ID = 1539;
+const MAX_PLAYERS  = 6;    // 엄격 무충돌 최대 인원 6인 (p = 0..5)
+const MAX_SLOT_OFF = 224;  // 15*p + u <= 224 (0x58F3DE 이하 유지, 중립 60번 및 연구중 표 침범 차단)
+
+// 커스텀 방어 아이콘 갱신 (0..389 가드)
+function setCustomArmorIcon(u, iconId) {
+    if (u < OOB_MIN || u > OOB_MAX) return 0;
+    if (iconId > MAX_ICON_ID) return 0;
+    const off = (u - OOB_MIN) * 2;
+    wwrite(UPG_RACE_ADDR + off, iconId);
+    bwrite(UI_REFRESH_ADDR, 1);
+    return 1;
+}
+
+// 커스텀 방어 라벨 갱신 (1..1539 가드)
+function setCustomArmorLabel(u, lblId) {
+    if (u < OOB_MIN || u > OOB_MAX) return 0;
+    if (lblId < MIN_LABEL_ID || lblId > MAX_LABEL_ID) return 0;
+    const off = (u - OOB_MIN) * 2;
+    wwrite(UPG_BW_ADDR + off, lblId);
+    bwrite(UI_REFRESH_ADDR, 1);
+    return 1;
+}
+
+// 커스텀 방어 업그레이드 초기 연결: 반드시 아이콘 선기록 후 units.dat[25] 기록
+function initCustomArmor(uid, u, iconId, lblId) {
+    if (uid >= 228) return 0;
+    if (u < OOB_MIN || u > OOB_MAX) return 0;
+    if (iconId > MAX_ICON_ID) return 0;
+    if (lblId < MIN_LABEL_ID || lblId > MAX_LABEL_ID) return 0;
+
+    const off = (u - OOB_MIN) * 2;
+    wwrite(UPG_RACE_ADDR + off, iconId);
+    wwrite(UPG_BW_ADDR + off, lblId);
+    bwrite(UNIT_ARMOR_UPG_ADDR + uid, u);
+    bwrite(UI_REFRESH_ADDR, 1);
+    return 1;
+}
+
+// 플레이어별 커스텀 방어 단계 기록 (p = 0..5, lv = 0..255)
+function setCustomArmorLv(p, u, lv) {
+    if (p >= MAX_PLAYERS) return 0;
+    if (u < OOB_MIN || u > OOB_MAX) return 0;
+    if (15 * p + u > MAX_SLOT_OFF) return 0;
+    if (lv > 255) return 0;
+
+    bwrite(BW_UPG_BASE + 15 * p + u, lv);
+    bwrite(UI_REFRESH_ADDR, 1);
+    return 1;
+}
+
+// 울트라리스크(39)/토라스크(48) 확장팩 +2 8비트 래핑(254->0) 방지 포함 단계 기록
+function setUnitCustomArmorLv(uid, p, u, lv) {
+    if (uid >= 228) return 0;
+    var safeLv = lv;
+    if ((uid == 39 || uid == 48) && safeLv > 253 && bread(IS_EXPANSION_ADDR) != 0) {
+        safeLv = 253;
+    }
+    return setCustomArmorLv(p, u, safeLv);
+}
+
+// 현재 플레이어의 커스텀 방어 단계 조회
+function getCustomArmorLv(p, u) {
+    if (p >= MAX_PLAYERS || u < OOB_MIN || u > OOB_MAX) return 0;
+    if (15 * p + u > MAX_SLOT_OFF) return 0;
+    return bread(BW_UPG_BASE + 15 * p + u);
+}
+
+// 현재 슬롯의 커스텀 방어 아이콘 번호 조회
+function getCustomArmorIcon(u) {
+    if (u < OOB_MIN || u > OOB_MAX) return 0;
+    return wread(UPG_RACE_ADDR + (u - OOB_MIN) * 2);
+}

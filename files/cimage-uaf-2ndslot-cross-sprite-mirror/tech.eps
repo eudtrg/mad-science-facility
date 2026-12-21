@@ -1,0 +1,171 @@
+// cimage-uaf-2ndslot-cross-sprite-mirror: Full-color HD+SD cross-sprite CImage mirror
+// Uses a 0-tick DAT bracket with Script 151 (imgulnextid 0,42) + draw_func=17 warp-flash timer
+// to attach full-color unit graphics (I#38 Mutalisk / I#243 Wraith) with followmaingraphic (275),
+// self-free only the trap main image into freelist slot 2, and hijack slot 2 for 0-loop 60fps mirroring.
+
+const CUNIT_BASE, CUNIT_END, CUNIT_STRIDE, NEXT_UNIT = 0x59CCA8, 0x6283E8, 336, 0x628438;
+
+const SPRITES_IMG_BASE  = 0x666160; // sprites.dat[0]  (u16 x 517)
+const IMAGES_FULL_BASE  = 0x66D4D8; // images.dat[3]   (u8  x 999)
+const IMAGES_DRAW_BASE  = 0x669E28; // images.dat[5]   (u8  x 999)
+const IMAGES_ISC_BASE   = 0x66EC48; // images.dat[7]   (u32 x 999)
+const UNITS_CIDLE_BASE  = 0x662EA0; // units.dat[12]   (u8  x 228)
+const UNITS_HIDLE_BASE  = 0x662268; // units.dat[13]   (u8  x 228)
+const UNITS_RET_BASE    = 0x664898; // units.dat[14]   (u8  x 228)
+const WEAPONS_REM_BASE  = 0x657040; // weapons.dat[9]  (u8  x 130)
+const FLINGY_SPD_BASE   = 0x6C9EF8; // flingy.dat[1]   (u32 x 209)
+const FLINGY_TURN_BASE  = 0x6C9E20; // flingy.dat[4]   (u8  x 209)
+
+const UID_WRAITH, UID_MUTALISK, UID_SCOUT, UID_REVEALER = 8, 43, 70, 101;
+const SPR_MUTALISK, SPR_WRAITH = 151, 238;
+const IMG_MUTA_TRAP, IMG_MUTA_MAIN     = 37, 38;   // imgulnextid: 37+1 = I#38 (full-color Mutalisk)
+const IMG_WRAITH_TRAP, IMG_WRAITH_MAIN = 242, 243; // imgulnextid: 242+1 = I#243 (full-color Wraith)
+const IMG_DEATH_SPARK                  = 214;      // spawned by Script 151 Death (imgol 214,0,0)
+
+const ISC_WARP_TRAP, ISC_FOLLOW_MAIN = 151, 275;   // 151: imgulnextid/wait3 end; 275: followmaingraphic
+const ISC_SPARK_FAST, ISC_SPARK_ORIG = 250, 143;   // 250: playfram 0; wait 2; end (1 tick before wait 3)
+const ISC_MUTA_TRAP_ORG, ISC_MUTA_MAIN_ORG = 22, 23;
+const ISC_WRA_TRAP_ORG, ISC_WRA_MAIN_ORG   = 80, 82;
+
+const DRAW_NORMAL, DRAW_WARP_TIMER = 0, 17;
+const ORD_GUARD, ORD_ATTACK, ORD_NOTHING = 2, 10, 23;
+
+const WPN_ANTIMATTER, FLG_ANTIMATTER = 74, 154;
+const WPN_REM_ORIG, WPN_REM_LONG     = 30, 255;
+const FLG_SPD_ORIG, FLG_SPD_SLOW     = 8533, 1400;
+const FLG_TURN_ORIG, FLG_TURN_WIDE   = 13, 10;
+
+const UNIT_LIMIT, SPRITE_LIMIT, IMAGE_LIMIT = 228, 517, 999;
+
+// Bounds, stride alignment, and liveness guard for CUnit pointer
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Detect warp-flash timer signal (CUnit+0x4F bit 0) set on Frame D when Script 151 enters Death
+function isAnchorWarpSignaled(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((bread(u + 0x4F) & 1) != 0) ? 1 : 0;
+}
+
+// Confirm anchor host survived main-image end cleanly in Order 23 with warp signal latched
+function isAnchorReleased(u) {
+    if (isUnitAlive(u) == 0 || bread(u + 0x4D) != ORD_NOTHING) return 0;
+    return ((bread(u + 0x4F) & 1) != 0) ? 1 : 0;
+}
+
+function isValidAnchorSpec(uid, sprId, trapImg, owner) {
+    if (uid >= UNIT_LIMIT || sprId >= SPRITE_LIMIT) return 0;
+    if (trapImg + 1 >= IMAGE_LIMIT || owner > 7) return 0;
+    return 1;
+}
+
+// Frame T: 0-tick DAT bracket spawns anchor with trap main image (trapImg, isc=151, draw=17)
+// whose imgulnextid attaches full-color (trapImg + 1) running followmaingraphic (275, full=0).
+// Restores all DATs immediately except images.dat[7][214]=250 (restored on Frame D signal).
+function spawnAnchorBracket(uid, sprId, trapImg, loc, owner) {
+    if (isValidAnchorSpec(uid, sprId, trapImg, owner) == 0) return 0;
+    const anchorImg = trapImg + 1;
+    const origSpr   = wread(SPRITES_IMG_BASE + sprId * 2);
+    const origTIsc  = dwread(IMAGES_ISC_BASE + trapImg * 4);
+    const origTDraw = bread(IMAGES_DRAW_BASE + trapImg);
+    const origAIsc  = dwread(IMAGES_ISC_BASE + anchorImg * 4);
+    const origAFull = bread(IMAGES_FULL_BASE + anchorImg);
+    const origCIdle = bread(UNITS_CIDLE_BASE + uid);
+    const origHIdle = bread(UNITS_HIDLE_BASE + uid);
+    const origRet   = bread(UNITS_RET_BASE + uid);
+
+    wwrite(SPRITES_IMG_BASE + sprId * 2, trapImg);
+    dwwrite(IMAGES_ISC_BASE + trapImg * 4, ISC_WARP_TRAP);
+    bwrite(IMAGES_DRAW_BASE + trapImg, DRAW_WARP_TIMER);
+    dwwrite(IMAGES_ISC_BASE + anchorImg * 4, ISC_FOLLOW_MAIN);
+    bwrite(IMAGES_FULL_BASE + anchorImg, 0);
+    bwrite(UNITS_CIDLE_BASE + uid, ORD_NOTHING);
+    bwrite(UNITS_HIDLE_BASE + uid, ORD_NOTHING);
+    bwrite(UNITS_RET_BASE + uid, ORD_NOTHING);
+    dwwrite(IMAGES_ISC_BASE + IMG_DEATH_SPARK * 4, ISC_SPARK_FAST);
+
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+
+    wwrite(SPRITES_IMG_BASE + sprId * 2, origSpr);
+    dwwrite(IMAGES_ISC_BASE + trapImg * 4, origTIsc);
+    bwrite(IMAGES_DRAW_BASE + trapImg, origTDraw);
+    dwwrite(IMAGES_ISC_BASE + anchorImg * 4, origAIsc);
+    bwrite(IMAGES_FULL_BASE + anchorImg, origAFull);
+    bwrite(UNITS_CIDLE_BASE + uid, origCIdle);
+    bwrite(UNITS_HIDLE_BASE + uid, origHIdle);
+    bwrite(UNITS_RET_BASE + uid, origRet);
+
+    if (dwread(NEXT_UNIT) == u) {
+        dwwrite(IMAGES_ISC_BASE + IMG_DEATH_SPARK * 4, ISC_SPARK_ORIG);
+        return 0;
+    }
+    return u;
+}
+
+// Frame D: restore images.dat[7][214] immediately once Script 151 Death spawns I#214
+function restoreDeathSparkDat() {
+    dwwrite(IMAGES_ISC_BASE + IMG_DEATH_SPARK * 4, ISC_SPARK_ORIG);
+    return 1;
+}
+
+// Frame D+3: spawn pure 1-CImage dummy (Map Revealer) offstage to pop freelist slot 1 (F0),
+// placing the anchor's freed MainImage_A at the head for the next CreateUnit call.
+function consumeFreelistSlot1(loc, owner) {
+    if (owner > 7) return 0;
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_REVEALER, loc, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+// Tune Scout Anti-Matter Missiles for long, slow, wide-curving 360-degree tracking (turn >= 1)
+function tuneHomingMissile() {
+    bwrite(WEAPONS_REM_BASE + WPN_ANTIMATTER, WPN_REM_LONG);
+    dwwrite(FLINGY_SPD_BASE + FLG_ANTIMATTER * 4, FLG_SPD_SLOW);
+    bwrite(FLINGY_TURN_BASE + FLG_ANTIMATTER, FLG_TURN_WIDE);
+}
+
+function restoreHomingMissile() {
+    bwrite(WEAPONS_REM_BASE + WPN_ANTIMATTER, WPN_REM_ORIG);
+    dwwrite(FLINGY_SPD_BASE + FLG_ANTIMATTER * 4, FLG_SPD_ORIG);
+    bwrite(FLINGY_TURN_BASE + FLG_ANTIMATTER, FLG_TURN_ORIG);
+}
+
+function restoreAllDatDefaults() {
+    wwrite(SPRITES_IMG_BASE + SPR_MUTALISK * 2, IMG_MUTA_MAIN);
+    wwrite(SPRITES_IMG_BASE + SPR_WRAITH * 2, IMG_WRAITH_MAIN);
+    dwwrite(IMAGES_ISC_BASE + IMG_MUTA_TRAP * 4, ISC_MUTA_TRAP_ORG);
+    bwrite(IMAGES_DRAW_BASE + IMG_MUTA_TRAP, DRAW_NORMAL);
+    dwwrite(IMAGES_ISC_BASE + IMG_MUTA_MAIN * 4, ISC_MUTA_MAIN_ORG);
+    bwrite(IMAGES_FULL_BASE + IMG_MUTA_MAIN, 1);
+    dwwrite(IMAGES_ISC_BASE + IMG_WRAITH_TRAP * 4, ISC_WRA_TRAP_ORG);
+    bwrite(IMAGES_DRAW_BASE + IMG_WRAITH_TRAP, DRAW_NORMAL);
+    dwwrite(IMAGES_ISC_BASE + IMG_WRAITH_MAIN * 4, ISC_WRA_MAIN_ORG);
+    bwrite(IMAGES_FULL_BASE + IMG_WRAITH_MAIN, 1);
+    dwwrite(IMAGES_ISC_BASE + IMG_DEATH_SPARK * 4, ISC_SPARK_ORIG);
+    bwrite(UNITS_CIDLE_BASE + UID_MUTALISK, ORD_GUARD); bwrite(UNITS_HIDLE_BASE + UID_MUTALISK, ORD_GUARD); bwrite(UNITS_RET_BASE + UID_MUTALISK, ORD_GUARD);
+    bwrite(UNITS_CIDLE_BASE + UID_WRAITH, ORD_GUARD);   bwrite(UNITS_HIDLE_BASE + UID_WRAITH, ORD_GUARD);   bwrite(UNITS_RET_BASE + UID_WRAITH, ORD_GUARD);
+    restoreHomingMissile();
+}
+
+function areAllAnchorDatsVanilla() {
+    if (wread(SPRITES_IMG_BASE + SPR_MUTALISK * 2) != IMG_MUTA_MAIN || wread(SPRITES_IMG_BASE + SPR_WRAITH * 2) != IMG_WRAITH_MAIN) return 0;
+    if (dwread(IMAGES_ISC_BASE + IMG_MUTA_TRAP * 4) != ISC_MUTA_TRAP_ORG || bread(IMAGES_DRAW_BASE + IMG_MUTA_TRAP) != DRAW_NORMAL) return 0;
+    if (dwread(IMAGES_ISC_BASE + IMG_MUTA_MAIN * 4) != ISC_MUTA_MAIN_ORG || bread(IMAGES_FULL_BASE + IMG_MUTA_MAIN) != 1) return 0;
+    if (dwread(IMAGES_ISC_BASE + IMG_WRAITH_TRAP * 4) != ISC_WRA_TRAP_ORG || bread(IMAGES_DRAW_BASE + IMG_WRAITH_TRAP) != DRAW_NORMAL) return 0;
+    if (dwread(IMAGES_ISC_BASE + IMG_WRAITH_MAIN * 4) != ISC_WRA_MAIN_ORG || bread(IMAGES_FULL_BASE + IMG_WRAITH_MAIN) != 1) return 0;
+    if (dwread(IMAGES_ISC_BASE + IMG_DEATH_SPARK * 4) != ISC_SPARK_ORIG) return 0;
+    if (bread(UNITS_CIDLE_BASE + UID_MUTALISK) != ORD_GUARD || bread(UNITS_HIDLE_BASE + UID_MUTALISK) != ORD_GUARD || bread(UNITS_RET_BASE + UID_MUTALISK) != ORD_GUARD) return 0;
+    if (bread(UNITS_CIDLE_BASE + UID_WRAITH) != ORD_GUARD || bread(UNITS_HIDLE_BASE + UID_WRAITH) != ORD_GUARD || bread(UNITS_RET_BASE + UID_WRAITH) != ORD_GUARD) return 0;
+    return 1;
+}
+
+function areMissileDatsVanilla() {
+    if (bread(WEAPONS_REM_BASE + WPN_ANTIMATTER) != WPN_REM_ORIG) return 0;
+    if (dwread(FLINGY_SPD_BASE + FLG_ANTIMATTER * 4) != FLG_SPD_ORIG) return 0;
+    return (bread(FLINGY_TURN_BASE + FLG_ANTIMATTER) == FLG_TURN_ORIG) ? 1 : 0;
+}

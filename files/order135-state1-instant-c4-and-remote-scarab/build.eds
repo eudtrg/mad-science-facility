@@ -1,0 +1,8 @@
+[main]
+input: order135-state1-instant-c4-and-remote-scarab-base.scx
+output: order135-state1-instant-c4-and-remote-scarab.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

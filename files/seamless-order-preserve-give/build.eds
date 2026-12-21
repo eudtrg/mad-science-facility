@@ -1,0 +1,8 @@
+[main]
+input: seamless-order-preserve-give-base.scx
+output: seamless-order-preserve-give.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

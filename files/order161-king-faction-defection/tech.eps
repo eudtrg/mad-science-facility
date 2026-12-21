@@ -1,0 +1,82 @@
+// Order 161(RescuePassive)과 자원기지 속성(0x1000)을 결합한 적 세력 일괄 전향 기법.
+// 비인간 소유 세력의 지상 건물이나 비건물 왕 유닛에 적용하면, 아군(Human) 유닛이 중심 기준
+// ±64px 상자에 접촉하는 즉시 해당 소유자의 살아있는 전군과 전 기지가 1틱에 일괄 전향된다.
+// 멀티플레이어 안개 시야가 갈리는 맵에서는 비건물 왕 유닛으로 Init 난수가 없는 종류(피닉스 77,
+// 질럿 65, 제라툴 75, 다크 템플러 74, 깃발 215 등) 또는 일반 지상 건물을 사용한다.
+
+// 생존, 비인간 소유, 완성·비잠복·비숨김·비마비 및 비건물 공용체(+0xC0) 충돌 여부를 검사한다.
+function canArmFactionDefection(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+
+    const owner = bread(u + 0x4C);
+    if (owner >= 12) return 0;
+    if (bread(0x57EEE0 + owner * 0x24 + 8) == 2) return 0;  // Human 소유는 자기 자신 접촉으로 즉시 해제됨
+
+    const status = dwread(u + 0xDC);
+    if ((status & 0x471) != 0x001) return 0;  // 완성(0x1), 비잠복(0x10), 비탑승(0x60), 비정지(0x400)
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+
+    const datFlags = dwread(0x664080 + uid * 4);
+    if ((datFlags & 0x10) != 0) return 0;  // 포탑 보조유닛 차단
+
+    if ((status & 0x02) == 0) {
+        if ((status & 0x04) != 0) return 0;       // 비건물 공중 유닛 차단
+        if ((datFlags & 0x08) != 0) return 0;     // 일꾼(+0xC0 자원/파워업 포인터) 차단
+        if (uid == 2 || uid == 19) return 0;      // 벌처(+0xC0 마인 수) 차단
+        if (uid == 72 || uid == 73 || uid == 81 || uid == 82 || uid == 83 || uid == 85) return 0;  // 격납고 공용체 차단
+    }
+    return 1;
+}
+
+// 대상 유닛·건물에 일괄 전향 조건과 Order 161을 설정한다. 차단되면 0을 반환한다.
+function armFactionDefection(u) {
+    if (canArmFactionDefection(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    const datAddr = 0x664080 + uid * 4;
+    var datFlags = dwread(datAddr);
+    var status = dwread(u + 0xDC);
+
+    if ((status & 0x02) == 0) {
+        dwwrite(datAddr, datFlags | 0x1001);       // Building(0x1) 순간 켜서 +0xC8 EUD 쓰기 게이트 통과
+        dwwrite(u + 0xC8, 0x00003D2C);             // tech=44(None), upgrade=61(None) 초기화 (사망·UI 오인 차단)
+        dwwrite(datAddr, datFlags | 0x1000);       // Building 즉시 원복, ResourceDepot(0x1000)만 유지
+        dwwrite(u + 0xDC, status | 0x02);          // GroundedBuilding 활성화
+    } else if ((datFlags & 0x1000) == 0) {
+        dwwrite(datAddr, datFlags | 0x1000);       // 일반 지상 건물에 ResourceDepot(0x1000) 추가
+    }
+
+    bwrite(u + 0x54, 0);                           // mainOrderTimer = 0 (다음 스캔 즉시 검사)
+    bwrite(u + 0x85, 0);                           // orderQueueTimer = 0 (다음 프레임 즉시 실행)
+    bwrite(u + 0x4D, 161);                         // Order 161 (RescuePassive)
+    return 1;
+}
+
+// 전향 완료 뒤 전역 ResourceDepot 플래그와 비건물 왕 유닛의 GroundedBuilding 비트를 원복한다.
+function restoreKingAfterDefection(u, uid, origDatFlags, clearGrounded) {
+    if (uid < 228) {
+        dwwrite(0x664080 + uid * 4, origDatFlags);
+    }
+    if (clearGrounded != 0 && u != 0 && dwread(u + 0x0C) != 0 && bread(u + 0x4D) != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFFFFFD);
+    }
+}
+
+// Order 161은 소유권만 넘기고 스프라이트 팀색을 유지한다.
+// 전향 직후 호출하면 해당 플레이어 전군과 기지, 포탑 보조유닛의 팀색을 1틱에 동기화한다.
+function syncFactionColors(player) {
+    if (player >= 12) return;
+    var u = dwread(0x6283F8 + player * 4);
+    var sp = 0;
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        sp = dwread(u + 0x0C);
+        if (sp != 0 && bread(sp + 0x0A) != player) {
+            bwrite(sp + 0x0A, player);
+        }
+        u = dwread(u + 0x6C);
+        guard += 1;
+    }
+}

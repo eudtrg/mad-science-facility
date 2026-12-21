@@ -1,0 +1,8 @@
+[main]
+input: w109-native-32f-iframes-base.scx
+output: w109-native-32f-iframes.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

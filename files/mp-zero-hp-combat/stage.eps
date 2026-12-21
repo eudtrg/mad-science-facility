@@ -1,0 +1,649 @@
+// 시연 무대: 전투장 배치, 키 입력, 화면 안내, P8 관측(200..219), F12 자체 점검
+import tech as T;
+
+// 전투장 및 유닛 상수
+const CAM_X = 512;
+const CAM_Y = 512;
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_FREE_UNIT = 0x628438;
+
+const UID_MARINE = 0;
+const UID_ZEALOT = 65;
+const UID_MAP_REVEALER = 101;
+const UID_SUPPLY_DEPOT = 109;
+const UID_PYLON = 156;
+
+const ORDER_STOP = 3;
+const ORDER_ATTACK_UNIT = 10;
+const STATUS_INVINCIBLE = 0x04000000;
+
+const MARINE_HP = 10240;
+const ZEALOT_HP = 25600;
+const ZEALOT_SHIELD = 4 * 256;
+const P1_SQUAD_HP = 61440;
+const P1_X = 456;
+const sy = [448, 472, 496, 520, 544, 568];
+
+// 키 입력
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+// 장면 상태
+var simTick = 0;
+var sceneId = 0;
+var sceneTick = 0;
+var resetCount = 0;
+const p1m = EUDArray(6);
+const p1Tgt = EUDArray(6);
+const prevCd = EUDArray(6);
+var p2z = 0;
+var p2m = 0;
+var liveShots = 0;
+var liveBareShots = 0;
+
+// 화면 안내용 현재 값
+var liveZshInt = 0;
+var liveZshDec = 0;
+var liveZhpInt = 0;
+var liveMhpInt = 0;
+var liveP1LostInt = 0;
+var liveKills = 0;
+var liveP1Alive = 0;
+
+// P8 누적 관측 기록
+var obsTick = 0;
+var modeActive = 0;
+var s1Shots = 0;
+var s1ZealotShieldDrained = 0;
+var s1ZeroHpIntact = 1;
+var s1BareHpShots = 0;
+var s1P2LethalDmg = 0;
+var s2CheatStillOn = 0;
+var s2P2Kills = 0;
+var s1ZhpLoss256 = 0;
+var s1MhpLoss256 = 0;
+
+// F12 자체 점검 상태
+var stressTick = 0;
+var stressMask = 0;
+var stressToggleCnt = 0;
+var stressDone = 0;
+var bkCheat = 0;
+const bkSlot = EUDArray(4);
+var stAtk = 0;
+var stTgt = 0;
+var stDmgSeen = 0;
+var stCleanupDone = 0;
+
+// ---------- 유닛 보조 ----------
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isLive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) {
+        return 0;
+    }
+    if (bread(u + 0x4D) == 0) {
+        return 0;
+    }
+    if (dwread(u + 0x08) == 0) {
+        return 0;
+    }
+    if (dwread(u + 0x0C) == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+function isAlive(u, uid) {
+    if (isLive(u) == 0) {
+        return 0;
+    }
+    if (wread(u + 0x64) != uid) {
+        return 0;
+    }
+    return 1;
+}
+
+function spawnUnit(uid, x, y, pl) {
+    setLocBox($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_FREE_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), pl);
+    if (dwread(NEXT_FREE_UNIT) == u) {
+        return 0;
+    }
+    if (isLive(u) == 0) {
+        return 0;
+    }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (isLive(u) == 1) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_INVINCIBLE);
+    }
+}
+
+function setAtk(u, tgt) {
+    if (isLive(u) == 1 && isLive(tgt) == 1) {
+        bwrite(u + 0x4D, ORDER_ATTACK_UNIT);
+        bwrite(u + 0x4E, 0);
+        dwwrite(u + 0x5C, tgt);
+    }
+}
+
+function countP1Alive() {
+    var n = 0;
+    for (var i = 0; i < 6; i++) {
+        if (isAlive(p1m[i], UID_MARINE) == 1) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+// ---------- 초기 배치 및 카메라 ----------
+
+// 화면 밖 무적 건물로 승패 종료를 막고 전투장 시야를 연다
+function initStage() {
+    var a = spawnUnit(UID_SUPPLY_DEPOT, 176, 160, P1);
+    makeInvincible(a);
+    var b = spawnUnit(UID_PYLON, 256, 160, P2);
+    makeInvincible(b);
+    spawnUnit(UID_MAP_REVEALER, CAM_X, CAM_Y, P1);
+}
+
+// 호출 전에 P1 슬롯 유형이 2여야 카메라가 이동한다
+function centerCamera() {
+    setLocBox($L("Location 1"), CAM_X, CAM_Y, 8);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// ---------- 입력 및 틱 ----------
+
+function keyPressed(slot, vk) {
+    var now = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (now != 0 && keyPrev[slot] == 0) {
+        hit = 1;
+        if (slot < 3) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 24;
+        }
+    }
+    keyPrev[slot] = now;
+    return hit;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        return 0;
+    }
+    var j = keyPressed(0, KEY_J);
+    var k = keyPressed(1, KEY_K);
+    var l = keyPressed(2, KEY_L);
+    if (j == 1) {
+        return 1;
+    }
+    if (k == 1) {
+        return 2;
+    }
+    if (l == 1) {
+        return 3;
+    }
+    return 0;
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        return 0;
+    }
+    simTick += 1;
+    return simTick;
+}
+
+// ---------- 장면 ----------
+
+function clearCombatUnits() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_ZEALOT, P2);
+    for (var i = 0; i < 6; i++) {
+        p1m[i] = 0;
+        prevCd[i] = 0;
+    }
+    p2z = 0;
+    p2m = 0;
+}
+
+function spawnSquad() {
+    clearCombatUnits();
+    for (var i = 0; i < 6; i++) {
+        p1m[i] = spawnUnit(UID_MARINE, P1_X, sy[i], P1);
+    }
+    p2z = spawnUnit(UID_ZEALOT, 624, 484, P2);
+    if (isLive(p2z) == 1) {
+        dwwrite(p2z + 0x60, ZEALOT_SHIELD);
+    }
+    p2m = spawnUnit(UID_MARINE, 592, 556, P2);
+}
+
+function assignScene1Orders() {
+    for (var i = 0; i < 6; i++) {
+        if (i < 4) {
+            p1Tgt[i] = p2z;
+        } else {
+            p1Tgt[i] = p2m;
+        }
+        setAtk(p1m[i], p1Tgt[i]);
+    }
+    setAtk(p2z, p1m[1]);
+    setAtk(p2m, p1m[5]);
+}
+
+// 장면 1: P1(슬롯 7) 비살상 실드전 vs P2(슬롯 2) 정상 살상 반격
+// 장면 2: 같은 유닛을 유지한 채 P1만 1바이트(슬롯 2) 복원해 즉시 처치
+function startScene(n) {
+    sceneTick = 0;
+    if (n == 2) {
+        var zOk = isAlive(p2z, UID_ZEALOT);
+        var mOk = isAlive(p2m, UID_MARINE);
+        var squad = countP1Alive();
+        if (zOk == 0 || mOk == 0 || squad < 3) {
+            spawnSquad();
+        }
+        sceneId = 2;
+        return;
+    }
+    spawnSquad();
+    assignScene1Orders();
+    liveShots = 0;
+    liveBareShots = 0;
+    sceneId = 1;
+}
+
+function resetStage() {
+    resetCount += 1;
+    startScene(1);
+}
+
+function updateScene1() {
+    if (sceneTick == 2) {
+        if (isAlive(p2z, UID_ZEALOT) == 1) {
+            dwwrite(p2z + 0x60, ZEALOT_SHIELD);
+        }
+        assignScene1Orders();
+    }
+    for (var i = 0; i < 6; i++) {
+        var u = p1m[i];
+        if (isAlive(u, UID_MARINE) == 1) {
+            if (bread(u + 0x4D) != ORDER_ATTACK_UNIT) {
+                setAtk(u, p1Tgt[i]);
+            }
+            var cd = bread(u + 0x55);
+            if (cd > prevCd[i]) {
+                liveShots += 1;
+                if (i >= 4) {
+                    liveBareShots += 1;
+                }
+            }
+            prevCd[i] = cd;
+        } else {
+            prevCd[i] = 0;
+        }
+    }
+}
+
+// 살상 복원 직후 무실드 P2 마린을 먼저 집중 사격하고 곧바로 P2 질럿으로 전환
+function updateScene2() {
+    var tgt = 0;
+    if (isAlive(p2m, UID_MARINE) == 1) {
+        tgt = p2m;
+    } else if (isAlive(p2z, UID_ZEALOT) == 1) {
+        tgt = p2z;
+    }
+    if (tgt == 0) {
+        return;
+    }
+    for (var i = 0; i < 6; i++) {
+        var u = p1m[i];
+        if (isAlive(u, UID_MARINE) == 1) {
+            if (bread(u + 0x4D) != ORDER_ATTACK_UNIT) {
+                setAtk(u, tgt);
+            } else if (dwread(u + 0x5C) != tgt) {
+                setAtk(u, tgt);
+            }
+        }
+    }
+}
+
+// ---------- F12 자체 점검 ----------
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (keyPressed(3, KEY_STRESS) == 1) {
+            stressTick = 0;
+            stressMask = 0;
+            stressToggleCnt = 0;
+            stressDone = 0;
+            stDmgSeen = 0;
+            stCleanupDone = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function restoreBackup() {
+    dwwrite(T.CHEAT_FLAGS, bkCheat);
+    for (var p = 0; p < 4; p++) {
+        bwrite(T.PLAYER_SLOT_TYPE + p * T.PLAYER_STRIDE, bkSlot[p]);
+    }
+}
+
+function stressSetup() {
+    bkCheat = dwread(T.CHEAT_FLAGS);
+    for (var p = 0; p < 4; p++) {
+        bkSlot[p] = T.getPlayerSlotType(p);
+    }
+
+    // 비트 1: 플레이어 범위 및 안전 슬롯 가드 검사
+    var ok = 1;
+    if (T.setNonLethalAttacker(8) != 0) { ok = 0; }
+    if (T.setLethalAttacker(8) != 0) { ok = 0; }
+    if (T.setLethalAttacker(12) != 0) { ok = 0; }
+    if (T.isNonLethalAttacker(8) != 0) { ok = 0; }
+    if (T.getPlayerSlotType(8) != 255) { ok = 0; }
+    if (T.setSafeCombatSlot(8, 7) != 0) { ok = 0; }
+    for (var s = 0; s < 7; s++) {
+        if (s != 2) {
+            if (T.setSafeCombatSlot(0, s) != 0) { ok = 0; }
+        }
+    }
+    if (ok == 1) {
+        stressMask |= 1;
+    }
+
+    // 비트 2: P1..P4 24회 고속 전환 및 조회 일치 검사
+    var cnt = 0;
+    for (var i = 0; i < 24; i++) {
+        var q = i % 4;
+        var good = 1;
+        if (i % 2 == 0) {
+            T.setNonLethalAttacker(q);
+            T.enableZeroHpMode();
+            if (T.getPlayerSlotType(q) != 7) { good = 0; }
+            if (T.isZeroHpModeEnabled() != 1) { good = 0; }
+            if (T.isNonLethalAttacker(q) != 1) { good = 0; }
+        } else {
+            T.setLethalAttacker(q);
+            T.disableZeroHpMode();
+            if (T.getPlayerSlotType(q) != 2) { good = 0; }
+            if (T.isZeroHpModeEnabled() != 0) { good = 0; }
+            if (T.isNonLethalAttacker(q) != 0) { good = 0; }
+        }
+        if (good == 1) {
+            cnt += 1;
+        }
+    }
+    stressToggleCnt = cnt;
+    if (cnt == 24) {
+        stressMask |= 2;
+    }
+    restoreBackup();
+
+    // 비트 4 준비: 치트 비트 0x4를 끈 채 슬롯 7이면 정상 체력 피해가 들어가는지 대조
+    clearCombatUnits();
+    T.disableZeroHpMode();
+    T.setNonLethalAttacker(0);
+    stAtk = spawnUnit(UID_MARINE, 480, 512, P1);
+    stTgt = spawnUnit(UID_MARINE, 544, 512, P2);
+    setAtk(stAtk, stTgt);
+    if (isLive(stTgt) == 1) {
+        bwrite(stTgt + 0x4D, ORDER_STOP);
+    }
+}
+
+function stressCleanup() {
+    stCleanupDone = 1;
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+    stAtk = 0;
+    stTgt = 0;
+    if (stDmgSeen == 1) {
+        stressMask |= 4;
+    }
+
+    // 비트 8: 치트 플래그와 슬롯 바이트 원복 일치 확인
+    restoreBackup();
+    var same = 1;
+    if (dwread(T.CHEAT_FLAGS) != bkCheat) {
+        same = 0;
+    }
+    for (var p = 0; p < 4; p++) {
+        if (bread(T.PLAYER_SLOT_TYPE + p * T.PLAYER_STRIDE) != bkSlot[p]) {
+            same = 0;
+        }
+    }
+    if (same == 1) {
+        stressMask |= 8;
+    }
+    if (stressMask == 15) {
+        stressDone = 1;
+    }
+}
+
+function tickStress() {
+    if (stCleanupDone == 1) {
+        return;
+    }
+    stressTick += 1;
+    if (stressTick == 1) {
+        stressSetup();
+        return;
+    }
+    if (stressTick == 2) {
+        setAtk(stAtk, stTgt);
+        if (isLive(stTgt) == 1) {
+            bwrite(stTgt + 0x4D, ORDER_STOP);
+        }
+    }
+    if (stressTick <= 28 && stTgt != 0) {
+        if (isAlive(stTgt, UID_MARINE) == 0) {
+            stDmgSeen = 1;
+        } else if (dwread(stTgt + 0x08) < MARINE_HP) {
+            stDmgSeen = 1;
+        }
+    }
+    var finish = 0;
+    if (stressTick >= 28) {
+        finish = 1;
+    }
+    if (stDmgSeen == 1 && stressTick >= 6) {
+        finish = 1;
+    }
+    if (finish == 1) {
+        stressCleanup();
+    }
+}
+
+// ---------- 매 프레임 ----------
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (sceneId == 0) {
+        return;
+    }
+    sceneTick += 1;
+    if (sceneId == 1) {
+        updateScene1();
+    } else {
+        updateScene2();
+    }
+}
+
+function measureScene() {
+    var zAlive = isAlive(p2z, UID_ZEALOT);
+    var mAlive = isAlive(p2m, UID_MARINE);
+    var zHp = 0;
+    var zSh = 0;
+    var mHp = 0;
+    if (zAlive == 1) {
+        zHp = dwread(p2z + 0x08);
+        zSh = dwread(p2z + 0x60);
+    }
+    if (mAlive == 1) {
+        mHp = dwread(p2m + 0x08);
+    }
+    var hpSum = 0;
+    var alive = 0;
+    for (var i = 0; i < 6; i++) {
+        var u = p1m[i];
+        if (isAlive(u, UID_MARINE) == 1) {
+            hpSum += dwread(u + 0x08);
+            alive += 1;
+        }
+    }
+    var lost = 0;
+    if (hpSum < P1_SQUAD_HP) {
+        lost = P1_SQUAD_HP - hpSum;
+    }
+
+    liveZshInt = zSh / 256;
+    liveZshDec = ((zSh % 256) * 10) / 256;
+    liveZhpInt = zHp / 256;
+    liveMhpInt = mHp / 256;
+    liveP1LostInt = lost / 256;
+    liveP1Alive = alive;
+    liveKills = 2 - zAlive - mAlive;
+
+    var zmode = T.isZeroHpModeEnabled();
+    var slot0 = T.getPlayerSlotType(0);
+    var slot1 = T.getPlayerSlotType(1);
+
+    if (sceneId == 1) {
+        if (zmode == 1 && slot0 == 7 && slot1 == 2) {
+            modeActive = 1;
+        }
+        if (liveShots > s1Shots) {
+            s1Shots = liveShots;
+        }
+        if (liveBareShots > s1BareHpShots) {
+            s1BareHpShots = liveBareShots;
+        }
+        if (zAlive == 1 && zSh < 256) {
+            s1ZealotShieldDrained = 1;
+        }
+        if (liveP1LostInt > s1P2LethalDmg) {
+            s1P2LethalDmg = liveP1LostInt;
+        }
+        if (sceneTick >= 3) {
+            var zLoss = ZEALOT_HP;
+            var mLoss = MARINE_HP;
+            if (zAlive == 1) {
+                zLoss = 0;
+                if (zHp < ZEALOT_HP) {
+                    zLoss = ZEALOT_HP - zHp;
+                }
+            }
+            if (mAlive == 1) {
+                mLoss = 0;
+                if (mHp < MARINE_HP) {
+                    mLoss = MARINE_HP - mHp;
+                }
+            }
+            if (zLoss > 0 || mLoss > 0) {
+                s1ZeroHpIntact = 0;
+            }
+            if (zLoss > s1ZhpLoss256) {
+                s1ZhpLoss256 = zLoss;
+            }
+            if (mLoss > s1MhpLoss256) {
+                s1MhpLoss256 = mLoss;
+            }
+        }
+    }
+
+    if (sceneId == 2) {
+        if (zmode == 1 && slot0 == 2) {
+            s2CheatStillOn = 1;
+        }
+        if (liveKills > s2P2Kills) {
+            s2P2Kills = liveKills;
+        }
+    }
+}
+
+function observe() {
+    obsTick += 1;
+    if (Deaths(P8, Exactly, 0, 219)) {
+        measureScene();
+    }
+    SetDeaths(P8, SetTo, obsTick, 200);
+    SetDeaths(P8, SetTo, modeActive, 201);
+    SetDeaths(P8, SetTo, s1Shots, 202);
+    SetDeaths(P8, SetTo, s1ZealotShieldDrained, 203);
+    SetDeaths(P8, SetTo, s1ZeroHpIntact, 204);
+    SetDeaths(P8, SetTo, s1BareHpShots, 205);
+    SetDeaths(P8, SetTo, s1P2LethalDmg, 206);
+    SetDeaths(P8, SetTo, sceneId, 207);
+    SetDeaths(P8, SetTo, s2CheatStillOn, 208);
+    SetDeaths(P8, SetTo, s2P2Kills, 209);
+    SetDeaths(P8, SetTo, resetCount, 210);
+    SetDeaths(P8, SetTo, s1ZhpLoss256, 211);
+    SetDeaths(P8, SetTo, s1MhpLoss256, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressToggleCnt, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+// ---------- 화면 안내 ----------
+
+function drawKeyBar() {
+    if (keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Non-Lethal (0.00 HP)   \x04[K] Restore Lethal (1B)   [L] Reset");
+    } else if (keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Non-Lethal (0.00 HP)   \x07[K] Restore Lethal (1B)   \x04[L] Reset");
+    } else if (keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Non-Lethal (0.00 HP)   [K] Restore Lethal (1B)   \x07[L] Reset");
+    } else {
+        printAt(10, "\x04[J] Non-Lethal (0.00 HP)   [K] Restore Lethal (1B)   [L] Reset");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) {
+            keyFlashSlot = 255;
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (sceneId == 1) {
+            eprintf("\x03[Non-Lethal Mode]   \x04Shots:\x07{}   \x04Sh:\x07{}.{}   \x04HP Z:\x07{} \x04M:\x07{}   \x04Red Lost:\x03{}", liveShots, liveZshInt, liveZshDec, liveZhpInt, liveMhpInt, liveP1LostInt);
+        } else if (sceneId == 2) {
+            eprintf("\x07[Lethal Restored]   \x04HP Z:\x03{} \x04M:\x03{}   \x04Blue Killed:\x07{}/2   \x04Red Alive:\x07{}/6", liveZhpInt, liveMhpInt, liveKills, liveP1Alive);
+        }
+        drawKeyBar();
+        setcurpl(cp);
+    }
+}

@@ -1,0 +1,89 @@
+// chain-glaive: weapons.dat[8]=7(반경 96px 3연쇄 바운스) + flingy 165(Anim 13 보유) +
+// 마법·무감쇠 폭발 분류(4/7/15/18)를 결합해 제약 우회 3연쇄 효과 및 100% 무감쇠 바운스를 구성하는 순수 기법 모듈.
+// 주의: weapons.dat는 전역 표이므로 수정한 무기 슬롯 w를 쓰는 전 플레이어 유닛에 공통 적용된다.
+
+const WEAP_FLINGY       = 0x656CA8; // weapons.dat[1] 탄환 flingy (4B x 130)
+const WEAP_TARGET_FLAGS = 0x657998; // weapons.dat[3] 표적 허용 플래그 (2B x 130)
+const WEAP_MAX_RANGE    = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+const WEAP_BEHAVIOR     = 0x656670; // weapons.dat[8] 탄환 행동 방식 (1B x 130)
+const WEAP_EXPLOSION    = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130)
+const WEAP_DAMAGE       = 0x656EB0; // weapons.dat[14] 기본 공격력 (2B x 130)
+const WEAP_COOLDOWN     = 0x656FB8; // weapons.dat[16] 재공격 대기 시간 (1B x 130)
+
+const FLINGY_GLAVE_WURM   = 165;    // Anim 13(domissiledmg)을 보유한 글레이브 웜 투사체
+const BEH_BOUNCE          = 7;      // 반경 96px 3연쇄 바운스
+const TARGET_NON_BUILDING = 0x0013; // 공중 + 지상 + 비건물 (브루들링 건물 즉사 차단)
+
+const EXP_NORMAL     = 1;  // 일반 바운스 (1 -> 1/3 -> 1/9 피해 감쇠)
+const EXP_LOCKDOWN   = 4;  // 생체 제약 우회 3연쇄 락다운
+const EXP_BROODLING  = 7;  // 아콘·로봇 면역 우회 3연쇄 브루들링 즉사
+const EXP_DIRECT_100 = 15; // 야마토 직격 분기 (순수 100% 무감쇠 3연쇄)
+const EXP_ACID_100   = 18; // 산성 포자 분기 (100% 무감쇠 3연쇄 + 산성 포자)
+
+// 원복용 무기별 원판 DAT 백업
+const savedWep = EUDArray(130);
+const bkFlingy = EUDArray(130);
+const bkFlags  = EUDArray(130);
+const bkRange  = EUDArray(130);
+const bkBeh    = EUDArray(130);
+const bkExp    = EUDArray(130);
+const bkDmg    = EUDArray(130);
+const bkCool   = EUDArray(130);
+
+// 미구현 폭발 번호(19, 20, 23 및 25 이상) 크래시 차단 가드
+function isValidExplosion(expType) {
+    if (expType <= 18) return 1;
+    if (expType == 21 || expType == 22 || expType == 24) return 1;
+    return 0;
+}
+
+function backupWeapon(w) {
+    if (savedWep[w] == 1) return;
+    bkFlingy[w] = dwread(WEAP_FLINGY + w * 4);
+    bkFlags[w]  = wread(WEAP_TARGET_FLAGS + w * 2);
+    bkRange[w]  = dwread(WEAP_MAX_RANGE + w * 4);
+    bkBeh[w]    = bread(WEAP_BEHAVIOR + w);
+    bkExp[w]    = bread(WEAP_EXPLOSION + w);
+    bkDmg[w]    = wread(WEAP_DAMAGE + w * 2);
+    bkCool[w]   = bread(WEAP_COOLDOWN + w);
+    savedWep[w] = 1;
+}
+
+// 무기 w를 3연쇄 바운스 탄으로 구성한다. 유효 범위 밖이면 변경하지 않고 0 반환.
+function setupChainWeapon(w, expType, dmg, maxRange, cooldown) {
+    if (w >= 130) return 0;
+    if (isValidExplosion(expType) == 0) return 0;
+    var safeCool = cooldown;
+    if (safeCool < 1) safeCool = 1;
+    backupWeapon(w);
+
+    dwwrite(WEAP_FLINGY + w * 4, FLINGY_GLAVE_WURM);
+    wwrite(WEAP_TARGET_FLAGS + w * 2, TARGET_NON_BUILDING);
+    dwwrite(WEAP_MAX_RANGE + w * 4, maxRange);
+    bwrite(WEAP_BEHAVIOR + w, BEH_BOUNCE);
+    bwrite(WEAP_EXPLOSION + w, expType);
+    wwrite(WEAP_DAMAGE + w * 2, dmg);
+    bwrite(WEAP_COOLDOWN + w, safeCool);
+    return 1;
+}
+
+// 수정한 무기 w의 DAT 칸을 원판 값으로 되돌린다.
+function restoreChainWeapon(w) {
+    if (w >= 130 || savedWep[w] == 0) return 0;
+    dwwrite(WEAP_FLINGY + w * 4, bkFlingy[w]);
+    wwrite(WEAP_TARGET_FLAGS + w * 2, bkFlags[w]);
+    dwwrite(WEAP_MAX_RANGE + w * 4, bkRange[w]);
+    bwrite(WEAP_BEHAVIOR + w, bkBeh[w]);
+    bwrite(WEAP_EXPLOSION + w, bkExp[w]);
+    wwrite(WEAP_DAMAGE + w * 2, bkDmg[w]);
+    bwrite(WEAP_COOLDOWN + w, bkCool[w]);
+    savedWep[w] = 0;
+    return 1;
+}
+
+// 수정한 모든 무기 슬롯을 원판 값으로 일괄 복원한다.
+function restoreAllChainWeapons() {
+    for (var w = 0; w < 130; w++) {
+        if (savedWep[w] != 0) restoreChainWeapon(w);
+    }
+}

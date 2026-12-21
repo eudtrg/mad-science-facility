@@ -1,0 +1,121 @@
+// chk-unit-cross-player-nydus-wormhole: CHK UNIT 교차 소유 나이더스 웜홀 읽기 전용 감사 라이브러리
+// 전역 DAT와 런타임 링크 메모리를 전혀 쓰지 않고, CHK UNIT 로더가 생성한 양방향 링크와 소유권 계약을 검증한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+const CUNIT_MAX = 1700;
+
+const UID_NYDUS = 134;              // Zerg Nydus Canal (2x2)
+const ORDER_ENTER_NYDUS = 47;       // EnterNydusCanal (order:47)
+const ST_INVINCIBLE = 0x04000000;   // CUnit+0xDC Invincible 비트
+
+const OWNER_P1 = 0;
+const OWNER_P3 = 2;
+const OWNER_P12 = 11;
+const OWNER_INVALID = 255;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAliveNydus(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_NYDUS) return 0;
+    return 1;
+}
+
+function readOwner(u) {
+    if (isAliveUnit(u) == 0) return OWNER_INVALID;
+    return bread(u + 0x4C);
+}
+
+function readPosX(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function readPosY(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+// 연결된 상대 나이더스 커널 CUnit 포인터 (CUnit+0xD0, 4B)
+function readNydusExit(u) {
+    if (isAliveNydus(u) == 0) return 0;
+    return dwread(u + 0xD0);
+}
+
+// 무적 상태 플래그 조회 (CUnit+0xDC & 0x04000000)
+function isInvincible(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & ST_INVINCIBLE) != 0) return 1;
+    return 0;
+}
+
+// CHK UNIT 청크로 선배치된 나이더스 커널을 중심 좌표 (x, y)로 탐색한다
+function findNydusAt(x, y) {
+    var u = CUNIT_BASE;
+    for (var i = 0; i < CUNIT_MAX; i++) {
+        if (wread(u + 0x64) == UID_NYDUS) {
+            if (bread(u + 0x4D) != 0 && dwread(u + 0x0C) != 0) {
+                if (wread(u + 0x28) == x && wread(u + 0x2A) == y) {
+                    return u;
+                }
+            }
+        }
+        u += CUNIT_STRIDE;
+    }
+    return 0;
+}
+
+// 두 나이더스 커널이 CUnit+0xD0으로 1:1 상호 대칭 연결되어 있는지 확인한다
+function isBilateralPair(a, b) {
+    if (a == 0 || b == 0 || a == b) return 0;
+    if (isAliveNydus(a) == 0 || isAliveNydus(b) == 0) return 0;
+    if (readNydusExit(a) != b) return 0;
+    if (readNydusExit(b) != a) return 0;
+    return 1;
+}
+
+// 교차 소유 쌍(서로 다른 플레이어) 여부 확인
+function isCrossOwnerPair(a, b) {
+    if (isBilateralPair(a, b) == 0) return 0;
+    if (readOwner(a) == readOwner(b)) return 0;
+    return 1;
+}
+
+// 교차 소유 나이더스 쌍의 대칭 링크, 양측 소유자, 출구 무적 여부를 일괄 감사한다
+function verifyCrossNydusPair(a, b, expOwnerA, expOwnerB, expInvincB) {
+    if (isBilateralPair(a, b) == 0) return 0;
+    if (readOwner(a) != expOwnerA) return 0;
+    if (readOwner(b) != expOwnerB) return 0;
+    if (isInvincible(b) != expInvincB) return 0;
+    return 1;
+}
+
+// EnterNydusCanal 진입 규칙: 입구 소유자와 진입 유닛 소유자만 일치하면 출구 소유자와 무관하게 진입 가능
+function canUnitEnterNydus(unit, entrance) {
+    if (isAliveUnit(unit) == 0) return 0;
+    if (isAliveNydus(entrance) == 0) return 0;
+    const exitUnit = readNydusExit(entrance);
+    if (isAliveNydus(exitUnit) == 0) return 0;
+    if (readOwner(unit) != readOwner(entrance)) return 0;
+    return 1;
+}
+
+// 워프 도착 판별용 근접 검사
+function isNearPoint(u, tx, ty, radius) {
+    if (isAliveUnit(u) == 0) return 0;
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    const dx = (x >= tx) ? (x - tx) : (tx - x);
+    const dy = (y >= ty) ? (y - ty) : (ty - y);
+    if (dx <= radius && dy <= radius) return 1;
+    return 0;
+}

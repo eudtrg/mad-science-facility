@@ -1,0 +1,367 @@
+// e4-phase-cloak-detector-immunity-and-selective-truesight: 2창(P1 | P2) 및 1인 무대, 영문 HUD, P8 관측 모듈
+import tech as T;
+
+const NEXT_UNIT      = 0x628438;
+const FIRST_REVEALER = 0x628434;
+const SHARED_VIS     = 0x57F1EC;
+const FOG_TICK       = 0x51CE98;
+const RNG_SEED       = 0x51CA14;
+const P2_SLOT_TYPE   = 0x57EEE8 + 36;
+const VK_ARRAY       = 0x596A18;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM   = $L("Location 2");
+const CAM_X     = 1024;
+const CAM_Y     = 960;
+const DT_X      = 1024;
+const DT_Y      = 960;
+
+const UID_MARINE   = 0;
+const UID_SCANNER  = 33;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_COMSAT   = 107;
+const UID_DEPOT    = 109;
+const UID_TURRET   = 124;
+
+const ORD_NOTHING   = 23;
+const ORD_HOLD      = 107;
+const ORD_CAST_SCAN = 139;
+const ST_INVINCIBLE = 0x04000000;
+
+const ACT1_SCAN1_TICK  = 6;
+const ACT1_COMMIT_TICK = 12;
+const ACT1_SCAN2_TICK  = 84;
+const ACT2_START_TICK  = 172;
+const ACT3_START_TICK  = 322;
+
+const p1Mar    = EUDArray(3);
+const p2Mar    = EUDArray(3);
+const prevCd   = EUDArray(6);
+const _keyPrev = EUDArray(4);
+const hud      = StringBuffer(1024);
+
+var tick, act, soloMode, sandboxMode = 0, 1, 0, 0;
+var uDt, uObserver, uTurret, uComsat = 0, 0, 0, 0;
+var a1P1Shots, a1P2Shots, a2P1Shots, a2P2Shots, a3P1Shots, a3P2Shots = 0, 0, 0, 0, 0, 0;
+var scanSeenCount, activeScans, a1P2Evicted, a2P1Evicted = 0, 0, 0, 0;
+var a1P2TargetFail, a2P1TargetFail = 0, 0;
+var a3NaturalDecay, postCommitLeak, postCommitClean = 0, 0, 0;
+var rngSnapped, rngSnapLo, rngSnapHi = 0, 0, 0;
+
+function boxLoc(loc, x, y, r) { setloc(loc, x - r, y - r, x + r, y + r); }
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SPAWN, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SPAWN, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+function spawnInv(uid, owner, x, y) {
+    const u = spawnPtr(uid, owner, x, y);
+    if (T.isValidSlot(u) != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+    return u;
+}
+
+function spawnHoldInv(uid, owner, x, y) {
+    const u = spawnInv(uid, owner, x, y);
+    if (T.isValidSlot(u) != 0) {
+        dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0);
+        bwrite(u + 0x85, 0);  bwrite(u + 0x4D, ORD_HOLD);
+    }
+    return u;
+}
+
+function spawnCloakedDt(owner, x, y) {
+    boxLoc(LOC_SPAWN, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, "Protoss Dark Templar", LOC_SPAWN, owner, UnitProperty(cloaked = True));
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+
+function holdPassive(u) {
+    if (T.isValidSlot(u) == 0) return;
+    dwwrite(u + 0x5C, 0); dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x55, 15); bwrite(u + 0x56, 15);
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        bwrite(u + 0x4E, 0); bwrite(u + 0x4D, ORD_NOTHING);
+    }
+    if (dwread(u + 0x60) < 35 * 256) dwwrite(u + 0x60, 80 * 256);
+}
+
+function castScannerSweep(x, y) {
+    if (T.isValidSlot(uComsat) == 0) return;
+    wwrite(uComsat + 0xA2, 200 * 256);
+    wwrite(uComsat + 0x58, x);
+    wwrite(uComsat + 0x5A, y);
+    dwwrite(uComsat + 0x5C, 0);
+    bwrite(uComsat + 0x4E, 0);
+    bwrite(uComsat + 0x54, 0);
+    bwrite(uComsat + 0x85, 0);
+    bwrite(uComsat + 0x4D, ORD_CAST_SCAN);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function countActiveScans() {
+    var cnt = 0;
+    var cur = dwread(FIRST_REVEALER);
+    var steps = 0;
+    while (cur != 0 && steps < 64) {
+        if (wread(cur + 0x64) == UID_SCANNER && dwread(cur + 0x0C) != 0) cnt += 1;
+        cur = dwread(cur + 0x04);
+        steps += 1;
+    }
+    return cnt;
+}
+
+function checkDetectorsAndParaClean() {
+    if (T.isValidSlot(uDt) != 0 && bread(uDt + 0x121) != 0) return 0;
+    if (T.isValidSlot(uObserver) != 0 && bread(uObserver + 0x123) != 0) return 0;
+    if (T.isValidSlot(uTurret) != 0 && bread(uTurret + 0x123) != 0) return 0;
+    var cur = dwread(FIRST_REVEALER);
+    var steps = 0;
+    while (cur != 0 && steps < 64) {
+        if (wread(cur + 0x64) == UID_SCANNER && dwread(cur + 0x0C) != 0) {
+            if (bread(cur + 0x123) != 0) return 0;
+        }
+        cur = dwread(cur + 0x04);
+        steps += 1;
+    }
+    return 1;
+}
+
+function syncCooldownBaseline() {
+    for (var i = 0; i < 3; i++) {
+        prevCd[i]     = (T.isValidSlot(p1Mar[i]) != 0) ? bread(p1Mar[i] + 0x55) : 0;
+        prevCd[i + 3] = (T.isValidSlot(p2Mar[i]) != 0) ? bread(p2Mar[i] + 0x55) : 0;
+    }
+}
+
+function pollMarineShots(countP1, countP2) {
+    var s1 = 0;
+    var s2 = 0;
+    for (var i = 0; i < 3; i++) {
+        const u1 = p1Mar[i];
+        const cd1 = (T.isValidSlot(u1) != 0) ? bread(u1 + 0x55) : 0;
+        if (cd1 > prevCd[i]) s1 += 1;
+        prevCd[i] = cd1;
+
+        const u2 = p2Mar[i];
+        const cd2 = (T.isValidSlot(u2) != 0) ? bread(u2 + 0x55) : 0;
+        if (cd2 > prevCd[i + 3]) s2 += 1;
+        prevCd[i + 3] = cd2;
+    }
+    if (countP1 != 0) {
+        if (act == 1)      a1P1Shots += s1;
+        else if (act == 2) a2P1Shots += s1;
+        else               a3P1Shots += s1;
+    }
+    if (countP2 != 0) {
+        if (act == 1)      a1P2Shots += s2;
+        else if (act == 2) a2P2Shots += s2;
+        else               a3P2Shots += s2;
+    }
+}
+
+function allSquadTargetsCleared(side) {
+    for (var i = 0; i < 3; i++) {
+        const u = (side == 0) ? p1Mar[i] : p2Mar[i];
+        if (T.isValidSlot(u) != 0 && dwread(u + 0x5C) != 0) return 0;
+    }
+    return 1;
+}
+
+function isolateSharedVision() {
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(SHARED_VIS + 8, 4);
+    dwwrite(FOG_TICK, 1);
+}
+
+function initStage() {
+    soloMode = (bread(P2_SLOT_TYPE) != 2) ? 1 : 0;
+
+    // 2인 맵 초기 FORC 팀 공유 시야를 완전히 분리해야 1:1 비대칭 트루사이트가 성립한다
+    const cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy); RunAIScript("Turn OFF Shared Vision for Player 2");
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy); RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+    isolateSharedVision();
+
+    // 화면 밖 패배 방지 앵커
+    spawnInv(UID_DEPOT, P1, 96,  96);
+    spawnInv(UID_DEPOT, P2, 192, 96);
+    spawnInv(UID_DEPOT, P3, 288, 96);
+
+    // 중앙 아레나 지형 시야용 양측 맵 리빌러 (디텍터 아님)
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y);
+
+    // 좌측 P1 빨강 마린 3기 (디텍터 0기)
+    p1Mar[0] = spawnHoldInv(UID_MARINE, P1, 928, 924);
+    p1Mar[1] = spawnHoldInv(UID_MARINE, P1, 920, 960);
+    p1Mar[2] = spawnHoldInv(UID_MARINE, P1, 928, 996);
+
+    // 우측 P2 파랑 마린 3기 + 3종 디텍터 (미사일 터렛 · 옵저버 · 컴샛 스캐너)
+    p2Mar[0] = spawnHoldInv(UID_MARINE, P2, 1120, 924);
+    p2Mar[1] = spawnHoldInv(UID_MARINE, P2, 1128, 960);
+    p2Mar[2] = spawnHoldInv(UID_MARINE, P2, 1120, 996);
+    uTurret   = spawnInv(UID_TURRET,   P2, 1024, 864);
+    uObserver = spawnHoldInv(UID_OBSERVER, P2, 1064, 912);
+    uComsat   = spawnInv(UID_COMSAT,   P2, 1216, 864);
+    if (T.isValidSlot(uComsat) != 0) wwrite(uComsat + 0xA2, 200 * 256);
+
+    // 중앙 P3 영구 은폐 다크 템플러 (무반격 · 실드 자동 보충)
+    uDt = spawnCloakedDt(P3, DT_X, DT_Y);
+    holdPassive(uDt);
+    syncCooldownBaseline();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function getTargetDt() { return uDt; }
+
+function nextTick() {
+    tick += 1;
+    if (tick == 1) lookAt(CAM_X, CAM_Y);
+    if (tick == 2) isolateSharedVision();
+
+    if ((tick & 15) == 0 && tick > 2) {
+        if (dwread(SHARED_VIS + 0) != 1 || dwread(SHARED_VIS + 4) != 2 || dwread(SHARED_VIS + 8) != 4) {
+            isolateSharedVision();
+        }
+    }
+
+    // 1인 모드 Act 3 인터랙티브 샌드박스 키 입력 (2창 멀티에서는 0x596A18 미접근)
+    if (soloMode != 0 && act == 3 && tick >= ACT3_START_TICK + 6) {
+        if (keyPressed(0, 0x4A) != 0) { sandboxMode = 1; return 1; }
+        if (keyPressed(1, 0x4B) != 0) { sandboxMode = 2; return 2; }
+        if (keyPressed(2, 0x4C) != 0) { sandboxMode = 0; return 3; }
+    }
+
+    if (tick == ACT1_SCAN1_TICK)  castScannerSweep(DT_X, DT_Y);
+    if (tick == ACT1_COMMIT_TICK) return 1;
+    if (tick == ACT1_SCAN2_TICK)  castScannerSweep(DT_X, DT_Y);
+
+    if (tick == ACT2_START_TICK) {
+        act = 2;
+        return 2;
+    }
+
+    if (tick == ACT3_START_TICK) {
+        const rng = dwread(RNG_SEED);
+        rngSnapLo = rng & 0xFFFF;
+        rngSnapHi = rng / 65536;
+        rngSnapped = 1;
+        act = 3;
+        sandboxMode = 0;
+        return 3;
+    }
+    return 0;
+}
+
+function updateStage() {
+    holdPassive(uDt);
+    activeScans = countActiveScans();
+
+    const st = T.getPhaseState();
+    if (tick >= ACT1_COMMIT_TICK + 4 && st != 2) {
+        if (checkDetectorsAndParaClean() == 0) { postCommitLeak = 1; postCommitClean = 0; }
+        else if (postCommitLeak == 0)          { postCommitClean = 1; }
+    }
+
+    if (act == 1) {
+        if (tick == ACT1_COMMIT_TICK + 6) syncCooldownBaseline();
+        if (tick >= ACT1_COMMIT_TICK + 6) {
+            pollMarineShots(1, 1);
+            if (activeScans > 0) scanSeenCount += 1;
+            if (allSquadTargetsCleared(1) == 0) { a1P2TargetFail = 1; a1P2Evicted = 0; }
+            else if (a1P2TargetFail == 0)       { a1P2Evicted = 1; }
+        }
+    } else if (act == 2) {
+        if (tick == ACT2_START_TICK + 6) syncCooldownBaseline();
+        if (tick >= ACT2_START_TICK + 6) {
+            pollMarineShots(1, 1);
+            if (allSquadTargetsCleared(0) == 0) { a2P1TargetFail = 1; a2P1Evicted = 0; }
+            else if (a2P1TargetFail == 0)       { a2P1Evicted = 1; }
+        }
+    } else {
+        if (tick == ACT3_START_TICK + 6) syncCooldownBaseline();
+        if (tick >= ACT3_START_TICK + 6 && st == 0) {
+            pollMarineShots(1, 1);
+            if (T.isValidSlot(uDt) != 0 && bread(uDt + 0x91) < 25) a3NaturalDecay = 1;
+        }
+    }
+}
+
+function observe() {
+    const liveRng = dwread(RNG_SEED);
+    const outLo = (rngSnapped != 0) ? rngSnapLo : (liveRng & 0xFFFF);
+    const outHi = (rngSnapped != 0) ? rngSnapHi : (liveRng / 65536);
+
+    SetDeaths(P8, SetTo, tick,                            200);
+    SetDeaths(P8, SetTo, act,                             201);
+    SetDeaths(P8, SetTo, T.getPhaseState(),               202);
+    SetDeaths(P8, SetTo, T.readVisibilityMask(uDt) & 0xFF, 203);
+    SetDeaths(P8, SetTo, T.getLastBlindedCount(),         204);
+    SetDeaths(P8, SetTo, a1P1Shots,                       205);
+    SetDeaths(P8, SetTo, a1P2Shots,                       206);
+    SetDeaths(P8, SetTo, a2P1Shots,                       207);
+    SetDeaths(P8, SetTo, a2P2Shots,                       208);
+    SetDeaths(P8, SetTo, a3P2Shots,                       209);
+    SetDeaths(P8, SetTo, a3P1Shots,                       210);
+    SetDeaths(P8, SetTo, scanSeenCount,                   211);
+    SetDeaths(P8, SetTo, a1P2Evicted,                     212);
+    SetDeaths(P8, SetTo, a2P1Evicted,                     213);
+    SetDeaths(P8, SetTo, soloMode,                        214);
+    SetDeaths(P8, SetTo, outLo,                           215);
+    SetDeaths(P8, SetTo, outHi,                           216);
+    SetDeaths(P8, SetTo, a3NaturalDecay,                  217);
+    SetDeaths(P8, SetTo, postCommitClean,                 218);
+    SetDeaths(P8, SetTo, T.isVisionIsolated(0, 1),        219);
+}
+
+function drawHud() {
+    observe();
+    const p1Vis = T.isDetectedBy(uDt, 0);
+    const p2Vis = T.isDetectedBy(uDt, 1);
+    const lockOn = (T.getPhaseState() == 3) ? 1 : 0;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1 && tick < ACT1_COMMIT_TICK) {
+        hud.printAt(8, "\x03[ACT 1/3] Deploying P2 Observer, Turret, and Comsat Scanner Sweep");
+        hud.printAt(9, "\x04Left: P1 Red Marines (0 Detectors)   Right: P2 Blue Marines + 3 Detectors");
+        hud.printAt(10, "\x07Preparing selective TrueSight lock on central cloaked Dark Templar");
+    } else if (act == 1) {
+        hud.printAt(8, "\x03[ACT 1/3] Phase Cloak Active: P1-Only TrueSight & P2 Detector Immunity");
+        hud.printfAt(9, "\x04Visible  P1: {}   P2: {}   Shots  P1: {}   P2: {}   Active Scans: {}", p1Vis, p2Vis, a1P1Shots, a1P2Shots, activeScans);
+        hud.printAt(10, "\x07P1 shoots with 0 detectors while P2 Observer, Turret, and Scan stay blind");
+    } else if (act == 2) {
+        hud.printAt(8, "\x03[ACT 2/3] 1-Tick Phase Flip: P1 Blind <-> P2 TrueSight");
+        hud.printfAt(9, "\x04Visible  P1: {}   P2: {}   Shots  P1: {}   P2: {}   P1 Evicted: {}", p1Vis, p2Vis, a2P1Shots, a2P2Shots, a2P1Evicted);
+        hud.printAt(10, "\x07P1 squad instantly loses target while P2 squad opens fire on Dark Templar");
+    } else {
+        hud.printAt(8, "\x03[ACT 3/3] Phase Lock Released: Normal Detection & Sandbox");
+        hud.printfAt(9, "\x04Visible  P1: {}   P2: {}   Lock: {}   Shots  P1: {}   P2: {}", p1Vis, p2Vis, lockOn, a3P1Shots, a3P2Shots);
+        if (soloMode != 0) hud.printAt(10, "\x07[J] P1-Only TrueSight   [K] P2-Only Flip   [L] Unlock Normal Detection");
+        else               hud.printAt(10, "\x07Normal detection restored: P2 detectors reveal DT while P1 stays blind");
+    }
+    setcurpl(cp);
+}

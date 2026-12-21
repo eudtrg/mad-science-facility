@@ -1,0 +1,8 @@
+[main]
+input: black-fog-build-base.scx
+output: black-fog-build.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

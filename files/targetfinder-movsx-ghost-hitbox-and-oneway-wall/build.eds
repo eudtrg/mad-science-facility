@@ -1,0 +1,8 @@
+[main]
+input: targetfinder-movsx-ghost-hitbox-and-oneway-wall-base.scx
+output: targetfinder-movsx-ghost-hitbox-and-oneway-wall.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

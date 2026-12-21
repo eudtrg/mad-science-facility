@@ -1,0 +1,8 @@
+[main]
+input: nonbuilding-cmdcard-multimorph-base.scx
+output: nonbuilding-cmdcard-multimorph.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

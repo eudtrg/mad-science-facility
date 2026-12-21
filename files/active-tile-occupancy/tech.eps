@@ -1,0 +1,171 @@
+// active-tile-occupancy: 유닛 0기 실시간 타일 점유 비트 칠하기와 지우기 (100% RAW, 0틱 원자 복원)
+// 호출 순서:
+//   1) 칠하기(투명 건설/점막 결계): paintOccupancy(loc, owner, dummyUid, tx, ty, tw, th)
+//      - 단일 호출 최대 6x8 타일 (엔진 배치 검사 격자 초과 방지; 더 넓은 구역은 분할 호출)
+//   2) 지우기(기존 건물 아래 소거): eraseOccupancy(loc, owner, dummyUid, tx, ty, tw, th)
+//      - 대상 타일에 이미 서 있는 건물과 다른 전용 지상 건물 종류(dummyUid)를 권장
+//   3) 겹쳐 짓기 명령(선택):        orderProbeBuild(probe, buildingUid, x, y)
+//      - 기존 건물 외곽에서 프로브 중심 거리 70px 이내에 닿는 목표 좌표 (x, y) 지정
+//   ※ loc는 모든 고도 허용(기본 플래그 0) 임시 로케이션, owner는 P1..P8(0..7)만 허용
+
+const UNITS_SUBUNIT1   = 0x6607C0; // units.dat[1] 보조유닛 번호 (2B x 228, 228=없음)
+const UNITS_EDITOR_FLG = 0x661518; // units.dat[53] 에디터 가용 플래그 (2B x 228, 비트 0x02=CreateUnit 허용)
+const UNITS_DIM_BOX    = 0x6617C8; // units.dat[38] 충돌 상자 좌/상/우/하 (8B x 228)
+const UNITS_PLACE_BOX  = 0x662860; // units.dat[36] 배치 크기 XY (4B x 228, 하위 2B 폭 px / 상위 2B 높이 px)
+const UNITS_ADV_FLAGS  = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+
+const MAP_TILE_W       = 0x57F1D4; // Game+0xE4 맵 가로 타일 수 (2B)
+const MAP_TILE_H       = 0x57F1D6; // Game+0xE6 맵 세로 타일 수 (2B)
+const NEXT_UNIT        = 0x628438; // 다음 CreateUnit이 할당할 빈 CUnit 머리 (4B)
+
+const DUMMY_DEPOT      = 109;      // 기본 더미 건물: 테란 서플라이 디포 (0틱 생성/제거, 다음 프레임 회수)
+const DUMMY_ENGBAY     = 122;      // 무보급 대안 더미: 테란 엔지니어링 베이 (보급 상한 1프레임 변동 없음)
+const ORD_PROBE_BUILD  = 31;       // 프로브 프로토스 건물 건설 오더
+
+const PAINT_MAX_W      = 6;        // 엔진 배치 검사 격자 가로 상한 (6열 x 8행 = 48B)
+const PAINT_MAX_H      = 8;        // 엔진 배치 검사 격자 세로 상한
+
+// --- 0) 안전성 가드 ---
+// 더미 건물 적합성 검증: 지상 건물, 비비행, 비애드온, 비자원, 보조유닛 없음, CreateUnit 가능, 특수 연결 건물 제외
+function isSafeDummyBuilding(dummyUid) {
+    if (dummyUid >= 228) return 0;
+    if (dummyUid == 108 || dummyUid == 134 || dummyUid == 156) return 0;
+    const flags = dwread(UNITS_ADV_FLAGS + dummyUid * 4);
+    if ((flags & 0x01) == 0) return 0;
+    if ((flags & 0x04) != 0) return 0;
+    if ((flags & 0x2002) != 0) return 0;
+    if ((wread(UNITS_EDITOR_FLG + dummyUid * 2) & 0x02) == 0) return 0;
+    if (wread(UNITS_SUBUNIT1 + dummyUid * 2) != 228) return 0;
+    return 1;
+}
+
+// 더미 중심 (cx, cy)이 충돌 상자 여백을 포함해 맵 픽셀 내부에 완전히 들어가는지 검증
+// 생성 보정으로 인한 좌표 밀림과 맵 경계 밖 타일 쓰기를 사전 차단
+function isInCollisionBounds(dummyUid, cx, cy, mapW, mapH) {
+    const dimAddr = UNITS_DIM_BOX + dummyUid * 8;
+    const left  = wread(dimAddr);
+    const up    = wread(dimAddr + 2);
+    const right = wread(dimAddr + 4);
+    const down  = wread(dimAddr + 6);
+    const maxPxW = mapW << 5;
+    const maxPxH = mapH << 5;
+    if (cx < left || cy < up) return 0;
+    if (cx + right >= maxPxW) return 0;
+    if (cy + down >= maxPxH) return 0;
+    return 1;
+}
+
+// --- 1) 0틱 원자 칠하기: [tx, tx+tw) x [ty, ty+th) 타일 점유 비트 0x08000000 켜기 ---
+// 반환: 1=성공 (유닛 0기 잔존, units.dat[36] 즉시 원복), 0=가드 차단 또는 지형/점유 충돌로 생성 실패
+function paintOccupancy(loc, owner, dummyUid, tx, ty, tw, th) {
+    if (owner > 7) return 0;
+    if (isSafeDummyBuilding(dummyUid) == 0) return 0;
+    if (tw < 1 || tw > PAINT_MAX_W) return 0;
+    if (th < 1 || th > PAINT_MAX_H) return 0;
+
+    const mapW = wread(MAP_TILE_W);
+    const mapH = wread(MAP_TILE_H);
+    if (tx >= mapW || ty >= mapH) return 0;
+    if (tx + tw > mapW || ty + th > mapH) return 0;
+
+    const cx = (tx << 5) + (tw << 4);
+    const cy = (ty << 5) + (th << 4);
+    if (isInCollisionBounds(dummyUid, cx, cy, mapW, mapH) == 0) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const boxAddr = UNITS_PLACE_BOX + dummyUid * 4;
+    const orig = dwread(boxAddr);
+    const paintBox = (tw << 5) | (th << 21);
+
+    setloc(loc, cx - 8, cy - 8, cx + 8, cy + 8);
+    dwwrite(boxAddr, paintBox);
+    CreateUnit(1, dummyUid, loc, owner);
+
+    if (dwread(NEXT_UNIT) == u) {
+        dwwrite(boxAddr, orig);
+        return 0;
+    }
+
+    const dx = wread(u + 0x28);
+    const dy = wread(u + 0x2A);
+    setloc(loc, dx - 2, dy - 2, dx + 2, dy + 2);
+    dwwrite(boxAddr, 0);
+    RemoveUnitAt(1, dummyUid, loc, owner);
+    dwwrite(boxAddr, orig);
+    return 1;
+}
+
+// --- 2) 0틱 원자 지우기: [tx, tx+tw) x [ty, ty+th) 타일 점유 비트 0x08000000 소거 ---
+// 0x0 생성이라 배치 검사 격자를 쓰지 않으며, 제거 직전 실좌표 기준 맵 범위 재검증 후 소거 실행
+// 반환: 1=성공 (유닛 0기 잔존, units.dat[36] 즉시 원복), 0=가드 차단 또는 생성 실패
+function eraseOccupancy(loc, owner, dummyUid, tx, ty, tw, th) {
+    if (owner > 7) return 0;
+    if (isSafeDummyBuilding(dummyUid) == 0) return 0;
+
+    const mapW = wread(MAP_TILE_W);
+    const mapH = wread(MAP_TILE_H);
+    if (tw < 1 || tw > mapW || th < 1 || th > mapH) return 0;
+    if (tx >= mapW || ty >= mapH) return 0;
+    if (tx + tw > mapW || ty + th > mapH) return 0;
+
+    const hx = tw >> 1;
+    const hy = th >> 1;
+    const cx = (tx + hx) << 5;
+    const cy = (ty + hy) << 5;
+    if (isInCollisionBounds(dummyUid, cx, cy, mapW, mapH) == 0) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const boxAddr = UNITS_PLACE_BOX + dummyUid * 4;
+    const orig = dwread(boxAddr);
+
+    setloc(loc, cx - 8, cy - 8, cx + 8, cy + 8);
+    dwwrite(boxAddr, 0);
+    CreateUnit(1, dummyUid, loc, owner);
+
+    if (dwread(NEXT_UNIT) == u) {
+        dwwrite(boxAddr, orig);
+        return 0;
+    }
+
+    const dx = wread(u + 0x28);
+    const dy = wread(u + 0x2A);
+    const gx = dx >> 5;
+    const gy = dy >> 5;
+    setloc(loc, dx - 2, dy - 2, dx + 2, dy + 2);
+
+    if (gx >= hx && gy >= hy && (gx - hx) + tw <= mapW && (gy - hy) + th <= mapH) {
+        dwwrite(boxAddr, (tw << 5) | (th << 21));
+        RemoveUnitAt(1, dummyUid, loc, owner);
+        dwwrite(boxAddr, orig);
+        return 1;
+    }
+
+    dwwrite(boxAddr, 0);
+    RemoveUnitAt(1, dummyUid, loc, owner);
+    dwwrite(boxAddr, orig);
+    return 0;
+}
+
+// --- 3) 프로브 건설 오더(Order 31) 부여 헬퍼 ---
+// 점유 소거 구역 위 겹쳐 짓기 또는 결계 차단 확인용 (성공 1, 실패 0)
+function orderProbeBuild(probe, buildingUid, x, y) {
+    if (probe == 0) return 0;
+    if (bread(probe + 0x4D) == 0) return 0;
+    if (dwread(probe + 0x08) == 0) return 0;
+    if (dwread(probe + 0x0C) == 0) return 0;
+    if (buildingUid >= 228) return 0;
+    const slot = bread(probe + 0xA4);
+    if (slot >= 5) return 0;
+
+    wwrite(probe + 0x98 + slot * 2, buildingUid);
+    wwrite(probe + 0x58, x);
+    wwrite(probe + 0x5A, y);
+    dwwrite(probe + 0x5C, 0);
+    bwrite(probe + 0x4E, 0);
+    bwrite(probe + 0x4D, ORD_PROBE_BUILD);
+    return 1;
+}

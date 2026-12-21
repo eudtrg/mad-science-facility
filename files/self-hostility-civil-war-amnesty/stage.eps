@@ -1,0 +1,893 @@
+// self-hostility-civil-war-amnesty: 무대, HUD, 관측, 추가 점검 격리 모듈
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM   = $L("Location 2");
+const LOC_CLEAN = $L("Location 3");
+
+const NEXT_UNIT       = 0x628438;
+const ALLIANCE_MATRIX = 0x58D634;
+const PLAYER_TYPE     = 0x57EEE8;
+const KILL_SCORE_P1   = 0x581F04;
+const RAZE_SCORE_P1   = 0x582054;
+const SYNC_RNG        = 0x51CA14;
+
+const U_MARINE     = 0;
+const U_TANK_TANK  = 5;
+const U_TANK_SIEGE = 30;
+const U_REVEALER   = 101;
+const U_BUNKER     = 125;
+const U_PYLON      = 156;
+const U_CANNON     = 162;
+
+// ---- 1인 체험 키 (stage.eps 전용) ----
+const VK_ARRAY   = 0x596A18;
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+const _keyPrev   = EUDArray(8);
+
+// ---- 무대 공통 상태 ----
+var t = 0;
+var act = 1;            // 1..3 순차 시연, 4 샌드박스
+var actT = 0;
+var isMulti = 0;
+var stressT = 0;
+
+// main.eps 요청 플래그
+var reqEnable = 0;
+var reqNaiveRestore = 0;
+var reqAmnesty = 0;
+var clampActive = 0;
+
+// 타 플레이어 동맹 행렬 무오염 감시 (P1 12칸, P2 12칸)
+const allySnapP1 = EUDArray(12);
+const allySnapP2 = EUDArray(12);
+var allyDirty = 0;
+
+// 전역 DAT 16구간 무수정 감시
+const datBase = EUDArray(16);
+var datBad = 0;
+
+// ---- Act 1 상태 ----
+const a1Units = EUDArray(8);    // 0..3 마린, 4 시즈모드 탱크, 5 탱크모드 탱크, 6..7 포톤 캐논
+const a1Tags  = EUDArray(8);
+const a1Types = EUDArray(8);
+var a1InitHp = 0;
+var a1KillBase = 0;
+var a1RazeBase = 0;
+var a1KillDelta = 0;
+var a1SelfHits = 0;
+var a1SubHullHits = 0;
+var a1OwnerBad = 0;
+var a1DmgSeen = 0;
+var a1LockMask = 0;
+var a1FireMask = 0;
+var a1Mask = 0;
+
+// ---- Act 2 상태 (2A 단독 복원 대조 vs 2B 0-루프 사면) ----
+var a2Mar1 = 0;
+var a2Mar2 = 0;
+var a2TankS = 0;
+var a2TankT = 0;
+var a2Cannon = 0;
+var a2Bunker = 0;
+var a2BunkMar = 0;
+const a2AllUnits = EUDArray(7);
+const a2AllTags  = EUDArray(7);
+const a2AllTypes = EUDArray(7);
+const a2Shooters = EUDArray(6); // 0 마린1, 1 마린2, 2 시즈포탑, 3 탱크포탑, 4 캐논, 5 벙커마린
+const a2PrevCd   = EUDArray(6);
+
+var a2Sub = 0;          // 0 벙커 탑승, 1 2A 락온, 2 2A 잔류측정, 3 2B 락온, 4 2B 사면검증
+var a2SubT = 0;
+var a2Residual = 0;
+var a2ResidualLocks = 0;
+var a2PreLocks = 0;
+var a2PreTurret = 0;
+var a2PostLocks = 0;
+var a2PostShots = 0;
+var a2AmnestyPass = 0;
+
+// ---- Act 3 상태 (F11 덮어쓰기 클램프 보호) ----
+var a3ClampTries = 0;
+var a3ClampOk = 0;
+var a3F11Injected = 0;
+var a3Pass = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stActsOk = 0;
+var stPhase = 0;        // 0 부대준비, 1 내전락온, 2 사면검증, 3 종료
+var stSubT = 0;
+var stCycle = 0;
+var stCycleFail = 0;
+var stAiGuardOk = 0;
+var stMatrixOk = 0;
+
+// ---- 공용 유틸 ----
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function clearLocFlags(loc) {
+    wwrite(0x58DC60 + 20 * loc - 2, 0);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isUnitValid(u, uid, tag) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    if (bread(u + 0xA5) != tag) return 0;
+    return 1;
+}
+
+function isLoaded(u) {
+    if (u == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x40) == 0) return 0;
+    return 1;
+}
+
+function orderEnter(u, box) {
+    if (u == 0 || box == 0) return;
+    dwwrite(u + 0x5C, box);
+    wwrite(u + 0x58, wread(box + 0x28));
+    wwrite(u + 0x5A, wread(box + 0x2A));
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 92);
+}
+
+function clearArena() {
+    RemoveUnit(U_BUNKER, P1);
+    RemoveUnit(U_MARINE, P1);
+    RemoveUnit(U_TANK_TANK, P1);
+    RemoveUnit(U_TANK_SIEGE, P1);
+    RemoveUnit(U_CANNON, P1);
+}
+
+function healArena() {
+    setloc(LOC_CLEAN, 700, 420, 1340, 860);
+    ModifyUnitHitPoints(All, U_MARINE, P1, LOC_CLEAN, 100);
+    ModifyUnitHitPoints(All, U_TANK_TANK, P1, LOC_CLEAN, 100);
+    ModifyUnitHitPoints(All, U_TANK_SIEGE, P1, LOC_CLEAN, 100);
+    ModifyUnitHitPoints(All, U_CANNON, P1, LOC_CLEAN, 100);
+    ModifyUnitHitPoints(All, U_BUNKER, P1, LOC_CLEAN, 100);
+    ModifyUnitShields(All, U_CANNON, P1, LOC_CLEAN, 100);
+}
+
+function popcount4(m) {
+    var c = 0;
+    if ((m & 1) != 0) c += 1;
+    if ((m & 2) != 0) c += 1;
+    if ((m & 4) != 0) c += 1;
+    if ((m & 8) != 0) c += 1;
+    return c;
+}
+
+// ---- 타 플레이어 동맹 행렬 무오염 감시 ----
+function snapshotAlliances() {
+    for (var q = 0; q < 12; q++) {
+        allySnapP1[q] = bread(ALLIANCE_MATRIX + q);
+        allySnapP2[q] = bread(ALLIANCE_MATRIX + 12 + q);
+    }
+}
+
+function checkAllianceIntegrity() {
+    for (var q = 1; q < 12; q++) {
+        if (bread(ALLIANCE_MATRIX + q) != allySnapP1[q]) allyDirty = 1;
+    }
+    for (var r = 0; r < 12; r++) {
+        if (bread(ALLIANCE_MATRIX + 12 + r) != allySnapP2[r]) allyDirty = 1;
+    }
+}
+
+function allyClean() {
+    if (t < 2) return 0;
+    if (allyDirty != 0) return 0;
+    return 1;
+}
+
+// ---- 전역 DAT 무수정 감시 (16프레임마다 한 바퀴, 첫 바퀴가 기준값) ----
+function sumRange(epd, n) {
+    var s = 0;
+    for (var k = 0; k < n; k++) {
+        s += dwread_epd(epd + k);
+    }
+    return s;
+}
+
+function datChunk(k) {
+    if (k == 0) return sumRange(EPD(0x6644F8), 57);
+    if (k == 1) return sumRange(EPD(0x664410), 57);
+    if (k == 2) return sumRange(EPD(0x6607C0), 114);
+    if (k == 3) return sumRange(EPD(0x6636B8), 57);
+    if (k == 4) return sumRange(EPD(0x6616E0), 57);
+    if (k == 5) return sumRange(EPD(0x660428), 114);
+    if (k == 6) return sumRange(EPD(0x656EB0), 65);
+    if (k == 7) return sumRange(EPD(0x656FB8), 32);
+    if (k == 8) return sumRange(EPD(0x657470), 130);
+    if (k == 9) return sumRange(EPD(0x664B00), 47);
+    if (k == 10) return sumRange(EPD(0x665880), 47);
+    if (k == 11) return sumRange(EPD(0x664A40), 47);
+    if (k == 12) return sumRange(EPD(0x6C9EF8), 209);
+    if (k == 13) return sumRange(EPD(0x6C9C78), 104);
+    if (k == 14) return sumRange(EPD(0x6C9858), 52);
+    return sumRange(EPD(0x660988), 57);
+}
+
+function datTick() {
+    const k = t % 16;
+    const s = datChunk(k);
+    if (t <= 16) datBase[k] = s;
+    else if (s != datBase[k]) datBad = 1;
+}
+
+function datClean() {
+    if (t <= 32) return 0;
+    if (datBad == 1) return 0;
+    return 1;
+}
+
+// ---- main.eps 요청 소비 ----
+function wantsEnableCivilWar() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (reqEnable == 0) return 0;
+    reqEnable = 0;
+    return 1;
+}
+
+function wantsClampCivilWar() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return clampActive;
+}
+
+function wantsNaiveRestore() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (reqNaiveRestore == 0) return 0;
+    reqNaiveRestore = 0;
+    return 1;
+}
+
+function wantsAmnesty() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (reqAmnesty == 0) return 0;
+    reqAmnesty = 0;
+    return 1;
+}
+
+// ---- 무대 초기화 및 막 전환 ----
+function startAct(n) {
+    act = n;
+    actT = 0;
+    lookAt(1008, 640);
+}
+
+function initStage() {
+    if (bread(PLAYER_TYPE + 36) == 2) isMulti = 1;
+    clearLocFlags(LOC_SPAWN);
+    clearLocFlags(LOC_CLEAN);
+
+    // P1, P2 동맹 / P3, P4 적대 기본 기준선을 고정해 타 동맹 무오염을 정밀 검사한다
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    SetAllianceStatus(P4, Enemy);
+    setcurpl(cp);
+    snapshotAlliances();
+
+    bwrite(0x58CF44 + 0 * 24 + 5, 1);   // P1 시즈 모드 연구 완료 (샌드박스 체험용)
+    spawnPtr(LOC_SPAWN, U_REVEALER, P1, 1024, 640);
+    const pylon = spawnPtr(LOC_SPAWN, U_PYLON, P1, 1024, 768);
+    makeInvincible(pylon);
+
+    a1KillBase = dwread(KILL_SCORE_P1);
+    a1RazeBase = dwread(RAZE_SCORE_P1);
+    lookAt(1008, 640);
+    act = 1;
+    actT = 0;
+}
+
+// ---- Act 1: P1 진영 내전 발동 ----
+function setA1Slot(idx, uid, x, y) {
+    const u = spawnPtr(LOC_SPAWN, uid, P1, x, y);
+    a1Units[idx] = u;
+    a1Types[idx] = uid;
+    if (u != 0) a1Tags[idx] = bread(u + 0xA5);
+    else a1Tags[idx] = 0;
+}
+
+function sumA1Hp() {
+    var total = 0;
+    for (var i = 0; i < 8; i++) {
+        const u = a1Units[i];
+        if (isUnitValid(u, a1Types[i], a1Tags[i]) == 1) {
+            total += dwread(u + 0x08) / 256;
+            total += dwread(u + 0x60) / 256;
+        }
+    }
+    return total;
+}
+
+function runAct1() {
+    if (actT == 1) {
+        clearArena();
+        clampActive = 0;
+        reqAmnesty = 1;
+        setA1Slot(0, U_MARINE, 960, 608);
+        setA1Slot(1, U_MARINE, 960, 656);
+        setA1Slot(2, U_MARINE, 1056, 608);
+        setA1Slot(3, U_MARINE, 1056, 656);
+        setA1Slot(4, U_TANK_SIEGE, 864, 560);
+        setA1Slot(5, U_TANK_TANK, 1152, 560);
+        setA1Slot(6, U_CANNON, 928, 736);
+        setA1Slot(7, U_CANNON, 1120, 736);
+        a1InitHp = sumA1Hp();
+        a1KillBase = dwread(KILL_SCORE_P1);
+        a1RazeBase = dwread(RAZE_SCORE_P1);
+        a1KillDelta = 0;
+        a1SelfHits = 0;
+        a1SubHullHits = 0;
+        a1OwnerBad = 0;
+        a1DmgSeen = 0;
+        a1LockMask = 0;
+        a1FireMask = 0;
+        a1Mask = 0;
+    }
+
+    if (actT == 12) {
+        reqEnable = 1;
+        clampActive = 1;
+    }
+
+    if (actT >= 13) {
+        for (var i = 0; i < 8; i++) {
+            const u = a1Units[i];
+            if (isUnitValid(u, a1Types[i], a1Tags[i]) == 0) continue;
+            if (bread(u + 0x4C) != 0) a1OwnerBad = 1;
+
+            const tgt = dwread(u + 0x5C);
+            if (tgt == u && i != 5) a1SelfHits += 1;
+
+            if (i < 4) {
+                if (tgt != 0 && bread(tgt + 0x4C) == 0) a1LockMask = a1LockMask | 1;
+                if (bread(u + 0x55) > 0) a1FireMask = a1FireMask | 1;
+            } else if (i < 6) {
+                const sub = dwread(u + 0x70);
+                if (sub != 0) {
+                    const stgt = dwread(sub + 0x5C);
+                    if (stgt == sub) a1SelfHits += 1;
+                    if (stgt == u) {
+                        if (i == 4) a1SelfHits += 1;
+                        else a1SubHullHits += 1;
+                    }
+                    if (stgt != 0 && bread(stgt + 0x4C) == 0) a1LockMask = a1LockMask | 2;
+                    if (bread(sub + 0x55) > 0 || bread(u + 0x55) > 0) a1FireMask = a1FireMask | 2;
+                }
+            } else {
+                if (tgt != 0 && bread(tgt + 0x4C) == 0) a1LockMask = a1LockMask | 4;
+                if (bread(u + 0x55) > 0) a1FireMask = a1FireMask | 4;
+            }
+        }
+
+        const curHp = sumA1Hp();
+        if (curHp < a1InitHp) a1DmgSeen = 1;
+        var m1 = a1LockMask & a1FireMask;
+        if (a1DmgSeen == 1 && a1OwnerBad == 0) m1 = m1 | 8;
+        a1Mask = m1;
+
+        const ks = dwread(KILL_SCORE_P1);
+        const rs = dwread(RAZE_SCORE_P1);
+        var kd = 0;
+        if (ks >= a1KillBase) kd += ks - a1KillBase;
+        if (rs >= a1RazeBase) kd += rs - a1RazeBase;
+        a1KillDelta = kd;
+    }
+
+    if (isMulti != 0) {
+        if ((a1Mask == 15 && actT >= 120) || actT >= 220) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- Act 2 & 스트레스 공용 부대 (마린 2, 시즈모드 탱크, 탱크모드 탱크, 캐논, 벙커+마린) ----
+function setA2Slot(idx, u, uid) {
+    a2AllUnits[idx] = u;
+    a2AllTypes[idx] = uid;
+    if (u != 0) a2AllTags[idx] = bread(u + 0xA5);
+    else a2AllTags[idx] = 0;
+}
+
+function refreshA2Shooters() {
+    a2Shooters[0] = a2Mar1;
+    a2Shooters[1] = a2Mar2;
+    if (isUnitValid(a2TankS, U_TANK_SIEGE, a2AllTags[2]) == 1) a2Shooters[2] = dwread(a2TankS + 0x70);
+    else a2Shooters[2] = 0;
+    if (isUnitValid(a2TankT, U_TANK_TANK, a2AllTags[3]) == 1) a2Shooters[3] = dwread(a2TankT + 0x70);
+    else a2Shooters[3] = 0;
+    a2Shooters[4] = a2Cannon;
+    a2Shooters[5] = a2BunkMar;
+}
+
+function spawnAct2Squad() {
+    clearArena();
+    a2Bunker  = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1072, 624);
+    a2BunkMar = spawnPtr(LOC_SPAWN, U_MARINE, P1, 1072, 672);
+    a2TankS   = spawnPtr(LOC_SPAWN, U_TANK_SIEGE, P1, 880, 624);
+    a2Mar1    = spawnPtr(LOC_SPAWN, U_MARINE, P1, 928, 608);
+    a2Mar2    = spawnPtr(LOC_SPAWN, U_MARINE, P1, 928, 640);
+    a2TankT   = spawnPtr(LOC_SPAWN, U_TANK_TANK, P1, 960, 720);
+    a2Cannon  = spawnPtr(LOC_SPAWN, U_CANNON, P1, 1072, 736);
+    if (a2BunkMar != 0 && a2Bunker != 0) orderEnter(a2BunkMar, a2Bunker);
+
+    setA2Slot(0, a2Mar1, U_MARINE);
+    setA2Slot(1, a2Mar2, U_MARINE);
+    setA2Slot(2, a2TankS, U_TANK_SIEGE);
+    setA2Slot(3, a2TankT, U_TANK_TANK);
+    setA2Slot(4, a2Cannon, U_CANNON);
+    setA2Slot(5, a2BunkMar, U_MARINE);
+    setA2Slot(6, a2Bunker, U_BUNKER);
+    refreshA2Shooters();
+}
+
+function ensureA2MarinesAlive() {
+    if (isUnitValid(a2Mar1, U_MARINE, a2AllTags[0]) == 0) {
+        a2Mar1 = spawnPtr(LOC_SPAWN, U_MARINE, P1, 928, 608);
+        setA2Slot(0, a2Mar1, U_MARINE);
+    }
+    if (isUnitValid(a2Mar2, U_MARINE, a2AllTags[1]) == 0) {
+        a2Mar2 = spawnPtr(LOC_SPAWN, U_MARINE, P1, 928, 640);
+        setA2Slot(1, a2Mar2, U_MARINE);
+    }
+    refreshA2Shooters();
+}
+
+function isShooterAlive(i) {
+    if (i == 0) return isUnitValid(a2Mar1, U_MARINE, a2AllTags[0]);
+    if (i == 1) return isUnitValid(a2Mar2, U_MARINE, a2AllTags[1]);
+    if (i == 2) {
+        if (isUnitValid(a2TankS, U_TANK_SIEGE, a2AllTags[2]) == 0) return 0;
+        const s = a2Shooters[2];
+        if (s == 0 || dwread(s + 0x0C) == 0 || bread(s + 0x4D) == 0) return 0;
+        return 1;
+    }
+    if (i == 3) {
+        if (isUnitValid(a2TankT, U_TANK_TANK, a2AllTags[3]) == 0) return 0;
+        const s = a2Shooters[3];
+        if (s == 0 || dwread(s + 0x0C) == 0 || bread(s + 0x4D) == 0) return 0;
+        return 1;
+    }
+    if (i == 4) return isUnitValid(a2Cannon, U_CANNON, a2AllTags[4]);
+    return isUnitValid(a2BunkMar, U_MARINE, a2AllTags[5]);
+}
+
+function snapshotShooterCd() {
+    refreshA2Shooters();
+    for (var i = 0; i < 6; i++) {
+        if (isShooterAlive(i) == 1) a2PrevCd[i] = bread(a2Shooters[i] + 0x55);
+        else a2PrevCd[i] = 0;
+    }
+}
+
+function countNewShots() {
+    var shots = 0;
+    for (var i = 0; i < 6; i++) {
+        if (isShooterAlive(i) == 1) {
+            const cd = bread(a2Shooters[i] + 0x55);
+            if (cd > a2PrevCd[i]) shots += 1;
+            a2PrevCd[i] = cd;
+        } else {
+            a2PrevCd[i] = 0;
+        }
+    }
+    return shots;
+}
+
+function countLockedShooters() {
+    var n = 0;
+    for (var i = 0; i < 6; i++) {
+        if (isShooterAlive(i) == 1 && dwread(a2Shooters[i] + 0x5C) != 0) n += 1;
+    }
+    return n;
+}
+
+function anyTurretLocked() {
+    if (isShooterAlive(2) == 1 && dwread(a2Shooters[2] + 0x5C) != 0) return 1;
+    if (isShooterAlive(3) == 1 && dwread(a2Shooters[3] + 0x5C) != 0) return 1;
+    return 0;
+}
+
+// 전군(마린, 탱크 본체, 탱크 포탑, 캐논, 벙커 마린) 중 표적 락온이 남은 수
+function countLockedAct2All() {
+    var n = 0;
+    for (var i = 0; i < 6; i++) {
+        if (isShooterAlive(i) == 1 && dwread(a2Shooters[i] + 0x5C) != 0) n += 1;
+    }
+    if (isUnitValid(a2TankS, U_TANK_SIEGE, a2AllTags[2]) == 1 && dwread(a2TankS + 0x5C) != 0 && bread(a2TankS + 0x4D) != 21) n += 1;
+    if (isUnitValid(a2TankT, U_TANK_TANK, a2AllTags[3]) == 1 && dwread(a2TankT + 0x5C) != 0 && bread(a2TankT + 0x4D) != 21) n += 1;
+    return n;
+}
+
+// ---- Act 2: 2A 단독 1 복원 잔류 사격 vs 2B 0-루프 일괄 사면 ----
+function runAct2() {
+    if (actT == 1) {
+        clampActive = 0;
+        reqAmnesty = 1;
+        spawnAct2Squad();
+        a2Sub = 0;
+        a2SubT = 0;
+        a2Residual = 0;
+        a2ResidualLocks = 0;
+        a2PreLocks = 0;
+        a2PreTurret = 0;
+        a2PostLocks = 0;
+        a2PostShots = 0;
+        a2AmnestyPass = 0;
+    }
+
+    a2SubT += 1;
+
+    if (a2Sub == 0) {
+        const boarded = isLoaded(a2BunkMar);
+        if ((boarded == 1 && bread(a2BunkMar + 0x4D) == 5) || a2SubT > 80) {
+            refreshA2Shooters();
+            healArena();
+            reqEnable = 1;
+            clampActive = 1;
+            a2Sub = 1;
+            a2SubT = 0;
+        }
+    } else if (a2Sub == 1) {
+        if ((a2SubT & 7) == 0) healArena();
+        if ((countLockedShooters() >= 4 && anyTurretLocked() == 1 && a2SubT >= 24) || a2SubT >= 56) {
+            healArena();
+            snapshotShooterCd();
+            clampActive = 0;
+            reqNaiveRestore = 1;
+            a2Sub = 2;
+            a2SubT = 0;
+        }
+    } else if (a2Sub == 2) {
+        a2Residual += countNewShots();
+        if (a2SubT == 12) a2ResidualLocks = countLockedShooters();
+        if (a2SubT >= 48) {
+            ensureA2MarinesAlive();
+            healArena();
+            reqEnable = 1;
+            clampActive = 1;
+            a2Sub = 3;
+            a2SubT = 0;
+        }
+    } else if (a2Sub == 3) {
+        if ((a2SubT & 7) == 0) healArena();
+        if ((countLockedShooters() >= 4 && anyTurretLocked() == 1 && a2SubT >= 24) || a2SubT >= 56) {
+            a2PreLocks = countLockedShooters();
+            a2PreTurret = anyTurretLocked();
+            healArena();
+            snapshotShooterCd();
+            clampActive = 0;
+            reqAmnesty = 1;
+            a2PostLocks = 0;
+            a2PostShots = 0;
+            a2Sub = 4;
+            a2SubT = 0;
+        }
+    } else if (a2Sub == 4) {
+        a2PostLocks += countLockedAct2All();
+        a2PostShots += countNewShots();
+        if (a2SubT >= 48) {
+            if (a2PreLocks >= 3 && a2PreTurret == 1 && a2PostLocks == 0 && a2PostShots == 0 && allyDirty == 0) {
+                a2AmnestyPass = 1;
+            }
+            if (isMulti != 0) {
+                startAct(3);
+            } else {
+                a2Sub = 5;
+            }
+        }
+    }
+}
+
+// ---- Act 3 & Act 4 샌드박스 부대 ----
+function spawnSandboxSquad() {
+    clearArena();
+    const bk = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1072, 624);
+    const bm = spawnPtr(LOC_SPAWN, U_MARINE, P1, 1072, 672);
+    if (bm != 0 && bk != 0) orderEnter(bm, bk);
+    spawnPtr(LOC_SPAWN, U_TANK_SIEGE, P1, 864, 576);
+    spawnPtr(LOC_SPAWN, U_TANK_TANK, P1, 1152, 576);
+    spawnPtr(LOC_SPAWN, U_MARINE, P1, 944, 608);
+    spawnPtr(LOC_SPAWN, U_MARINE, P1, 944, 656);
+    spawnPtr(LOC_SPAWN, U_MARINE, P1, 1008, 608);
+    spawnPtr(LOC_SPAWN, U_MARINE, P1, 1008, 656);
+    spawnPtr(LOC_SPAWN, U_CANNON, P1, 928, 736);
+    spawnPtr(LOC_SPAWN, U_CANNON, P1, 1120, 736);
+}
+
+function runAct3() {
+    if (actT == 1) {
+        clampActive = 0;
+        reqAmnesty = 1;
+        spawnSandboxSquad();
+        a3ClampTries = 0;
+        a3ClampOk = 0;
+        a3F11Injected = 0;
+        a3Pass = 0;
+    }
+
+    if (actT == 24) {
+        reqEnable = 1;
+        clampActive = 1;
+    }
+
+    // F11 동맹 패킷이 자기 동맹 대각선을 1로 덮어쓰는 상황을 3회 모의 주입한다
+    if (actT == 38 || actT == 52 || actT == 66) {
+        bwrite(ALLIANCE_MATRIX, 1);
+        a3F11Injected = 1;
+        a3ClampTries += 1;
+    }
+
+    if (actT == 82) {
+        clampActive = 0;
+        reqAmnesty = 1;
+        healArena();
+    }
+
+    if (actT == 115) {
+        if (a3ClampTries == 3 && a3ClampOk == 3 && bread(ALLIANCE_MATRIX) == 1 && allyDirty == 0) {
+            a3Pass = 1;
+        }
+        if (isMulti != 0) {
+            startAct(4);
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 막 전환 (1인 전용) ----
+function pollSandboxKeys() {
+    if (isMulti == 1) return;
+    const kJ = keyPressed(0, KEY_J);
+    const kK = keyPressed(1, KEY_K);
+    const kL = keyPressed(2, KEY_L);
+    if (kJ == 1) {
+        startAct(1);
+    } else if (kK == 1) {
+        startAct(2);
+    } else if (kL == 1) {
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 (Deaths P8 219 == 1, 1인 전용) ----
+function actsPassed() {
+    if (a1Mask != 15 || a1KillDelta != 0 || a1SelfHits != 0) return 0;
+    if (a2Residual < 1 || a2AmnestyPass != 1) return 0;
+    if (allyDirty != 0 || a3Pass != 1) return 0;
+    return 1;
+}
+
+function checkAiSlotGuard() {
+    if (bread(PLAYER_TYPE + 2 * 36) != 1) return 0;
+    const p3Before = bread(ALLIANCE_MATRIX + 2 * 12 + 2);
+    const r1 = T.enableCivilWar(P3);
+    const r2 = T.keepCivilWarClamp(P3);
+    const r3 = T.endCivilWarWithAmnesty(P3);
+    const r4 = T.enableCivilWar(8);
+    const p3After = bread(ALLIANCE_MATRIX + 2 * 12 + 2);
+    if (r1 != 0 || r2 != 0 || r3 != 0 || r4 != 0) return 0;
+    if (p3After != p3Before) return 0;
+    return 1;
+}
+
+function checkMatrix11Cells() {
+    if (allyDirty != 0) return 0;
+    if (bread(ALLIANCE_MATRIX + 1) != 1) return 0;
+    if (bread(ALLIANCE_MATRIX + 2) != 0) return 0;
+    if (bread(ALLIANCE_MATRIX + 3) != 0) return 0;
+    for (var q = 1; q < 12; q++) {
+        if (bread(ALLIANCE_MATRIX + q) != allySnapP1[q]) return 0;
+    }
+    for (var r = 0; r < 12; r++) {
+        if (bread(ALLIANCE_MATRIX + 12 + r) != allySnapP2[r]) return 0;
+    }
+    return 1;
+}
+
+function finalizeStress() {
+    stMatrixOk = checkMatrix11Cells();
+    var m = 0;
+    if (stActsOk == 1 && datClean() == 1) m = m | 1;
+    if (stCycle == 8 && stCycleFail == 0) m = m | 2;
+    if (stMatrixOk == 1) m = m | 4;
+    if (stAiGuardOk == 1) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressPass = 1;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    if (stressT == 1) {
+        stActsOk = actsPassed();
+        stAiGuardOk = checkAiSlotGuard();
+        clampActive = 0;
+        T.endCivilWarWithAmnesty(P1);
+        spawnAct2Squad();
+        stPhase = 0;
+        stSubT = 0;
+        stCycle = 0;
+        stCycleFail = 0;
+    }
+
+    stSubT += 1;
+
+    if (stPhase == 0) {
+        if ((isLoaded(a2BunkMar) == 1 && bread(a2BunkMar + 0x4D) == 5) || stSubT > 75) {
+            refreshA2Shooters();
+            stPhase = 1;
+            stSubT = 0;
+        }
+    } else if (stPhase == 1) {
+        if (stSubT == 1) {
+            ensureA2MarinesAlive();
+            healArena();
+            T.enableCivilWar(P1);
+        } else {
+            T.keepCivilWarClamp(P1);
+            if ((stSubT & 7) == 0) healArena();
+        }
+        if ((countLockedShooters() >= 3 && anyTurretLocked() == 1 && stSubT >= 18) || stSubT >= 38) {
+            snapshotShooterCd();
+            T.endCivilWarWithAmnesty(P1);
+            stPhase = 2;
+            stSubT = 0;
+        }
+    } else if (stPhase == 2) {
+        if (countLockedAct2All() > 0) stCycleFail = 1;
+        if (countNewShots() > 0) stCycleFail = 1;
+        if (stSubT >= 14) {
+            stCycle += 1;
+            if (stCycle >= 8) {
+                stPhase = 3;
+                finalizeStress();
+            } else {
+                stPhase = 1;
+                stSubT = 0;
+            }
+        }
+    }
+
+    if (stressDone == 0 && stressT > 900) finalizeStress();
+}
+
+// ---- main.eps 진입점 ----
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    datTick();
+    if (t >= 2) checkAllianceIntegrity();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollSandboxKeys();
+    if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, a1Mask, 202);
+    SetDeaths(P8, SetTo, a1KillDelta, 203);
+    SetDeaths(P8, SetTo, a1SelfHits, 204);
+    SetDeaths(P8, SetTo, a2Residual, 205);
+    SetDeaths(P8, SetTo, a2AmnestyPass, 206);
+    SetDeaths(P8, SetTo, allyClean(), 207);
+    SetDeaths(P8, SetTo, a3Pass, 208);
+    SetDeaths(P8, SetTo, a1SubHullHits, 209);
+    SetDeaths(P8, SetTo, datClean(), 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    SetDeaths(P8, SetTo, dwread(SYNC_RNG), 218);
+}
+
+function drawHud() {
+    // beforeTriggerExec에서 keepCivilWarClamp 실행 직후 F11 덮어쓰기 차단 결과를 확인한다
+    if (a3F11Injected == 1) {
+        if (bread(ALLIANCE_MATRIX) == 0) a3ClampOk += 1;
+        a3F11Injected = 0;
+    }
+
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Rapid Amnesty and Matrix Audit  \x07Cycles: {}/8  Mask: {}", stCycle, stressMask);
+        printAt(9, "\x04Testing 8 ceasefires, 11 ally cells and AI slot guard");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Self-Hostility Civil War  \x07Engaged: {}/4  Self-Hit: {}", popcount4(a1Mask), a1SelfHits);
+        printAt(9, "\x04Marines, Siege Turrets and Cannons fight under green rings  Kill Score: +{}", a1KillDelta);
+        printAt(10, "\x07[J] Civil War ON   \x04[K] Zero-Loop Amnesty   [L] Reset Arena");
+    } else if (act == 2) {
+        if (a2Sub <= 2) {
+            printAt(8, "\x03[Act 2/3] \x04Contrast: Raw Self-Ally Restore  \x07Residual Shots: {}", a2Residual);
+            printAt(9, "\x04Writing 1 alone leaves locked units, turrets and bunker firing");
+        } else {
+            printAt(8, "\x03[Act 2/3] \x04Zero-Loop Amnesty Ceasefire  \x07Post Locks: {}  Shots: {}", a2PostLocks, a2PostShots);
+            printAt(9, "\x04One alliance trigger clears every locked body, turret and bunker marine");
+        }
+        printAt(10, "\x04[J] Civil War ON   \x07[K] Zero-Loop Amnesty   \x04[L] Reset Arena");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04F11 Overwrite Clamp Guard  \x07Blocked: {}/3", a3ClampOk);
+        printAt(9, "\x04External self-ally writes are clamped back every frame until amnesty");
+        printAt(10, "\x04[J] Civil War ON   [K] Zero-Loop Amnesty   \x07[L] Reset Arena");
+    } else {
+        if (T.isCivilWarActive(P1) == 1) {
+            printAt(8, "\x03[Sandbox] \x04Civil War ACTIVE  \x07Right-click own units to attack");
+        } else {
+            printAt(8, "\x03[Sandbox] \x04Ceasefire PEACE  \x07Press J to start civil war");
+        }
+        printAt(9, "\x04Allies intact, kill score zero, hover cursor turns red during civil war");
+        printAt(10, "\x07[J] Civil War ON   \x04[K] Zero-Loop Amnesty   [L] Reset Arena");
+    }
+    setcurpl(cp);
+}

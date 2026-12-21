@@ -1,0 +1,42 @@
+// airborne-crossrace-combat-engineer: 공중 테란 공병 레이스의 강 건너 건설과 이종족 공중 함대 용접 수리 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 레이스 공병화 1회 초기화 (명령 카드, 오더/유닛 요구조건, 용접 iscript, 공중 무기, 우클릭 동작)
+    T.initAirEngineer();
+    // 2) 수리 대상 확장: 프로토스 캐리어와 저그 뮤탈리스크에 기계 특성 + 테란 종족 그룹 (스카우트는 원판 그대로 대조군)
+    T.makeRepairable(T.CARRIER_UID);
+    T.makeRepairable(T.MUTALISK_UID);
+    // 3) 시연 템포 조정(선택): 서플라이 디폿 건설 96f, 캐리어/뮤탈리스크 수리 속도 기준 240f
+    T.setBuildTime(T.DEPOT_UID, 96);
+    T.setBuildTime(T.CARRIER_UID, 240);
+    T.setBuildTime(T.MUTALISK_UID, 240);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // [J] 캐리어, 뮤탈리스크, 스카우트를 다시 체력 40%로 손상 (재수리용)
+    if (S.pressedDamage() == 1) {
+        S.damageFleet();
+    }
+
+    // [K] 레이스 작업 중단 후 남안 귀환 + 자원 충전 (미완성 건물은 우클릭으로 건설 재개)
+    if (S.pressedHalt() == 1) {
+        S.haltEngineer();
+    }
+
+    // [L] 전장 전체 초기화
+    if (S.pressedReset() == 1) {
+        S.resetArena();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

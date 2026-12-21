@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-85","table":"orders","index":85,"name":"Move to Harvest Minerals","does":"일꾼이 대상 광물(CUnit+0x5C)로 감. 대상이 광물이 아니면 반경 384 안의 다른 광물을 찾고, 닿을 즈음 누가 캐고 있으면 반경 256 안의 다른 광물로 바꿈","ends":"닿으면 광물을 들고 있으면 Return Minerals(90), 아니면 Can Harvest Minerals(86)으로 넘어감. 캘 광물을 못 찾으면 다음 오더로 넘어감","runs":"9프레임마다"}

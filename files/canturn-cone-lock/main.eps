@@ -1,0 +1,54 @@
+// canturn-cone-lock: CanTurn 해제와 이동 상태 잠금으로 시야 원뿔, 고정포탑 돌격포, 일방향 포대를 구현하는 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 0-DAT 스텔스 경비병 45도 전방 시야각 적용 (보초 + 순찰)
+    if (S.wantsAct1Arm() == 1) {
+        T.setStaticFacing(S.act1Sentry(), 64);
+        T.lockMobileCone(S.act1Sentry());
+        T.lockMobileCone(S.act1Patrol());
+        S.onAct1Armed();
+    }
+
+    // 막 2: 탱크 고정포탑 돌격포 잠금과 오더 22 원뿔 이탈 교착 해소
+    if (S.wantsAct2Lock() == 1) {
+        const ok = T.lockTurretCone(S.act2GoodTank());
+        S.onAct2Locked(ok);
+    }
+    if (S.wantsAct2Reset() == 1) {
+        const freed = T.resetStalledTurret(S.act2GoodTank());
+        S.onAct2Reset(freed);
+    }
+
+    // 막 3: 일방향 포톤 캐논 지상/공중 각도 축소, 고정 잠금, 종료 시 원복
+    if (S.wantsAct3Arm() == 1) {
+        const tok = T.armCannonConeAngles(16);
+        const ok = T.lockTowerCone(S.act3Cannon(), 64);
+        S.onAct3Armed(tok, ok);
+    }
+    if (S.wantsAct3Restore() == 1) {
+        T.restoreCannonConeAngles(S.act3SavedToken());
+        S.onAct3Restored();
+    }
+
+    // 막 4: 샌드박스 돌격포 시즈 변신 재잠금 및 원뿔 이탈 교착 자동 해소
+    if (S.isSandboxActive() == 1) {
+        T.maintainSiegeConeLock(S.sandboxTank());
+        T.resetStalledTurret(S.sandboxTank());
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

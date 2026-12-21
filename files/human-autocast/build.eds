@@ -1,0 +1,8 @@
+[main]
+input: human-autocast-base.scx
+output: human-autocast.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

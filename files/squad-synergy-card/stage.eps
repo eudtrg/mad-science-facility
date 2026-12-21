@@ -1,0 +1,357 @@
+// 시연 장면: 분대 배치, 키 입력, 시너지 기술 감지, 관측, 추가 점검, 화면 표시
+import tech as T;
+
+// 카메라 중심
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+// 키 상태 표와 키 번호
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// 키별 이전 상태
+const keyPrev = EUDArray(4);
+
+// 진행 상태
+var t = 0;
+var readyFlag = 0;
+var sceneId = 1;
+var resetCount = 0;
+
+// 관측 결과 (누적)
+var liveCard = 0xFFFF;
+var lastValidCur = 0xFFFF;
+var soloMarineOk = 0;
+var pairPromoteOk = 0;
+var noHubFallbackOk = 0;
+var trioReverseOk = 0;
+
+// 분대 유닛
+var uMarine = 0;
+var uFirebat = 0;
+var uMedic = 0;
+var prevMedicEnergy = 0;
+var synergyCastCnt = 0;
+
+// 추가 점검
+var stressMode = 0;
+var stressTick = 0;
+var stressMask = 0;
+var stressToggleCnt = 0;
+var stressDone = 0;
+var stTempU = 0;
+var stTempSpawned = 0;
+
+// 키 안내 강조
+var keyFlashTimer = 0;
+var keyFlashSlot = 3;
+
+// 눌린 순간에만 1을 돌려준다
+function keyPressed(slot, vk) {
+    if (slot >= 4) return 0;
+    if (vk >= 256) return 0;
+    const now = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (now != 0) {
+        if (keyPrev[slot] == 0) hit = 1;
+    }
+    keyPrev[slot] = now;
+    return hit;
+}
+
+// 추가 점검 키
+function pollStressKey() {
+    if (stressMode == 1) return 0;
+    if (readyFlag == 0) return 0;
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        stressMode = 1;
+        stressTick = 0;
+        stressMask = 0;
+        stressToggleCnt = 0;
+        stressDone = 0;
+        stTempU = 0;
+        stTempSpawned = 0;
+        SetDeaths(P8, SetTo, 1, 219);
+        return 1;
+    }
+    return 0;
+}
+
+function pressedScene1() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedScene2() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 지정 위치에 유닛 하나를 만들고 그 구조체 주소를 돌려준다
+function spawnAt(uid, player, x, y) {
+    if (uid >= 228) return 0;
+    if (player >= 12) return 0;
+    T.setLocBox($L("Location 1"), x, y, 8);
+    const before = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), player);
+    const after = dwread(T.NEXT_UNIT);
+    if (after == before) return 0;
+    if (T.isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+// 내 화면을 시연 위치로 옮긴다
+function centerCamera() {
+    T.setLocBox($L("Location 1"), CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 분대를 새로 배치한다
+function spawnSquad() {
+    RemoveUnit(T.UID_MARINE, P1);
+    RemoveUnit(T.UID_FIREBAT, P1);
+    RemoveUnit(T.UID_MEDIC, P1);
+    uMarine = spawnAt(T.UID_MARINE, P1, 912, 964);
+    uFirebat = spawnAt(T.UID_FIREBAT, P1, 1024, 964);
+    uMedic = spawnAt(T.UID_MEDIC, P1, 1136, 964);
+    prevMedicEnergy = 0;
+    if (T.isAliveUnit(uMedic) == 1) {
+        wwrite(uMedic + 0xA2, 51200);
+        prevMedicEnergy = 51200;
+    }
+    lastValidCur = 0xFFFF;
+}
+
+// 첫 프레임 준비
+function initStage() {
+    SetResources(P1, SetTo, 0, OreAndGas);
+    T.setLocBox($L("Location 1"), CAM_X, CAM_Y, 16);
+    CreateUnit(1, 101, $L("Location 1"), P1);
+    // 숨겨 둔 무적 보급고: 분대를 지워도 게임이 끝나지 않게 한다
+    const anchor = spawnAt(109, P1, 176, 160);
+    if (anchor != 0) {
+        dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | 0x04000000);
+    }
+    sceneId = 1;
+    spawnSquad();
+    centerCamera();
+}
+
+// 틱을 세고 카드 설치 차례면 1을 돌려준다
+function nextTick() {
+    t += 1;
+    if (t == 2) return 1;
+    return 0;
+}
+
+// 카드와 연결이 제대로 걸렸는지 확인한다
+function onCardReady() {
+    readyFlag = 0;
+    if (T.isHubCardActive(T.HUB_FIREBAT) == 1) {
+        if (T.getConnectedHub(T.UID_MARINE) == T.HUB_FIREBAT) {
+            if (T.getConnectedHub(T.UID_MEDIC) == T.HUB_FIREBAT) {
+                readyFlag = 1;
+            }
+        }
+    }
+    return readyFlag;
+}
+
+function startScene(n) {
+    if (n < 1 || n > 2) return 0;
+    sceneId = n;
+    keyFlashSlot = n - 1;
+    keyFlashTimer = 48;
+    spawnSquad();
+    centerCamera();
+    return 1;
+}
+
+function resetStage() {
+    resetCount += 1;
+    sceneId = 1;
+    liveCard = 0xFFFF;
+    keyFlashSlot = 2;
+    keyFlashTimer = 48;
+    spawnSquad();
+    centerCamera();
+    onCardReady();
+    return 1;
+}
+
+// 점검 1단계: 잘못된 인자, 연결 반복, 카드 복원, 임시 마린
+function stressStepOne() {
+    var ok1 = 1;
+    if (T.linkSquadMember(228, 32) != 0) ok1 = 0;
+    if (T.linkSquadMember(0, 228) != 0) ok1 = 0;
+    if (T.linkSquadMember(32, 32) != 0) ok1 = 0;
+    if (T.unlinkSquadMember(228) != 0) ok1 = 0;
+    if (T.restoreHubCard(228) != 0) ok1 = 0;
+    if (T.initSquadSynergyCard(12, 32) != 0) ok1 = 0;
+    if (T.initSquadSynergyCard(0, 228) != 0) ok1 = 0;
+    if (T.getConnectedHub(228) != 0xFFFF) ok1 = 0;
+    if (ok1 == 1) stressMask |= 1;
+
+    var ok2 = 1;
+    for (var i = 0; i < 24; i++) {
+        T.unlinkSquadMember(0);
+        if (T.getConnectedHub(0) != 0xFFFF) ok2 = 0;
+        T.linkSquadMember(0, 32);
+        if (T.getConnectedHub(0) == 32) {
+            stressToggleCnt += 1;
+        } else {
+            ok2 = 0;
+        }
+    }
+    if (stressToggleCnt != 24) ok2 = 0;
+    if (T.restoreHubCard(32) != 1) ok2 = 0;
+    if (T.isHubCardActive(32) != 0) ok2 = 0;
+    if (T.initSquadSynergyCard(0, 32) != 1) ok2 = 0;
+    if (T.isHubCardActive(32) != 1) ok2 = 0;
+    if (ok2 == 1) stressMask |= 2;
+
+    stTempSpawned = 0;
+    stTempU = spawnAt(T.UID_MARINE, P1, 640, 964);
+    if (T.isAliveUnit(stTempU) == 1) {
+        stTempSpawned = 1;
+        T.unlinkSquadMember(T.UID_MARINE);
+        T.linkSquadMember(T.UID_MARINE, T.HUB_FIREBAT);
+        T.setLocBox($L("Location 1"), 640, 964, 32);
+        KillUnitAt(1, T.UID_MARINE, $L("Location 1"), P1);
+    }
+}
+
+// 점검 6단계: 임시 마린 정리 확인, 조건 표 확인
+function stressStepSix() {
+    var ok4 = 1;
+    if (stTempSpawned != 1) ok4 = 0;
+    if (T.isAliveUnit(stTempU) != 0) ok4 = 0;
+    if (T.isAliveUnit(uMarine) != 1) ok4 = 0;
+    if (T.isAliveUnit(uFirebat) != 1) ok4 = 0;
+    if (T.isAliveUnit(uMedic) != 1) ok4 = 0;
+    if (T.getConnectedHub(0) != 32) ok4 = 0;
+    if (T.getConnectedHub(34) != 32) ok4 = 0;
+    if (ok4 == 1) stressMask |= 4;
+
+    var ok8 = 1;
+    for (var k = 0; k < 44; k++) {
+        if (wread(T.TECH_REQ_OFF + k * 2) == 0xFFFF) ok8 = 0;
+    }
+    if (wread(T.TECH_REQ_OFF + 21 * 2) != 281) ok8 = 0;
+    if (wread(T.TECH_REQ_OFF + 22 * 2) != 285) ok8 = 0;
+    if (wread(T.TECH_REQ_OFF + 23 * 2) != 279) ok8 = 0;
+    if (wread(T.TECH_REQ_OFF + 24 * 2) != 143) ok8 = 0;
+    if (T.isHubCardActive(32) != 1) ok8 = 0;
+    if (T.getConnectedHub(0) != 32) ok8 = 0;
+    if (T.getConnectedHub(34) != 32) ok8 = 0;
+    if (ok8 == 1) stressMask |= 8;
+
+    if (stressMask == 15) stressDone = 1;
+}
+
+function tickStress() {
+    if (stressTick < 6) {
+        stressTick += 1;
+        if (stressTick == 1) {
+            stressStepOne();
+        } else if (stressTick == 6) {
+            stressStepSix();
+        }
+    }
+}
+
+// 매 틱 갱신: 점검 중이 아니면 메딕 기력으로 시너지 기술 사용을 감지한다
+function updateStage() {
+    pollStressKey();
+    if (stressMode == 1) {
+        tickStress();
+    } else {
+        if (T.isAliveUnit(uMedic) == 1) {
+            const en = wread(uMedic + 0xA2);
+            if (en + 2560 < prevMedicEnergy) {
+                synergyCastCnt += 1;
+                T.setLocBox($L("Location 2"), 1024, 964, 16);
+                CreateUnit(1, 33, $L("Location 2"), P1);
+                if (T.isAliveUnit(uMarine) == 1) dwwrite(uMarine + 0x08, 40 * 256);
+                if (T.isAliveUnit(uFirebat) == 1) dwwrite(uFirebat + 0x08, 50 * 256);
+                if (T.isAliveUnit(uMedic) == 1) dwwrite(uMedic + 0x08, 60 * 256);
+            }
+            prevMedicEnergy = en;
+        }
+    }
+}
+
+// 현재 명령 카드를 읽어 판정하고 결과를 기록한다
+function observe() {
+    const cur = dwread(T.CUR_BTNSET) & 0xFFFF;
+    if (cur != 0xFFFF) liveCard = cur;
+    if (readyFlag == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            if (cur != 0xFFFF) {
+                if (cur == 0) soloMarineOk = 1;
+                if (sceneId == 1) {
+                    if (cur == 32) {
+                        if (lastValidCur == 0) pairPromoteOk = 1;
+                    }
+                }
+                if (sceneId == 2) {
+                    if (cur == 244) noHubFallbackOk = 1;
+                    if (cur == 32) {
+                        if (lastValidCur == 244) trioReverseOk = 1;
+                    }
+                }
+                lastValidCur = cur;
+            }
+        }
+    }
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, readyFlag, 201);
+    SetDeaths(P8, SetTo, soloMarineOk, 202);
+    SetDeaths(P8, SetTo, pairPromoteOk, 203);
+    SetDeaths(P8, SetTo, noHubFallbackOk, 204);
+    SetDeaths(P8, SetTo, trioReverseOk, 205);
+    SetDeaths(P8, SetTo, synergyCastCnt, 206);
+    SetDeaths(P8, SetTo, sceneId, 207);
+    SetDeaths(P8, SetTo, resetCount, 208);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressToggleCnt, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+// 화면 표시
+function drawHud() {
+    observe();
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (sceneId == 2) {
+            eprintf("\x03[Squad Synergy Unlock]   \x04Card:\x07{}   \x04|   NoHub:\x07{}   \x04TrioRev:\x07{}   \x04Casts:\x07{}", liveCard, noHubFallbackOk, trioReverseOk, synergyCastCnt);
+        } else {
+            eprintf("\x03[Squad Synergy Card]   \x04Card:\x07{}   \x04|   Solo:\x07{}   \x042-Unit:\x07{}   \x04Medic Skill:\x03LOCKED", liveCard, soloMarineOk, pairPromoteOk);
+        }
+        var hl = 3;
+        if (keyFlashTimer > 0) hl = keyFlashSlot;
+        if (hl == 0) {
+            printAt(10, "\x07[J] Solo vs 2-Unit Card   \x04[K] 3-Unit Medic Unlock   [L] Reset");
+        } else if (hl == 1) {
+            printAt(10, "\x04[J] Solo vs 2-Unit Card   \x07[K] 3-Unit Medic Unlock   \x04[L] Reset");
+        } else if (hl == 2) {
+            printAt(10, "\x04[J] Solo vs 2-Unit Card   [K] 3-Unit Medic Unlock   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Solo vs 2-Unit Card   [K] 3-Unit Medic Unlock   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

@@ -1,0 +1,210 @@
+// 숨김 17번 부대칸 선택 무간섭 원격 명령 공용 라이브러리
+// 상수, 패킷 버퍼, 함수만 둔다
+
+// 유닛 표
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// 명령 큐
+const NET_BUF = 0x654880;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+
+// 로컬 플레이어와 선택
+const LOCAL_PLAYER_ID = 0x512684;
+const LOCAL_SEL_BASE = 0x6284B8;
+const SHARED_SEL_BASE = 0x6284E8;
+const HOTKEY_GRP_BASE = 0x57FE60;
+
+// 숨은 부대 칸
+// 한 번의 묶음(sendTrainSafe, sendMoveSafe, sendCancelTrainSafe)은 유닛 1기만 고르므로(09 01)
+// 묶음 도중에는 엔진의 다중 선택 자동 저장이 돌지 않아 17번을 써도 된다
+const SAFE_SLOT = 17;
+// saveSelection과 restoreSelection을 다른 프레임이나 턴으로 나누면, 그 사이 플레이어의 다중 선택(2기 이상)이
+// 엔진 자동 저장으로 숨은 칸을 17, 16, ..., 10 순서로 덮어쓴다(첫 다중 선택은 17번부터)
+// 나눠 쓸 때는 가장 늦게 덮이는 10번을 쓰거나, 비어 있지 않은 17번을 미리 한 번 복원해 시각을 찍어 둔다
+const SAFE_SPLIT_SLOT = 10;
+const HIDDEN_SLOT_MIN = 10;
+const HIDDEN_SLOT_MAX = 17;
+
+// 명령 값
+const MAX_TRAIN_UID = 105;
+const QUEUE_EMPTY = 0xE4;
+const CANCEL_LAST_SLOT = 0xFE;
+
+// 패킷 버퍼
+const PKT_HOTKEY = Db(b"\x13\x00\x11");
+const PKT_TRAIN_SAFE = Db(b"\x13\x00\x11\x09\x01\x00\x00\x1F\x00\x00\x13\x01\x11");
+const PKT_MOVE_SAFE = Db(b"\x13\x00\x11\x09\x01\x00\x00\x14\x00\x00\x00\x00\x00\x00\xE4\x00\x00\x13\x01\x11");
+const PKT_CANCEL_SAFE = Db(b"\x13\x00\x11\x09\x01\x00\x00\x20\xFE\x00\x13\x01\x11");
+const PKT_TRAIN_UNSAFE = Db(b"\x09\x01\x00\x00\x1F\x00\x00");
+
+// 살아 있는 유닛 포인터인지 확인
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 숨은 부대 칸 범위 확인 (10..17만 허용)
+// 부대 표 Game+0xD70(0x57FE60)은 플레이어마다 18칸 x 48B(0x360)이고 숨은 칸 시각 표는 10..17번 8칸뿐이다
+// 18 이상을 보내면 저장은 다음 플레이어(p+1)의 0번 부대 48B를 지우고 덮어쓰며, 복원은 p+1의 10번 칸 시각을 덮어쓴다
+function isValidHiddenSlot(slot) {
+    if (slot < HIDDEN_SLOT_MIN) return 0;
+    if (slot > HIDDEN_SLOT_MAX) return 0;
+    return 1;
+}
+
+// 유닛 태그 만들기 (인덱스+1, 상위에 세대값)
+function encodeUnitTag(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return (((u - CUNIT_BASE) / CUNIT_STRIDE + 1) + bread(u + 0xA5) * 2048) & 0xFFFF;
+}
+
+// 명령 큐 남은 바이트
+function getQueueFreeBytes() {
+    const maxB = dwread(NET_BUF_MAX);
+    const used = dwread(NET_BUF_USED);
+    if (maxB > used + 2) return maxB - used - 2;
+    return 0;
+}
+
+// 공유 선택(0x6284E8)이 전부 playerId 소유의 살아 있는 유닛인지 확인 (빈 선택은 0)
+// 엔진 저장은 0..11칸을 앞에서부터 돌다가 소유자(CUnit+0x4C)가 다른 첫 유닛에서 저장 전체를 멈춘다
+// 0번 칸이 상대나 중립 유닛이면 숨은 칸이 비어 복원이 무동작이 되고, 원격 유닛이 공유 선택에 남는다
+function hasOwnedSelection(playerId) {
+    if (playerId >= 8) return 0;
+    const base = SHARED_SEL_BASE + playerId * 48;
+    if (isAliveUnit(dwread(base)) == 0) return 0;
+    for (var k = 0 ; k < 12 ; k++) {
+        const u = dwread(base + k * 4);
+        if (u != 0) {
+            if (isAliveUnit(u) == 0) return 0;
+            if (bread(u + 0x4C) != playerId) return 0;
+        }
+    }
+    return 1;
+}
+
+// 현재 선택을 숨은 칸에 저장
+// 상대나 중립 유닛을 골라 둘 수 있는 맵이면 먼저 hasOwnedSelection으로 확인한다
+function saveSelection(slot) {
+    if (isValidHiddenSlot(slot) == 0) return 0;
+    if (getQueueFreeBytes() < 3) return 0;
+    bwrite(PKT_HOTKEY + 1, 0);
+    bwrite(PKT_HOTKEY + 2, slot);
+    QueueGameCommand(PKT_HOTKEY, 3);
+    return 1;
+}
+
+// 숨은 칸에서 선택 되돌리기
+function restoreSelection(slot) {
+    if (isValidHiddenSlot(slot) == 0) return 0;
+    if (getQueueFreeBytes() < 3) return 0;
+    bwrite(PKT_HOTKEY + 1, 1);
+    bwrite(PKT_HOTKEY + 2, slot);
+    QueueGameCommand(PKT_HOTKEY, 3);
+    return 1;
+}
+
+// 사용자 부대 칸(0..9)에 저장
+function saveUserGroup(slot) {
+    if (slot >= 10) return 0;
+    if (getQueueFreeBytes() < 3) return 0;
+    bwrite(PKT_HOTKEY + 1, 0);
+    bwrite(PKT_HOTKEY + 2, slot);
+    QueueGameCommand(PKT_HOTKEY, 3);
+    return 1;
+}
+
+// 선택 저장, 유닛 선택, 생산, 선택 복원
+// 상대나 중립 유닛을 골라 둘 수 있는 맵이면 먼저 hasOwnedSelection으로 확인한다
+function sendTrainSafe(u, unitType, slot) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (unitType > MAX_TRAIN_UID) return 0;
+    if (isValidHiddenSlot(slot) == 0) return 0;
+    if (getQueueFreeBytes() < 13) return 0;
+    bwrite(PKT_TRAIN_SAFE + 2, slot);
+    bwrite(PKT_TRAIN_SAFE + 12, slot);
+    wwrite(PKT_TRAIN_SAFE + 5, encodeUnitTag(u));
+    wwrite(PKT_TRAIN_SAFE + 8, unitType);
+    QueueGameCommand(PKT_TRAIN_SAFE, 13);
+    return 1;
+}
+
+// 선택 저장, 유닛 선택, 이동, 선택 복원
+// 상대나 중립 유닛을 골라 둘 수 있는 맵이면 먼저 hasOwnedSelection으로 확인한다
+function sendMoveSafe(u, x, y, slot) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (x >= 8192) return 0;
+    if (y >= 8192) return 0;
+    if (isValidHiddenSlot(slot) == 0) return 0;
+    if (getQueueFreeBytes() < 20) return 0;
+    bwrite(PKT_MOVE_SAFE + 2, slot);
+    bwrite(PKT_MOVE_SAFE + 19, slot);
+    wwrite(PKT_MOVE_SAFE + 5, encodeUnitTag(u));
+    wwrite(PKT_MOVE_SAFE + 8, x);
+    wwrite(PKT_MOVE_SAFE + 10, y);
+    QueueGameCommand(PKT_MOVE_SAFE, 20);
+    return 1;
+}
+
+// 선택 저장, 유닛 선택, 생산 취소, 선택 복원
+// 상대나 중립 유닛을 골라 둘 수 있는 맵이면 먼저 hasOwnedSelection으로 확인한다
+function sendCancelTrainSafe(u, qSlot, slot) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (qSlot >= 5 && qSlot != CANCEL_LAST_SLOT) return 0;
+    if (isValidHiddenSlot(slot) == 0) return 0;
+    if (getQueueFreeBytes() < 13) return 0;
+    bwrite(PKT_CANCEL_SAFE + 2, slot);
+    bwrite(PKT_CANCEL_SAFE + 12, slot);
+    wwrite(PKT_CANCEL_SAFE + 5, encodeUnitTag(u));
+    wwrite(PKT_CANCEL_SAFE + 8, qSlot);
+    QueueGameCommand(PKT_CANCEL_SAFE, 13);
+    return 1;
+}
+
+// 비교용: 선택 보존 없이 생산
+function sendTrainUnsafe(u, unitType) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (unitType > MAX_TRAIN_UID) return 0;
+    if (getQueueFreeBytes() < 7) return 0;
+    wwrite(PKT_TRAIN_UNSAFE + 2, encodeUnitTag(u));
+    wwrite(PKT_TRAIN_UNSAFE + 5, unitType);
+    QueueGameCommand(PKT_TRAIN_UNSAFE, 7);
+    return 1;
+}
+
+// 공유 선택 수 (플레이어별 12칸)
+function getSharedSelCount(playerId) {
+    if (playerId >= 8) return 0;
+    var count = 0;
+    for (var k = 0 ; k < 12 ; k++) {
+        if (dwread(SHARED_SEL_BASE + playerId * 48 + k * 4) != 0) count += 1;
+    }
+    return count;
+}
+
+// 로컬 선택 수 (12칸)
+function getLocalSelCount() {
+    var count = 0;
+    for (var k = 0 ; k < 12 ; k++) {
+        if (dwread(LOCAL_SEL_BASE + k * 4) != 0) count += 1;
+    }
+    return count;
+}
+
+// 생산 대기열에 찬 칸 수 (0..4)
+function getBuildQueueCount(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var count = 0;
+    for (var i = 0 ; i < 5 ; i++) {
+        if (wread(u + 0x98 + i * 2) != QUEUE_EMPTY) count += 1;
+    }
+    return count;
+}

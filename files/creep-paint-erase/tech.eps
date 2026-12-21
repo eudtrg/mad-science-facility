@@ -1,0 +1,198 @@
+// creep-paint-erase: 유닛 미노출 1x1 점막 칠하기와 지우기 (100% RAW, 0틱 원자 복원)
+// 호출 순서:
+//   1) 1x1 점막 칠하기:  paintCreepTile(loc, owner, PAINT_KAKARU, tx, ty)
+//      - 직사각형 일괄:  paintCreepRect(loc, owner, PAINT_KAKARU, tx, ty, tw, th)
+//      - 씨앗 점막이나 저그 건물 없이 즉시 점막 도포 (유닛 0기 잔존, 0프레임 노출)
+//   2) 1x1 점막 지우기:  eraseCreepTile(locCell, locStage, owner, ERASE_ACADEMY, tx, ty, stageTx, stageTy)
+//      - (stageTx, stageTy)는 (tx, ty)와 다른 빈 건설 가능 경유 타일 1칸 (매 호출 즉시 비워져 무한 재사용 가능)
+//      - 점막 소멸 큐 등록은 같은 틱에 완료되며, 실제 원 지형 복구는 소멸 틱(최대 10프레임) 뒤 반영됨
+//   ※ loc / locCell / locStage는 모든 고도 허용(플래그 0) 임시 로케이션, owner는 P1..P8(0..7)만 허용
+
+const UNITS_SUBUNIT1   = 0x6607C0; // units.dat[1] 보조유닛 번호 (2B x 228, 228=없음)
+const UNITS_EDITOR_FLG = 0x661518; // units.dat[53] 에디터 가용 플래그 (2B x 228, 0x02=CreateUnit 허용)
+const UNITS_DIM_BOX    = 0x6617C8; // units.dat[38] 충돌 상자 좌/상/우/하 (8B x 228)
+const UNITS_PLACE_BOX  = 0x662860; // units.dat[36] 배치 크기 XY (4B x 228, 하위 2B 폭 px / 상위 2B 높이 px)
+const UNITS_GROUP_FLG  = 0x6637A0; // units.dat[44] 종족/그룹 플래그 (1B x 228, 비트 0x01=저그)
+const UNITS_ADV_FLAGS  = 0x664080; // units.dat[22] 특성 플래그 (4B x 228, 비트 0x20000=점막 도포 트리거)
+
+const MAP_TILE_W       = 0x57F1D4; // Game+0xE4 맵 가로 타일 수 (2B)
+const MAP_TILE_H       = 0x57F1D6; // Game+0xE6 맵 세로 타일 수 (2B)
+const NEXT_UNIT        = 0x628438; // 다음 CreateUnit이 할당할 빈 CUnit 머리 (4B)
+
+const BOX_1X1          = (1 << 5) | (1 << 21); // 32x32 px (1x1 타일)
+const FLAG_CREEP_PAINT = 0x20000;              // units.dat[22] 점막 도포 트리거 비트
+const GRP_ZERG_BIT     = 0x01;                 // units.dat[44] 저그 종족 비트
+
+const PAINT_KAKARU     = 94;  // 무보급 도포 유닛: 카카루 (비건물 비행, 보급 0, 브루드워)
+const PAINT_WRAITH     = 8;   // 범용 도포 유닛: 테란 레이스 (비건물 비행, 오리지널/브루드워 공용)
+const ERASE_ACADEMY    = 112; // 무보급 소거 건물: 테란 아카데미 (비저그 지상 건물, 보급 0)
+const ERASE_ENGBAY     = 122; // 무보급 소거 대안: 테란 엔지니어링 베이 (비저그 지상 건물, 보급 0)
+const ERASE_DEPOT      = 109; // 소거 대안: 테란 서플라이 디포 (충돌 상자 소형, 1프레임 보급 +8)
+
+const PAINT_MAX_TILES  = 32;  // 단일 직사각형 도포 가로/세로 타일 상한
+
+// --- 0) 안전성 가드 ---
+// 도포 더미 적합성 검증: 비건물 비행 유닛, 비자원/비애드온, 보조유닛 없음, CreateUnit 가능, 특수 유닛 제외
+function isSafePaintUnit(paintUid) {
+    if (paintUid >= 228) return 0;
+    if (paintUid == 14 || paintUid == 101 || paintUid == 202) return 0;
+    if (paintUid >= 131 && paintUid <= 133) return 0;
+    if (paintUid == 143 || paintUid == 144 || paintUid == 146) return 0;
+    if (paintUid >= 176 && paintUid <= 178) return 0;
+    if (paintUid == 188) return 0;
+    if (paintUid >= 203 && paintUid <= 213) return 0;
+    const flags = dwread(UNITS_ADV_FLAGS + paintUid * 4);
+    if ((flags & 0x01) != 0) return 0;
+    if ((flags & 0x04) == 0) return 0;
+    if ((flags & 0x2802) != 0) return 0;
+    if ((wread(UNITS_EDITOR_FLG + paintUid * 2) & 0x02) == 0) return 0;
+    if (wread(UNITS_SUBUNIT1 + paintUid * 2) != 228) return 0;
+    return 1;
+}
+
+// 소거 더미 적합성 검증: 원판 비저그 지상 건물, 점막 비생성, 비애드온/비자원, 보조유닛 없음, 특수 건물 제외
+function isSafeEraseBuilding(eraseUid) {
+    if (eraseUid >= 228) return 0;
+    if (eraseUid == 108 || eraseUid == 134 || eraseUid == 156) return 0;
+    if (eraseUid >= 131 && eraseUid <= 133) return 0;
+    if (eraseUid == 143 || eraseUid == 144 || eraseUid == 146) return 0;
+    if (eraseUid >= 176 && eraseUid <= 178) return 0;
+    if (eraseUid == 188) return 0;
+    if (eraseUid >= 194 && eraseUid <= 199) return 0;
+    if (eraseUid >= 203 && eraseUid <= 213) return 0;
+    const flags = dwread(UNITS_ADV_FLAGS + eraseUid * 4);
+    if ((flags & 0x01) == 0) return 0;
+    if ((flags & 0x04) != 0) return 0;
+    if ((flags & 0x22002) != 0) return 0;
+    if ((bread(UNITS_GROUP_FLG + eraseUid) & GRP_ZERG_BIT) != 0) return 0;
+    if ((wread(UNITS_EDITOR_FLG + eraseUid * 2) & 0x02) == 0) return 0;
+    if (wread(UNITS_SUBUNIT1 + eraseUid * 2) != 228) return 0;
+    return 1;
+}
+
+// 중심 픽셀 (cx, cy)이 충돌 상자 여백을 포함해 맵 픽셀 내부에 완전히 들어가는지 검증
+// 생성/이동 클램프로 인한 좌표 밀림과 맵 경계 밖 타일 접근을 사전 차단
+function isInCollisionBounds(uid, cx, cy, mapW, mapH) {
+    const dimAddr = UNITS_DIM_BOX + uid * 8;
+    const left  = wread(dimAddr);
+    const up    = wread(dimAddr + 2);
+    const right = wread(dimAddr + 4);
+    const down  = wread(dimAddr + 6);
+    const maxPxW = mapW << 5;
+    const maxPxH = mapH << 5;
+    if (cx < left || cy < up) return 0;
+    if (cx + right >= maxPxW) return 0;
+    if (cy + down >= maxPxH) return 0;
+    return 1;
+}
+
+// --- 1) 0틱 원자 점막 칠하기: [tx, tx+tw) x [ty, ty+th) 타일 직사각형 도포 ---
+// 반환: 1=도포 실행 및 0틱 원복/제거 완료, 0=가드 차단 또는 생성 실패
+function paintCreepRect(loc, owner, paintUid, tx, ty, tw, th) {
+    if (owner > 7) return 0;
+    if (isSafePaintUnit(paintUid) == 0) return 0;
+    if (tw < 1 || tw > PAINT_MAX_TILES) return 0;
+    if (th < 1 || th > PAINT_MAX_TILES) return 0;
+
+    const mapW = wread(MAP_TILE_W);
+    const mapH = wread(MAP_TILE_H);
+    if (tx >= mapW || ty >= mapH) return 0;
+    if (tx + tw > mapW || ty + th > mapH) return 0;
+
+    const cx = ((tx + (tw >> 1)) << 5) + 16;
+    const cy = ((ty + (th >> 1)) << 5) + 16;
+    if (isInCollisionBounds(paintUid, cx, cy, mapW, mapH) == 0) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const flagAddr = UNITS_ADV_FLAGS + paintUid * 4;
+    const boxAddr  = UNITS_PLACE_BOX + paintUid * 4;
+    const origFlags = dwread(flagAddr);
+    const origBox   = dwread(boxAddr);
+
+    setloc(loc, cx - 4, cy - 4, cx + 4, cy + 4);
+    dwwrite(flagAddr, origFlags | FLAG_CREEP_PAINT);
+    dwwrite(boxAddr, (tw << 5) | (th << 21));
+    CreateUnit(1, paintUid, loc, owner);
+    dwwrite(boxAddr, origBox);
+    dwwrite(flagAddr, origFlags);
+
+    if (dwread(NEXT_UNIT) == u) {
+        return 0;
+    }
+
+    if (bread(u + 0x4D) != 0 && dwread(u + 0x0C) != 0) {
+        const ux = wread(u + 0x28);
+        const uy = wread(u + 0x2A);
+        setloc(loc, ux - 2, uy - 2, ux + 2, uy + 2);
+        RemoveUnitAt(1, paintUid, loc, owner);
+    }
+    return 1;
+}
+
+// 1x1 단일 타일 점막 칠하기 래퍼
+function paintCreepTile(loc, owner, paintUid, tx, ty) {
+    return paintCreepRect(loc, owner, paintUid, tx, ty, 1, 1);
+}
+
+// --- 2) 0틱 원자 1x1 점막 지우기: (tx, ty) 1칸 소멸 큐 등록 ---
+// 1x1 생성 -> (stageTx, stageTy) MoveUnit 이탈(소멸 큐 등록) -> 1x1 RemoveUnitAt -> DAT 즉시 원복
+// 반환: 1=이탈 성공 및 소멸 큐 등록 완료(유닛 0기 잔존), 0=가드 차단 또는 대상/경유 타일 막힘
+function eraseCreepTile(locCell, locStage, owner, eraseUid, tx, ty, stageTx, stageTy) {
+    if (owner > 7) return 0;
+    if (isSafeEraseBuilding(eraseUid) == 0) return 0;
+
+    const mapW = wread(MAP_TILE_W);
+    const mapH = wread(MAP_TILE_H);
+    if (tx >= mapW || ty >= mapH) return 0;
+    if (stageTx >= mapW || stageTy >= mapH) return 0;
+    if (tx == stageTx && ty == stageTy) return 0;
+
+    const cx = (tx << 5) + 16;
+    const cy = (ty << 5) + 16;
+    const sx = (stageTx << 5) + 16;
+    const sy = (stageTy << 5) + 16;
+    if (isInCollisionBounds(eraseUid, cx, cy, mapW, mapH) == 0) return 0;
+    if (isInCollisionBounds(eraseUid, sx, sy, mapW, mapH) == 0) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const boxAddr = UNITS_PLACE_BOX + eraseUid * 4;
+    const grpAddr = UNITS_GROUP_FLG + eraseUid;
+    const origBox = dwread(boxAddr);
+    const origGrp = bread(grpAddr);
+
+    setloc(locCell, cx - 4, cy - 4, cx + 4, cy + 4);
+    dwwrite(boxAddr, BOX_1X1);
+    bwrite(grpAddr, origGrp | GRP_ZERG_BIT);
+    CreateUnit(1, eraseUid, locCell, owner);
+
+    if (dwread(NEXT_UNIT) == u) {
+        dwwrite(boxAddr, origBox);
+        bwrite(grpAddr, origGrp);
+        return 0;
+    }
+
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    setloc(locCell, ux - 2, uy - 2, ux + 2, uy + 2);
+    setloc(locStage, sx - 4, sy - 4, sx + 4, sy + 4);
+    MoveUnit(1, eraseUid, owner, locCell, locStage);
+
+    var moved = 0;
+    if (bread(u + 0x4D) != 0 && dwread(u + 0x0C) != 0) {
+        const fx = wread(u + 0x28);
+        const fy = wread(u + 0x2A);
+        if (fx != ux || fy != uy) {
+            moved = 1;
+        }
+        setloc(locStage, fx - 2, fy - 2, fx + 2, fy + 2);
+        RemoveUnitAt(1, eraseUid, locStage, owner);
+    }
+
+    dwwrite(boxAddr, origBox);
+    bwrite(grpAddr, origGrp);
+    return moved;
+}

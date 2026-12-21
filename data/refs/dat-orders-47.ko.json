@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-47","table":"orders","index":47,"name":"Enter (Nydus Canal)","does":"같은 소유자의 완성된 Nydus Canal(대상)로 다가가 들어가서 이어진 출구 곁 빈자리로 옮겨짐. Zerg 지상 유닛만 됨","ends":"출구로 옮겨지거나 조건이 안 맞으면 다음 오더로 넘어감. 출구 곁에 빈자리가 없으면 기다림","runs":"9프레임마다"}

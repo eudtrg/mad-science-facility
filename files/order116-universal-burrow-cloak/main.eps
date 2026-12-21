@@ -1,0 +1,42 @@
+// Order 116 상태 3 전종족 즉발 잠복, 안전 복귀 및 보조 오더 131 광역 은폐장 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 좌측 비저그 분대(마린, 질럿, 드라군)를 Order 116 상태 3으로 즉시 잠복시킨다.
+    if (S.pressedBurrow() == 1) {
+        T.burrowUnit(S.burMar);
+        T.burrowUnit(S.burZea);
+        T.burrowUnit(S.burDra);
+    }
+
+    // [K] 좌측 잠복 분대의 안전 지상 복귀를 시작한다 (은폐 동기 해제 -> Order 118 상태 1 -> Order 150).
+    if (S.pressedUnburrow() == 1) {
+        T.unburrowUnit(S.burMar);
+        T.unburrowUnit(S.burZea);
+        T.unburrowUnit(S.burDra);
+    }
+
+    // 매 틱 복귀 후속 단계(Order 118 상태 1 -> Order 150)와 재은폐 잔류 비트를 정리한다.
+    T.pollUnburrow(S.burMar);
+    T.pollUnburrow(S.burZea);
+    T.pollUnburrow(S.burDra);
+
+    // [L] 우측 배틀크루저의 보조 오더 131 광역 은폐장(192px, 자가 은폐 포함)을 켜거나 끈다.
+    if (S.pressedToggleCloakField() == 1) {
+        if (S.cloakFieldOn == 0) S.cloakFieldOn = 1;
+        else                     S.cloakFieldOn = 0;
+        T.setCloakField(S.heroBc, S.cloakFieldOn);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

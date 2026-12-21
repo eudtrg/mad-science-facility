@@ -1,0 +1,8 @@
+[main]
+input: oob-space21-dynamic-11slot-irradiate-hijack-base.scx
+output: oob-space21-dynamic-11slot-irradiate-hijack.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,8 @@
+[main]
+input: valkyrie-void-stealth-skymine-base.scx
+output: valkyrie-void-stealth-skymine.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

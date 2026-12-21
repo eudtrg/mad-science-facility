@@ -1,0 +1,8 @@
+[main]
+input: optical-camo-base.scx
+output: optical-camo.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

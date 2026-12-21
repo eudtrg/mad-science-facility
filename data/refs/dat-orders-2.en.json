@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-2","table":"orders","index":2,"name":"Guard (Normal)","does":"Sets the order timer (CUnit+0x54) to a random number in 0–15 and changes to the guard order that fits the player","ends":"Goes on to that order on the first run. Guard (Player)(3) for human units, Script (Computer)(156) or Guard (Computer)(160) for computer units","runs":"every 9 frames"}

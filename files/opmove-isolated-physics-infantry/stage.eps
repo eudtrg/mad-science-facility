@@ -1,0 +1,342 @@
+// opmove-isolated-physics-infantry: 3막 순차 시연, 샌드박스, 키 조작, 영문 HUD, P8 관측 모듈
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+const LOC_CAM   = $L("Location 3");
+
+const CX = 1024;
+const CY = 960;
+const NEXT_UNIT     = 0x628438;
+const TECH_SIEGE_P1 = 0x58CF49; // P1 시즈 모드 연구 완료 플래그 (Act 3 일반 시즈 탱크용)
+const VK_ARRAY      = 0x596A18; // 1인 시연 키 입력 감지 (stage.eps 전용)
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const ACT1_LEN, ACT2_LEN, ACT3_LEN = 225, 195, 200;
+
+const _keyPrev   = EUDArray(4);
+const squadU     = EUDArray(4);
+const squadX0    = EUDArray(4);
+const squadMoved = EUDArray(4);
+
+var t, act, actTick = 0, 1, 0;
+var act1Done, act2Done, act3Done = 0, 0, 0;
+
+// Act 1 배우 및 계측
+var ctrlU, isoU, isoPeakFlag, isoDecelSeen = 0, 0, 0, 0;
+var hudCtrlSpd, hudIsoSpd, hudSubState = 0, 0, 0;
+var act1IsoLowTicks, act1IsoMaxSpd, act1CtrlMaxSpd = 0, 0, 0;
+var act1IsoDecelStop, act1SubMstate3, act1SyncMaxErr = 0, 0, 0;
+
+// Act 2 계측
+var hudAct2Live, act2AliveFinal, act2MovedCount, act2MaxSyncErr = 0, 0, 0, 0;
+
+// Act 3 배우 및 계측
+var victimH, victimL, tankU, hudSubGone, hudTankSieged = 0, 0, 0, 0, 0;
+var act3VictimSpawnOk, act3SubunitCleaned = 0, 0;
+var act3TankModeFired, act3SiegeTransformed, act3SiegeModeFired = 0, 0, 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function pairPosErr(hull, sub) {
+    return absDiff(wread(sub + 0x28), wread(hull + 0x28))
+         + absDiff(wread(sub + 0x2A), wread(hull + 0x2A));
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function orderMove(u, uid, dstX, dstY) {
+    if (!isAlive(u)) return;
+    boxLoc(LOC_SPAWN, wread(u + 0x28), wread(u + 0x2A), 4);
+    boxLoc(LOC_DST, dstX, dstY, 6);
+    Order(uid, P1, LOC_SPAWN, Move, LOC_DST);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function clearArena() {
+    RemoveUnit(0, P1);
+    RemoveUnit(23, P1);
+    RemoveUnit(24, P1);
+    RemoveUnit(5, P1);
+    RemoveUnit(30, P1);
+    RemoveUnit(0, P3);
+    RemoveUnit(66, P3);
+    ctrlU, isoU, victimH, victimL, tankU = 0, 0, 0, 0, 0;
+    for (var i = 0; i < 4; i++) {
+        squadU[i] = 0;
+        squadX0[i] = 0;
+        squadMoved[i] = 0;
+    }
+}
+
+function spawnSquadAt(cx, cy, turnRate) {
+    boxLoc(LOC_SPAWN, cx - 28, cy - 28, 8);
+    squadU[0] = T.spawnPhysicsInfantry(LOC_SPAWN, T.FLINGY_MARINE, P1, 1536, 28, turnRate);
+    boxLoc(LOC_SPAWN, cx + 28, cy - 28, 8);
+    squadU[1] = T.spawnPhysicsInfantry(LOC_SPAWN, T.FLINGY_ZEALOT, P1, 1664, 30, turnRate);
+    boxLoc(LOC_SPAWN, cx - 28, cy + 28, 8);
+    squadU[2] = T.spawnPhysicsInfantry(LOC_SPAWN, T.FLINGY_HYDRALISK, P1, 1536, 26, turnRate);
+    boxLoc(LOC_SPAWN, cx + 28, cy + 28, 8);
+    squadU[3] = T.spawnPhysicsInfantry(LOC_SPAWN, T.FLINGY_DRAGOON, P1, 1600, 28, turnRate);
+    for (var i = 0; i < 4; i++) {
+        var u = squadU[i];
+        squadMoved[i] = 0;
+        if (u != 0) squadX0[i] = wread(u + 0x28);
+        else squadX0[i] = 0;
+    }
+}
+
+function orderSquad(cx, cy) {
+    orderMove(squadU[0], 23, cx - 28, cy - 28);
+    orderMove(squadU[1], 23, cx + 28, cy - 28);
+    orderMove(squadU[2], 23, cx - 28, cy + 28);
+    orderMove(squadU[3], 23, cx + 28, cy + 28);
+}
+
+function startAct1() {
+    clearArena();
+    act, actTick, act1Done = 1, 0, 0;
+    isoPeakFlag, isoDecelSeen = 0, 0;
+    hudCtrlSpd, hudIsoSpd, hudSubState = 0, 0, 0;
+
+    // 위쪽 대조군: 일반 마린에 동일한 물리 칸만 주입 (보행 중 속도 1024 덮어쓰기)
+    ctrlU = spawnPtr(LOC_SPAWN, 0, P1, CX - 180, CY - 55);
+    T.applyHullPhysics(ctrlU, 1536, 36, 48);
+
+    // 아래쪽 실험군: 보조유닛 격리 물리 마린 (생성 후 루프 0줄)
+    boxLoc(LOC_SPAWN, CX - 180, CY + 30, 8);
+    isoU = T.spawnPhysicsInfantry(LOC_SPAWN, T.FLINGY_MARINE, P1, 1536, 36, 48);
+}
+
+function startAct2() {
+    clearArena();
+    act, actTick, hudAct2Live, act2Done = 2, 0, 0, 0;
+    spawnSquadAt(CX - 150, CY - 55, 36);
+}
+
+function startAct3() {
+    clearArena();
+    act, actTick, act3Done = 3, 0, 0;
+    hudSubGone, hudTankSieged = 0, 0;
+
+    // 좌측: 물리 보병 사망 시 보조유닛 자동 회수 관측
+    boxLoc(LOC_SPAWN, CX - 135, CY - 10, 8);
+    victimH = T.spawnPhysicsInfantry(LOC_SPAWN, T.FLINGY_MARINE, P1, 1536, 28, 48);
+    victimL = T.getSubunit(victimH);
+    if (victimH != 0) {
+        ModifyUnitHitPoints(1, 23, P1, LOC_SPAWN, 6);
+        if (T.isIsolated(victimH)) act3VictimSpawnOk = 1;
+    }
+    for (var i = 0; i < 4; i++) {
+        spawnPtr(LOC_SPAWN, 0, P3, CX - 225, CY - 55 + i * 30);
+    }
+
+    // 우측: 일반 시즈 탱크(5/6) 정상 교전 및 시즈 모드(30/31) 무오염 시연
+    tankU = spawnPtr(LOC_SPAWN, 5, P1, CX + 65, CY - 10);
+    spawnPtr(LOC_SPAWN, 66, P3, CX + 215, CY - 10);
+}
+
+function initStage() {
+    bwrite(TECH_SIEGE_P1, 1);
+    spawnPtr(LOC_SPAWN, 101, P1, CX - 220, CY - 140);
+    spawnPtr(LOC_SPAWN, 101, P1, CX + 220, CY - 140);
+    spawnPtr(LOC_SPAWN, 101, P1, CX - 220, CY + 140);
+    spawnPtr(LOC_SPAWN, 101, P1, CX + 220, CY + 140);
+    lookAt(LOC_CAM, CX, CY);
+    startAct1();
+}
+
+function nextTick() {
+    t += 1;
+    actTick += 1;
+    return t;
+}
+
+function tickAct1() {
+    if (actTick == 4) {
+        orderMove(ctrlU, 0, CX + 180, CY - 55);
+        orderMove(isoU, 23, CX + 180, CY + 30);
+    } else if (actTick == 118) {
+        orderMove(ctrlU, 0, CX - 180, CY - 55);
+        orderMove(isoU, 23, CX - 180, CY + 30);
+    }
+    if (isAlive(ctrlU)) {
+        var cspd = dwread(ctrlU + 0x3C);
+        hudCtrlSpd = cspd;
+        if (act1Done == 0 && cspd > act1CtrlMaxSpd) act1CtrlMaxSpd = cspd;
+    }
+    if (isAlive(isoU)) {
+        var spd = T.getHullSpeed(isoU);
+        hudIsoSpd = spd;
+        if (act1Done == 0) {
+            if (spd > 0 && spd < 900) act1IsoLowTicks += 1;
+            if (spd > act1IsoMaxSpd) act1IsoMaxSpd = spd;
+            if (spd >= 1200) isoPeakFlag = 1;
+            if (isoPeakFlag == 1 && spd > 0 && spd <= 700) isoDecelSeen = 1;
+            if (isoDecelSeen == 1 && spd == 0) {
+                act1IsoDecelStop = 1;
+                isoPeakFlag, isoDecelSeen = 0, 0;
+            }
+        }
+        var sub = T.getSubunit(isoU);
+        if (sub != 0) {
+            hudSubState = bread(sub + 0x97);
+            if (act1Done == 0) {
+                if (hudSubState == 3) act1SubMstate3 += 1;
+                var err = pairPosErr(isoU, sub);
+                if (err > act1SyncMaxErr) act1SyncMaxErr = err;
+            }
+        }
+    }
+    if (actTick >= ACT1_LEN) act1Done = 1;
+}
+
+function tickAct2() {
+    if (actTick == 4) orderSquad(CX + 145, CY - 55);
+    else if (actTick == 55) orderSquad(CX - 135, CY + 55);
+    else if (actTick == 112) orderSquad(CX + 145, CY + 55);
+    else if (actTick == 152) orderSquad(CX, CY - 10);
+
+    var live, moved = 0, 0;
+    for (var i = 0; i < 4; i++) {
+        var u = squadU[i];
+        if (isAlive(u) && T.isIsolated(u)) {
+            live += 1;
+            if (act2Done == 0) {
+                var err = pairPosErr(u, T.getSubunit(u));
+                if (err > act2MaxSyncErr) act2MaxSyncErr = err;
+                if (T.getHullSpeed(u) >= 1000 && absDiff(wread(u + 0x28), squadX0[i]) >= 80) {
+                    squadMoved[i] = 1;
+                }
+            }
+        }
+        if (squadMoved[i] != 0) moved += 1;
+    }
+    hudAct2Live = live;
+    if (act2Done == 0) {
+        act2AliveFinal = live;
+        if (moved > act2MovedCount) act2MovedCount = moved;
+    }
+    if (actTick >= ACT2_LEN) act2Done = 1;
+}
+
+function tickAct3() {
+    if (isAlive(victimH) && T.isIsolated(victimH)) act3VictimSpawnOk = 1;
+    if (victimH != 0 && bread(victimH + 0x4D) == 0) {
+        victimH = 0;
+    }
+    if (victimH == 0 && victimL != 0 && (bread(victimL + 0x4D) == 0 || dwread(victimL + 0x0C) == 0)) {
+        act3SubunitCleaned = 1;
+        hudSubGone = 1;
+        victimL = 0;
+    }
+    if (isAlive(tankU)) {
+        var ut = wread(tankU + 0x64);
+        if (dwread(tankU + 0x08) < 100 * 256) {
+            boxLoc(LOC_SPAWN, wread(tankU + 0x28), wread(tankU + 0x2A), 12);
+            ModifyUnitHitPoints(1, ut, P1, LOC_SPAWN, 100);
+        }
+        var tl = dwread(tankU + 0x70);
+        if (ut == 5 && tl != 0 && bread(tl + 0x55) > 0) act3TankModeFired = 1;
+        if (actTick == 55 && ut == 5) {
+            bwrite(tankU + 0x4D, 98);
+            bwrite(tankU + 0x4E, 0);
+            bwrite(tankU + 0x4F, 0);
+        }
+        if (ut == 30) {
+            act3SiegeTransformed = 1;
+            hudTankSieged = 1;
+            if (tl != 0 && bread(tl + 0x55) > 0) act3SiegeModeFired = 1;
+        }
+    }
+    if (actTick == 100) spawnPtr(LOC_SPAWN, 66, P3, CX + 225, CY + 25);
+    if (actTick >= ACT3_LEN) act3Done = 1;
+}
+
+function updateStage() {
+    if (t == 1) lookAt(LOC_CAM, CX, CY);
+    if (keyPressed(0, KEY_J)) { startAct1(); return; }
+    if (keyPressed(1, KEY_K)) { startAct2(); return; }
+    if (keyPressed(2, KEY_L)) { startAct3(); return; }
+    if (act == 1) tickAct1();
+    else if (act == 2) tickAct2();
+    else if (act == 3) tickAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1IsoLowTicks, 202);
+    SetDeaths(P8, SetTo, act1IsoMaxSpd, 203);
+    SetDeaths(P8, SetTo, act1CtrlMaxSpd, 204);
+    SetDeaths(P8, SetTo, act1IsoDecelStop, 205);
+    SetDeaths(P8, SetTo, act1SubMstate3, 206);
+    SetDeaths(P8, SetTo, act1SyncMaxErr, 207);
+    SetDeaths(P8, SetTo, act2AliveFinal, 208);
+    SetDeaths(P8, SetTo, act2MovedCount, 209);
+    SetDeaths(P8, SetTo, act2MaxSyncErr, 210);
+    SetDeaths(P8, SetTo, act3VictimSpawnOk, 211);
+    SetDeaths(P8, SetTo, act3SubunitCleaned, 212);
+    SetDeaths(P8, SetTo, act3TankModeFired, 213);
+    SetDeaths(P8, SetTo, act3SiegeTransformed, 214);
+    SetDeaths(P8, SetTo, act3SiegeModeFired, 215);
+    SetDeaths(P8, SetTo, act1Done, 216);
+    SetDeaths(P8, SetTo, act2Done, 217);
+    SetDeaths(P8, SetTo, act3Done, 218);
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        eprintf("\x03[1/3] \x04Physics Race   \x04Ctrl Spd: {}   \x07Iso Spd: {}   SubState: {}", hudCtrlSpd, hudIsoSpd, hudSubState);
+        printAt(10, "\x07[J] Race   \x04[K] 4-Type Curves   \x04[L] Death & Tank");
+    } else if (act == 2) {
+        eprintf("\x03[2/3] \x044-Type Curve Drift   \x07Active: {}/4   Zero Loop After Spawn", hudAct2Live);
+        printAt(10, "\x04[J] Race   \x07[K] 4-Type Curves   \x04[L] Death & Tank");
+    } else {
+        eprintf("\x03[3/3] \x04Death Cleanup & Tank OK   \x07SubGone: {}   Siege: {}", hudSubGone, hudTankSieged);
+        printAt(10, "\x04[J] Race   \x04[K] 4-Type Curves   \x07[L] Death & Tank");
+    }
+    setcurpl(cp);
+    observe();
+}

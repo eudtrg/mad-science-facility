@@ -1,0 +1,42 @@
+// w109-native-32f-iframes: 무기 109 32프레임 네이티브 피격 무적시간과 고아 탄환 2프레임 광폭화 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 우측 W109: 2프레임 화염 쌍링 + 32프레임 네이티브 무적시간 (발사자 사망 시 2프레임 광폭화)
+    T.initW109IframeOrbit(T.ORBIT_DAMAGE, T.ORBIT_SPLASH, T.ORBIT_TOP_SPEED, T.ORBIT_TURN_SPEED);
+    T.setOrbitTrailVisual(T.IMG_FIRE_TRAIL);
+
+    // 2) 좌측 W66: 동일 제원 일반 무기 대조군 (무적시간 없이 매 2프레임 연타)
+    T.initControlOrbit(T.WEP_DRAGOON, T.FLINGY_CTRL, T.ORBIT_DAMAGE, T.ORBIT_SPLASH, T.ORBIT_TOP_SPEED, T.ORBIT_TURN_SPEED);
+
+    // 3) 우측 발사자(피닉스 드라군)에 W109 장착 후 좌우 대칭 아레나 초기화
+    T.equipW109(S.UID_FENIX);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // [J] 양쪽 쌍링 동시 발사 (시작 직후 t=12 및 리셋 직후 자동 발사)
+    if (t == 12 || S.isPendingAutoFire() == 1 || S.pressedFire() == 1) {
+        S.fireBothLanes();
+    }
+
+    // [K] 우측 발사자 제거 -> 고아 W109 쌍링이 즉시 2프레임 광폭 연타로 전환
+    if (S.pressedKillCaster() == 1) {
+        S.killRightCaster();
+    }
+
+    // [L] 아레나 초기화 후 새 좌우 대조군 재배치 및 발사
+    if (S.pressedReset() == 1) {
+        S.resetArena();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

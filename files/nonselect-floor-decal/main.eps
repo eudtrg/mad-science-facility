@@ -1,0 +1,67 @@
+// 클릭되지 않는 동적 바닥 그림 배치와 Order 155 회수 시연 흐름 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function beforeTriggerExec() {
+    var t = S.nextTick();
+
+    // 초기화: 신호소/스커지 DAT 설정 후 구석 재사용 풀(바위 16 + 용암 12) 생성
+    if (t == 1) {
+        T.initDecalCarrier(T.UID_MAKE);
+        T.initDecalCarrier(T.UID_POOL);
+        T.initDecalBox(T.UID_SCOURGE);
+        S.initStage();
+    }
+
+    // 직전 프레임에 Order 155로 회수한 풀 조각을 Order 23(Nothing)으로 복귀시킨다.
+    for (var k = 0; k < 28; k++) {
+        if (S.coming[k] != 0) {
+            T.finishDecalRecall(S.piece[k]);
+            S.coming[k] = 0;
+        }
+    }
+
+    // 1막. 0x10 브래킷 MoveUnit으로 바위 길(16장), 용암 원판(12장)을 배치하고 수정 글자(11장)를 생성한다.
+    if (t >= 12 && t < 60 && t % 3 == 0) {
+        S.prepRoadMove((t - 12) / 3);
+        T.placeDecalMove(T.UID_POOL, P12, S.L_FROM, S.L_TO);
+    }
+    if (t == 66) S.deployInitialDisc(400, 30);
+    if (t == 78) {
+        T.beginDecalLook(T.UID_MAKE, T.SPR_MAKE, S.IMG_CRYSTAL, 89, 0, 0);
+        T.setSubunitFlag(T.UID_MAKE, 1);
+        S.spawnLetterPieces(60, 50);
+        T.setSubunitFlag(T.UID_MAKE, 0);
+        T.endDecalLook(T.UID_MAKE, T.SPR_MAKE, S.IMG_CRYSTAL);
+    }
+
+    // 3막. Order 155로 용암 원판(12장) 구석 회수 -> 중앙 재배치 -> 방향 지정 돌무늬 생성 -> 전체 정리
+    if (t == 315) {
+        S.enterPhase(3);
+        for (var i = 0; i < 12; i++) {
+            S.prepareRecall(16 + i);
+            T.recallDecalHome(S.piece[16 + i], S.pieceX[16 + i], S.pieceY[16 + i]);
+        }
+    }
+    if (t == 321) S.checkAndRedeployDisc(206, 30);
+    if (t == 385) {
+        S.recallDisc();
+        T.beginDecalLook(T.UID_SCOURGE, T.SPR_SCOURGE, S.IMG_STONE, 108, 1, 16);
+        T.setSubunitFlag(T.UID_SCOURGE, 1);
+        S.spawnStonePieces(240, 95);
+        T.setSubunitFlag(T.UID_SCOURGE, 0);
+        T.endDecalLook(T.UID_SCOURGE, T.SPR_SCOURGE, S.IMG_STONE);
+    }
+    if (t >= 450 && t < 498 && t % 3 == 0) {
+        var idx = (t - 450) / 3;
+        S.prepareRecall(idx);
+        T.recallDecalHome(S.piece[idx], S.pieceX[idx], S.pieceY[idx]);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    S.flushFrame();
+}

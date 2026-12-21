@@ -1,0 +1,156 @@
+// order135-state1-instant-c4-and-remote-scarab:
+// Order 135(Sap Location) state=1 직진입(+0x85=0)으로 화이트리스트 2종(uid 50 감염된 테란, uid 85 스캐럽)에서
+// 즉발 500 C4, 무루프 이동 도착 기폭, 승격 스캐럽 맵 전역 원격 포격과 동틱 자가회수를 구동하는 순수 기법 모듈
+
+const NEXT_UNIT         = 0x628438; // 다음 생성 CUnit 포인터 (4B, 읽기 전용)
+const FIRST_HIDDEN_UNIT = 0x628428; // 숨김 유닛 목록 머리 (4B, 읽기 전용)
+const DAT_UNITS_AVAIL = 0x661518; // units.dat[53] 에디터 생성 플래그 (2B x 228, bit 1 = CreateUnit 허용)
+const DAT_SPR_VISIBLE = 0x665C48; // sprites.dat[3] 스프라이트 표시 여부 (1B x 517)
+
+const UID_VULTURE        = 2;  // anim 13이 end를 실행해 본체 이미지 삭제 위험 (명시 거부)
+const UID_RAYNOR_VULTURE = 19; // anim 13이 end를 실행해 본체 이미지 삭제 위험 (명시 거부)
+const UID_INF_TERRAN     = 50; // 허용 화이트리스트 1 (W54 500 스플래시 + 폭발 연출 + 자가소멸)
+const UID_SCARAB         = 85; // 허용 화이트리스트 2 (원격 W82 100/125 스플래시 + 자가회수)
+
+const ORD_NOTHING      = 23;  // 0x17 승격 스캐럽 정지 대기 오더 (return_to_idle Order 65 자폭 방지)
+const ORD_INFEST       = 29;  // 0x1D state=3, +0xAC=0으로 숨김 스캐럽을 가시 목록으로 1틱 승격
+const ORD_SAP_LOCATION = 135; // 0x87 Sap Location (state=1 직진입 핵심 오더)
+
+const SPR_SCARAB_BLAST = 370; // W82 탄환 공유 스프라이트(sprite 370)
+
+const ST_UNDER_DWEB  = 0x00008000; // CUnit+0xDC bit 15 (디스럽션 웹 영향권)
+const ST_MOVE_FAILED = 0x00080000; // CUnit+0xDC bit 19 (정지 상태 거리 검사 우회를 위해 0 필수)
+
+var spr370BackedUp = 0;
+var origSpr370Vis  = 0;
+
+// CUnit 포인터 생존 4중 가드
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 화이트리스트 2종(uid 50 감테, uid 85 스캐럽) 엄수 가드 — 벌처(2, 19) 포함 나머지 226종 명시 거부
+function canUseOrder135State1(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid == UID_VULTURE || uid == UID_RAYNOR_VULTURE) return 0;
+    if (uid == UID_INF_TERRAN || uid == UID_SCARAB) return 1;
+    return 0;
+}
+
+// 유닛이 숨김 목록(firstHiddenUnit, 0x628428)에 머물러 있는지 조회 (CSprite+0xE 분리 저장소 비접근)
+function isUnitHidden(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var cur = dwread(FIRST_HIDDEN_UNIT);
+    var guard = 0;
+    while (cur != 0 && guard < 128) {
+        if (cur == u) return 1;
+        cur = dwread(cur + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// 유닛이 디스럽션 웹 영향권(UnderDisruptionWeb) 안에 있는지 조회
+function isUnderDisruptionWeb(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & ST_UNDER_DWEB) != 0) ? 1 : 0;
+}
+
+// 가시 정지 상태(+0x10/+0x12 == 현재 좌표, +0xDC bit 19 == 0)로 즉시 기폭 가능한지 판별
+function isReadyForInstantDetonate(u) {
+    if (canUseOrder135State1(u) == 0) return 0;
+    if (isUnitHidden(u) != 0) return 0;
+    if ((dwread(u + 0xDC) & ST_MOVE_FAILED) != 0) return 0;
+    if (wread(u + 0x10) != wread(u + 0x28)) return 0;
+    if (wread(u + 0x12) != wread(u + 0x2A)) return 0;
+    return 1;
+}
+
+// 모드 1(정지 즉발 C4) & 모드 3(Order 6 이동 중 도착 자동 기폭) — 전역 DAT 0B, 3칸 쓰기
+// 기존 +0x58/+0x5A와 이동 목표(+0x10/+0x12)를 보존하므로 정지 유닛은 즉발, 이동 중 유닛은 도착 틱에 자동 기폭한다
+function triggerOrder135State1(u) {
+    if (canUseOrder135State1(u) == 0) return 0;
+    if (isUnitHidden(u) != 0) return 0;
+    if ((dwread(u + 0xDC) & ST_MOVE_FAILED) != 0) return 0;
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_SAP_LOCATION);
+    return 1;
+}
+
+// 모드 2 선행 1단계: 0틱 units.dat[53][85] |= 2 브래킷으로 0-광물 스캐럽 생성 후 즉시 원복 + Order 29 state=3 승격 예약
+function spawnScarabForPromotion(spawnLoc, owner) {
+    var origAvail = wread(DAT_UNITS_AVAIL + UID_SCARAB * 2);
+    wwrite(DAT_UNITS_AVAIL + UID_SCARAB * 2, origAvail | 2);
+    var sc = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_SCARAB, spawnLoc, owner);
+    wwrite(DAT_UNITS_AVAIL + UID_SCARAB * 2, origAvail);
+    if (dwread(NEXT_UNIT) == sc) return 0;
+
+    bwrite(sc + 0x4E, 3);
+    wwrite(sc + 0xAC, 0);
+    bwrite(sc + 0x4D, ORD_INFEST);
+    return sc;
+}
+
+// 모드 2 선행 2단계: T+1 가시 목록 승격 완료 직후 자동 배정된 복귀 오더(Order 65)를 즉시 정지 대기(Order 23)로 고정
+function finishScarabPromotion(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_SCARAB) return 0;
+    if (isUnitHidden(u) != 0) return 0;
+    if (bread(u + 0x4D) != ORD_NOTHING) {
+        var pos = dwread(u + 0x28);
+        var ux = wread(u + 0x28);
+        var uy = wread(u + 0x2A);
+        dwwrite(u + 0x10, pos);
+        dwwrite(u + 0x18, pos);
+        dwwrite(u + 0x1C, pos);
+        dwwrite(u + 0x5C, 0);
+        wwrite(u + 0x58, ux);
+        wwrite(u + 0x5A, uy);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x85, 0);
+        bwrite(u + 0x4D, ORD_NOTHING);
+    }
+    return 1;
+}
+
+// 모드 2 발사: 승격된 가시 정지 스캐럽에서 (remoteX, remoteY)로 맵 전역 W82 원격 포격 + 동틱 자가회수
+function fireRemoteScarabStrike(u, remoteX, remoteY) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_SCARAB) return 0;
+    if (isReadyForInstantDetonate(u) == 0) return 0;
+    wwrite(u + 0x58, remoteX);
+    wwrite(u + 0x5A, remoteY);
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_SAP_LOCATION);
+    return 1;
+}
+
+// 원격 스캐럽 착탄 표식(sprites.dat[3][370]) 백업 후 가시성 토글 (1 표시, 0 투명)
+function setImpactMarkerVisible(on) {
+    if (spr370BackedUp == 0) {
+        origSpr370Vis = bread(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST);
+        spr370BackedUp = 1;
+    }
+    bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, (on != 0) ? 1 : 0);
+}
+
+// sprites.dat[3][370]을 원본 값으로 복원
+function restoreImpactMarker() {
+    if (spr370BackedUp != 0) {
+        bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, origSpr370Vis);
+    } else {
+        bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, 0);
+    }
+}
+
+function isImpactMarkerVisible() {
+    return (bread(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST) != 0) ? 1 : 0;
+}

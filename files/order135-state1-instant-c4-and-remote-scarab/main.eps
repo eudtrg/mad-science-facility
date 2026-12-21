@@ -1,0 +1,55 @@
+// order135-state1-instant-c4-and-remote-scarab:
+// Order 135 state=1(+0x85=0) 직진입으로 화이트리스트 2종(uid 50 감테, uid 85 스캐럽)의
+// 즉발 500 C4, 무루프 이동 도착 기폭, 승격 스캐럽 맵 전역 원격 포격을 시연하는 3막 구성
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.prepareActFrame();
+
+    // 착탄 표식 가시성(sprites.dat[3][370]) 전환 및 원복 처리
+    var visCmd = S.pendingMarkerCmd();
+    if (visCmd == 1) {
+        T.restoreImpactMarker();
+        S.onMarkerCmdApplied();
+    } else if (visCmd == 2) {
+        T.setImpactMarkerVisible(1);
+        S.onMarkerCmdApplied();
+    }
+
+    // 숨김 목록에서 승격 대기 중인 스캐럽(Order 29 state=3) 가시화 완료 시 정지 대기(Order 23) 고정
+    var promU = S.pendingPromoteScarab();
+    if (promU != 0) {
+        if (T.finishScarabPromotion(promU) == 1) {
+            S.onScarabPromoted(promU);
+        }
+    }
+
+    // 감테 즉발 C4 또는 이동 중 도착 기폭(Order 135 state=1, 전역 DAT 0B)
+    var detU = S.pendingDetonateUnit();
+    if (detU != 0) {
+        T.triggerOrder135State1(detU);
+        S.onDetonateIssued();
+    }
+
+    // 승격 스캐럽 맵 전역 원격 포격(Order 135 state=1 + 표적 좌표)
+    var strikeU = S.pendingStrikeScarab();
+    if (strikeU != 0) {
+        T.fireRemoteScarabStrike(strikeU, S.pendingStrikeX(), S.pendingStrikeY());
+        S.onStrikeIssued();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

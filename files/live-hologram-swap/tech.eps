@@ -1,0 +1,173 @@
+// live-hologram-swap: 리스폰 없는 개체별 스킨 교체와 20단계 워프 홀로그램 동결
+// 호출 순서:
+//   [홀로그램 스킨 교체 및 단계 동결]
+//   1) 프레임 T (isSwapReady(u)가 0이면 requestStopForSwap(u) 후 다음 프레임 재시도):
+//        beginHoloSwap(u, spriteId, targetImg)
+//        (같은 spriteId 여러 기를 같은 프레임 T에 연속 호출 가능, 반환값 1 확인 필수)
+//   2) 프레임 T+1 (u 사망 여부와 무관하게 전역 DAT 무조건 복원):
+//        endSwapRedirect(spriteId, origImg)
+//        holdHoloRamp(u)           // 오더 48 case 2 진입 차단, 0..19 밝기 단계 진행 유지
+//   3) 프레임 T+k (k=2 어두운 남청 / k=9 선명한 시안 / k=18 최고 밝기 청백광):
+//        releaseHoloUnit(u)        // 잔여 신호 해제 후 PlayerGuard 복귀
+//        이후 표준 Move 오더를 1회 주면 목표 스킨의 Walking 애니로 진입하며 현재 밝기가 영구 고정됨
+//
+//   [불투명 정상 복귀 (양방향, 리스폰 0회)]
+//   A) WarpIn(anim 21) 선언 프로토스 스킨(예: 질럿 151, 전투/보행 유지):
+//      T  : beginOpaqueWarpIn(u, spriteId, targetImg)
+//      T+1: endOpaqueWarpIn(u, spriteId, origImg) -> 이후 Move 오더
+//   B) 비건물 원형 스킨(예: 마린 239, 정지 불투명 원형 복귀):
+//      T  : beginOpaqueBuildGuard(u, spriteId, targetImg)
+//      T+1: endOpaqueBuildGuard(u, spriteId, origImg, targetImg, 1)
+//
+//   [안전 스킨 호환 규칙]
+//   - 대공 무기 없는 지상 전용 호스트 또는 지상 적 한정: 질럿(151), 울트라(50), 히드라(29), 고스트(228)
+//   - 대공 사격 포함 호스트(마린 등): 공중 공격 애니(3/6/9) 선언 스킨(히드라 29, 고스트 228, 마린 239) 사용
+//   - 위 스킨의 그림자/효과 자식 이미지는 모두 UseFullIscript=0이라 추가 애니 오류가 발생하지 않음
+const SPRITES_IMAGE_ID = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517, 0..998 유효)
+const IMAGES_FULL_ISCR = 0x66D4D8; // images.dat[3] 전체 iscript 허용 (1B x 999)
+
+const SPRITE_COUNT = 517;
+const IMAGE_COUNT  = 999;
+
+const ORDER_STOP          = 1;   // 공격 중단 및 중단 불가 비트 정리
+const ORDER_PLAYER_GUARD  = 3;   // 일반 대기 복귀
+const ORDER_NOTHING2      = 23;  // 밝기 단계 진행 중 대기 (오더 48 case 2 차단)
+const ORDER_TERRAN_BUILD  = 44;  // case 5 불투명 복귀 경로 B
+const ORDER_PROTOSS_BUILD = 48;  // case 1 홀로그램 핫스왑 (워프 텍스처 0..19)
+const ORDER_WARP_IN       = 174; // state 0 불투명 복귀 경로 A (WarpIn 선언 스킨)
+
+const FLAG_NOBRK    = 0x2000; // 공격 iscript 중단 불가 구간 (교체 대기 게이트)
+const FLAG_DISABLED = 0x0400; // 건물/유닛 비활성 상태 (오더 44 실행 차단)
+
+// 검증된 대표 스프라이트 및 스킨 이미지 ID (자식 오버레이 UseFullIscript=0 확인 완료)
+const SPR_MARINE = 235;
+const IMG_MARINE = 239; // 지상+공중 공격 지원
+const IMG_ZEALOT = 151; // 지상 전용, WarpIn(anim 21) 지원
+const IMG_ULTRA  = 50;  // 지상 전용
+const IMG_HYDRA  = 29;  // 지상+공중 공격 지원
+const IMG_GHOST  = 228; // 지상+공중 공격 지원
+
+// 프레임 T 이후 releaseHoloUnit + Move 호출 시점 권장값 (단계 0..19)
+const HOLO_WAIT_DARK   = 2;  // 어두운 남청색 (step ~3..4)
+const HOLO_WAIT_CYAN   = 9;  // 선명한 시안 (step ~10..11)
+const HOLO_WAIT_BRIGHT = 18; // 최고 밝기 청백광 (step 19)
+
+// --- 1) 생존 및 교체 안전 가드 ---
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// 공격 중단 불가 구간(CUnit+0xDC bit 0x2000)이 끝난 시점에만 교체를 허용한다.
+// 중단 불가 구간 중 이미지를 파괴하면 스프라이트 내부 잠금 비트가 남아 이후 비강제 애니가 막힌다.
+function isSwapReady(u) {
+    if (!isAliveUnit(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_NOBRK) != 0) return 0;
+    return 1;
+}
+
+// 오더 44(경로 B)는 정지장/락다운/마엘스트롬/비활성 중 건너뛰므로 추가 상태를 확인한다.
+function isOrder44Ready(u) {
+    if (!isSwapReady(u)) return 0;
+    if ((dwread(u + 0xDC) & FLAG_DISABLED) != 0) return 0;
+    if (bread(u + 0x117) != 0) return 0; // 락다운 타이머
+    if (bread(u + 0x119) != 0) return 0; // 정지장 타이머
+    if (bread(u + 0x124) != 0) return 0; // 마엘스트롬 타이머
+    return 1;
+}
+
+// 공격 중인 유닛을 강제로 멈춰 엔진이 중단 불가 비트를 1프레임 안에 정상 해제하게 한다.
+// 오더 1(Stop)은 9프레임 주기 슬롯을 타므로 대기 타이머(u + 0x85)를 0으로 비워 지연을 없앤다.
+function requestStopForSwap(u) {
+    if (!isAliveUnit(u)) return;
+    bwrite(u + 0x4D, ORDER_STOP);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+}
+
+// --- 2) 전역 sprites.dat[0] 1프레임 우회 원복 (T+1 무조건 호출) ---
+function endSwapRedirect(spriteId, origImg) {
+    if (spriteId >= SPRITE_COUNT) return;
+    if (origImg >= IMAGE_COUNT) return;
+    wwrite(SPRITES_IMAGE_ID + spriteId * 2, origImg);
+}
+
+// --- 3) 홀로그램 스킨 교체 (프레임 T -> T+1 -> T+k) ---
+// 성공 시 1, 생존/중단불가/범위 가드 차단 시 0 반환 (0이면 다음 프레임에 재시도)
+function beginHoloSwap(u, spriteId, targetImg) {
+    if (spriteId >= SPRITE_COUNT) return 0;
+    if (targetImg >= IMAGE_COUNT) return 0;
+    if (!isSwapReady(u)) return 0;
+    wwrite(SPRITES_IMAGE_ID + spriteId * 2, targetImg);
+    bwrite(u + 0x4D, ORDER_PROTOSS_BUILD);
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+    return 1;
+}
+
+// 프레임 T+1: 오더 48을 Nothing2(23)로 전환해 case 2(anim 21) 자동 발동을 원천 차단하면서
+// 워프 텍스처 단계(0..19)는 원하는 시점까지 안전하게 계속 증가시킨다.
+function holdHoloRamp(u) {
+    if (!isAliveUnit(u)) return;
+    bwrite(u + 0x4D, ORDER_NOTHING2);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFE);
+}
+
+// 단기 교체용 T+1 통합 도우미 (전역 복원 후 오더 48 해제)
+function stepHoloAfterRedirect(u, spriteId, origImg) {
+    endSwapRedirect(spriteId, origImg);
+    holdHoloRamp(u);
+}
+
+// 프레임 T+k: 원하는 밝기 단계에서 호출 후 표준 Move 오더를 주면 현재 단계가 영구 고정된다.
+function releaseHoloUnit(u) {
+    if (!isAliveUnit(u)) return;
+    bwrite(u + 0x4D, ORDER_PLAYER_GUARD);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFE);
+}
+
+// --- 4) 불투명 정상 복귀 경로 A: 오더 174 state 0 (WarpIn 선언 스킨, 전체 애니 유지) ---
+function beginOpaqueWarpIn(u, spriteId, targetImg) {
+    if (spriteId >= SPRITE_COUNT) return 0;
+    if (targetImg >= IMAGE_COUNT) return 0;
+    if (!isSwapReady(u)) return 0;
+    wwrite(SPRITES_IMAGE_ID + spriteId * 2, targetImg);
+    bwrite(u + 0x4D, ORDER_WARP_IN);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+    return 1;
+}
+
+// 프레임 T+1: sprites.dat[0] 무조건 원복 후 오더 174 해제 (이후 Move/교전 정상 동작)
+function endOpaqueWarpIn(u, spriteId, origImg) {
+    endSwapRedirect(spriteId, origImg);
+    releaseHoloUnit(u);
+}
+
+// --- 5) 불투명 정상 복귀 경로 B: 오더 44 case 5 (비건물 원형, 1프레임 UseFullIscript=0 가드) ---
+// 주의: 복귀된 이미지는 Init(0)과 Death(1)만 재생하고 보행/공격 전환을 건너뛴다.
+function beginOpaqueBuildGuard(u, spriteId, targetImg) {
+    if (spriteId >= SPRITE_COUNT) return 0;
+    if (targetImg >= IMAGE_COUNT) return 0;
+    if (!isOrder44Ready(u)) return 0;
+    wwrite(SPRITES_IMAGE_ID + spriteId * 2, targetImg);
+    bwrite(IMAGES_FULL_ISCR + targetImg, 0);
+    bwrite(u + 0x4D, ORDER_TERRAN_BUILD);
+    bwrite(u + 0x4E, 5);
+    return 1;
+}
+
+// 프레임 T+1: sprites.dat[0]과 images.dat[3]을 무조건 원복하고 오더 44를 해제한다.
+function endOpaqueBuildGuard(u, spriteId, origImg, targetImg, origFullIsc) {
+    endSwapRedirect(spriteId, origImg);
+    if (targetImg < IMAGE_COUNT) {
+        bwrite(IMAGES_FULL_ISCR + targetImg, origFullIsc);
+    }
+    if (!isAliveUnit(u)) return;
+    bwrite(u + 0x4D, ORDER_PLAYER_GUARD);
+    bwrite(u + 0x4E, 0);
+}

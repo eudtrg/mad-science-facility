@@ -1,0 +1,8 @@
+[main]
+input: negative-topspeed-repulsor-bullet-base.scx
+output: negative-topspeed-repulsor-bullet.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

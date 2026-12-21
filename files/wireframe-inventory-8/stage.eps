@@ -1,0 +1,227 @@
+// wireframe-inventory-8: 시연 무대, 슬롯 효과, HUD, P8 관측, 내부 영웅 사망 스트레스 검증
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_WORK  = $L("Location 2");
+const NEXT_UNIT = 0x628438;
+
+const HERO_TYPE = 0;    // Terran Marine
+const PAD_TYPE  = 125;  // Terran Bunker (지상 건물, space_provided = 0)
+const ITEM_TANK = 5;    // 2x2 (4칸)
+const ITEM_VULT = 2;    // 1x2 (2칸)
+const ITEM_MED  = 34;   // 1x1 (1칸)
+const ITEM_FBAT = 32;   // 1x1 (1칸)
+
+const uPtr   = EUDArray(4);
+const uEpd   = EUDArray(4);
+const clicks = EUDArray(4);
+
+var t = 0;
+var hero = 0;
+var pad = 0;
+var stage = 1;
+var armed = 0;
+var boardSent = 0;
+var heroKilled = 0;
+
+var totalClicks = 0;
+var lastClickT = 0;
+var minDt = 0;
+var slotsMask = 0;
+var colorPhase = 0;
+var s1Zerg = 0;
+var stressTick = 0;
+var stressPassed = 0;
+
+function at(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function freezeP2() {
+    foreach (u, epd : EUDLoopPlayerUnit(P2)) {
+        bwrite(u + 0x4D, 23);
+        bwrite(u + 0x4E, 0);
+    }
+}
+
+function initStage() {
+    at(LOC_SPAWN, 256, 256, 16);
+    pad = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Bunker", LOC_SPAWN, P1);
+
+    at(LOC_SPAWN, 880, 992, 8);
+    hero = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", LOC_SPAWN, P1);
+
+    at(LOC_SPAWN, 880, 960, 8);  CreateUnit(1, ITEM_TANK, LOC_SPAWN, P1);
+    at(LOC_SPAWN, 880, 1024, 8); CreateUnit(1, ITEM_VULT, LOC_SPAWN, P1);
+    at(LOC_SPAWN, 852, 992, 8);  CreateUnit(1, ITEM_MED,  LOC_SPAWN, P1);
+    at(LOC_SPAWN, 908, 992, 8);  CreateUnit(1, ITEM_FBAT, LOC_SPAWN, P1);
+
+    at(LOC_SPAWN, 1024, 960, 16);
+    CreateUnit(1, "Map Revealer", LOC_SPAWN, P1);
+    setcurpl(P1);
+    CenterView(LOC_SPAWN);
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+// 스트레스 검증 진입 감지 및 실행 (반환 1이면 일반 시연 루프를 건너뜀)
+function handleStageControl() {
+    // 스트레스 검증 진입 감지 (테스트 전용: 영웅 좌상단 이동 명령)
+    if (stage == 3 && colorPhase >= 2 && Deaths(P8, Exactly, 0, 219) && heroKilled == 0 && bread(hero + 0x4D) == 6) {
+        if (wread(hero + 0x58) < 256 && wread(hero + 0x5A) < 256) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+
+    if (Deaths(P8, Exactly, 1, 219)) {
+        stressTick += 1;
+        if (stressTick == 2 && heroKilled == 0) {
+            heroKilled = 1;
+            KillUnit("Terran Marine", P1);
+        }
+        if (stressTick >= 15) {
+            var deadCnt = 0;
+            for (var k = 0; k < 4; k++) {
+                if (uPtr[k] != 0 && bread(uPtr[k] + 0x4D) == 0) deadCnt += 1;
+            }
+            if (bread(hero + 0x4D) == 0 && deadCnt == 4 && bread(pad + 0x4D) != 0) {
+                stressPassed = 1;
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
+function needInitialBoard() {
+    if (t == 2 && boardSent == 0) return 1;
+    return 0;
+}
+
+function collectItems() {
+    boardSent = 1;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        var ut = wread(u + 0x64);
+        if (ut == ITEM_TANK)      { uPtr[0] = u; uEpd[0] = epd; }
+        else if (ut == ITEM_VULT) { uPtr[1] = u; uEpd[1] = epd; }
+        else if (ut == ITEM_MED)  { uPtr[2] = u; uEpd[2] = epd; }
+        else if (ut == ITEM_FBAT) { uPtr[3] = u; uEpd[3] = epd; }
+    }
+}
+
+function getItemPtr(k) {
+    return uPtr[k];
+}
+
+function getItemEpd(k) {
+    return uEpd[k];
+}
+
+function setArmed() {
+    armed = 1;
+}
+
+function onSlotClick(k) {
+    if (lastClickT != 0) {
+        var dt = t - lastClickT;
+        if (minDt == 0 || dt < minDt) minDt = dt;
+    }
+    lastClickT = t;
+    totalClicks += 1;
+    clicks[k] += 1;
+
+    if (k == 0) {
+        slotsMask |= 1;
+        if (clicks[0] == 1) {
+            at(LOC_WORK, 1168, 944, 64);
+            CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+            KillUnitAt(All, "Zerg Zergling", LOC_WORK, P2);
+        } else {
+            at(LOC_WORK, 1184, 1040, 64);
+            CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+            KillUnitAt(All, "Zerg Hydralisk", LOC_WORK, P2);
+        }
+    } else if (k == 1) {
+        slotsMask |= 2;
+        var hx = wread(hero + 0x28);
+        var hy = wread(hero + 0x2A);
+        at(LOC_SPAWN, hx, hy, 8);
+        at(LOC_WORK, hx + 64, hy, 8);
+        MoveUnit(1, "Terran Marine", P1, LOC_SPAWN, LOC_WORK);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+    } else if (k == 2) {
+        slotsMask |= 4;
+        dwwrite(hero + 0x08, 40 * 256);
+        at(LOC_WORK, wread(hero + 0x28), wread(hero + 0x2A), 12);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+    } else {
+        slotsMask |= 8;
+        at(LOC_WORK, wread(hero + 0x28) + 72, wread(hero + 0x2A), 32);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+    }
+}
+
+// 시연 단계별 적 배치 및 와이어프레임 색상 전환 시점 반환 (0=없음, 1=노랑/초록, 2=빨강/노랑/초록)
+function stepDemoScene() {
+    // [1/3] 영웅 기본 이동·교전 유지 확인
+    if (t == 72) {
+        at(LOC_WORK, 1056, 992, 8);
+        s1Zerg = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Zergling", LOC_WORK, P2);
+        dwwrite(s1Zerg + 0x08, 12 * 256);
+    }
+
+    // [2/3] 슬롯 클릭 시연용 표적 배치
+    if (t == 128) {
+        stage = 2;
+        RemoveUnit("Zerg Zergling", P2);
+        at(LOC_WORK, 1136, 932, 8);  CreateUnit(1, "Zerg Zergling", LOC_WORK, P2);
+        at(LOC_WORK, 1168, 956, 8);  CreateUnit(1, "Zerg Zergling", LOC_WORK, P2);
+        at(LOC_WORK, 1200, 932, 8);  CreateUnit(1, "Zerg Zergling", LOC_WORK, P2);
+        at(LOC_WORK, 1152, 1028, 8); CreateUnit(1, "Zerg Hydralisk", LOC_WORK, P2);
+        at(LOC_WORK, 1184, 1052, 8); CreateUnit(1, "Zerg Hydralisk", LOC_WORK, P2);
+        at(LOC_WORK, 1216, 1028, 8); CreateUnit(1, "Zerg Hydralisk", LOC_WORK, P2);
+        freezeP2();
+    }
+    if (t == 205 && heroKilled == 0) {
+        dwwrite(hero + 0x08, 15 * 256); // 메딕 힐 슬롯 클릭 전 영웅 체력 감소
+    }
+
+    // [3/3] 대리 유닛 체력 변경으로 와이어프레임 3색 실시간 전환
+    if (t == 310) {
+        stage = 3;
+        colorPhase = 1;
+        return 1;
+    }
+    if (t == 365) {
+        colorPhase = 2;
+        return 2;
+    }
+    return 0;
+}
+
+function drawHud() {
+    var heroHP = dwread(hero + 0x08) / 256;
+    setcurpl(P1);
+    if (stage == 1) {
+        eprintf("\x03[1/3] \x04Hero 8-Cell Wireframe Inventory  \x07Slots: 2x2 + 1x2 + 1x1 + 1x1  \x03HP: {}/40", heroHP);
+    } else if (stage == 2) {
+        eprintf("\x03[2/3] \x040-Cooldown Slot Clicks  \x07Clicks: {}  \x03Hero HP: {}/40", totalClicks, heroHP);
+    } else {
+        eprintf("\x03[3/3] \x04Live 3-Color Wireframe Gauges  \x07Green / Yellow / Red  \x03Clicks: {}", totalClicks);
+    }
+}
+
+function publishStatus() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, armed, 201);
+    SetDeaths(P8, SetTo, totalClicks, 202);
+    SetDeaths(P8, SetTo, minDt, 203);
+    SetDeaths(P8, SetTo, slotsMask, 204);
+    SetDeaths(P8, SetTo, stressPassed, 205);
+}

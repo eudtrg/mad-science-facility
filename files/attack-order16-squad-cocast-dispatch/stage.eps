@@ -1,0 +1,887 @@
+// attack-order16-squad-cocast-dispatch: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT       = 0x628438;
+const ALL_UNIT_COUNTS = 0x582324; // [uid * 12 + player] x 4B
+const SHARED_VIS      = 0x57F1EC;
+const FOG_TICK        = 0x51CE98;
+const VK_ARRAY        = 0x596A18;
+const SYNC_RNG_ADDR   = 0x51CA14;
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_SCAN_SWEEP  = 33;
+const UID_OVERLORD    = 42;
+const UID_TANK_SIEGED = 30;
+const UID_DEPOT       = 109;
+const UID_PYLON       = 156;
+
+const ST_INVINCIBLE = 0x04000000;
+const ST_BURROWED   = 0x00000010;
+const ST_IN_TRANS   = 0x00000020;
+
+const ORD_PLAYER_GUARD = 3;
+const ORD_ENTER_TRANS  = 92;
+const ORD_TRANS_IDLE   = 93;
+const ORD_LOAD_MOBILE  = 94;
+
+// 64x64 Badlands 기준 카메라 좌표
+// 주 무대 CAM(1024, 960): screen_x = x - 704, screen_y = y - 768
+// 남쪽 수역 H2 CAM(1024, 1504): screen_x = x - 704, screen_y = y - 1312
+const CAM_X     = 1024;
+const CAM_Y     = 960;
+const H2_CAM_X  = 1024;
+const H2_CAM_Y  = 1504;
+
+const TGT1_X = 1232;
+const TGT1_Y = 864;
+const TGT2_X = 1232;
+const TGT2_Y = 1024;
+
+const _keyPrev    = EUDArray(4);
+const a1Casters   = EUDArray(6);
+const a1CasterOrd = EUDArray(6);
+const a1PrevEn    = EUDArray(6);
+const a1Casts     = EUDArray(6);
+const a2Marines   = EUDArray(4);
+const a2MarReach  = EUDArray(4);
+const a2Goliaths  = EUDArray(2);
+
+// ---- 전역 무대 상태 ----
+var t           = 0;
+var act         = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT        = 0;
+var replay      = 0;
+var isMulti     = 0;
+var syncRng     = 0;
+var stressStep  = 0; // 0 꺼짐, 1 시작, 2 H1 대기, 3 H2A 대기, 4 H2B 대기, 5 Bit3 마무리
+var reqLoadout  = 0; // 0 없음, 1 막1, 2 막2, 3 원복
+
+// ---- 막 1 상태 및 관측 ----
+var a1Step         = 0;
+var a1WaitT        = 0;
+var a1Tank         = 0;
+var a1Ling         = 0;
+var a1Dropship     = 0;
+var a1Firebat      = 0;
+var a1Marine       = 0;
+var a1UnresOk      = 0;
+var a1LoadedOk     = 0;
+var a1Scan1        = 0;
+var a1Scan2        = 0;
+var a1SiegeOk      = 0;
+var a1BurrowOk     = 0;
+var a1UnloadOk     = 0;
+var a1SpreadOk     = 0;
+var act1Ready      = 0;
+var act1Cast1Count = 0;
+var act1Cast2Count = 0;
+var act1ScanCount  = 0;
+var act1UtilFlags  = 0;
+
+// ---- 막 2 상태 및 관측 ----
+var a2Step            = 0;
+var a2WaitT           = 0;
+var a2Firebat         = 0;
+var a2Probe           = 0;
+var a2EnemyOvl        = 0;
+var a2SawGolAMove     = 0;
+var act2Ready         = 0;
+var act2SelfDestructOk = 0;
+var act2ProbeBuildOk  = 0;
+var act2NormalAMoveOk = 0;
+
+// ---- 막 3 상태 및 관측 ----
+var a3Step          = 0;
+var a3WaitT         = 0;
+var act3RestoreOk   = 0;
+var allActsComplete = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask            = 0;
+var stressDone            = 0;
+var stPhase               = 0;
+var stWaitT               = 0;
+var stBit0Ok              = 0;
+var stBit1Ok              = 0;
+var stBit2Ok              = 0;
+var stBit3Ok              = 0;
+var h1TurretRegressionOk  = 0;
+var h2WaterSnapContrastOk = 0;
+
+var stH1Tank1        = 0;
+var stH1Ht           = 0;
+var stH1Tank2        = 0;
+var stH1Enemy        = 0;
+var stH1SiegeOk      = 0;
+var stH1SawOrd14     = 0;
+var stH1TurretSkipOk = 0;
+var stH1AMoveOk      = 0;
+
+var stH2Ht       = 0;
+var stH2Mar      = 0;
+var stH2Snap1Ok  = 0;
+var stH2NoSnap0Ok = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (isMulti != 0) return;
+    if (stressStep == 0 && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        stressStep = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    return (bread(0x57EEE8 + player * 36) == 2) ? 1 : 0;
+}
+
+function checkInvariants() {
+    if (isHumanSlot(P1) == 0) return 0;
+    if (T.isProbeMenuIntact() == 0) return 0;
+    if (T.isTurretGuardOk() == 0) return 0;
+    return 1;
+}
+
+function checkAllNineTechsUnresearched() {
+    if (T.isTechUnresearched(P1, T.TECH_EMP) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_SCAN) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_SIEGE) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_BURROW) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_SWARM) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_ENSNARE) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_PSI_STORM) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_STASIS) == 0) return 0;
+    if (T.isTechUnresearched(P1, T.TECH_MAELSTROM) == 0) return 0;
+    return 1;
+}
+
+function issueBoardTransport(passenger, transport) {
+    if (T.isAliveUnit(passenger) == 0 || T.isAliveUnit(transport) == 0) return;
+    var tx = wread(transport + 0x28);
+    var ty = wread(transport + 0x2A);
+    dwwrite(passenger + 0x5C, transport);
+    wwrite(passenger + 0x58, tx);
+    wwrite(passenger + 0x5A, ty);
+    bwrite(passenger + 0x4E, 0);
+    bwrite(passenger + 0x54, 0);
+    bwrite(passenger + 0x4D, ORD_ENTER_TRANS);
+
+    var px = wread(passenger + 0x28);
+    var py = wread(passenger + 0x2A);
+    dwwrite(transport + 0x5C, passenger);
+    wwrite(transport + 0x58, px);
+    wwrite(transport + 0x5A, py);
+    bwrite(transport + 0x4E, 0);
+    bwrite(transport + 0x54, 0);
+    bwrite(transport + 0x4D, ORD_LOAD_MOBILE);
+}
+
+// ---- 무대 정리 ----
+function clearCombatUnits() {
+    RemoveUnit(T.UID_MARINE, P1);
+    RemoveUnit(T.UID_FIREBAT, P1);
+    RemoveUnit(T.UID_GOLIATH, P1);
+    RemoveUnit(T.UID_TANK, P1);
+    RemoveUnit(UID_TANK_SIEGED, P1);
+    RemoveUnit(T.UID_VESSEL, P1);
+    RemoveUnit(T.UID_DROPSHIP, P1);
+    RemoveUnit(T.UID_ZERGLING, P1);
+    RemoveUnit(T.UID_QUEEN, P1);
+    RemoveUnit(T.UID_DEFILER, P1);
+    RemoveUnit(T.UID_DARK_ARCHON, P1);
+    RemoveUnit(T.UID_PROBE, P1);
+    RemoveUnit(T.UID_TEMPLAR, P1);
+    RemoveUnit(T.UID_ARBITER, P1);
+    RemoveUnit(UID_PYLON, P1);
+    RemoveUnit(UID_SCAN_SWEEP, P1);
+
+    RemoveUnit(T.UID_TEMPLAR, P3);
+    RemoveUnit(T.UID_VESSEL, P3);
+    RemoveUnit(T.UID_DEFILER, P3);
+    RemoveUnit(UID_OVERLORD, P3);
+
+    for (var i = 0; i < 6; i++) {
+        a1Casters[i] = 0;
+        a1PrevEn[i] = 0;
+        a1Casts[i] = 0;
+    }
+    for (var j = 0; j < 4; j++) {
+        a2Marines[j] = 0;
+        a2MarReach[j] = 0;
+    }
+    a2Goliaths[0] = 0;
+    a2Goliaths[1] = 0;
+    a1Tank = 0;
+    a1Ling = 0;
+    a1Dropship = 0;
+    a1Firebat = 0;
+    a1Marine = 0;
+    a2Firebat = 0;
+    a2Probe = 0;
+    a2EnemyOvl = 0;
+}
+
+function spawnTargetRing(cx, cy) {
+    var t0 = spawnPtr(T.UID_TEMPLAR, P3, cx - 36, cy - 28);
+    var t1 = spawnPtr(T.UID_TEMPLAR, P3, cx + 36, cy + 28);
+    var t2 = spawnPtr(T.UID_VESSEL,  P3, cx + 36, cy - 28);
+    var t3 = spawnPtr(T.UID_DEFILER, P3, cx - 36, cy + 28);
+    if (t0 != 0) { dwwrite(t0 + 0x08, 220 * 256); dwwrite(t0 + 0x60, 100 * 256); wwrite(t0 + 0xA2, 0); }
+    if (t1 != 0) { dwwrite(t1 + 0x08, 220 * 256); dwwrite(t1 + 0x60, 100 * 256); wwrite(t1 + 0xA2, 0); }
+    if (t2 != 0) { dwwrite(t2 + 0x08, 250 * 256); wwrite(t2 + 0xA2, 0); }
+    if (t3 != 0) { dwwrite(t3 + 0x08, 220 * 256); wwrite(t3 + 0xA2, 0); }
+}
+
+function spawnMixedSquad() {
+    // 뒤쪽 열 (x=768, 시야 10타일 -> 최대 x=1088까지만 노출, 동쪽 x>=1152 검은 안개 유지)
+    a1Casters[0] = spawnPtr(T.UID_VESSEL,      P1, 768, 864);
+    a1Casters[1] = spawnPtr(T.UID_DARK_ARCHON, P1, 768, 904);
+    a1Casters[2] = spawnPtr(T.UID_DEFILER,     P1, 768, 944);
+    a1Casters[3] = spawnPtr(T.UID_QUEEN,       P1, 768, 984);
+    a1Tank       = spawnPtr(T.UID_TANK,        P1, 768, 1024);
+
+    // 앞쪽 열 (x=800..832, 시야 5..9타일 -> 최대 x=1088 이하, 전체 가로폭 64px x 세로폭 160px <= 192px)
+    a1Casters[4] = spawnPtr(T.UID_ARBITER,     P1, 800, 864);
+    a1Casters[5] = spawnPtr(T.UID_TEMPLAR,     P1, 832, 904);
+    a1Dropship   = spawnPtr(T.UID_DROPSHIP,    P1, 816, 944);
+    a1Firebat    = spawnPtr(T.UID_FIREBAT,     P1, 816, 944);
+    a1Marine     = spawnPtr(T.UID_MARINE,      P1, 832, 984);
+    a1Ling       = spawnPtr(T.UID_ZERGLING,    P1, 832, 1024);
+
+    a1CasterOrd[0] = T.ORDER_EMP;
+    a1CasterOrd[1] = T.ORDER_MAELSTROM;
+    a1CasterOrd[2] = T.ORDER_DARK_SWARM;
+    a1CasterOrd[3] = T.ORDER_ENSNARE;
+    a1CasterOrd[4] = T.ORDER_STASIS;
+    a1CasterOrd[5] = T.ORDER_PSI_STORM;
+
+    for (var i = 0; i < 6; i++) {
+        var c = a1Casters[i];
+        if (c != 0) {
+            wwrite(c + 0xA2, 200 * 256);
+            a1PrevEn[i] = 200 * 256;
+            a1Casts[i] = 0;
+        }
+    }
+    if (a1Marine != 0) wwrite(a1Marine + 0xA2, 0);
+    if (a1Firebat != 0) dwwrite(a1Firebat + 0x08, 300 * 256);
+    issueBoardTransport(a1Firebat, a1Dropship);
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    clearCombatUnits();
+    reqLoadout = 1;
+    spawnMixedSquad();
+    spawnTargetRing(TGT1_X, TGT1_Y);
+    spawnTargetRing(TGT2_X, TGT2_Y);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    clearCombatUnits();
+
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1LoadedOk = 0;
+        act1Ready = 0;
+        if (replay == 1) {
+            a1Scan1 = 0;
+            a1Scan2 = 0;
+            a1SiegeOk = 0;
+            a1BurrowOk = 0;
+            a1UnloadOk = 0;
+            a1SpreadOk = 0;
+            act1Cast1Count = 0;
+            act1Cast2Count = 0;
+            act1ScanCount = 0;
+            act1UtilFlags = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2SawGolAMove = 0;
+        act2Ready = 0;
+        if (replay == 1) {
+            act2SelfDestructOk = 0;
+            act2ProbeBuildOk = 0;
+            act2NormalAMoveOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3WaitT = 0;
+        if (replay == 1) {
+            act3RestoreOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    // P1/P2 공용 시야 (동쪽 안개 구역에는 리빌러를 두지 않아 진짜 검은 안개 시전 증명)
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+
+    // 북서쪽 원거리 승패 방지 무적 건물 (주 무대 y=800..1100과 640px 이상 격리)
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P1, 160, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 288, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P3, 416, 160));
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1 ([J]): 혼합 10기 안개 너머 미연구 합동 코캐스트 + Shift 2연타 ----
+function runAct1() {
+    if (a1Step == 0) {
+        reqLoadout = 1;
+        a1UnresOk = checkAllNineTechsUnresearched();
+        spawnMixedSquad();
+        spawnTargetRing(TGT1_X, TGT1_Y);
+        spawnTargetRing(TGT2_X, TGT2_Y);
+        a1WaitT = 0;
+        a1Step = 1;
+        return;
+    }
+    if (a1Step == 1) {
+        a1WaitT += 1;
+        if (T.isAliveUnit(a1Firebat) == 1 && dwread(a1Firebat + 0x80) == a1Dropship) {
+            a1LoadedOk = 1;
+            bwrite(a1Dropship + 0x4E, 0);
+            bwrite(a1Dropship + 0x4D, ORD_TRANS_IDLE);
+        } else if (a1WaitT == 6 || a1WaitT == 14) {
+            issueBoardTransport(a1Firebat, a1Dropship);
+        }
+        if (reqLoadout == 0 && (a1LoadedOk == 1 || a1WaitT >= 32)) {
+            if (a1UnresOk == 1) act1Ready = 1;
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+    if (a1Step == 2) {
+        a1WaitT += 1;
+        // 6캐스터 에너지 차감(>= 50E)으로 1차 시전과 Shift 2연타 시전 감지 + 진형 분산 관측
+        var c1 = 0;
+        var c2 = 0;
+        var activeCast = 0;
+        var minTX = 65535;
+        var maxTX = 0;
+        var minTY = 65535;
+        var maxTY = 0;
+        for (var i = 0; i < 6; i++) {
+            var u = a1Casters[i];
+            if (T.isAliveUnit(u) == 1) {
+                var en = wread(u + 0xA2);
+                if (a1PrevEn[i] >= en + 50 * 256) {
+                    a1Casts[i] += 1;
+                }
+                a1PrevEn[i] = en;
+                if (bread(u + 0x4D) == a1CasterOrd[i]) {
+                    var tx = wread(u + 0x58);
+                    var ty = wread(u + 0x5A);
+                    if (tx < minTX) minTX = tx;
+                    if (tx > maxTX) maxTX = tx;
+                    if (ty < minTY) minTY = ty;
+                    if (ty > maxTY) maxTY = ty;
+                    activeCast += 1;
+                }
+            }
+            if (a1Casts[i] >= 1) c1 += 1;
+            if (a1Casts[i] >= 2) c2 += 1;
+        }
+        if (activeCast >= 2 && (maxTX > minTX || maxTY > minTY)) a1SpreadOk = 1;
+        if (c1 > act1Cast1Count) act1Cast1Count = c1;
+        if (c2 > act1Cast2Count) act1Cast2Count = c2;
+
+        // 0에너지 마린 스캐너 스윕(uid 33) 관측
+        var scanNow = dwread(ALL_UNIT_COUNTS + UID_SCAN_SWEEP * 48);
+        boxLoc(LOC_DST, TGT1_X, TGT1_Y, 160);
+        if (Bring(P1, AtLeast, 1, UID_SCAN_SWEEP, LOC_DST)) a1Scan1 = 1;
+        boxLoc(LOC_DST, TGT2_X, TGT2_Y, 160);
+        if (Bring(P1, AtLeast, 1, UID_SCAN_SWEEP, LOC_DST)) a1Scan2 = 1;
+        var scTot = a1Scan1 + a1Scan2;
+        if (scanNow > scTot) scTot = scanNow;
+        if (scTot > act1ScanCount) act1ScanCount = scTot;
+
+        // 미연구 시즈(30) · 미연구 버로우(+0xDC&0x10) · 드랍십 하차 관측
+        if (T.isAliveUnit(a1Tank) == 1 && wread(a1Tank + 0x64) == UID_TANK_SIEGED) {
+            var tur = dwread(a1Tank + 0x70);
+            if (T.isAliveUnit(tur) == 1) a1SiegeOk = 1;
+        }
+        if (T.isAliveUnit(a1Ling) == 1 && (dwread(a1Ling + 0xDC) & ST_BURROWED) != 0) {
+            a1BurrowOk = 1;
+        }
+        if (a1LoadedOk == 1 && T.isAliveUnit(a1Firebat) == 1) {
+            if (dwread(a1Firebat + 0x80) == 0 && (dwread(a1Firebat + 0xDC) & ST_IN_TRANS) == 0) {
+                if (wread(a1Firebat + 0x28) >= 1024) a1UnloadOk = 1;
+            }
+        }
+        act1UtilFlags = a1SiegeOk | (a1BurrowOk * 2) | (a1UnloadOk * 4) | (a1SpreadOk * 8);
+
+        if (act1Cast1Count >= 6 && act1Cast2Count >= 6 && act1ScanCount >= 2 && act1UtilFlags == 15) {
+            a1WaitT = 0;
+            a1Step = 3;
+        }
+        return;
+    }
+    if (a1Step == 3) {
+        a1WaitT += 1;
+        if (isMulti != 0 && a1WaitT >= 32) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2 ([K]): 0x00 블랙리스트 우회 Shift 자폭 + 프로브 건설 무손상 + 일반 A땅 대조 ----
+function runAct2() {
+    if (a2Step == 0) {
+        reqLoadout = 2;
+        // 상단 조 A: 마린 4기(0x00 Die) + 파이어뱃 1기(0x17 스킵) -> 혼합 선택 s_button[0xF4]
+        a2Marines[0] = spawnPtr(T.UID_MARINE,  P1, 784, 848);
+        a2Marines[1] = spawnPtr(T.UID_MARINE,  P1, 816, 848);
+        a2Marines[2] = spawnPtr(T.UID_MARINE,  P1, 784, 888);
+        a2Marines[3] = spawnPtr(T.UID_MARINE,  P1, 816, 888);
+        a2Firebat    = spawnPtr(T.UID_FIREBAT, P1, 848, 868);
+        for (var i = 0; i < 4; i++) a2MarReach[i] = 0;
+
+        // 하단 좌 B: 프로브 1기 (0x516D08 기본 건설 메뉴로 실제 파일론 소환)
+        a2Probe = spawnPtr(T.UID_PROBE, P1, 816, 1040);
+
+        // 하단 우 C: 골리앗 2기 vs 적 P3 오버로드 (일반 A땅 0x0E 정상 전투 대조)
+        a2Goliaths[0] = spawnPtr(T.UID_GOLIATH, P1, 992, 1024);
+        a2Goliaths[1] = spawnPtr(T.UID_GOLIATH, P1, 992, 1056);
+        a2EnemyOvl    = spawnPtr(UID_OVERLORD,  P3, 1168, 1040);
+        if (a2EnemyOvl != 0) dwwrite(a2EnemyOvl + 0x08, 60 * 256);
+
+        a2WaitT = 0;
+        a2Step = 1;
+        return;
+    }
+    if (a2Step == 1) {
+        if (reqLoadout == 0) {
+            act2Ready = 1;
+            a2WaitT = 0;
+            a2Step = 2;
+        }
+        return;
+    }
+    if (a2Step == 2) {
+        a2WaitT += 1;
+        // 1) 마린 4기 지점 A(x>=944) 도착 후 0x00 자폭 + 파이어뱃 생존 확인
+        var deadCnt = 0;
+        var reachCnt = 0;
+        for (var i = 0; i < 4; i++) {
+            var m = a2Marines[i];
+            if (T.isAliveUnit(m) == 1) {
+                if (wread(m + 0x28) >= 944) a2MarReach[i] = 1;
+            } else {
+                deadCnt += 1;
+            }
+            if (a2MarReach[i] == 1) reachCnt += 1;
+        }
+        if (deadCnt == 4 && reachCnt == 4 && T.isAliveUnit(a2Firebat) == 1 && wread(a2Firebat + 0x28) >= 944) {
+            act2SelfDestructOk = 1;
+        }
+
+        // 2) 프로브 0x516D08 메뉴 무손상 + 실제 파일론 소환 확인
+        if (T.isProbeMenuIntact() == 1 && dwread(ALL_UNIT_COUNTS + UID_PYLON * 48) >= 1) {
+            act2ProbeBuildOk = 1;
+        }
+
+        // 3) 골리앗 일반 A땅(0x0E) 진입 및 적 오버로드 격추 확인
+        for (var g = 0; g < 2; g++) {
+            var gu = a2Goliaths[g];
+            if (T.isAliveUnit(gu) == 1 && bread(gu + 0x4D) == T.ORDER_ATTACK_MOVE) {
+                a2SawGolAMove = 1;
+            }
+        }
+        if (a2SawGolAMove == 1 && T.isAliveUnit(a2EnemyOvl) == 0) {
+            act2NormalAMoveOk = 1;
+        }
+
+        if (act2SelfDestructOk == 1 && act2ProbeBuildOk == 1 && act2NormalAMoveOk == 1) {
+            a2WaitT = 0;
+            a2Step = 3;
+        }
+        return;
+    }
+    if (a2Step == 3) {
+        a2WaitT += 1;
+        if (isMulti != 0 && a2WaitT >= 28) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3 ([L]): 전역 DAT·버튼 원복 검증 후 자유 체험 무대 개방 ----
+function runAct3() {
+    if (a3Step == 0) {
+        reqLoadout = 3;
+        a3WaitT = 0;
+        a3Step = 1;
+        return;
+    }
+    if (a3Step == 1) {
+        if (reqLoadout == 0) {
+            a3WaitT += 1;
+            if (a3WaitT == 1) {
+                if (T.isAllDefaultsRestored() == 1) act3RestoreOk = 1;
+            }
+            if (a3WaitT == 20) {
+                allActsComplete = 1;
+                if (syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+                if (isMulti != 0) {
+                    if (replay == 1) replay = 0;
+                    enterSandbox();
+                }
+            }
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 체험 키 (1인 전용 게이트) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) { replay = 1; startAct(1); }
+    else if (keyPressed(1, KEY_K) == 1) { replay = 1; startAct(2); }
+    else if (keyPressed(2, KEY_L) == 1) { replay = 1; startAct(3); }
+}
+
+// ---- [F12] 추가 점검 (Bit 0..3, 테스트 전용) ----
+function finalizeStress() {
+    T.installCocastDispatch();
+    T.clearAllCocastOrders();
+    T.setCocastOrder(T.UID_TEMPLAR,     T.ORDER_PSI_STORM);
+    T.setCocastOrder(T.UID_VESSEL,      T.ORDER_EMP);
+    T.setCocastOrder(T.UID_ARBITER,     T.ORDER_STASIS);
+    T.setCocastOrder(T.UID_DARK_ARCHON, T.ORDER_MAELSTROM);
+    T.setCocastOrder(T.UID_DEFILER,     T.ORDER_DARK_SWARM);
+    T.setCocastOrder(T.UID_QUEEN,       T.ORDER_ENSNARE);
+    T.setCocastOrder(T.UID_TANK,        T.ORDER_SIEGE_MODE);
+    T.setCocastOrder(T.UID_ZERGLING,    T.ORDER_BURROW);
+    T.setCocastOrder(T.UID_DROPSHIP,    T.ORDER_MOVE_UNLOAD);
+    T.setCocastOrder(T.UID_MARINE,      T.ORDER_SCANNER_SWEEP);
+    T.setTechZeroEnergy(T.TECH_SCAN);
+
+    stressMask = stBit0Ok | (stBit1Ok * 2) | (stBit2Ok * 4) | (stBit3Ok * 8);
+    if (stressMask == 15 && checkInvariants() == 1) {
+        stressDone = 1;
+    } else {
+        stressDone = 2;
+    }
+    lookAt(CAM_X, CAM_Y);
+    clearCombatUnits();
+    spawnMixedSquad();
+    spawnTargetRing(TGT1_X, TGT1_Y);
+    spawnTargetRing(TGT2_X, TGT2_Y);
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+
+    // Bit 0: 3막 통과 + 프로브 0x516D08 체크섬 + 메딕/비캐스터/버로우 거부 가드 + 포탑 자동 잠금
+    if (stPhase == 0) {
+        clearCombatUnits();
+        var guardOk = 1;
+        if (allActsComplete != 1 || T.isProbeMenuIntact() != 1) guardOk = 0;
+        if (T.setCocastOrder(T.UID_MEDIC, T.ORDER_PSI_STORM) != 0) guardOk = 0;
+        if (T.setCocastOrder(T.UID_MARINE, T.ORDER_PSI_STORM) != 0) guardOk = 0;
+        if (T.setCocastOrder(T.UID_MARINE, T.ORDER_BURROW) != 0) guardOk = 0;
+        if (T.setCocastOrder(T.UID_TANK, T.ORDER_EMP) != 0) guardOk = 0;
+        if (T.setCocastOrder(T.UID_TEMPLAR, T.ORDER_PSI_STORM) != 1) guardOk = 0;
+        if (T.setCocastOrder(T.UID_ZERGLING, T.ORDER_BURROW) != 1) guardOk = 0;
+        if (T.setCocastOrder(T.UID_TANK, T.ORDER_SIEGE_MODE) != 1) guardOk = 0;
+        if (bread(T.UNITS_ATTACK_MOVE + T.UID_TANK_TURRET) != T.ORDER_NOTHING2) guardOk = 0;
+        if (guardOk == 1) stBit0Ok = 1;
+
+        // Bit 1 (H1): 탱크 0x62 + 포탑 0x17 코캐스트 무크래시 시즈 vs 일반 A땅(0x0E) 포탑 오더 회귀 실측 준비
+        T.installCocastDispatch();
+        T.clearAllCocastOrders();
+        T.setCocastOrder(T.UID_TANK, T.ORDER_SIEGE_MODE);
+        T.setCocastOrder(T.UID_TEMPLAR, T.ORDER_NOTHING2);
+
+        stH1Tank1 = spawnPtr(T.UID_TANK,    P1, 800, 960);
+        stH1Ht    = spawnPtr(T.UID_TEMPLAR, P1, 800, 912);
+        stH1Tank2 = spawnPtr(T.UID_TANK,    P1, 800, 1040);
+        stH1Enemy = spawnPtr(T.UID_TEMPLAR, P3, 1056, 1040);
+        if (stH1Enemy != 0) {
+            dwwrite(stH1Enemy + 0x08, 40 * 256);
+            dwwrite(stH1Enemy + 0x60, 0);
+            wwrite(stH1Enemy + 0xA2, 0);
+        }
+        stH1SiegeOk = 0;
+        stH1SawOrd14 = 0;
+        stH1TurretSkipOk = 0;
+        stH1AMoveOk = 0;
+        stWaitT = 0;
+        lookAt(CAM_X, CAM_Y);
+        stressStep = 2;
+        SetDeaths(P8, SetTo, 2, 219);
+        stPhase = 10;
+        return;
+    }
+
+    // Bit 1 (H1) 관측
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stH1Tank1) == 1 && wread(stH1Tank1 + 0x64) == UID_TANK_SIEGED) {
+            if (T.isAliveUnit(dwread(stH1Tank1 + 0x70)) == 1) stH1SiegeOk = 1;
+        }
+        if (T.isAliveUnit(stH1Tank2) == 1 && bread(stH1Tank2 + 0x4D) == T.ORDER_ATTACK_MOVE) {
+            stH1SawOrd14 = 1;
+            var tur = dwread(stH1Tank2 + 0x70);
+            if (tur != 0 && bread(tur + 0x4D) != T.ORDER_ATTACK_MOVE) stH1TurretSkipOk = 1;
+        }
+        if (stH1SawOrd14 == 1 && T.isAliveUnit(stH1Enemy) == 0) {
+            stH1AMoveOk = 1;
+        }
+        if ((stH1SiegeOk == 1 && stH1TurretSkipOk == 1 && stH1AMoveOk == 1) || stWaitT >= 360) {
+            if (stH1SiegeOk == 1 && stH1TurretSkipOk == 1 && stH1AMoveOk == 1) {
+                h1TurretRegressionOk = 1;
+                stBit1Ok = 1;
+            }
+            // Bit 2A (H2): 남쪽 수역(x=896..1471)에서 orders.dat[10][8]=1 스냅 대조 준비
+            clearCombatUnits();
+            T.clearAllCocastOrders();
+            T.setCocastOrder(T.UID_TEMPLAR, T.ORDER_PSI_STORM);
+            T.setCocastOrder(T.UID_MARINE,  T.ORDER_NOTHING2);
+            T.setObstructable(1);
+
+            stH2Ht  = spawnPtr(T.UID_TEMPLAR, P1, 816, 1488);
+            stH2Mar = spawnPtr(T.UID_MARINE,  P1, 816, 1536);
+            if (stH2Ht != 0) wwrite(stH2Ht + 0xA2, 200 * 256);
+            stH2Snap1Ok = 0;
+            stH2NoSnap0Ok = 0;
+            stWaitT = 0;
+            lookAt(H2_CAM_X, H2_CAM_Y);
+            stressStep = 3;
+            SetDeaths(P8, SetTo, 3, 219);
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Bit 2A: orders.dat[10][8]=1 수면 클릭 -> 서쪽 해안(x<=928)으로 강제 스냅 확인
+    if (stPhase == 20) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stH2Ht) == 1 && bread(stH2Ht + 0x4D) == T.ORDER_PSI_STORM) {
+            var tx1 = wread(stH2Ht + 0x58);
+            if (tx1 <= 928) stH2Snap1Ok = 1;
+            // 즉시 정지 후 orders.dat[10][8]=0 전환
+            bwrite(stH2Ht + 0x4E, 0);
+            bwrite(stH2Ht + 0x4D, ORD_PLAYER_GUARD);
+            T.setObstructable(0);
+            stWaitT = 0;
+            stPhase = 21;
+        } else if (stWaitT >= 240) {
+            T.setObstructable(0);
+            stWaitT = 0;
+            stPhase = 21;
+        }
+        return;
+    }
+    if (stPhase == 21) {
+        stWaitT += 1;
+        if (stWaitT >= 6) {
+            stressStep = 4;
+            SetDeaths(P8, SetTo, 4, 219);
+            stWaitT = 0;
+            stPhase = 22;
+        }
+        return;
+    }
+
+    // Bit 2B: orders.dat[10][8]=0 동일 수면 클릭 -> 수면 내부(x>=1040) 좌표 유지 확인
+    if (stPhase == 22) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stH2Ht) == 1 && bread(stH2Ht + 0x4D) == T.ORDER_PSI_STORM) {
+            var tx0 = wread(stH2Ht + 0x58);
+            if (tx0 >= 1040) stH2NoSnap0Ok = 1;
+            bwrite(stH2Ht + 0x4E, 0);
+            bwrite(stH2Ht + 0x4D, ORD_PLAYER_GUARD);
+            if (stH2Snap1Ok == 1 && stH2NoSnap0Ok == 1) {
+                h2WaterSnapContrastOk = 1;
+                stBit2Ok = 1;
+            }
+            stressStep = 5;
+            SetDeaths(P8, SetTo, 5, 219);
+            stPhase = 30;
+        } else if (stWaitT >= 240) {
+            stressStep = 5;
+            SetDeaths(P8, SetTo, 5, 219);
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 3: restoreCocastDefaults() 전체 원복 정합성 검증
+    if (stPhase == 30) {
+        clearCombatUnits();
+        T.restoreCocastDefaults();
+        if (T.isAllDefaultsRestored() == 1) {
+            stBit3Ok = 1;
+        }
+        finalizeStress();
+        stPhase = 40;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingLoadoutMode() { return reqLoadout; }
+function onLoadoutApplied() { reqLoadout = 0; }
+
+function nextTick() {
+    t += 1;
+    if (stressStep == 0) actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (stressStep != 0) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1Ready, 202);
+    SetDeaths(P8, SetTo, act1Cast1Count, 203);
+    SetDeaths(P8, SetTo, act1Cast2Count, 204);
+    SetDeaths(P8, SetTo, act1ScanCount, 205);
+    SetDeaths(P8, SetTo, act1UtilFlags, 206);
+    SetDeaths(P8, SetTo, act2Ready, 207);
+    SetDeaths(P8, SetTo, act2SelfDestructOk, 208);
+    SetDeaths(P8, SetTo, act2ProbeBuildOk, 209);
+    SetDeaths(P8, SetTo, act2NormalAMoveOk, 210);
+    SetDeaths(P8, SetTo, act3RestoreOk, 211);
+    SetDeaths(P8, SetTo, checkInvariants(), 212);
+    SetDeaths(P8, SetTo, h1TurretRegressionOk, 213);
+    SetDeaths(P8, SetTo, h2WaterSnapContrastOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (stressStep != 0) {
+        printAt(0, "\x03[Check] \x04Guards, Turret A-Move, Water Snap, Full Restore  \x07Mask: {}", stressMask);
+        printAt(1, "\x04Verifying medic block, turret guard, water snap toggle, and exact restore");
+        printAt(2, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(0, "\x03[Setup] \x04Preparing mixed-squad cocast button on command slot 7");
+        printAt(1, "\x04Select mixed units and click slot 7 to dispatch per-unit orders on ground");
+        printAt(2, "\x07[J] Fog Cocast 2-Combo   \x04[K] Shift Self-Destruct   [L] Full Restore");
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Unresearched Fog Cocast  \x07Cast1:{}/6  Shift2:{}/6  Scans:{}", act1Cast1Count, act1Cast2Count, act1ScanCount);
+        printAt(1, "\x04Drag squad -> Slot 7 -> click Fog #1 -> Slot 7 -> Shift+click Fog #2");
+        printAt(2, "\x07[J] Fog Cocast 2-Combo   \x04[K] Shift Self-Destruct   [L] Full Restore");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Shift Self-Destruct & Guards  \x07Die:{}  Probe:{}  A-Move:{}", act2SelfDestructOk, act2ProbeBuildOk, act2NormalAMoveOk);
+        printAt(1, "\x04Marines move then Shift+Slot 7 Die; Probe builds Pylon; Goliaths A-move");
+        printAt(2, "\x04[J] Fog Cocast 2-Combo   \x07[K] Shift Self-Destruct   \x04[L] Full Restore");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Full Default Restore Verification  \x07Restored:{}", act3RestoreOk);
+        printAt(1, "\x04Restoring global order tables and mixed command card, then opening sandbox");
+        printAt(2, "\x04[J] Fog Cocast 2-Combo   [K] Shift Self-Destruct   \x07[L] Full Restore");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Drag mixed squad & click Slot 7 anytime");
+        printAt(1, "\x04Press J, K, or L to replay any act, or Shift-queue cocast combos freely");
+        printAt(2, "\x07[J] Fog Cocast 2-Combo   \x04[K] Shift Self-Destruct   [L] Full Restore");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,43 @@
+// 예약 풀 시연 진입점 (무대, 1,700칸 채우기, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 앵커, 시야, 좌우 패드 표지를 먼저 세운다
+    S.initStage();
+
+    // 다른 유닛이 칸을 채우기 전에 빈 목록 머리 4칸을 건너뛰고 16칸을 떼어 둔다
+    S.setReservedCount(T.reserveFromFreeList(S.poolPtr, S.POOL_CAP, 4));
+}
+
+function beforeTriggerExec() {
+    // 돌아온 예약 칸 회수, 1,700칸 채우기, J K L 장면 진행
+    S.stepFrame();
+
+    // 이번 프레임에 무대가 요청한 예약 풀 동작 하나 (모든 플레이어가 같은 값)
+    var req = S.pollAction();
+    var a = S.getSlotA();
+    var b = S.getSlotB();
+
+    if (req == S.REQ_PLUG_PAIR) {
+        // 떼어 둔 두 칸을 a -> b 순서로 머리에 꽂고 같은 프레임에 만든다
+        if (T.plugFreeHeadPair(a, b) == 1) S.onPairPlugged();
+    } else if (req == S.REQ_PLUG) {
+        // 떼어 둔 한 칸을 머리에 꽂고 같은 프레임에 만든다
+        if (T.plugFreeHead(a) == 1) S.onPlugged();
+    } else if (req == S.REQ_FAST_KILL) {
+        // 죽인 직후 환영 비트를 켜 사망 애니메이션 없이 칸을 돌려받는다
+        S.killTargetForFastReclaim();
+        T.markFastReclaim(a);
+    } else if (req == S.REQ_PROMOTE) {
+        // 빈 목록에 돌아온 칸을 머리로 올려 채움 유닛 없이 같은 칸에 다시 만든다
+        if (T.isInFreeList(a) == 1) {
+            if (T.promoteToFreeHead(a) == 1) S.onPromoted();
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

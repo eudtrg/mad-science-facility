@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-132","table":"orders","index":132,"name":"Place Spider Mine","does":"Vulture가 대상 좌표(CUnit+0x58)(대상 유닛이 있으면 그 자리)로 가서 20 안에 들면 멈추고 Spider Mine을 하나 놓음. 남은 지뢰 수를 1 줄임","ends":"놓든 못 놓든 다음 오더로 넘어감. 다가갈 수 없으면 바로 다음 오더로 넘어감","runs":"9프레임마다"}

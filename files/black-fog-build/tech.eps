@@ -1,0 +1,104 @@
+// Black fog build library.
+// Switches Player+0x8 (0x57EEE8 + p*36) to 7 (Neutral) so a human player can
+// place and construct buildings directly on unexplored pitch-black fog, then
+// restores the saved original slot type (default 2, Human).
+
+const PLAYER_INFO_BASE = 0x57EEE0;
+const PLAYER_SLOT_OFFSET = 8;
+const PLAYER_STRIDE = 36;
+const PLAYER_SLOT_BASE = 0x57EEE8;
+
+const SLOT_HUMAN = 2;
+const SLOT_NEUTRAL = 7;
+const MAX_PLAYERS = 8;
+
+const savedSlot = EUDArray(8);
+const hasSaved = EUDArray(8);
+
+// Address of Player+0x8 for active player 0..7, or 0 if out of range.
+function slotAddr(playerId) {
+    if (playerId >= MAX_PLAYERS) {
+        return 0;
+    }
+    return PLAYER_SLOT_BASE + playerId * PLAYER_STRIDE;
+}
+
+// Current slot type byte for player 0..7, or 255 if out of range.
+function getSlotType(playerId) {
+    if (playerId >= MAX_PLAYERS) {
+        return 255;
+    }
+    return bread(slotAddr(playerId));
+}
+
+// Unlock black-fog building placement by setting slot type to Neutral (7).
+function enableBlackFogBuild(playerId) {
+    if (playerId >= MAX_PLAYERS) {
+        return 0;
+    }
+    const addr = slotAddr(playerId);
+    if (hasSaved[playerId] == 0) {
+        savedSlot[playerId] = bread(addr);
+        hasSaved[playerId] = 1;
+    }
+    bwrite(addr, SLOT_NEUTRAL);
+    return 1;
+}
+
+// Restore saved original slot type (or Human = 2 if never saved).
+function disableBlackFogBuild(playerId) {
+    if (playerId >= MAX_PLAYERS) {
+        return 0;
+    }
+    const addr = slotAddr(playerId);
+    if (hasSaved[playerId] == 0) {
+        bwrite(addr, SLOT_HUMAN);
+    } else {
+        bwrite(addr, savedSlot[playerId]);
+    }
+    hasSaved[playerId] = 0;
+    return 1;
+}
+
+// Convenience toggle: nonzero enables black-fog build, 0 restores normal rules.
+function setBlackFogBuild(playerId, enabled) {
+    if (enabled == 0) {
+        return disableBlackFogBuild(playerId);
+    }
+    return enableBlackFogBuild(playerId);
+}
+
+// Returns 1 when player slot type is currently Neutral (7), else 0.
+function isBlackFogBuildEnabled(playerId) {
+    if (playerId >= MAX_PLAYERS) {
+        return 0;
+    }
+    if (getSlotType(playerId) == SLOT_NEUTRAL) {
+        return 1;
+    }
+    return 0;
+}
+
+// CenterView skips non-human slots, so wrap it with a 0-frame Human restore.
+function centerViewSafe(playerId, loc) {
+    if (playerId >= MAX_PLAYERS) {
+        return 0;
+    }
+    const addr = slotAddr(playerId);
+    const prev = bread(addr);
+    var changed = 1;
+    if (prev == SLOT_HUMAN) {
+        changed = 0;
+    }
+    if (changed == 1) {
+        bwrite(addr, SLOT_HUMAN);
+    }
+    const cp = getcurpl();
+    setcurpl(playerId);
+    CenterView(loc);
+    setcurpl(cp);
+    if (changed == 1) {
+        bwrite(addr, prev);
+    }
+    return 1;
+}

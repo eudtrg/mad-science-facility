@@ -1,0 +1,1193 @@
+// hidden-passenger-active-splice: 무대, HUD, 관측, 추가 점검 격리 모듈
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM = $L("Location 2");
+const LOC_KILL = $L("Location 3");
+const NEXT_UNIT = 0x628438;     // 다음 CreateUnit이 쓸 CUnit 포인터
+const HIDDEN_HEAD = 0x628428;
+const DEATHS = 0x58A364;
+
+const U_MARINE = 0;
+const U_GOLIATH = 3;
+const U_SCV = 7;
+const U_DROPSHIP = 11;
+const U_MEDIC = 34;
+const U_ZERGLING = 37;
+const U_HYDRA = 38;
+const U_OVERLORD = 42;
+const U_MUTA = 43;
+const U_ZEALOT = 65;
+const U_DRAGOON = 66;
+const U_TEMPLAR = 67;
+const U_ARCHON = 68;
+const U_SHUTTLE = 69;
+const U_REAVER = 83;
+const U_REVEALER = 101;
+const U_BUNKER = 125;
+
+// 승객 슬롯 상태: 탑승 대기 → 탑승(숨김 목록) → 옮김(활성 목록 선두) → 하차
+const SLOTS = 16;
+const ST_BOARD = 1;
+const ST_LOADED = 2;
+const ST_SPLICED = 3;
+const ST_OUT = 4;
+const ST_UNLOADING = 5;
+const MARK_FORCED = 1;
+const MARK_OUT = 2;
+const MARK_REBOARD = 3;
+
+// ---- 1인 체험 키 (eps_kit key_edge, stage.eps 전용) ----
+const VK_ARRAY = 0x596A18;      // 로컬 가상 키 배열
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;        // F12 (테스트 전용)
+const _keyPrev = EUDArray(8);
+
+// ---- 무대 상태 ----
+var t = 0;
+var act = 0;                    // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+
+var anchorA = 0;                // 활성 머리 (맨 먼저 만든 무적 마린)
+var tailB = 0;                  // 활성 꼬리 (두 번째 무적 마린)
+var hideBunker = 0;
+var hidden1 = 0;                // 숨김 머리 (먼저 태운 마린)
+var hidden2 = 0;                // 숨김 꼬리 (나중에 태운 마린)
+var sentStep = 0;
+var sentReady = 0;
+
+const slotUnit = EUDArray(SLOTS);
+const slotCarrier = EUDArray(SLOTS);
+const slotType = EUDArray(SLOTS);
+const slotTag = EUDArray(SLOTS);
+const slotState = EUDArray(SLOTS);
+const slotGroup = EUDArray(SLOTS);
+const slotRestore = EUDArray(SLOTS);
+const slotSplices = EUDArray(SLOTS);
+const slotMark = EUDArray(SLOTS);
+const slotHp = EUDArray(SLOTS);
+
+var shuttleA = 0;
+var shuttleB = 0;
+var templar = 0;
+var reaver = 0;
+var reaverArming = 0;
+var reaverArmT = 0;
+var fleetMoved = 0;
+var arrivedB = 0;
+const enemyUnit = EUDArray(12);
+const enemyTag = EUDArray(12);
+const enemyType = EUDArray(12);
+var enemyCount = 0;
+var killBase = 0;
+var killed = 0;
+var fireMask = 0;
+var act1Spliced = 0;
+var act1Intact = 0;
+var act1Settled = 0;
+var stormTX = 0;
+var stormTY = 0;
+var stormCount = 0;
+var lastStormT = 0;
+
+var bunker = 0;
+var medic = 0;
+var marine1 = 0;
+var marine2 = 0;
+var marinesSpawned = 0;
+var bunkerHp = 0;
+var marinesHp = 0;
+var repairDone = 0;
+var healDone = 0;
+var medBaseSet = 0;
+var medBaseX = 0;
+var medBaseY = 0;
+var medDev = 0;
+
+var testShuttle = 0;
+var testBunker = 0;
+var testScvSlot = 16;
+var testDragoonDead = 0;
+var testKilled = 0;
+var killT = 0;
+var act3Unloaded = 0;
+var act3Reboarded = 0;
+var act3Heal = 0;
+
+const datBase = EUDArray(16);
+var datBad = 0;
+
+var stressMask = 0;
+var stressPass = 0;
+var stressDone = 0;
+var stressActs = 0;
+var nBunker = 0;
+var nMedic = 0;
+var nFar = 0;
+var nNear = 0;
+var aPhase = 0;
+var aT = 0;
+var aBaseX = 0;
+var aBaseY = 0;
+var negDev = 0;
+var posDev = 0;
+var rShip = 0;
+var rW = 0;
+var rP = 0;
+var hShip = 0;
+var hW = 0;
+var hP = 0;
+var rDone = 0;
+var hDone = 0;
+var bPhase = 0;
+var bT = 0;
+var revMax = 0;
+var headMax = 0;
+var cShip = 0;
+var cBunker = 0;
+var cDragSlot = 16;
+var cScvSlot = 16;
+var cDragDead = 0;
+var cPhase = 0;
+var cKillT = 0;
+var cPass = 0;
+
+// ---- 공용 유틸 (eps_kit) ----
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+// P1..P8 전용: CreateUnit 직전 포인터 확보, 생성 실패 시 0
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+// 로케이션 고도 제외 플래그를 비워 공중, 지상 유닛을 모두 잡게 한다
+function clearLocFlags(loc) {
+    wwrite(0x58DC60 + 20 * loc - 2, 0);
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+}
+
+function setHpPercent(u, uid, pct) {
+    if (u == 0) return;
+    boxLoc(LOC_KILL, wread(u + 0x28), wread(u + 0x2A), 4);
+    ModifyUnitHitPoints(1, uid, P1, LOC_KILL, pct);
+}
+
+function issueOrder(u, ord, target, x, y) {
+    if (u == 0) return;
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function orderEnter(u, box) {
+    if (u == 0 || box == 0) return;
+    issueOrder(u, 92, box, wread(box + 0x28), wread(box + 0x2A));
+}
+
+function orderMove(u, x, y) {
+    issueOrder(u, 6, 0, x, y);
+}
+
+function orderUnload(box) {
+    if (box == 0) return;
+    issueOrder(box, 111, 0, wread(box + 0x28), wread(box + 0x2A));
+}
+
+function holdHere(u) {
+    if (u == 0) return;
+    issueOrder(u, 107, 0, wread(u + 0x28), wread(u + 0x2A));
+}
+
+function killAt(u, uid, r) {
+    if (u == 0) return;
+    boxLoc(LOC_KILL, wread(u + 0x28), wread(u + 0x2A), r);
+    KillUnitAt(1, uid, LOC_KILL, P1);
+}
+
+function chebDist(u, x, y) {
+    const dx = T.absDiff(wread(u + 0x28), x);
+    const dy = T.absDiff(wread(u + 0x2A), y);
+    if (dx > dy) return dx;
+    return dy;
+}
+
+function isCarrierType(box) {
+    if (box == 0) return 0;
+    const ty = wread(box + 0x64);
+    if (ty == U_SHUTTLE || ty == U_BUNKER || ty == U_DROPSHIP || ty == U_OVERLORD) return 1;
+    return 0;
+}
+
+// ---- 승객 슬롯 ----
+function registerSlot(u, box, group) {
+    if (u == 0) return SLOTS;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] == 0) {
+            slotUnit[i] = u;
+            slotCarrier[i] = box;
+            slotType[i] = wread(u + 0x64);
+            slotTag[i] = bread(u + 0xA5);
+            slotState[i] = ST_BOARD;
+            slotGroup[i] = group;
+            slotRestore[i] = 0;
+            slotSplices[i] = 0;
+            slotMark[i] = 0;
+            slotHp[i] = dwread(u + 0x08);
+            return i;
+        }
+    }
+    return SLOTS;
+}
+
+function slotOf(u) {
+    if (u == 0) return SLOTS;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] == u) return i;
+    }
+    return SLOTS;
+}
+
+function slotAlive(i) {
+    if (i >= SLOTS) return 0;
+    const u = slotUnit[i];
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (wread(u + 0x64) != slotType[i]) return 0;
+    if (bread(u + 0xA5) != slotTag[i]) return 0;
+    return 1;
+}
+
+function onSlotDead(i) {
+    if (slotType[i] == U_DRAGOON) {
+        if (slotGroup[i] == 3) testDragoonDead = 1;
+        if (slotGroup[i] == 5) cDragDead = 1;
+    }
+    slotUnit[i] = 0;
+    slotState[i] = 0;
+}
+
+function onSpliced(i, u) {
+    slotState[i] = ST_SPLICED;
+    slotSplices[i] = slotSplices[i] + 1;
+    if (slotGroup[i] == 1 && slotSplices[i] == 1) act1Spliced += 1;
+    if (slotMark[i] == MARK_REBOARD) {
+        slotMark[i] = 0;
+        if (slotGroup[i] != 5) act3Reboarded += 1;
+    }
+    if (slotType[i] == U_MEDIC && slotGroup[i] == 2) {
+        medBaseX = wread(u + 0x28);
+        medBaseY = wread(u + 0x2A);
+        medBaseSet = 1;
+    }
+}
+
+function updateSlots() {
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] == 0) continue;
+        if (slotAlive(i) == 0) {
+            onSlotDead(i);
+            continue;
+        }
+        const u = slotUnit[i];
+        const st = slotState[i];
+        const inside = T.isLoaded(u);
+        if (inside == 1) {
+            const box = dwread(u + 0x80);
+            if (isCarrierType(box) == 1) slotCarrier[i] = box;
+        }
+        if (st == ST_BOARD || st == ST_OUT) {
+            if (inside == 1) slotState[i] = ST_LOADED;
+        } else if (st == ST_LOADED) {
+            if (inside == 0) slotState[i] = ST_OUT;
+            else if (T.isInHiddenList(u) == 0) onSpliced(i, u);
+        } else if (st == ST_SPLICED) {
+            if (inside == 0) {
+                slotState[i] = ST_OUT;
+                slotRestore[i] = 1;
+            }
+        } else if (st == ST_UNLOADING) {
+            if (inside == 0) {
+                slotState[i] = ST_OUT;
+                if (slotMark[i] == MARK_FORCED) {
+                    slotMark[i] = MARK_OUT;
+                    if (slotGroup[i] != 5) act3Unloaded += 1;
+                }
+            }
+        }
+    }
+}
+
+// 옮겨진 승객을 원복 예약하고 수송선, 벙커에 전원 하차(오더 111)를 건다
+function forceUnload(box) {
+    if (box == 0) return;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] != 0 && slotState[i] == ST_SPLICED && slotCarrier[i] == box) {
+            slotState[i] = ST_UNLOADING;
+            slotRestore[i] = 1;
+            slotMark[i] = MARK_FORCED;
+        }
+    }
+    orderUnload(box);
+}
+
+// ---- 적 ----
+function enemyDeaths() {
+    const a = dwread(DEATHS + 4 * (U_ZERGLING * 12 + 2));
+    const b = dwread(DEATHS + 4 * (U_HYDRA * 12 + 2));
+    const c = dwread(DEATHS + 4 * (U_MUTA * 12 + 2));
+    return a + b + c;
+}
+
+function enemiesLeft() {
+    if (killed >= enemyCount) return 0;
+    return enemyCount - killed;
+}
+
+function spawnEnemy(uid, x, y) {
+    const e = spawnPtr(LOC_SPAWN, uid, P3, x, y);
+    if (e == 0) return;
+    dwwrite(e + 0xDC, dwread(e + 0xDC) & 0xFFFDFFFF);
+    holdHere(e);
+    enemyUnit[enemyCount] = e;
+    enemyTag[enemyCount] = bread(e + 0xA5);
+    enemyType[enemyCount] = uid;
+    enemyCount += 1;
+}
+
+function spawnEnemies() {
+    enemyCount = 0;
+    spawnEnemy(U_ZERGLING, 1120, 576);
+    spawnEnemy(U_ZERGLING, 1152, 576);
+    spawnEnemy(U_ZERGLING, 1184, 576);
+    spawnEnemy(U_ZERGLING, 1120, 608);
+    spawnEnemy(U_ZERGLING, 1152, 608);
+    spawnEnemy(U_ZERGLING, 1184, 608);
+    spawnEnemy(U_HYDRA, 1136, 648);
+    spawnEnemy(U_HYDRA, 1168, 648);
+    spawnEnemy(U_HYDRA, 1200, 648);
+    spawnEnemy(U_MUTA, 1152, 690);
+    spawnEnemy(U_MUTA, 1184, 690);
+}
+
+function enemyAlive(k) {
+    const e = enemyUnit[k];
+    if (e == 0) return 0;
+    if (dwread(e + 0x0C) == 0) return 0;
+    if (bread(e + 0x4D) == 0) return 0;
+    if (bread(e + 0xA5) != enemyTag[k]) return 0;
+    if (wread(e + 0x64) != enemyType[k]) return 0;
+    return 1;
+}
+
+// ---- main.eps가 읽는 값 ----
+function activeHead() {
+    if (sentReady == 0) return 0;
+    return anchorA;
+}
+
+function passenger(i) {
+    if (slotAlive(i) == 0) return 0;
+    return slotUnit[i];
+}
+
+function waitingSplice(i) {
+    if (slotState[i] != ST_LOADED) return 0;
+    if (T.isSentinelReady(anchorA, hidden1) == 0) return 0;
+    return 1;
+}
+
+function wantsRestore(i) {
+    if (slotRestore[i] == 0) return 0;
+    slotRestore[i] = 0;
+    return 1;
+}
+
+function isSpliced(i) {
+    if (slotState[i] == ST_SPLICED) return 1;
+    return 0;
+}
+
+function carrierOf(i) {
+    return slotCarrier[i];
+}
+
+function isBunker(box) {
+    if (box == 0) return 0;
+    if (wread(box + 0x64) == U_BUNKER) return 1;
+    return 0;
+}
+
+function isRepairer(u) {
+    if (wread(u + 0x64) == U_SCV) return 1;
+    return 0;
+}
+
+function patientNear(box) {
+    if (T.canHealFromBunker(box, marine1) == 1) return marine1;
+    if (T.canHealFromBunker(box, marine2) == 1) return marine2;
+    if (T.canHealFromBunker(box, nNear) == 1) return nNear;
+    return 0;
+}
+
+// 셔틀 B가 도착한 뒤 하이 템플러 사거리 안 지상 적 좌표를 고른다 (최대 2회, 72프레임 간격)
+function stormTargetReady(u, box) {
+    if (wread(u + 0x64) != U_TEMPLAR) return 0;
+    if (act != 1 || arrivedB == 0 || box != shuttleB) return 0;
+    if (stormCount >= 2) return 0;
+    if (stormCount > 0 && actT < lastStormT + 72) return 0;
+    if (bread(u + 0x4D) == 142) return 0;
+    if (wread(u + 0xA2) < 75 * 256) return 0;
+    const hx = wread(u + 0x28);
+    const hy = wread(u + 0x2A);
+    for (var k = 0; k < enemyCount; k++) {
+        if (enemyAlive(k) == 1 && enemyType[k] != U_MUTA) {
+            const e = enemyUnit[k];
+            const ex = wread(e + 0x28);
+            const ey = wread(e + 0x2A);
+            if (T.absDiff(ex, hx) <= 200 && T.absDiff(ey, hy) <= 200) {
+                stormTX = ex;
+                stormTY = ey;
+                stormCount += 1;
+                lastStormT = actT;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+function stormX() {
+    return stormTX;
+}
+
+function stormY() {
+    return stormTY;
+}
+
+function reaverToArm() {
+    if (reaverArming == 0) return 0;
+    if (isAlive(reaver) == 0) return 0;
+    return reaver;
+}
+
+function isFirstArmFrame() {
+    if (reaverArmT == 1) return 1;
+    return 0;
+}
+
+// ---- 전역 DAT 무수정 감시 (16프레임마다 한 바퀴, 첫 바퀴가 기준값) ----
+function sumRange(epd, n) {
+    var s = 0;
+    for (var k = 0; k < n; k++) {
+        s += dwread_epd(epd + k);
+    }
+    return s;
+}
+
+function datChunk(k) {
+    if (k == 0) return sumRange(EPD(0x6644F8), 57);     // units.dat 비행체 번호
+    if (k == 1) return sumRange(EPD(0x664410), 57);     // units.dat 필요 칸
+    if (k == 2) return sumRange(EPD(0x6607C0), 114);    // units.dat 보조유닛 1
+    if (k == 3) return sumRange(EPD(0x6636B8), 57);     // units.dat 지상 무기
+    if (k == 4) return sumRange(EPD(0x6616E0), 57);     // units.dat 공중 무기
+    if (k == 5) return sumRange(EPD(0x660428), 114);    // units.dat 생산 시간
+    if (k == 6) return sumRange(EPD(0x656EB0), 65);     // weapons.dat 피해량
+    if (k == 7) return sumRange(EPD(0x656FB8), 32);     // weapons.dat 재사용 대기
+    if (k == 8) return sumRange(EPD(0x657470), 130);    // weapons.dat 최대 사거리
+    if (k == 9) return sumRange(EPD(0x664B00), 47);     // orders.dat
+    if (k == 10) return sumRange(EPD(0x665880), 47);    // orders.dat
+    if (k == 11) return sumRange(EPD(0x664A40), 47);    // orders.dat
+    if (k == 12) return sumRange(EPD(0x6C9EF8), 209);   // flingy.dat 최고 속도
+    if (k == 13) return sumRange(EPD(0x6C9C78), 104);   // flingy.dat 가속도
+    if (k == 14) return sumRange(EPD(0x6C9858), 52);    // flingy.dat 이동 방식
+    return sumRange(EPD(0x660988), 57);                 // units.dat 제공 칸
+}
+
+function datTick() {
+    const k = t % 16;
+    const s = datChunk(k);
+    if (t <= 16) datBase[k] = s;
+    else if (s != datBase[k]) datBad = 1;
+}
+
+function datClean() {
+    if (t <= 32) return 0;
+    if (datBad == 1) return 0;
+    return 1;
+}
+
+// ---- 무대 ----
+function spawnPassenger(uid, x, y, box, group, inv) {
+    const u = spawnPtr(LOC_SPAWN, uid, P1, x, y);
+    if (u == 0) return 0;
+    if (inv == 1) makeInvincible(u);
+    registerSlot(u, box, group);
+    return u;
+}
+
+function boardNew(uid, x, y, box, group, inv) {
+    const u = spawnPassenger(uid, x, y, box, group, inv);
+    orderEnter(u, box);
+    return u;
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    lookAt(1024, 640);
+}
+
+// 맵 최초 유닛 I_A(활성 머리)와 I_B(활성 꼬리)를 만들고, 숨김 센티널 S1, S2를 벙커에 차례로 태운다
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    anchorA = spawnPtr(LOC_SPAWN, U_MARINE, P1, 64, 64);
+    tailB = spawnPtr(LOC_SPAWN, U_MARINE, P1, 96, 64);
+    makeInvincible(anchorA);
+    makeInvincible(tailB);
+    issueOrder(anchorA, 23, 0, 64, 64);
+    issueOrder(tailB, 23, 0, 96, 64);
+    clearLocFlags(LOC_SPAWN);
+    clearLocFlags(LOC_KILL);
+    SetResources(P1, SetTo, 5000, Ore);
+    bwrite(0x58CF44 + 0 * 24 + 19, 1);      // P1 사이오닉 스톰 연구 완료 (플레이어 연구 상태)
+    spawnPtr(LOC_SPAWN, U_REVEALER, P1, 1024, 640);
+    hideBunker = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 176, 64);
+    hidden1 = spawnPtr(LOC_SPAWN, U_MARINE, P1, 160, 112);
+    hidden2 = spawnPtr(LOC_SPAWN, U_MARINE, P1, 192, 112);
+    makeInvincible(hideBunker);
+    makeInvincible(hidden1);
+    makeInvincible(hidden2);
+    orderEnter(hidden1, hideBunker);
+    sentStep = 1;
+    lookAt(1024, 640);
+}
+
+function runSetup() {
+    if (sentStep == 1) {
+        if (T.isLoaded(hidden1) == 1 && dwread(HIDDEN_HEAD) == hidden1) {
+            orderEnter(hidden2, hideBunker);
+            sentStep = 2;
+        }
+    } else if (sentStep == 2) {
+        if (T.isLoaded(hidden2) == 1 && T.isSentinelReady(anchorA, hidden1) == 1) {
+            sentReady = 1;
+            sentStep = 3;
+            startAct(1);
+        }
+    }
+    if (sentStep < 3 && t > 240) {
+        sentStep = 3;
+        startAct(1);
+    }
+}
+
+// 셔틀 A: 드라군 + 아콘(8칸), 셔틀 B: 골리앗 + 하이 템플러 + 리버(8칸)
+function spawnFleet() {
+    shuttleA = spawnPtr(LOC_SPAWN, U_SHUTTLE, P1, 864, 608);
+    shuttleB = spawnPtr(LOC_SPAWN, U_SHUTTLE, P1, 864, 672);
+    makeInvincible(shuttleA);
+    makeInvincible(shuttleB);
+    boardNew(U_DRAGOON, 832, 600, shuttleA, 1, 1);
+    boardNew(U_ARCHON, 896, 600, shuttleA, 1, 1);
+    boardNew(U_GOLIATH, 832, 680, shuttleB, 1, 1);
+    templar = boardNew(U_TEMPLAR, 896, 680, shuttleB, 1, 1);
+    reaver = spawnPassenger(U_REAVER, 864, 744, shuttleB, 1, 1);
+    if (templar != 0) wwrite(templar + 0xA2, 200 * 256);
+    reaverArming = 1;
+    reaverArmT = 0;
+}
+
+function trackFire() {
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotGroup[i] == 1 && slotUnit[i] != 0 && slotState[i] == ST_SPLICED) {
+            const u = slotUnit[i];
+            const ty = slotType[i];
+            if (ty == U_DRAGOON) {
+                if (bread(u + 0x55) > 0) fireMask = fireMask | 1;
+            } else if (ty == U_GOLIATH) {
+                const sub = dwread(u + 0x70);
+                if (sub != 0) {
+                    if (bread(sub + 0x55) > 0 || bread(sub + 0x56) > 0) fireMask = fireMask | 2;
+                }
+            } else if (ty == U_ARCHON) {
+                if (bread(u + 0x55) > 0) fireMask = fireMask | 4;
+            } else if (ty == U_REAVER) {
+                if (bread(u + 0xC9) > 0 || bread(u + 0x55) > 0) fireMask = fireMask | 8;
+            } else if (ty == U_TEMPLAR) {
+                if (wread(u + 0xA2) < 150 * 256) fireMask = fireMask | 16;
+            }
+        }
+    }
+}
+
+function group1Intact() {
+    var n = 0;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotGroup[i] == 1 && slotUnit[i] != 0 && slotState[i] == ST_SPLICED) {
+            const u = slotUnit[i];
+            if (T.isLoaded(u) == 1) {
+                if (dwread(u + 0x08) == slotHp[i]) n += 1;
+            }
+        }
+    }
+    if (n >= 5) return 1;
+    return 0;
+}
+
+function runAct1() {
+    if (actT == 1) {
+        RemoveUnit(U_ZERGLING, P3);
+        RemoveUnit(U_HYDRA, P3);
+        RemoveUnit(U_MUTA, P3);
+        killBase = enemyDeaths();
+        killed = 0;
+        stormCount = 0;
+        arrivedB = 0;
+        fleetMoved = 0;
+        act1Settled = 0;
+        spawnEnemies();
+        if (isAlive(shuttleA) == 0) spawnFleet();
+        else if (isAlive(templar) == 1) wwrite(templar + 0xA2, 200 * 256);
+    }
+    killed = enemyDeaths() - killBase;
+
+    if (reaverArming == 1) {
+        reaverArmT += 1;
+        if (reaver == 0) reaverArming = 0;
+        else if (reaverArmT >= 2) {
+            if (bread(reaver + 0xC8) >= 3 || reaverArmT > 90) {
+                reaverArming = 0;
+                orderEnter(reaver, shuttleB);
+            }
+        }
+    }
+
+    if (fleetMoved == 0) {
+        if (act1Spliced >= 5 || actT > 240) {
+            orderMove(shuttleA, 1128, 592);
+            orderMove(shuttleB, 1056, 672);
+            fleetMoved = 1;
+        }
+    } else if (arrivedB == 0 && shuttleB != 0) {
+        if (T.absDiff(wread(shuttleB + 0x28), 1056) <= 4 && T.absDiff(wread(shuttleB + 0x2A), 672) <= 4) arrivedB = 1;
+    }
+
+    if (act1Settled == 0 && (killed >= enemyCount || actT > 600)) {
+        act1Settled = 1;
+        act1Intact = group1Intact();
+        orderMove(shuttleA, 896, 544);
+        orderMove(shuttleB, 896, 720);
+        if (isMulti != 0) {
+            if (replay == 1) startAct(4);
+            else startAct(2);
+        }
+    }
+}
+
+function spawnMarines() {
+    if (bunker == 0) return;
+    const bx = wread(bunker + 0x28);
+    const by = wread(bunker + 0x2A);
+    marine1 = spawnPtr(LOC_SPAWN, U_MARINE, P1, bx - 16, by + 30);
+    marine2 = spawnPtr(LOC_SPAWN, U_MARINE, P1, bx + 16, by + 30);
+    setHpPercent(marine1, U_MARINE, 30);
+    setHpPercent(marine2, U_MARINE, 30);
+    holdHere(marine1);
+    holdHere(marine2);
+}
+
+function group2Loaded() {
+    var n = 0;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotGroup[i] == 2 && slotUnit[i] != 0) {
+            if (slotState[i] == ST_LOADED || slotState[i] == ST_SPLICED) n += 1;
+        }
+    }
+    return n;
+}
+
+function marinesHealed() {
+    if (isAlive(marine1) == 0 || isAlive(marine2) == 0) return 0;
+    if (dwread(marine1 + 0x08) < 38 * 256) return 0;
+    if (dwread(marine2 + 0x08) < 38 * 256) return 0;
+    return 1;
+}
+
+function updateBunkerReadings() {
+    if (isAlive(bunker) == 1) bunkerHp = dwread(bunker + 0x08) / 256;
+    var m = 0;
+    if (isAlive(marine1) == 1) m += dwread(marine1 + 0x08) / 256;
+    if (isAlive(marine2) == 1) m += dwread(marine2 + 0x08) / 256;
+    marinesHp = m;
+    if (act != 2) return;
+    if (bunkerHp >= 340) repairDone = 1;
+    if (marinesHealed() == 1) healDone = 1;
+    if (medBaseSet == 1 && isAlive(medic) == 1 && T.isLoaded(medic) == 1) {
+        const d = chebDist(medic, medBaseX, medBaseY);
+        if (d > medDev) medDev = d;
+    }
+}
+
+function runAct2() {
+    if (actT == 1) {
+        medDev = 0;
+        repairDone = 0;
+        healDone = 0;
+        if (isAlive(bunker) == 0) {
+            bunker = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1024, 624);
+            if (bunker != 0) {
+                const bx = wread(bunker + 0x28);
+                const by = wread(bunker + 0x2A);
+                boardNew(U_SCV, bx - 16, by - 48, bunker, 2, 0);
+                medic = boardNew(U_MEDIC, bx + 16, by - 48, bunker, 2, 0);
+                if (medic != 0) wwrite(medic + 0xA2, 200 * 256);
+                setHpPercent(bunker, U_BUNKER, 40);
+            }
+        } else {
+            setHpPercent(bunker, U_BUNKER, 40);
+            if (isAlive(marine1) == 0 || isAlive(marine2) == 0) spawnMarines();
+            else {
+                setHpPercent(marine1, U_MARINE, 30);
+                setHpPercent(marine2, U_MARINE, 30);
+            }
+            if (isAlive(medic) == 1) wwrite(medic + 0xA2, 200 * 256);
+        }
+    }
+    if (marinesSpawned == 0) {
+        if (group2Loaded() >= 2 || actT > 90) {
+            spawnMarines();
+            marinesSpawned = 1;
+        }
+    }
+    if (isMulti != 0) {
+        if (actT > 30 && repairDone == 1 && healDone == 1) {
+            if (replay == 1) startAct(4);
+            else startAct(3);
+        } else if (actT > 900) {
+            if (replay == 1) startAct(4);
+            else startAct(3);
+        }
+    }
+}
+
+function moveOutUnloaded() {
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] != 0 && slotMark[i] == MARK_OUT && slotGroup[i] != 5) {
+            const u = slotUnit[i];
+            orderMove(u, wread(u + 0x28), wread(u + 0x2A) - 40);
+        }
+    }
+}
+
+function reboardUnloaded() {
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotUnit[i] != 0 && slotMark[i] == MARK_OUT && slotGroup[i] != 5) {
+            if (slotState[i] == ST_OUT) {
+                orderEnter(slotUnit[i], slotCarrier[i]);
+                slotMark[i] = MARK_REBOARD;
+            }
+        }
+    }
+}
+
+function testPassengersSpliced() {
+    var n = 0;
+    for (var i = 0; i < SLOTS; i++) {
+        if (slotGroup[i] == 3 && slotUnit[i] != 0 && slotState[i] == ST_SPLICED) n += 1;
+    }
+    if (n >= 2) return 1;
+    return 0;
+}
+
+// 격추 뒤: 셔틀 승객은 함께 죽고, 벙커 승객은 살아서 나오며, 두 목록 머리는 그대로인지
+function evalSelfHeal() {
+    if (testDragoonDead == 0) return 0;
+    if (slotAlive(testScvSlot) == 0) return 0;
+    if (T.isLoaded(slotUnit[testScvSlot]) == 1) return 0;
+    if (T.isSentinelReady(anchorA, hidden1) == 0) return 0;
+    return 1;
+}
+
+function runAct3() {
+    if (actT == 1) {
+        act3Unloaded = 0;
+        act3Reboarded = 0;
+        act3Heal = 0;
+        testKilled = 0;
+        testDragoonDead = 0;
+        forceUnload(shuttleA);
+        forceUnload(bunker);
+        testShuttle = spawnPtr(LOC_SPAWN, U_SHUTTLE, P1, 1184, 544);
+        testBunker = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1184, 720);
+        boardNew(U_DRAGOON, 1184, 590, testShuttle, 3, 0);
+        if (testBunker != 0) {
+            const scv = boardNew(U_SCV, wread(testBunker + 0x28), wread(testBunker + 0x2A) - 48, testBunker, 3, 0);
+            testScvSlot = slotOf(scv);
+        }
+    }
+    if (actT == 40) moveOutUnloaded();
+    if (actT == 90) reboardUnloaded();
+    if (testKilled == 0) {
+        if (actT >= 120) {
+            if (testPassengersSpliced() == 1 || actT > 240) {
+                killAt(testShuttle, U_SHUTTLE, 16);
+                killAt(testBunker, U_BUNKER, 24);
+                testKilled = 1;
+                killT = actT;
+            }
+        }
+    } else {
+        if (actT == killT + 40) act3Heal = evalSelfHeal();
+        if (isMulti != 0 && actT >= killT + 40) {
+            if (act3Reboarded >= 4 || actT > 420) startAct(4);
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    const kJ = keyPressed(0, KEY_J);
+    const kK = keyPressed(1, KEY_K);
+    const kL = keyPressed(2, KEY_L);
+    if (act == 0) return;
+    if (kJ == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (kK == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (kL == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 추가 점검 (Deaths P8 219 == 1, 공개 재생 미실행) ----
+function actsPassed() {
+    if (act1Spliced < 5 || fireMask != 31 || killed < 8 || act1Intact != 1) return 0;
+    if (repairDone != 1 || healDone != 1 || medDev != 0) return 0;
+    if (act3Unloaded != 4 || act3Reboarded != 4 || act3Heal != 1) return 0;
+    return 1;
+}
+
+function stressSetup() {
+    // 순서 대조: 먼저 만든 셔틀이 목록 뒤쪽에 남는다 (I_A → 관측 마린 → 셔틀)
+    rShip = spawnPtr(LOC_SPAWN, U_SHUTTLE, P1, 1408, 1664);
+    rW = spawnPtr(LOC_SPAWN, U_MARINE, P1, 1408, 1760);
+    rP = spawnPtr(LOC_SPAWN, U_ZEALOT, P1, 1408, 1700);
+    hShip = spawnPtr(LOC_SPAWN, U_SHUTTLE, P1, 1664, 1664);
+    hW = spawnPtr(LOC_SPAWN, U_MARINE, P1, 1664, 1760);
+    hP = spawnPtr(LOC_SPAWN, U_ZEALOT, P1, 1664, 1700);
+    makeInvincible(rShip);
+    makeInvincible(rW);
+    makeInvincible(hShip);
+    makeInvincible(hW);
+    orderEnter(rP, rShip);
+    orderEnter(hP, hShip);
+    bPhase = 1;
+    if (rShip == 0 || rW == 0 || rP == 0 || hShip == 0 || hW == 0 || hP == 0) bPhase = 9;
+
+    // 연속 하차, 재탑승과 격추 (main.eps 슬롯 흐름 그대로 사용)
+    cShip = spawnPtr(LOC_SPAWN, U_SHUTTLE, P1, 1664, 1408);
+    cBunker = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1920, 1408);
+    cDragSlot = slotOf(boardNew(U_DRAGOON, 1664, 1450, cShip, 5, 0));
+    if (cBunker != 0) cScvSlot = slotOf(boardNew(U_SCV, wread(cBunker + 0x28), wread(cBunker + 0x2A) - 48, cBunker, 5, 0));
+    cPhase = 1;
+
+    // 메딕 음성 대조: 오더 177 단독 vs 오더 176 + 이동 상태 6
+    nBunker = spawnPtr(LOC_SPAWN, U_BUNKER, P1, 1408, 1408);
+    makeInvincible(nBunker);
+    if (nBunker == 0) {
+        aPhase = 9;
+        return;
+    }
+    const bx = wread(nBunker + 0x28);
+    const by = wread(nBunker + 0x2A);
+    nMedic = spawnPtr(LOC_SPAWN, U_MEDIC, P1, bx, by - 48);
+    nFar = spawnPtr(LOC_SPAWN, U_MARINE, P1, bx + 120, by);
+    nNear = spawnPtr(LOC_SPAWN, U_MARINE, P1, bx - 16, by + 30);
+    if (nMedic != 0) wwrite(nMedic + 0xA2, 200 * 256);
+    setHpPercent(nFar, U_MARINE, 30);
+    holdHere(nFar);
+    holdHere(nNear);
+    orderEnter(nMedic, nBunker);
+    aPhase = 1;
+    if (nMedic == 0 || nFar == 0 || nNear == 0) aPhase = 9;
+}
+
+function tickStressHeal() {
+    aT += 1;
+    if (aPhase == 1) {
+        if (T.isLoaded(nMedic) == 1) {
+            if (T.spliceHiddenToActiveHead(nMedic, anchorA) == 1) {
+                aBaseX = wread(nMedic + 0x28);
+                aBaseY = wread(nMedic + 0x2A);
+                bwrite(nMedic + 0x97, 7);
+                issueOrder(nMedic, 177, nFar, wread(nFar + 0x28), wread(nFar + 0x2A));
+                aT = 0;
+                aPhase = 2;
+            }
+        } else if (aT > 150) aPhase = 9;
+    } else if (aPhase == 2) {
+        const d1 = chebDist(nMedic, aBaseX, aBaseY);
+        if (d1 > negDev) negDev = d1;
+        if (aT >= 48) {
+            bwrite(nMedic + 0x97, 0);
+            issueOrder(nMedic, 23, 0, aBaseX, aBaseY);
+            orderUnload(nBunker);
+            aT = 0;
+            aPhase = 3;
+        }
+    } else if (aPhase == 3) {
+        if (T.isLoaded(nMedic) == 0) {
+            orderEnter(nMedic, nBunker);
+            aT = 0;
+            aPhase = 4;
+        } else if (aT > 150) aPhase = 9;
+    } else if (aPhase == 4) {
+        if (T.isLoaded(nMedic) == 1) {
+            if (T.spliceHiddenToActiveHead(nMedic, anchorA) == 1) {
+                aBaseX = wread(nMedic + 0x28);
+                aBaseY = wread(nMedic + 0x2A);
+                setHpPercent(nNear, U_MARINE, 30);
+                aT = 0;
+                aPhase = 5;
+            }
+        } else if (aT > 150) aPhase = 9;
+    } else if (aPhase == 5) {
+        T.orderBunkerSafeHeal(nMedic, nBunker, nNear);
+        const d2 = chebDist(nMedic, aBaseX, aBaseY);
+        if (d2 > posDev) posDev = d2;
+        if (aT >= 48) aPhase = 6;
+    }
+}
+
+// 관측 마린의 지상 무기 대기를 매 프레임 20으로 맞추고 다음 프레임에 얼마나 줄었는지 잰다
+function tickWatch(w, ship) {
+    var d = 0;
+    if (bT >= 2) {
+        const cd = bread(w + 0x55);
+        if (cd <= 20) d = 20 - cd;
+    }
+    bwrite(w + 0x55, 20);
+    if (bT == 4) orderUnload(ship);
+    return d;
+}
+
+function tickStressOrder() {
+    bT += 1;
+    if (bPhase == 1) {
+        if (rDone == 0 && T.isLoaded(rP) == 1) rDone = T.spliceHiddenAfterNode(rP, rShip);
+        if (hDone == 0 && T.isLoaded(hP) == 1) hDone = T.spliceHiddenToActiveHead(hP, anchorA);
+        if (rDone == 1 && hDone == 1) {
+            bT = 0;
+            bPhase = 2;
+        } else if (bT > 150) bPhase = 9;
+    } else if (bPhase == 2) {
+        const dr = tickWatch(rW, rShip);
+        if (dr > revMax) revMax = dr;
+        if (bT >= 40) {
+            bT = 0;
+            bPhase = 3;
+        }
+    } else if (bPhase == 3) {
+        const dh = tickWatch(hW, hShip);
+        if (dh > headMax) headMax = dh;
+        if (bT >= 40) bPhase = 4;
+    }
+}
+
+function tickStressCycle() {
+    if (cDragSlot >= SLOTS) {
+        cPhase = 9;
+        return;
+    }
+    const st = slotState[cDragSlot];
+    if (cPhase == 1) {
+        if (st == ST_SPLICED) {
+            if (slotSplices[cDragSlot] >= 4) cPhase = 4;
+            else {
+                forceUnload(cShip);
+                cPhase = 2;
+            }
+        }
+    } else if (cPhase == 2) {
+        if (st == ST_OUT) {
+            orderEnter(slotUnit[cDragSlot], cShip);
+            slotMark[cDragSlot] = 0;
+            cPhase = 1;
+        }
+    } else if (cPhase == 4) {
+        if (cScvSlot >= SLOTS) cPhase = 9;
+        else if (slotState[cScvSlot] == ST_SPLICED) {
+            killAt(cShip, U_SHUTTLE, 16);
+            killAt(cBunker, U_BUNKER, 24);
+            cKillT = stressT;
+            cPhase = 5;
+        }
+    } else if (cPhase == 5) {
+        if (stressT >= cKillT + 40) {
+            if (cDragDead == 1 && slotAlive(cScvSlot) == 1) {
+                if (T.isLoaded(slotUnit[cScvSlot]) == 0 && T.isSentinelReady(anchorA, hidden1) == 1) cPass = 1;
+            }
+            cPhase = 6;
+        }
+    }
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (datClean() == 1 && T.isSentinelReady(anchorA, hidden1) == 1) m = m | 1;
+    if (aPhase == 6 && negDev > 10 && posDev == 0) m = m | 2;
+    if (bPhase == 4 && revMax >= 2 && headMax == 1) m = m | 4;
+    if (cPass == 1) m = m | 8;
+    if (stressActs == 1) m = m | 16;
+    stressMask = m;
+    if (m == 31) stressPass = 1;
+    stressDone = 1;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone == 1) return;
+    if (stressT == 1) {
+        stressActs = actsPassed();
+        stressSetup();
+    }
+    tickStressHeal();
+    tickStressOrder();
+    tickStressCycle();
+    if (aPhase >= 6 && bPhase >= 4 && cPhase >= 6) finalizeStress();
+    else if (stressT > 900) finalizeStress();
+}
+
+// ---- main.eps 진입점 ----
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    datTick();
+    updateSlots();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 1) trackFire();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    updateBunkerReadings();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, T.isSentinelReady(anchorA, hidden1), 202);
+    SetDeaths(P8, SetTo, act1Spliced, 203);
+    SetDeaths(P8, SetTo, fireMask, 204);
+    SetDeaths(P8, SetTo, killed, 205);
+    SetDeaths(P8, SetTo, act1Intact, 206);
+    SetDeaths(P8, SetTo, bunkerHp, 207);
+    SetDeaths(P8, SetTo, repairDone, 208);
+    SetDeaths(P8, SetTo, marinesHp, 209);
+    SetDeaths(P8, SetTo, healDone, 210);
+    SetDeaths(P8, SetTo, medDev, 211);
+    SetDeaths(P8, SetTo, act3Unloaded, 212);
+    SetDeaths(P8, SetTo, act3Reboarded, 213);
+    SetDeaths(P8, SetTo, act3Heal, 214);
+    SetDeaths(P8, SetTo, datClean(), 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressPass, 217);
+    SetDeaths(P8, SetTo, dwread(0x51CA14), 218);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Internal list checks  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Unload, reboard and destroy cycles running");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Pinning both unit list heads");
+        printAt(9, "\x04First marine holds the active head, first loaded marine the hidden head");
+        printAt(10, "\x07[J] Gunship   \x04[K] Bunker Repair/Heal   [L] Unload/Destroy");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Armed Gunship Squadron  \x07Enemies Left: {}", enemiesLeft());
+        printAt(9, "\x04Dragoon + Goliath Turret + Archon + Reaver + Storm");
+        printAt(10, "\x07[J] Gunship   \x04[K] Bunker Repair/Heal   [L] Unload/Destroy");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Bunker Self Repair and Outside Heal  \x07Bunker HP: {}", bunkerHp);
+        printAt(9, "\x04Wounded marines HP: {} of 80   Medic drift: {} px", marinesHp, medDev);
+        printAt(10, "\x04[J] Gunship   \x07[K] Bunker Repair/Heal   \x04[L] Unload/Destroy");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Unload, Reboard, Destroy  \x07Unloaded: {}  Reboarded: {}", act3Unloaded, act3Reboarded);
+        printAt(9, "\x04A destroyed shuttle takes its passenger, a destroyed bunker releases its SCV");
+        printAt(10, "\x04[J] Gunship   [K] Bunker Repair/Heal   \x07[L] Unload/Destroy");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04Fly the gunships or unload the bunker");
+        printAt(9, "\x04Passengers keep firing, repairing and healing from inside");
+        printAt(10, "\x07[J] Gunship   \x04[K] Bunker Repair/Heal   [L] Unload/Destroy");
+    }
+    setcurpl(cp);
+}

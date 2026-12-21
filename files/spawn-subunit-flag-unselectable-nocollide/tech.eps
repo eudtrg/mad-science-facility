@@ -1,0 +1,169 @@
+// spawn-subunit-flag-unselectable-nocollide:
+// 생성 트리거 안에서만 units.dat[22] 보조유닛 비트(0x10)를 켜 위치 검색 목록 등록을 건너뛰고
+// 같은 틱 즉시 원본 4B를 복원하는 0틱 브래킷, 부대지정 1번(0x57FE90) 태그 직접 기록,
+// 및 사망 시 유닛 수·보급 차감 언더플로 보정 유틸리티.
+
+const CUNIT_BASE          = 0x59CCA8;
+const CUNIT_END           = 0x6283E8;
+const CUNIT_STRIDE        = 336;
+const NEXT_UNIT           = 0x628438;
+
+const UNITS_SPECIAL_FLAGS = 0x664080; // units.dat[22] (4B x 228)
+const UNITS_GROUP_FLAGS   = 0x6637A0; // units.dat[44] (1B x 228)
+const UNITS_SUPPLY_USED   = 0x663CE8; // units.dat[46] (1B x 228)
+
+const FLAG_BUILDING       = 0x00000001;
+const FLAG_IS_SUBUNIT     = 0x00000010;
+
+// 공유 부대지정 배열: 플레이어당 18부대 x 12슬롯 x 4B (플레이어 1의 1번 부대 = 0x57FE90)
+const HOTKEY_TABLE_BASE   = 0x57FE60;
+const HOTKEY_P1_GROUP1    = 0x57FE90;
+
+// 유닛 수·보급 집계 표 (0x10 생성 시 미가산, 사망 시 1 감소해 언더플로 발생)
+const TOTAL_UNITS_ALL     = 0x581DE4; // u32[12] 플레이어별 전체 유닛 수
+const TOTAL_UNITS_DONE    = 0x581E14; // u32[12] 플레이어별 완성 유닛 수
+const SUPPLY_ZERG_USED    = 0x582174; // u32[12] 저그 소비 보급량
+const SUPPLY_TERRAN_USED  = 0x582204; // u32[12] 테란 소비 보급량
+const SUPPLY_PROTOSS_USED = 0x582294; // u32[12] 프로토스 소비 보급량
+const UNIT_COUNT_ALL      = 0x582324; // u32[228][12] 종류별 전체 유닛 수
+const UNIT_COUNT_DONE     = 0x584DE4; // u32[228][12] 종류별 완성 유닛 수
+
+const bkSpecialFlags = EUDArray(228);
+
+var originalsSaved = 0;
+var bkDatHash      = 0;
+var lastBracketOk  = 0;
+
+function computeDat22Hash() {
+    var h = 2166136261;
+    for (var i = 0; i < 228; i++) {
+        h = h * 16777619 + dwread(UNITS_SPECIAL_FLAGS + i * 4) + i;
+    }
+    return h;
+}
+
+function saveOriginals() {
+    if (originalsSaved == 1) return 1;
+    for (var i = 0; i < 228; i++) {
+        bkSpecialFlags[i] = dwread(UNITS_SPECIAL_FLAGS + i * 4);
+    }
+    bkDatHash = computeDat22Hash();
+    originalsSaved = 1;
+    return 1;
+}
+
+function restoreOriginals() {
+    if (originalsSaved == 0) return 0;
+    for (var i = 0; i < 228; i++) {
+        dwwrite(UNITS_SPECIAL_FLAGS + i * 4, bkSpecialFlags[i]);
+    }
+    return 1;
+}
+
+function isDatIntact() {
+    if (originalsSaved == 0) return 0;
+    for (var i = 0; i < 228; i++) {
+        if (dwread(UNITS_SPECIAL_FLAGS + i * 4) != bkSpecialFlags[i]) return 0;
+    }
+    if (computeDat22Hash() != bkDatHash) return 0;
+    return 1;
+}
+
+// 안전 가드: 원판 보조유닛(포탑 등)과 건물(타일 점유 유지·복수 선택 불가)은 차단
+function isSafeSpawnTarget(uid) {
+    if (uid >= 228) return 0;
+    const fl = (originalsSaved == 1) ? bkSpecialFlags[uid] : dwread(UNITS_SPECIAL_FLAGS + uid * 4);
+    if ((fl & FLAG_IS_SUBUNIT) != 0) return 0;
+    if ((fl & FLAG_BUILDING) != 0) return 0;
+    return 1;
+}
+
+// 핵심 0틱 생성 브래킷: 원본 4B 백업 -> |= 0x10 -> CreateUnit -> 같은 틱 즉시 원본 4B 복원
+function spawnUnselectableNoCollide(uid, owner, loc) {
+    if (owner >= 8) {
+        lastBracketOk = 0;
+        return 0;
+    }
+    if (isSafeSpawnTarget(uid) == 0) {
+        lastBracketOk = 0;
+        return 0;
+    }
+    if (originalsSaved == 0) saveOriginals();
+
+    const addr = UNITS_SPECIAL_FLAGS + uid * 4;
+    const prev = dwread(addr);
+    const u = dwread(NEXT_UNIT);
+
+    dwwrite(addr, prev | FLAG_IS_SUBUNIT);
+    const mid = dwread(addr);
+    CreateUnit(1, uid, loc, owner);
+    dwwrite(addr, prev);
+    const post = dwread(addr);
+
+    if (dwread(NEXT_UNIT) == u) {
+        lastBracketOk = 0;
+        return 0;
+    }
+    lastBracketOk = ((prev & FLAG_IS_SUBUNIT) == 0 && (mid & FLAG_IS_SUBUNIT) != 0 && post == prev) ? 1 : 0;
+    return u;
+}
+
+// 유닛 포인터 -> 부대지정 태그 ((idx + 1) | (serial << 11)) 인코딩
+function encodeUnitTag(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    const idx = (u - CUNIT_BASE) / CUNIT_STRIDE;
+    const serial = bread(u + 0xA5);
+    return (idx + 1) + serial * 0x800;
+}
+
+function clearHotkeyGroup1() {
+    for (var i = 0; i < 12; i++) {
+        dwwrite(HOTKEY_P1_GROUP1 + i * 4, 0);
+    }
+    return 1;
+}
+
+// 클릭 불가 유닛을 플레이어 1의 1번 부대지정 슬롯(0x57FE90 + slotIdx * 4)에 동기 기록
+function assignToHotkeyGroup1(slotIdx, u) {
+    if (slotIdx >= 12) return 0;
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4C) != 0) return 0;
+    if (isSafeSpawnTarget(wread(u + 0x64)) == 0) return 0;
+
+    const tag = encodeUnitTag(u);
+    if (tag == 0) return 0;
+    dwwrite(HOTKEY_P1_GROUP1 + slotIdx * 4, tag);
+    return tag;
+}
+
+// 0x10 생성 미가산 vs 사망 시 1 감소 비대칭(언더플로) 보정 유틸리티
+// includeDone=1: 생성 직후 사전 보정(종류별 완성 수 0x584DE4 포함)
+// includeDone=0: 0에서 사망 언더플로 발생 후 사후 복구(0x584DE4는 0으로 고정되므로 제외)
+function compensateUnitCount(uid, owner, delta, includeDone) {
+    if (uid >= 228 || owner >= 12 || delta == 0) return 0;
+    const idx4 = (uid * 12 + owner) * 4;
+    dwwrite(UNIT_COUNT_ALL + idx4, dwread(UNIT_COUNT_ALL + idx4) + delta);
+    if (includeDone != 0) {
+        dwwrite(UNIT_COUNT_DONE + idx4, dwread(UNIT_COUNT_DONE + idx4) + delta);
+    }
+
+    const grp = bread(UNITS_GROUP_FLAGS + uid);
+    if ((grp & 0x08) != 0) {
+        dwwrite(TOTAL_UNITS_ALL + owner * 4, dwread(TOTAL_UNITS_ALL + owner * 4) + delta);
+        dwwrite(TOTAL_UNITS_DONE + owner * 4, dwread(TOTAL_UNITS_DONE + owner * 4) + delta);
+    }
+
+    const sup = bread(UNITS_SUPPLY_USED + uid);
+    if (sup > 0) {
+        const supDelta = sup * delta;
+        if ((grp & 1) != 0) {
+            dwwrite(SUPPLY_ZERG_USED + owner * 4, dwread(SUPPLY_ZERG_USED + owner * 4) + supDelta);
+        } else if ((grp & 2) != 0) {
+            dwwrite(SUPPLY_TERRAN_USED + owner * 4, dwread(SUPPLY_TERRAN_USED + owner * 4) + supDelta);
+        } else if ((grp & 4) != 0) {
+            dwwrite(SUPPLY_PROTOSS_USED + owner * 4, dwread(SUPPLY_PROTOSS_USED + owner * 4) + supDelta);
+        }
+    }
+    return 1;
+}

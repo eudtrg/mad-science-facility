@@ -1,0 +1,212 @@
+// p9-p11-full-roster-spells-turrets-lurker-scarab:
+// P9~P11(player 8..10) 풀병종 마법·포탑 무빙샷·버로우 럴커·고정 방어건물·단독 스캐럽 핵심 라이브러리.
+//   1) Frame 0 자가 동맹 초기화(0x58D634 대각선 = 1) 및 직접 RemoveUnit(P9..P11) 지원
+//   2) 지점형 마법 8종(다크스웜·EMP·스톰·플레이그·인스네어·스테이시스·디웹·마엘) 바닐라 검은 안개 즉발
+//   3) 유닛 타깃형 마법 6종(야마토·브루들링·이라디·컨슘·리스토·크로스캐스터 락다운) 2프레임 +0x5C 타깃 스위칭
+//   4) 아비터 리콜(137)·전군 랠리(162)
+//   5) 포탑 서브유닛(*(body+0x70)) 직접 order:10 + 본체 이동 중 무빙샷 + 버로우 럴커(103) + 미사일터렛(124)
+//   6) units.dat[53][85] |= 2 단독 스캐럽(order:65) 검은 안개 추적·기폭
+
+const CUNIT_BASE      = 0x59CCA8;
+const CUNIT_END       = 0x6283E8;
+const NEXT_UNIT       = 0x628438;
+const ALLIANCE_BASE   = 0x58D634; // 12x12 동맹 행렬 (0=적대, 1=동맹)
+const TECH_SC_RES     = 0x58CF44; // SC 기술 연구 완료 (12 x 24B)
+const TECH_BW_RES     = 0x58F140; // BW 기술 연구 완료 (12 x 20B)
+const ORD_USE_WEP_TGT = 0x664B00; // orders.dat[1] use_weapon_targeting (1B x 189)
+const ORD_WEAPON_ID   = 0x665880; // orders.dat[13] weapon_id (1B x 189)
+const WEP_MAX_RANGE   = 0x657470; // weapons.dat[5] max_range (4B x 130)
+const WEP_TGT_FLAGS   = 0x657998; // weapons.dat[3] target_flags (2B x 130, bit 0x40 = Terrain)
+const WEP_ATK_ANGLE   = 0x656990; // weapons.dat[18] attack_angle (1B x 130)
+const UNITS_AVAIL     = 0x661518; // units.dat[53] editor availability (2B x 228)
+
+const FLAG_BURROWED   = 0x00000010;
+const FLAG_AUTO_ACQ   = 0x08000000;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Frame 0 필수 초기화: P9~P11 초기 자가 적대(alliances[p][p]==0)를 1(자가 동맹)로 교정하고
+// 대상 플레이어와 양방향 적대(0) 및 마법 기술 전수 해금을 설정한다.
+function initExtPlayer(extP, enemyP) {
+    if (extP < 8 || extP > 10 || enemyP >= 8) return 0;
+    bwrite(ALLIANCE_BASE + extP * 12 + extP, 1);
+    bwrite(ALLIANCE_BASE + extP * 12 + enemyP, 0);
+    bwrite(ALLIANCE_BASE + enemyP * 12 + extP, 0);
+
+    // SC 기술 (Lockdown 1, EMP 2, Mine 3, Irradiate 7, Yamato 8, Broodling 13, Plague 15, Consume 16, Storm 19, Recall 21, Stasis 22)
+    bwrite(TECH_SC_RES + extP * 24 + 1,  1);
+    bwrite(TECH_SC_RES + extP * 24 + 2,  1);
+    bwrite(TECH_SC_RES + extP * 24 + 3,  1);
+    bwrite(TECH_SC_RES + extP * 24 + 7,  1);
+    bwrite(TECH_SC_RES + extP * 24 + 8,  1);
+    bwrite(TECH_SC_RES + extP * 24 + 13, 1);
+    bwrite(TECH_SC_RES + extP * 24 + 15, 1);
+    bwrite(TECH_SC_RES + extP * 24 + 16, 1);
+    bwrite(TECH_SC_RES + extP * 24 + 19, 1);
+    bwrite(TECH_SC_RES + extP * 24 + 21, 1);
+    bwrite(TECH_SC_RES + extP * 24 + 22, 1);
+    // BW 기술 (Restoration 24, Lurker 32)
+    bwrite(TECH_BW_RES + extP * 20 + 0,  1);
+    bwrite(TECH_BW_RES + extP * 20 + 8,  1);
+    return 1;
+}
+
+// 1) 지점형 마법 8종(119,122,142,144,146,147,181,186) 및 아비터 리콜(137) 검은 안개 바닐라 즉발 (DAT 0B)
+function castPointSpellExt(caster, orderId, tx, ty) {
+    if (isAliveUnit(caster) == 0) return 0;
+    const owner = bread(caster + 0x4C);
+    if (owner < 8 || owner > 10) return 0;
+    dwwrite(caster + 0xDC, dwread(caster + 0xDC) & 0xF7FFFFFF);
+    wwrite(caster + 0xA2, 51200); // 200 에너지 보장
+    dwwrite(caster + 0x5C, 0);
+    wwrite(caster + 0x58, tx);
+    wwrite(caster + 0x5A, ty);
+    bwrite(caster + 0x57, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x4D, orderId);
+    return 1;
+}
+
+// 2) 유닛 타깃형 마법 6종(113,115,121,143,145,180) 2프레임 +0x5C 타깃 스위칭 — T-1 무장
+// 반환: 저장 토큰 = (origUseWep & 1) | (origWepFlags << 8) | 0x80000000 (실패 시 0)
+function armUnitSpellSwitch(caster, orderId, targetU) {
+    if (isAliveUnit(caster) == 0 || isAliveUnit(targetU) == 0) return 0;
+    const owner = bread(caster + 0x4C);
+    if (owner < 8 || owner > 10 || orderId >= 189) return 0;
+    const wepId = bread(ORD_WEAPON_ID + orderId);
+    if (wepId >= 130) return 0;
+
+    const origUse   = bread(ORD_USE_WEP_TGT + orderId);
+    const origFlags = wread(WEP_TGT_FLAGS + wepId * 2);
+
+    bwrite(ORD_USE_WEP_TGT + orderId, 1);
+    wwrite(WEP_TGT_FLAGS + wepId * 2, origFlags | 0x40); // 지형 표적 허용으로 +0x5C=0 시야벽 통과
+
+    dwwrite(caster + 0xDC, dwread(caster + 0xDC) & 0xF7FFFFFF);
+    wwrite(caster + 0xA2, 51200);
+    dwwrite(caster + 0x5C, 0);
+    // 근접 사거리(예: 컨슘 W61 max_range=16px)는 +0x5C=0 중심거리 측정 시 표적 충돌반경에 막히므로 시전자 좌표로 1틱 진입
+    if (dwread(WEP_MAX_RANGE + wepId * 4) <= 32) {
+        wwrite(caster + 0x58, wread(caster + 0x28));
+        wwrite(caster + 0x5A, wread(caster + 0x2A));
+    } else {
+        wwrite(caster + 0x58, wread(targetU + 0x28));
+        wwrite(caster + 0x5A, wread(targetU + 0x2A));
+    }
+    bwrite(caster + 0x57, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x4D, orderId);
+
+    return (origUse & 1) | (origFlags * 256) | 0x80000000;
+}
+
+// 2프레임 +0x5C 타깃 스위칭 — T틱 감지: caster+0x4E == 2 진입 즉시 +0x5C=targetU 주입 + DAT 원복
+// 반환: 1(주입·원복 완료), 0(대기 중)
+function commitUnitSpellSwitch(caster, orderId, targetU, savedToken) {
+    if (savedToken == 0 || orderId >= 189) return 0;
+    if (isAliveUnit(caster) == 0) return 0;
+    if (bread(caster + 0x4D) != orderId || bread(caster + 0x4E) != 2) return 0;
+
+    const wepId = bread(ORD_WEAPON_ID + orderId);
+    if (wepId < 130) {
+        bwrite(ORD_USE_WEP_TGT + orderId, savedToken & 1);
+        wwrite(WEP_TGT_FLAGS + wepId * 2, (savedToken / 256) & 0xFFFF);
+    }
+    if (isAliveUnit(targetU) == 1) {
+        wwrite(caster + 0x58, wread(targetU + 0x28));
+        wwrite(caster + 0x5A, wread(targetU + 0x2A));
+        dwwrite(caster + 0x5C, targetU);
+    }
+    return 1;
+}
+
+function abortUnitSpellSwitch(orderId, savedToken) {
+    if (savedToken == 0 || orderId >= 189) return 0;
+    const wepId = bread(ORD_WEAPON_ID + orderId);
+    if (wepId < 130) {
+        bwrite(ORD_USE_WEP_TGT + orderId, savedToken & 1);
+        wwrite(WEP_TGT_FLAGS + wepId * 2, (savedToken / 256) & 0xFFFF);
+    }
+    return 1;
+}
+
+// 3) 포탑 서브유닛(*(body+0x70)) 직접 order:10 주입 (본체 변신 오더 98/99 중 금지 가드 포함)
+// 본체가 Order 6 이동 중이어도 포탑 서브유닛이 제자리 회전하며 독립 무빙샷을 수행한다.
+function driveExtTurretSubunit(bodyU, targetU) {
+    if (isAliveUnit(bodyU) == 0 || isAliveUnit(targetU) == 0) return 0;
+    const owner = bread(bodyU + 0x4C);
+    if (owner < 8 || owner > 10) return 0;
+    const bodyOrd = bread(bodyU + 0x4D);
+    if (bodyOrd == 98 || bodyOrd == 99) return 0; // 시즈 변신 중 포탑 오더 주입 금지
+    const sub = dwread(bodyU + 0x70);
+    if (isAliveUnit(sub) == 0) return 0;
+
+    dwwrite(sub + 0xDC, dwread(sub + 0xDC) & 0xF7FFFFFF);
+    wwrite(sub + 0x58, wread(targetU + 0x28));
+    wwrite(sub + 0x5A, wread(targetU + 0x2A));
+    dwwrite(sub + 0x5C, targetU);
+    // case 3(제자리 회전·사격) 진행 중에는 +0x4E를 0으로 덮지 않아 초기 랜덤 각도와 무관하게 100% 회전 완료 후 발사
+    if (bread(sub + 0x4D) != 10 || bread(sub + 0x4E) != 3) {
+        bwrite(sub + 0x4E, 0);
+        bwrite(sub + 0x4D, 10);
+    }
+    return 1;
+}
+
+// 4) 버로우 럴커(103) 은폐·잠복 유지 사격 (사거리 192px 이내) 및 고정 방어건물/미사일터렛(124) 조준
+function driveBurrowedLurkerExt(lurkerU, targetU) {
+    if (isAliveUnit(lurkerU) == 0 || isAliveUnit(targetU) == 0) return 0;
+    const owner = bread(lurkerU + 0x4C);
+    if (owner < 8 || owner > 10) return 0;
+    if ((dwread(lurkerU + 0xDC) & FLAG_BURROWED) == 0) return 0;
+    dwwrite(lurkerU + 0xDC, dwread(lurkerU + 0xDC) & 0xF7FFFFFF);
+    wwrite(lurkerU + 0x58, wread(targetU + 0x28));
+    wwrite(lurkerU + 0x5A, wread(targetU + 0x2A));
+    dwwrite(lurkerU + 0x5C, targetU);
+    bwrite(lurkerU + 0x4E, 0);
+    bwrite(lurkerU + 0x4D, 10);
+    return 1;
+}
+
+function enableMissileTurretExtAngle(enable) {
+    bwrite(WEP_ATK_ANGLE + 29, (enable != 0) ? 128 : 16);
+}
+
+// 5) 단독 스캐럽(uid 85) 2단계 활성화:
+// Step 1(생성 틱): units.dat[53][85] |= 2 0틱 브래킷으로 P3 생성 후, 숨김 목록에서 꺼내기 위해 Order 97을 1틱 부여한다.
+function spawnStandaloneScarabHidden(spawnLoc) {
+    const origAvail = wread(UNITS_AVAIL + 85 * 2);
+    wwrite(UNITS_AVAIL + 85 * 2, origAvail | 2);
+    const sc = dwread(NEXT_UNIT);
+    CreateUnit(1, 85, spawnLoc, P3);
+    wwrite(UNITS_AVAIL + 85 * 2, origAvail);
+    if (dwread(NEXT_UNIT) == sc) return 0;
+
+    dwwrite(sc + 0x5C, 0);
+    bwrite(sc + 0x4E, 0);
+    bwrite(sc + 0x4D, 97); // 숨김 목록 디스패처가 1틱 만에 활성 목록·UnitFinder·가시 스프라이트로 승격
+    return sc;
+}
+
+// Step 2(다음 틱): 활성화된 스캐럽을 동틱 uid=0 임시 스왑 GiveUnits로 P9~P11에 이관하고 order:65 검은 안개 추적 기폭!
+function launchStandaloneScarabExt(sc, extPlayerObj, spawnLoc, targetU) {
+    if (isAliveUnit(sc) == 0 || isAliveUnit(targetU) == 0) return 0;
+    wwrite(sc + 0x64, 0);
+    GiveUnits(1, 0, P3, spawnLoc, extPlayerObj);
+    wwrite(sc + 0x64, 85);
+    dwwrite(sc + 0xDC, (dwread(sc + 0xDC) | 1) & 0xFFFFFBFF);
+    wwrite(sc + 0x58, wread(targetU + 0x28));
+    wwrite(sc + 0x5A, wread(targetU + 0x2A));
+    dwwrite(sc + 0x5C, targetU);
+    bwrite(sc + 0x4E, 0);
+    bwrite(sc + 0x4D, 65);
+    return 1;
+}

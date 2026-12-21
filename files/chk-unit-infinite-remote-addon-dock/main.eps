@@ -1,0 +1,50 @@
+// CHK 원격 애드온 도킹 시연 흐름 (무대, 장면 진행, 키 입력, HUD는 stage.eps)
+// 빌드할 때 build_remote_addon.py가 scenario.chk UNIT에 서로의 serial을 가리키는 본체와 애드온 쌍을 넣는다.
+// 맵 로더가 거리를 보지 않고 본체 +0xC0에 애드온을 꽂아 두므로 여기서는 링크와 소유자를 읽기만 한다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 자원, 보급, 시야, 적대 설정, CHK 건물 30기 찾기, 원격 사일로 장전 시작, [J] 1막 카메라
+    S.initStage();
+
+    // 프레임 0: 맵 대각선 끝과 끝에 놓인 원판 6쌍이 로더에서 붙었는지
+    var diagDocked = 0;
+    for (var i = 0; i < S.DIAG_PAIRS; i++) {
+        if (T.isRemoteDocked(S.diagParents[i], S.diagAddons[i]) == 1) diagDocked += 1;
+    }
+
+    // 단방향, 비원판 조합, 이륙 본체 대조군은 하나도 붙지 않아야 한다
+    var negDropped = 0;
+    for (var k = 0; k < S.NEG_PAIRS; k++) {
+        const p = S.negParents[k];
+        if (T.isAlive(p) == 1 && T.getDockedAddon(p) == 0) negDropped += 1;
+    }
+
+    // CHK에서 P2로 적은 컨트롤 타워가 본체 주인 P1로 맞춰졌는지
+    var crossSynced = 0;
+    if (T.getUnitOwner(S.diagAddons[S.DIAG_STARPORT_TOWER]) == 0) crossSynced = 1;
+
+    S.recordLoaderSnapshot(T.isRemoteDocked(S.fac1, S.shop1), diagDocked, negDropped, crossSynced);
+}
+
+function beforeTriggerExec() {
+    // 키 입력, 사일로 장전, 추가 점검 진행
+    S.stepFrame();
+
+    // 1막: 공허 건너 머신샵 링크, 서쪽 팩토리가 생산 중인 유닛
+    S.syncAct1(T.isRemoteDocked(S.fac1, S.shop1), T.getTrainingUnit(S.fac1));
+
+    // 2막: 서쪽 CC만 넘겼을 때 동쪽 섬 컴샛, 사일로, 사일로 안 핵탄두의 주인
+    const nuke = T.getSiloNuke(S.silo2);
+    S.syncAct2(T.getUnitOwner(S.comsat2), T.getUnitOwner(S.silo2), T.getUnitOwner(nuke), T.isSiloArmed(S.silo2));
+
+    // 3막: 이륙한 팩토리와 떨어져 나간 머신샵, 애드온을 잃은 팩토리
+    S.syncAct3(T.getDockedAddon(S.fac3A), T.getUnitOwner(S.shop3A), T.getDockedAddon(S.fac3B), T.isAlive(S.fac3B));
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

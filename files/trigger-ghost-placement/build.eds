@@ -1,0 +1,8 @@
+[main]
+input: trigger-ghost-placement-base.scx
+output: trigger-ghost-placement.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

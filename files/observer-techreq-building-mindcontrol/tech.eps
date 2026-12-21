@@ -1,0 +1,120 @@
+// 옵저버 다크 아콘 명령 카드 이식, 기술 요구 오정렬, 영구 은폐 마나 해제, 건물 마인드 컨트롤
+
+const S_BUTTON         = 0x5187E8; // 버튼셋 배열 (유닛당 12B = 3 DWORD)
+const CUR_BUTTON_SET   = 0x68C14C; // 현재 UI 버튼셋 번호 (0xFFFF 기록 시 명령 카드 강제 갱신)
+const BW_TECH_RES      = 0x58F140; // 브루드워 기술 연구 완료 표 (플레이어당 20B, 기술 24..43)
+const TECH_REQ_OFFSET  = 0x6562F8; // techdata.dat[5] 기술 요구 바이트코드 시작 오프셋 표 (u16[44])
+const COMPLETED_COUNTS = 0x584DE4; // 완성 유닛 보유 수 표 (유닛당 12 플레이어 x 4B)
+const UNITS_FLAGS      = 0x664080; // units.dat[22] 특수 능력 플래그 (u32[228])
+
+const UID_DARK_ARCHON  = 63;
+const UID_OBSERVER     = 84;
+const TECH_MIND_CTRL   = 27;
+const MISALIGN_MC_IDX  = 321;      // 기술 27 바이트코드를 +2워드 밀어 0x003F(다크 아콘 보유 검사)에 직접 정렬
+
+const FLAG_BUILDING         = 0x00000001; // units.dat[22] 건물 판정 비트
+const FLAG_SPELLCASTER      = 0x00200000; // units.dat[22] 마법 유닛(에너지 재생) 비트
+const STATUS_CLOAKED        = 0x00000100; // CUnit+0xDC 은폐 상태 비트
+const STATUS_NO_CLOAK_DRAIN = 0x00000800; // CUnit+0xDC 은폐 중 마나 소모 면제(재생 진입) 비트
+
+// techdata.dat[5][0..43] 44슬롯 원판 오프셋 전체 선채움 표 (슬롯 27만 319 -> 321 오정렬)
+// 44슬롯 전체를 0xFFFF 없이 선채움하면 멀티플레이 로컬 호버 지연 초기화 덮어쓰기가 영구 차단된다.
+const TECH_REQ_INIT = [
+    2, 18, 68, 37, 48, 52, 78, 85, 95, 111,
+    121, 152, 183, 190, 207, 215, 226, 243, 200, 257,
+    270, 284, 294, 280, 143, 304, 0, 321, 314, 324,
+    328, 333, 338, 0, 148, 0, 0, 0, 0, 0,
+    0, 0, 0, 0
+];
+
+// 현재 선택 유닛의 명령 카드 UI를 즉시 갱신한다.
+function refreshCommandCard() {
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// 1. 대상 유닛의 버튼셋 3 DWORD를 원본 유닛 버튼셋으로 복사한다.
+function graftButtonSet(dstUid, srcUid) {
+    if (dstUid >= 228 || srcUid >= 228) return 0;
+    const dst = S_BUTTON + dstUid * 12;
+    const src = S_BUTTON + srcUid * 12;
+    dwwrite(dst,     dwread(src));
+    dwwrite(dst + 4, dwread(src + 4));
+    dwwrite(dst + 8, dwread(src + 8));
+    refreshCommandCard();
+    return 1;
+}
+
+// 2. 플레이어의 마인드 컨트롤 기술(Tech 27)을 연구 완료 상태로 지정한다.
+function grantMindControlTech(player) {
+    if (player >= 12) return 0;
+    bwrite(BW_TECH_RES + player * 20 + (TECH_MIND_CTRL - 24), 1);
+    return 1;
+}
+
+// 3. techdata.dat[5][0..43] 44슬롯 전체를 선채움하고 기술 27 오프셋을 321(+2워드)로 오정렬한다.
+function installMisalignedTechReq() {
+    for (var i = 0; i < 44; i++) {
+        wwrite(TECH_REQ_OFFSET + i * 2, TECH_REQ_INIT[i]);
+    }
+    return 1;
+}
+
+// 4. 전역 사이오닉 링크 라이선스(다크 아콘 완성 보유 수 카운터)를 켜거나 끈다.
+function setPsionicLicense(player, enabled) {
+    if (player >= 12) return 0;
+    var v = 0;
+    if (enabled != 0) v = 1;
+    dwwrite(COMPLETED_COUNTS + (UID_DARK_ARCHON * 12 + player) * 4, v);
+    refreshCommandCard();
+    return 1;
+}
+
+// 현재 전역 사이오닉 링크 라이선스 상태를 읽는다.
+function getPsionicLicense(player) {
+    if (player >= 12) return 0;
+    return dwread(COMPLETED_COUNTS + (UID_DARK_ARCHON * 12 + player) * 4);
+}
+
+// 5. 옵저버 유닛 종류에 Spellcaster 비트를 부여해 마나 재생 루프 진입 자격을 연다.
+function enableSpellcasterFlag(uid) {
+    if (uid >= 228) return 0;
+    const addr = UNITS_FLAGS + uid * 4;
+    dwwrite(addr, dwread(addr) | FLAG_SPELLCASTER);
+    return 1;
+}
+
+// 6. 생성된 영구 은폐 옵저버 개체에 0x800 비트를 1회 부여해 은폐 상태 마나 재생을 해금한다.
+function enableCloakedEnergyRegen(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | STATUS_NO_CLOAK_DRAIN);
+    return 1;
+}
+
+// 7. 대상 건물 생성 이후 units.dat[22] 건물 비트(0x01)만 내려 마인드 컨트롤 표적 차단을 우회한다.
+//    이미 생성된 건물의 CUnit+0xDC(0x02)는 유지되므로 부속 건물 및 탑승 병력 연쇄 전향이 작동한다.
+function unlockBuildingMindControl(targetUid) {
+    if (targetUid >= 228) return 0;
+    const addr = UNITS_FLAGS + targetUid * 4;
+    dwwrite(addr, dwread(addr) & 0xFFFFFFFE);
+    return 1;
+}
+
+// 신규 건물 생성 전 units.dat[22] 건물 비트(0x01)를 원복한다.
+function restoreBuildingFlag(targetUid) {
+    if (targetUid >= 228) return 0;
+    const addr = UNITS_FLAGS + targetUid * 4;
+    dwwrite(addr, dwread(addr) | FLAG_BUILDING);
+    return 1;
+}
+
+// 1~5단계 초기 설정을 한 번에 적용한다.
+function initObserverMindControl(player) {
+    if (player >= 12) return 0;
+    graftButtonSet(UID_OBSERVER, UID_DARK_ARCHON);
+    grantMindControlTech(player);
+    installMisalignedTechReq();
+    setPsionicLicense(player, 1);
+    enableSpellcasterFlag(UID_OBSERVER);
+    return 1;
+}

@@ -1,0 +1,52 @@
+// 보스 기함 편대 AI 시연 진입점 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) P2 컴퓨터 승격 + 10초 문턱 개방 + 베슬 디텍터 자동 호위 + 시즈 탱크 1바이트 봉인
+    T.setupAiFormation(P2, 12);
+    T.enableAutoEscortDetector(9);
+    T.setWaveGate(5, 1);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 보스 기함 속도 토글(420 <-> 1800), [K] 1바이트 웨이브 게이트 토글, [L] 리셋
+    if (S.pressedSpeedToggle() == 1) {
+        const nextSpd = S.toggleBossSpeedTarget();
+        T.setFlagshipSpeed(S.getBoss(), nextSpd);
+    }
+    if (S.pressedGateToggle() == 1) {
+        const nextSeal = S.toggleGateTarget();
+        T.setWaveGate(5, nextSeal);
+    }
+    if (S.pressedReset() == 1) {
+        T.clearAttackForce(P2, 192, 1024);
+        T.setWaveGate(5, 1);
+        S.requestReset();
+    }
+
+    const t = S.nextTick();
+
+    // 2) 1파: 보스 아콘(1) + 고속 벌처(6) 출격 준비 (기함 선정 + 디텍터 자동 호위 개방)
+    if (t == 4) {
+        T.launchFormationWave1(P2, 68, 2, 6, 192, 1024);
+    }
+
+    // 3) 진군 시작 직후 보스 CUnit+0x34를 420으로 낮춰 벌처(1707) 128px 보폭 테더 유도
+    if (S.readySlowBoss() == 1) {
+        T.setFlagshipSpeed(S.getBoss(), 420);
+    }
+
+    // 4) 2파: 1파 진군(state 1) 확정 뒤 봉인된 정예 시즈 탱크 4기 집결 배치 (units.dat[21][5] bit 0 = 1)
+    if (S.readyArmWave2() == 1) {
+        T.armReinforceWave(P2, 5, 4, 288, 1024);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

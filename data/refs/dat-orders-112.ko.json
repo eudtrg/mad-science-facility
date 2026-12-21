@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-112","table":"orders","index":112,"name":"Move&Unload Unit (Transport)","does":"수송 유닛이 대상 좌표(CUnit+0x58)(대상 유닛이 있으면 그 자리)로 이동함. AI 수송 유닛은 조건이 맞으면 닿기 전에 내림","ends":"16 안에 닿으면 Unload Unit (Transport)(111)로 넘어감","runs":"9프레임마다"}

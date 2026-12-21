@@ -1,0 +1,642 @@
+// consume-channel-prismatic-beam: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 상수 및 로컬 키 입력 (1인 체험 stage.eps 전용) ---
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_J      = 0x4A; // [J] 캐리어/커세어 편대 강 건너 우상단 도주
+const KEY_K      = 0x4B; // [K] 광선 중단(Stop) / 재고정
+const KEY_L      = 0x4C; // [L] 아레나 초기화
+const KEY_STRESS = 0x7B; // [F12] 스트레스 및 소거 검증 (Deaths P8 219 = 1)
+
+const UID_DEFILER = 46;  // 프리즘 호버 디파일러 (units.dat[0][46] = 42)
+const UID_PROBE   = 64;  // 대조용 원판 프로브 (동일 외형, 지상 공격 전용)
+const UID_CARRIER = 72;  // P2 프로토스 캐리어 (인터셉터 0기, 체력 300 + 실드 150)
+const UID_CORSAIR = 60;  // P2 프로토스 커세어 호위기 (공대공 전용, 지상 비공격)
+
+const CARRIER_TOTAL_PTS = 450;
+const CARRIER_TOTAL_256 = 450 * 256; // 300 HP + 150 Shield
+
+// 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797
+// 배드랜드 수로: world_y = 928..1055 (screen_y = 131..258)
+// 남안(좌하단): 디파일러 (800, 1084 -> 96, 287), 원판 프로브 (880, 1084 -> 176, 287)
+// 북안/수로 상공: 캐리어 (896, 948 -> 192, 151), 커세어A (852, 932 -> 148, 135), 커세어B (940, 964 -> 236, 167)
+// 도주 목표(우상단): 캐리어 (1260, 936 -> 556, 139), 커세어A (1216, 924 -> 512, 127), 커세어B (1260, 976 -> 556, 179)
+// 초기 거리 = 167 px (< 288 px 락온), 도주 후 거리 = 483 px (락온 사거리 +195 px 초과)
+const CAM_X        = 1024;
+const CAM_Y        = 988;
+const X_DEFILER    = 800;
+const Y_DEFILER    = 1084;
+const X_PROBE      = 880;
+const Y_PROBE      = 1084;
+const X_CAR_START  = 896;
+const Y_CAR_START  = 948;
+const X_CORA_START = 852;
+const Y_CORA_START = 932;
+const X_CORB_START = 940;
+const Y_CORB_START = 964;
+const X_CAR_FLEE   = 1260;
+const Y_CAR_FLEE   = 936;
+const X_CORA_FLEE  = 1216;
+const Y_CORA_FLEE  = 924;
+const X_CORB_FLEE  = 1260;
+const Y_CORB_FLEE  = 976;
+
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+var t            = 0;
+var resetCount   = 0;
+var fleeState    = 0; // 0=좌상단 대기, 1=우상단 도주 중, 2=우상단 정지, 3=좌상단 복귀 중
+var lockFrames   = 0;
+var beamWasLocked = 0;
+
+// 공개 무대 유닛 포인터
+var defiler  = 0;
+var probe    = 0;
+var carrier  = 0;
+var corsairA = 0;
+var corsairB = 0;
+
+// 공개 관측값 (P8 200..207, 209..210)
+var obsChanneling     = 0;
+var obsCarrierSpores  = 0;
+var obsEscortSpores   = 0;
+var obsCarrierDmg     = 0;
+var obsPeakPulse      = 0;
+var obsMaxHitDist     = 0;
+var obsCurDist        = 0;
+var obsZeroBaseDmg    = 0;
+var prevCarrierTotal  = CARRIER_TOTAL_256;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, P8 208, 215)
+var stPhase           = 0;
+var stSubTick         = 0;
+var stMask            = 0;
+var stDone            = 0;
+var stDefiler         = 0;
+var stCarrier         = 0;
+var stLockFrames      = 0;
+var stAbStartTotal    = 0;
+var stAb2ZeroOk       = 0;
+var stRestoreOk       = 0;
+var stRelockStart     = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function distPx(x1, y1, x2, y2) {
+    var dx = 0;
+    var dy = 0;
+    if (x1 >= x2) dx = x1 - x2;
+    else dx = x2 - x1;
+    if (y1 >= y2) dy = y1 - y2;
+    else dy = y2 - y1;
+    const d2 = dx * dx + dy * dy;
+    var lo = 0;
+    var hi = 2048;
+    for (var i = 0; i < 12; i++) {
+        const mid = (lo + hi + 1) / 2;
+        if (mid * mid <= d2) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function moveUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FFFFFF);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function spawnVisionGrid() {
+    boxLoc($L("Location 1"), 780,  880, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 880, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1268, 880, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 780,  1080, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1080, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1268, 1080, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+}
+
+function spawnArenaUnits() {
+    // 디파일러는 반드시 T.initPrismaticBeam() 이후 생성해 프로브 비행체(42, iscript 156) 적용
+    defiler = spawnPtr(UID_DEFILER, P1, X_DEFILER, Y_DEFILER);
+    if (isAlive(defiler) == 1) {
+        wwrite(defiler + 0xA2, 0); // 에너지 0 고정 (0에너지 컨슘 시전 증명)
+    }
+
+    // 동일 호버 외형 대조용 원판 프로브 (지상 공격 전용)
+    probe = spawnPtr(UID_PROBE, P1, X_PROBE, Y_PROBE);
+    holdUnit(probe);
+
+    // 강 건너 북안 P2 캐리어(인터셉터 0기) 및 호위 커세어 2기
+    carrier = spawnPtr(UID_CARRIER, P2, X_CAR_START, Y_CAR_START);
+    holdUnit(carrier);
+
+    corsairA = spawnPtr(UID_CORSAIR, P2, X_CORA_START, Y_CORA_START);
+    holdUnit(corsairA);
+
+    corsairB = spawnPtr(UID_CORSAIR, P2, X_CORB_START, Y_CORB_START);
+    holdUnit(corsairB);
+
+    fleeState        = 0;
+    lockFrames       = 0;
+    beamWasLocked    = 0;
+    obsChanneling    = 0;
+    obsCarrierSpores = 0;
+    obsEscortSpores  = 0;
+    obsCarrierDmg    = 0;
+    obsPeakPulse     = 0;
+    obsMaxHitDist    = 0;
+    obsCurDist       = distPx(X_DEFILER, Y_DEFILER, X_CAR_START, Y_CAR_START);
+    obsZeroBaseDmg   = T.isZeroBaseDamage();
+    prevCarrierTotal = CARRIER_TOTAL_256;
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function maintainFleetMotion() {
+    if (fleeState == 0) {
+        if (isAlive(carrier) == 1 && bread(carrier + 0x4D) != 107) holdUnit(carrier);
+        if (isAlive(corsairA) == 1 && bread(corsairA + 0x4D) != 107) holdUnit(corsairA);
+        if (isAlive(corsairB) == 1 && bread(corsairB + 0x4D) != 107) holdUnit(corsairB);
+        return;
+    }
+
+    if (fleeState == 1) {
+        if (isAlive(carrier) == 1) {
+            const d = distPx(wread(carrier + 0x28), wread(carrier + 0x2A), X_CAR_FLEE, Y_CAR_FLEE);
+            if (d <= 16) {
+                fleeState = 2;
+                holdUnit(carrier);
+                holdUnit(corsairA);
+                holdUnit(corsairB);
+                return;
+            }
+            if (bread(carrier + 0x4D) != 6) moveUnit(carrier, X_CAR_FLEE, Y_CAR_FLEE);
+        }
+        if (isAlive(corsairA) == 1) {
+            const da = distPx(wread(corsairA + 0x28), wread(corsairA + 0x2A), X_CORA_FLEE, Y_CORA_FLEE);
+            if (da <= 16) {
+                if (bread(corsairA + 0x4D) != 107) holdUnit(corsairA);
+            } else if (bread(corsairA + 0x4D) != 6) {
+                moveUnit(corsairA, X_CORA_FLEE, Y_CORA_FLEE);
+            }
+        }
+        if (isAlive(corsairB) == 1) {
+            const db = distPx(wread(corsairB + 0x28), wread(corsairB + 0x2A), X_CORB_FLEE, Y_CORB_FLEE);
+            if (db <= 16) {
+                if (bread(corsairB + 0x4D) != 107) holdUnit(corsairB);
+            } else if (bread(corsairB + 0x4D) != 6) {
+                moveUnit(corsairB, X_CORB_FLEE, Y_CORB_FLEE);
+            }
+        }
+        return;
+    }
+
+    if (fleeState == 2) {
+        if (isAlive(carrier) == 1 && bread(carrier + 0x4D) != 107) holdUnit(carrier);
+        if (isAlive(corsairA) == 1 && bread(corsairA + 0x4D) != 107) holdUnit(corsairA);
+        if (isAlive(corsairB) == 1 && bread(corsairB + 0x4D) != 107) holdUnit(corsairB);
+        return;
+    }
+
+    if (fleeState == 3) {
+        if (isAlive(carrier) == 1) {
+            const d = distPx(wread(carrier + 0x28), wread(carrier + 0x2A), X_CAR_START, Y_CAR_START);
+            if (d <= 16) {
+                fleeState = 0;
+                holdUnit(carrier);
+                holdUnit(corsairA);
+                holdUnit(corsairB);
+                return;
+            }
+            if (bread(carrier + 0x4D) != 6) moveUnit(carrier, X_CAR_START, Y_CAR_START);
+        }
+        if (isAlive(corsairA) == 1) {
+            const da = distPx(wread(corsairA + 0x28), wread(corsairA + 0x2A), X_CORA_START, Y_CORA_START);
+            if (da <= 16) {
+                if (bread(corsairA + 0x4D) != 107) holdUnit(corsairA);
+            } else if (bread(corsairA + 0x4D) != 6) {
+                moveUnit(corsairA, X_CORA_START, Y_CORA_START);
+            }
+        }
+        if (isAlive(corsairB) == 1) {
+            const db = distPx(wread(corsairB + 0x28), wread(corsairB + 0x2A), X_CORB_START, Y_CORB_START);
+            if (db <= 16) {
+                if (bread(corsairB + 0x4D) != 107) holdUnit(corsairB);
+            } else if (bread(corsairB + 0x4D) != 6) {
+                moveUnit(corsairB, X_CORB_START, Y_CORB_START);
+            }
+        }
+    }
+}
+
+function trackTelemetry() {
+    obsZeroBaseDmg = T.isZeroBaseDamage();
+
+    // 디파일러 에너지 0 유지 (0에너지 시전 불변량)
+    if (isAlive(defiler) == 1) {
+        wwrite(defiler + 0xA2, 0);
+        if (bread(defiler + 0x4D) == T.ORD_CONSUME && bread(defiler + 0x4E) == 2) {
+            obsChanneling = 1;
+            beamWasLocked = 1;
+            lockFrames += 1;
+        } else {
+            obsChanneling = 0;
+        }
+    } else {
+        obsChanneling = 0;
+    }
+
+    // 편대 자동 도주 보조 (수동 체험 시 [J]를 안 눌러도 락온 +120f 후 자동 도주 시연)
+    if (obsChanneling == 1 && fleeState == 0 && lockFrames == 120) {
+        fleeState = 1;
+        moveUnit(carrier, X_CAR_FLEE, Y_CAR_FLEE);
+        moveUnit(corsairA, X_CORA_FLEE, Y_CORA_FLEE);
+        moveUnit(corsairB, X_CORB_FLEE, Y_CORB_FLEE);
+    }
+
+    if (isAlive(defiler) == 1 && isAlive(carrier) == 1) {
+        obsCurDist = distPx(
+            wread(defiler + 0x28), wread(defiler + 0x2A),
+            wread(carrier + 0x28), wread(carrier + 0x2A)
+        );
+    }
+
+    // 호위 커세어 최대 산성 포자 수 (64px 공중 스플래시 증명)
+    var maxEsc = obsEscortSpores;
+    if (isAlive(corsairA) == 1) {
+        const sa = bread(corsairA + 0x126);
+        if (sa > maxEsc) maxEsc = sa;
+    }
+    if (isAlive(corsairB) == 1) {
+        const sb = bread(corsairB + 0x126);
+        if (sb > maxEsc) maxEsc = sb;
+    }
+    obsEscortSpores = maxEsc;
+
+    // 캐리어 산성 포자, 누적 피해, 최고 펄스 피해, 실제 타격 최대 사거리 집계
+    if (isAlive(carrier) == 1) {
+        obsCarrierSpores = bread(carrier + 0x126);
+        const curTotal = dwread(carrier + 0x08) + dwread(carrier + 0x60);
+        if (CARRIER_TOTAL_256 > curTotal) {
+            obsCarrierDmg = (CARRIER_TOTAL_256 - curTotal) / 256;
+        } else {
+            obsCarrierDmg = 0;
+        }
+        if (prevCarrierTotal > curTotal && obsChanneling == 1) {
+            const drop256 = prevCarrierTotal - curTotal;
+            // 실드 자동 재생(+7/256)을 보정해 0.5dmg -> 0, 9.0dmg -> 9로 정확 반올림
+            const pulse = (drop256 + 64) / 256;
+            if (pulse > obsPeakPulse) obsPeakPulse = pulse;
+            if (obsCurDist > obsMaxHitDist) obsMaxHitDist = obsCurDist;
+        }
+        prevCarrierTotal = curTotal;
+    } else if (carrier != 0) {
+        obsCarrierDmg = CARRIER_TOTAL_PTS;
+        prevCarrierTotal = 0;
+    }
+}
+
+// --- main.eps 호출용 무대 API ---
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    spawnVisionGrid();
+    dwwrite(0x51CE98, 1);
+    resetCount = 0;
+    spawnArenaUnits();
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedFlee() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedBreakOrCast() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function isChanneling() {
+    if (isAlive(defiler) == 0) return 0;
+    if (bread(defiler + 0x4D) == T.ORD_CONSUME && bread(defiler + 0x4E) == 2) return 1;
+    return 0;
+}
+
+function isCarrierInLockRange() {
+    if (isAlive(defiler) == 0 || isAlive(carrier) == 0) return 0;
+    const d = distPx(
+        wread(defiler + 0x28), wread(defiler + 0x2A),
+        wread(carrier + 0x28), wread(carrier + 0x2A)
+    );
+    if (d <= T.DEFAULT_LOCK_RANGE) return 1;
+    return 0;
+}
+
+function orderFleetFlee() {
+    if (fleeState == 2) {
+        fleeState = 3;
+        moveUnit(carrier, X_CAR_START, Y_CAR_START);
+        moveUnit(corsairA, X_CORA_START, Y_CORA_START);
+        moveUnit(corsairB, X_CORB_START, Y_CORB_START);
+        return;
+    }
+    fleeState = 1;
+    moveUnit(carrier, X_CAR_FLEE, Y_CAR_FLEE);
+    moveUnit(corsairA, X_CORA_FLEE, Y_CORA_FLEE);
+    moveUnit(corsairB, X_CORB_FLEE, Y_CORB_FLEE);
+}
+
+function recallFleet() {
+    fleeState = 3;
+    moveUnit(carrier, X_CAR_START, Y_CAR_START);
+    moveUnit(corsairA, X_CORA_START, Y_CORA_START);
+    moveUnit(corsairB, X_CORB_START, Y_CORB_START);
+}
+
+function resetArena() {
+    T.stopBeam(defiler);
+    RemoveUnit(UID_DEFILER, P1);
+    RemoveUnit(UID_PROBE, P1);
+    RemoveUnit(UID_CARRIER, P2);
+    RemoveUnit(UID_CORSAIR, P2);
+    resetCount += 1;
+    spawnArenaUnits();
+}
+
+// 스트레스 + 실기 소거 검증: 테스트 press F12 (Deaths P8 219 == 1) 전용
+function tickStress() {
+    obsZeroBaseDmg = T.isZeroBaseDamage();
+
+    // 0단계: 무대 정리 + 가드 및 W63 기본 피해 0 불변량 확인 (bit 0 = 1)
+    if (stPhase == 0) {
+        T.stopBeam(defiler);
+        RemoveUnit(UID_DEFILER, P1);
+        RemoveUnit(UID_PROBE, P1);
+        RemoveUnit(UID_CARRIER, P2);
+        RemoveUnit(UID_CORSAIR, P2);
+        defiler = 0; probe = 0; carrier = 0; corsairA = 0; corsairB = 0;
+
+        stMask = 0;
+        stDone = 0;
+        stAb2ZeroOk = 0;
+        stRestoreOk = 0;
+
+        // 사거리 하한 클램프 가드 + W63 피해 0 불변량 확인
+        T.initPrismaticBeam(0);
+        var clampedOk = 0;
+        if (dwread(T.WEP_MAXRANGE + T.WEP_CONSUME * 4) == T.MIN_LOCK_RANGE) {
+            clampedOk = 1;
+        }
+        T.initPrismaticBeam(T.DEFAULT_LOCK_RANGE);
+        if (clampedOk == 1 && T.checkGuards() == 1 && T.isZeroBaseDamage() == 1) {
+            stMask |= 1;
+        }
+
+        stDefiler = spawnPtr(UID_DEFILER, P1, X_DEFILER, Y_DEFILER);
+        if (isAlive(stDefiler) == 1) {
+            wwrite(stDefiler + 0xA2, 0);
+        }
+        stCarrier = spawnPtr(UID_CARRIER, P2, X_CAR_START, Y_CAR_START);
+        holdUnit(stCarrier);
+
+        stPhase = 1;
+        stSubTick = 0;
+        return;
+    }
+
+    // 1단계: orders.dat[1][145] = 0 단독 소거 -> 적 캐리어 시전 거부 확인 (bit 1 = 2)
+    if (stPhase == 1) {
+        stSubTick += 1;
+        if (isAlive(stDefiler) == 1) wwrite(stDefiler + 0xA2, 0);
+        if (isAlive(stCarrier) == 1 && bread(stCarrier + 0x4D) != 107) holdUnit(stCarrier);
+
+        if (stSubTick == 1) {
+            T.setWeaponTargeting(0);
+            T.issueConsumeOrder(stDefiler, stCarrier);
+        } else if (stSubTick >= 14) {
+            if (isAlive(stDefiler) == 1 && isAlive(stCarrier) == 1) {
+                if (bread(stDefiler + 0x4D) != T.ORD_CONSUME && bread(stCarrier + 0x126) == 0) {
+                    stMask |= 2;
+                }
+            }
+            T.setWeaponTargeting(1);
+            stPhase = 2;
+            stSubTick = 0;
+        }
+        return;
+    }
+
+    // 2단계: weapons.dat[10][63] = 0 단독 소거 -> 채널링 락온 중 피해 0, 포자 0 확인
+    if (stPhase == 2) {
+        stSubTick += 1;
+        if (isAlive(stDefiler) == 1) wwrite(stDefiler + 0xA2, 0);
+        if (isAlive(stCarrier) == 1 && bread(stCarrier + 0x4D) != 107) holdUnit(stCarrier);
+
+        if (stSubTick == 1) {
+            T.setAcidExplosion(0);
+            stAbStartTotal = dwread(stCarrier + 0x08) + dwread(stCarrier + 0x60);
+            stLockFrames = 0;
+            T.issueConsumeOrder(stDefiler, stCarrier);
+        } else {
+            if (isAlive(stDefiler) == 1 && bread(stDefiler + 0x4D) == T.ORD_CONSUME && bread(stDefiler + 0x4E) == 2) {
+                stLockFrames += 1;
+            }
+            if (stLockFrames >= 36 || stSubTick >= 72) {
+                const nowTotal = dwread(stCarrier + 0x08) + dwread(stCarrier + 0x60);
+                if (stLockFrames >= 30 && bread(stCarrier + 0x126) == 0 && nowTotal >= stAbStartTotal) {
+                    stAb2ZeroOk = 1;
+                }
+                T.stopBeam(stDefiler);
+                stPhase = 3;
+                stSubTick = 0;
+            }
+        }
+        return;
+    }
+
+    // 3단계: 6주소 완전 원복 검사 -> 재초기화 및 재락온 부식 산성 피해/포자 복구 확인 (bit 2 = 4)
+    if (stPhase == 3) {
+        stSubTick += 1;
+        if (isAlive(stDefiler) == 1) wwrite(stDefiler + 0xA2, 0);
+        if (isAlive(stCarrier) == 1 && bread(stCarrier + 0x4D) != 107) holdUnit(stCarrier);
+
+        if (stSubTick == 3) {
+            T.restoreAll();
+            if (
+                bread(T.UNITS_FLINGY + T.UID_DEFILER) == 4 &&
+                bread(T.ORDERS_USE_WEP + T.ORD_CONSUME) == 0 &&
+                wread(T.WEP_TARGETFLAGS + T.WEP_CONSUME * 2) == 283 &&
+                dwread(T.WEP_MAXRANGE + T.WEP_CONSUME * 4) == 16 &&
+                bread(T.ORDERS_ANIM + T.ORD_CONSUME) == 7 &&
+                bread(T.WEP_EXPLOSION + T.WEP_PARTICLE_BEAM) == 0
+            ) {
+                stRestoreOk = 1;
+            }
+            // 즉시 재초기화해 iscript 156 + anim 7 노출 방지
+            T.initPrismaticBeam(T.DEFAULT_LOCK_RANGE);
+        } else if (stSubTick == 5) {
+            stRelockStart = dwread(stCarrier + 0x08) + dwread(stCarrier + 0x60);
+            T.issueConsumeOrder(stDefiler, stCarrier);
+        } else if (stSubTick >= 6) {
+            var locked = 0;
+            var curSp = 0;
+            var curTot = 0;
+            if (isAlive(stDefiler) == 1 && bread(stDefiler + 0x4D) == T.ORD_CONSUME && bread(stDefiler + 0x4E) == 2) {
+                locked = 1;
+            }
+            if (isAlive(stCarrier) == 1) {
+                curSp = bread(stCarrier + 0x126);
+                curTot = dwread(stCarrier + 0x08) + dwread(stCarrier + 0x60);
+            }
+            if (locked == 1 && curSp >= 3 && curTot < stRelockStart && T.isZeroBaseDamage() == 1) {
+                if (stAb2ZeroOk == 1 && stRestoreOk == 1) {
+                    stMask |= 4;
+                }
+                T.stopBeam(stDefiler);
+                RemoveUnit(UID_DEFILER, P1);
+                RemoveUnit(UID_CARRIER, P2);
+                stDone = 1;
+                stPhase = 4;
+            } else if (stSubTick >= 72) {
+                T.stopBeam(stDefiler);
+                RemoveUnit(UID_DEFILER, P1);
+                RemoveUnit(UID_CARRIER, P2);
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    maintainFleetMotion();
+    trackTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                200);
+    SetDeaths(P8, SetTo, obsChanneling,    201);
+    SetDeaths(P8, SetTo, obsCarrierSpores, 202);
+    SetDeaths(P8, SetTo, obsEscortSpores,  203);
+    SetDeaths(P8, SetTo, obsCarrierDmg,    204);
+    SetDeaths(P8, SetTo, obsPeakPulse,     205);
+    SetDeaths(P8, SetTo, obsMaxHitDist,    206);
+    SetDeaths(P8, SetTo, obsZeroBaseDmg,   207);
+    SetDeaths(P8, SetTo, stMask,           208);
+    SetDeaths(P8, SetTo, resetCount,       209);
+    SetDeaths(P8, SetTo, fleeState,        210);
+    SetDeaths(P8, SetTo, stDone,           215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (obsChanneling == 1) {
+            eprintf("\x03Prismatic Beam Locked   \x07Spores {}/9   \x04Range {} px   \x07Dmg {} (Peak {}/hit)", obsCarrierSpores, obsCurDist, obsCarrierDmg, obsPeakPulse);
+        } else if (beamWasLocked == 1) {
+            eprintf("\x03Beam Stopped   \x04Spores {}/9   Total Dmg {}   Max Range {} px", obsCarrierSpores, obsCarrierDmg, obsMaxHitDist);
+        } else {
+            eprintf("\x03Prismatic Defiler (0 Energy)  \x04vs  \x07Vanilla Probe   \x04|  Cast Consume on Carrier");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Flee Carrier\x04   [K] Stop / Re-Lock   [L] Reset Arena");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Flee Carrier   \x07[K] Stop / Re-Lock\x04   [L] Reset Arena");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Flee Carrier   [K] Stop / Re-Lock   \x07[L] Reset Arena");
+        else                        printAt(10, "\x04[J] Flee Carrier   [K] Stop / Re-Lock   [L] Reset Arena");
+        setcurpl(cp);
+    }
+    observe();
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-18","table":"orders","index":18,"name":"Guard (Building)","does":"Guard for defensive buildings. Unless disabled (Disable · Lockdown · Stasis Field · Maelstrom), searches for a target each time the order timer (CUnit+0x54) reaches 0","ends":"Goes on to Attack (Building)(19) when it finds a target","runs":"every 9 frames"}

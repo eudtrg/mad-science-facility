@@ -1,0 +1,68 @@
+// Entry point for mapwide 64-slot hologram anchor overlay.
+import tech as T;
+import stage as S;
+
+const TARGET_P = 0;
+
+function onPluginStart() {
+    S.initStage();
+    T.initTrampoline(T.HERO_UID);
+}
+
+function beforeTriggerExec() {
+    // Poll local trampoline transitions and buttonset row restore.
+    const ev = T.pollTrampoline(TARGET_P);
+    if (ev == T.EVT_OPENED) {
+        S.onPlacementOpened();
+    }
+    if (ev == T.EVT_CLOSED) {
+        S.onPlacementClosed();
+    }
+
+    // Delayed Frame >= 2 setup of blueprint size, anchor offsets, and requirement bindings.
+    if (S.wantsInitReqs() == 1) {
+        T.unlockDelayedReqs(2);
+        T.setBlueprintPlaceSize(T.B1_BC, 31, 31);
+        const ok1 = T.configureAnchor(T.U1_MOJO, T.B1_BC, T.REQ_SLOT_1, 0, 0);
+        const ok2 = T.configureAnchor(T.U2_COMSAT, T.B2_BUNKER, T.REQ_SLOT_2, -96, 0);
+        if (ok1 == 1 && ok2 == 1) {
+            S.onReqsInitialized(1);
+        } else {
+            S.onReqsInitialized(0);
+        }
+    }
+
+    // Guard against lazy requirement index overwrite during normal play.
+    if (T.isReqGateOpen() == 1 && S.isReqKeepPaused() == 0) {
+        T.keepAnchorReq(T.U1_MOJO, T.REQ_SLOT_1);
+        T.keepAnchorReq(T.U2_COMSAT, T.REQ_SLOT_2);
+    }
+
+    const hero = S.getHero();
+    if (hero != 0) {
+        // Intercept Order 71 (BuildingLand) on tick 1 if a matching unit receives a left-click.
+        if (T.interceptLandOrder(hero) == 1) {
+            S.onLandOrderIntercepted();
+        }
+
+        // Open, switch, or 0-ESC force-cancel Land placement mode for the active scene.
+        if (S.wantsForceCancel() == 1) {
+            if (T.isPlacementActiveLocal(TARGET_P) == 1) {
+                T.armForceCancel(TARGET_P);
+            }
+        }
+        if (S.wantsOpenBc() == 1) {
+            T.requestLandPlacement(TARGET_P, T.HERO_UID, T.ARR_LAND_BC);
+        }
+        if (S.wantsOpenBnk() == 1) {
+            T.requestLandPlacement(TARGET_P, T.HERO_UID, T.ARR_LAND_BNK);
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

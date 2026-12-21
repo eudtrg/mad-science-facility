@@ -1,0 +1,468 @@
+// 송신 버퍼 끝에 패딩 없이 명령을 직접 이어 써서, 한 창의 로컬 값을 모든 창이 같은 턴에 받는 동기 값으로 넘기는 채널 모음
+// 송신은 sender 창에서만 일어나고, 수신 결과(시야, 동맹, 턴 레이트, 오더, 선택, 탑승)는 모든 창에서 같은 턴에 반영된다.
+
+const NET_SEND_BUF = 0x654880;          // 이 창의 송신 명령 버퍼 (512B)
+const NET_SEND_USED = 0x654AA0;         // 송신 버퍼에 쌓인 바이트 수 (4B)
+const NET_SEND_MAX = 0x57F0D8;          // 네트워크 공급자 최대 메시지 크기 (4B, 128..512)
+const LOCAL_PLAYER_ID = 0x512684;       // 이 창의 플레이어 번호 (0..7)
+const MIN_SYNC_HEADER = 7;              // 턴 전송 직후 버퍼 앞에 먼저 쌓이는 동기 체크섬 명령 길이
+const MAX_SLOT_BYTES = 512;
+const SEND_REJECT = 0xFFFFFFFF;
+
+const RULE_ALLIES = 0x596874;           // 게임 규칙: 동맹 허용
+const RULE_TOURNAMENT = 0x596877;       // 게임 규칙: 토너먼트
+const VISION_MASK = 0x57F1EC;           // 플레이어별 시야 공유 마스크 (4B 간격)
+const ALLIANCE = 0x58D634;              // 동맹 행렬 (플레이어당 12칸, 칸당 1B)
+const NET_TURN_RATE = 0x596824;         // 현재 턴 레이트 (4B)
+const CHAT_LINES = 0x640B60;            // 화면 텍스트 줄 버퍼 (줄당 218B)
+const CHAT_CURSOR = 0x640B58;           // 다음 채팅이 들어갈 줄 번호 (0..10)
+const SHARED_SELECTION = 0x6284E8;      // 플레이어별 공유 선택 배열 (12칸 x 4B), 읽기 전용
+const ORDER_REQ_TABLE = 0x514CF8;       // 오더 요구조건 opcode 표 (2B 단위)
+const ORDERS_INTERRUPTIBLE = 0x665040;  // orders.dat[6] (1B x 189)
+const ORDERS_TECH = 0x664E00;           // orders.dat[14] (1B x 189)
+const ORDERS_REQ_INDEX = 0x665580;      // orders.dat[17] (2B x 189)
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const FLAG_GROUNDED_BLDG = 0x00000002;
+const FLAG_IN_TRANSPORT = 0x00000040;
+const CLEAR_LIFT_FIXED = 0xFFFCEFFB;    // ~0x31004: 이동 가능(0x20000)·이륙(0x10000)·중단잠금(0x1000)·공중(0x4) 모두 지운다
+const CLEAR_LIFT_BUGGY = 0xFFFEFFFB;    // ~0x10004: 이동 가능 비트가 남는 미교정 대조
+const ORDER_NOTHING = 0x17;
+const ORDER_ENTER_TRANSPORT = 92;
+const UNIT_TYPE_NONE = 0xE4;
+
+// 폭 0으로 그려지는 제어 바이트 27종 (0x01..0x08, 0x0D..0x1F)
+const ZW27 = Db(b"\x01\x02\x03\x04\x05\x06\x07\x08\x0D\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F");
+
+// 타깃 오더로 보내도 아무 동작을 하지 않는 오더 18종
+const NOOP18 = Db(b"\x05\x0C\x0D\x10\x18\x25\x26\x3F\x44\x4E\x66\x68\x6E\x7B\x83\x8A\x95\xBC");
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 16비트 네트워크 유닛 핸들 ((슬롯 + 1) + 세대 x 2048). 살아 있지 않으면 0
+function encodeUnitTag(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const index = (u - CUNIT_BASE) / CUNIT_STRIDE + 1;
+    const gen = bread(u + 0xA5) & 0x1F;
+    return (index + gen * 2048) & 0xFFFF;
+}
+
+// --- 패딩 없는 직접 이어쓰기 ---
+
+// sender 창에서만 송신 버퍼 끝 자리를 돌려준다.
+// 앞 7바이트 동기 체크섬 명령을 덮지 않고, 싱글플레이(길이 0)와 넘침은 SEND_REJECT로 거부한다.
+function beginRawAppend(sender, byteLen) {
+    if (sender >= 8) return SEND_REJECT;
+    if ((dwread(LOCAL_PLAYER_ID) & 0xFF) != sender) return SEND_REJECT;
+    var used = dwread(NET_SEND_USED);
+    var maxB = dwread(NET_SEND_MAX);
+    if (maxB > MAX_SLOT_BYTES) maxB = MAX_SLOT_BYTES;
+    if (used < MIN_SYNC_HEADER) return SEND_REJECT;
+    if (used >= maxB || maxB - used < byteLen) return SEND_REJECT;
+    return used;
+}
+
+// 1바이트 마스크 쓰기라 옆 바이트를 건드리지 않는다.
+function writeSendByte(pos, v) {
+    bwrite(NET_SEND_BUF + pos, v & 0xFF);
+}
+
+function writeSendWord(pos, v) {
+    bwrite(NET_SEND_BUF + pos, v & 0xFF);
+    bwrite(NET_SEND_BUF + pos + 1, (v >> 8) & 0xFF);
+}
+
+function commitRawAppend(endPos) {
+    dwwrite(NET_SEND_USED, endPos);
+}
+
+// --- 모든 창이 시작 프레임에 같이 부르는 전역 준비 ---
+
+// 시야 공유와 동맹 명령은 동맹 허용, 토너먼트 해제 규칙에서만 받아들여진다.
+function unlockAlliesAndVision() {
+    bwrite(RULE_ALLIES, 1);
+    bwrite(RULE_TOURNAMENT, 0);
+}
+
+// 오더 요구조건 번호 표를 엔진의 지연 초기화와 같은 순서로 미리 채운다.
+// 로컬 UI가 나중에 창마다 다른 시점에 채우면 타깃 오더 수신 결과가 창마다 갈린다.
+// 이어서 무동작 오더 18종을 중단 가능, 기술 없음, 조건 없는 요구조건 줄로 연다.
+function initOrders17AndNoop18() {
+    var idx = 1;
+    var oid = wread(ORDER_REQ_TABLE + 2);
+    while (oid != 0xFFFF && idx < 1024) {
+        if (oid < 189) wwrite(ORDERS_REQ_INDEX + oid * 2, idx + 1);
+        var cur = oid;
+        while (cur != 0xFFFF && idx < 1024) {
+            idx += 1;
+            cur = wread(ORDER_REQ_TABLE + idx * 2);
+        }
+        oid = wread(ORDER_REQ_TABLE + (idx + 1) * 2);
+        idx += 1;
+    }
+    for (var o = 0; o < 189; o++) {
+        if (wread(ORDERS_REQ_INDEX + o * 2) == 0xFFFF) wwrite(ORDERS_REQ_INDEX + o * 2, 0);
+    }
+    for (var k = 0; k < 18; k++) {
+        var noop = bread(NOOP18 + k);
+        bwrite(ORDERS_INTERRUPTIBLE + noop, 1);
+        bwrite(ORDERS_TECH + noop, 0x2C);
+        wwrite(ORDERS_REQ_INDEX + noop * 2, 2);
+    }
+}
+
+// --- 채널 1: 0x0D 시야 공유 3B ---
+
+function readVisionMask(player) {
+    if (player >= 8) return 0;
+    return dwread(VISION_MASK + player * 4) & 0xFF;
+}
+
+// 사람이 아닌 P3..P8 비트 6개에 실린 값
+function readVisionPayload6(player) {
+    return (readVisionMask(player) >> 2) & 0x3F;
+}
+
+// 수신기가 마스크 하위 바이트를 통째로 바꾸므로 사람 시야 비트(P1, P2)는 현재 값을 읽어 함께 싣는다.
+function putVision(pos, sender, humanKeepMask, payload6) {
+    var keep = dwread(VISION_MASK + sender * 4) & (humanKeepMask & 0x03);
+    writeSendByte(pos, 0x0D);
+    writeSendByte(pos + 1, keep | ((payload6 & 0x3F) * 4));
+    writeSendByte(pos + 2, 0x00);
+}
+
+function sendVisionRaw(sender, humanKeepMask, payload6) {
+    var pos = beginRawAppend(sender, 3);
+    if (pos == SEND_REJECT) return 0;
+    putVision(pos, sender, humanKeepMask, payload6);
+    commitRawAppend(pos + 3);
+    return 1;
+}
+
+// --- 채널 2: 0x0E 동맹 행렬 5B ---
+
+// P1..P8 칸은 현재 값을 유지하고, 자기 칸만 selfDiag(1..3), P9..P12 칸 4개에 payload8을 2비트씩 싣는다.
+function packAlliesDword(sender, payload8, selfDiag) {
+    var dw = 0;
+    var unit = 1;
+    var rest = payload8 & 0xFF;
+    for (var i = 0; i < 12; i++) {
+        var v = 0;
+        if (i == sender) {
+            v = selfDiag;
+        } else if (i < 8) {
+            v = bread(ALLIANCE + sender * 12 + i) & 3;
+        } else {
+            v = rest & 3;
+            rest = rest >> 2;
+        }
+        dw += v * unit;
+        unit *= 4;
+    }
+    return dw;
+}
+
+function putAllies(pos, sender, payload8, selfDiag) {
+    var dw = packAlliesDword(sender, payload8, selfDiag);
+    writeSendByte(pos, 0x0E);
+    writeSendWord(pos + 1, dw & 0xFFFF);
+    writeSendWord(pos + 3, (dw >> 16) & 0xFFFF);
+}
+
+function sendAlliesRaw(sender, payload8, selfDiag) {
+    if (selfDiag == 0 || selfDiag > 3) return 0;
+    var pos = beginRawAppend(sender, 5);
+    if (pos == SEND_REJECT) return 0;
+    putAllies(pos, sender, payload8, selfDiag);
+    commitRawAppend(pos + 5);
+    return 1;
+}
+
+function readAlliesPayload8(player) {
+    if (player >= 8) return 0;
+    const row = ALLIANCE + player * 12;
+    return (bread(row + 8) & 3) + (bread(row + 9) & 3) * 4 + (bread(row + 10) & 3) * 16 + (bread(row + 11) & 3) * 64;
+}
+
+function readAlliesSelfDiag(player) {
+    if (player >= 8) return 0;
+    return bread(ALLIANCE + player * 13) & 3;
+}
+
+// --- 채널 3: 0x0D + 0x0E 한 턴 8B 결합 ---
+
+// 8바이트 자리를 한 번에 잡아 두 명령을 같은 턴에 원자적으로 싣는다.
+function sendVisionAndAllies8B(sender, humanKeepMask, payload6, payload8, selfDiag) {
+    if (selfDiag == 0 || selfDiag > 3) return 0;
+    var pos = beginRawAppend(sender, 8);
+    if (pos == SEND_REJECT) return 0;
+    putVision(pos, sender, humanKeepMask, payload6);
+    putAllies(pos + 3, sender, payload8, selfDiag);
+    commitRawAppend(pos + 8);
+    return 1;
+}
+
+// --- 채널 4: 0x5F 턴 레이트 2B, 0x66 지연 설정 4B ---
+
+// 24를 넘는 값은 LAN에서는 기록만 되고, 배틀넷에서는 턴 레이트가 12로 내려간다.
+function sendTurnRateRaw(sender, trVal) {
+    if (trVal == 0 || trVal > 255) return 0;
+    var pos = beginRawAppend(sender, 2);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x5F);
+    writeSendByte(pos + 1, trVal);
+    commitRawAppend(pos + 2);
+    return 1;
+}
+
+// [0x66, 1, 12, 0]은 TR12, [0x66, 1, 24, 0]은 TR24
+function sendLatencyConfigRaw(sender, enableFlag, trVal, latMode) {
+    if (trVal == 0 || trVal > 24) return 0;
+    var pos = beginRawAppend(sender, 4);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x66);
+    writeSendByte(pos + 1, enableFlag & 1);
+    writeSendByte(pos + 2, trVal);
+    writeSendByte(pos + 3, latMode);
+    commitRawAppend(pos + 4);
+    return 1;
+}
+
+// HUD와 관측 전용. 리플레이에 남지 않는 명령이 바꾸는 값이라 동기 분기에 쓰지 않는다.
+function readTurnRate() {
+    return dwread(NET_TURN_RATE);
+}
+
+// --- 채널 5: 0x5C 폭 0 채팅 82B ---
+
+function isZw27Byte(b) {
+    if (b >= 0x01 && b <= 0x08) return 1;
+    if (b >= 0x0D && b <= 0x1F) return 1;
+    return 0;
+}
+
+function zw27Index(b) {
+    if (b >= 0x01 && b <= 0x08) return b - 1;
+    if (b >= 0x0D && b <= 0x1F) return b - 0x0D + 8;
+    return 0xFF;
+}
+
+// 다음 채팅이 들어갈 줄을 정한다. 11 이상은 첫 줄 렌더에서 배열 밖을 읽으므로 거부한다.
+// 0x640B58은 DWORD 슬롯(하위 1바이트만 저장)이라 dwwrite로 쓴다.
+function parkChatRing(line) {
+    if (line >= 11) return 0;
+    dwwrite(CHAT_CURSOR, line);
+    return 1;
+}
+
+// [0x5C, 8, 본문 79B, 0x00]. 송신자 칸 8은 이름표를 지우고, 본문은 폭 0 바이트만 써서 화면에 0px로 남는다.
+// 본문: 머리 4B, 순번 1B, 27종을 고루 쓰는 73B, 체크섬 1B
+function sendInvisibleChatRaw(sender, seqId, seedVal) {
+    var pos = beginRawAppend(sender, 82);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x5C);
+    writeSendByte(pos + 1, 8);
+    writeSendByte(pos + 2, 0x01);
+    writeSendByte(pos + 3, 0x07);
+    writeSendByte(pos + 4, 0x1F);
+    writeSendByte(pos + 5, 0x0E);
+    var j = seqId % 27;
+    var sum = j;
+    writeSendByte(pos + 6, bread(ZW27 + j));
+    j = seedVal % 27;
+    for (var k = 0; k < 73; k++) {
+        writeSendByte(pos + 7 + k, bread(ZW27 + j));
+        sum += j;
+        j += 1;
+        if (j == 27) j = 0;
+    }
+    writeSendByte(pos + 80, bread(ZW27 + sum % 27));
+    writeSendByte(pos + 81, 0x00);
+    commitRawAppend(pos + 82);
+    return 1;
+}
+
+function matchInvisibleChatLine(base, want) {
+    if (bread(base) != 0x01) return 0;
+    if (bread(base + 1) != 0x07) return 0;
+    if (bread(base + 2) != 0x1F) return 0;
+    if (bread(base + 3) != 0x0E) return 0;
+    if (bread(base + 79) != 0x00) return 0;
+    if (zw27Index(bread(base + 4)) != want) return 0;
+    var sum = 0;
+    for (var p = 4; p < 78; p++) {
+        var idx = zw27Index(bread(base + p));
+        if (idx >= 27) return 0;
+        sum += idx;
+    }
+    if (zw27Index(bread(base + 78)) != sum % 27) return 0;
+    return 1;
+}
+
+// 로컬 관측 전용. 화면 줄 버퍼는 창마다 다르고 7초 뒤 만료되므로 결과로 동기 상태를 바꾸지 않는다.
+// 커서를 세워 두는 4번 줄부터 10번 줄, 이어서 0..3번 줄 순서로 본다.
+function scanInvisibleChatLocal(expectedSeq) {
+    const want = expectedSeq % 27;
+    for (var n = 0; n < 11; n++) {
+        var line = n + 4;
+        if (line >= 11) line -= 11;
+        if (matchInvisibleChatLine(CHAT_LINES + line * 218, want) == 1) return 1;
+    }
+    return 0;
+}
+
+// --- 채널 6: 0x2F 이륙 음수 16비트 좌표 5B ---
+
+function sendSelectOneRaw(sender, u) {
+    var tag = encodeUnitTag(u);
+    if (tag == 0) return 0;
+    var pos = beginRawAppend(sender, 4);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x09);
+    writeSendByte(pos + 1, 1);
+    writeSendWord(pos + 2, tag);
+    commitRawAppend(pos + 4);
+    return 1;
+}
+
+// 0x8000..0xFFFF는 부호 확장으로 음수 좌표가 되어 범위 검사를 그대로 지난다.
+function sendLiftOffRaw(sender, x16, y16) {
+    var pos = beginRawAppend(sender, 5);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x2F);
+    writeSendWord(pos + 1, x16);
+    writeSendWord(pos + 3, y16);
+    commitRawAppend(pos + 5);
+    return 1;
+}
+
+// 이륙 명령을 받은 프레임에 건물을 땅에 다시 묶는다. 이동 가능 비트와 이동 목표까지 되돌려야 제자리에 남는다.
+function rearmLiftOffFixed(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) | FLAG_GROUNDED_BLDG) & CLEAR_LIFT_FIXED);
+    var pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x1C, pos);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xDC);
+    bwrite(u + 0x97, 0);
+    var sp = dwread(u + 0x0C);
+    if (sp != 0) bwrite(sp + 0x0D, 4);
+    bwrite(u + 0x4D, ORDER_NOTHING);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+// 비교용 미교정 재무장. 이동 가능 비트와 이동 목표가 남아 다음 프레임에 42px 위로 떠간다.
+function rearmLiftOffBuggyContrast(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) | FLAG_GROUNDED_BLDG) & CLEAR_LIFT_BUGGY);
+    bwrite(u + 0x4D, ORDER_NOTHING);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+// --- 채널 7: 0x15 타깃 오더 + 무동작 오더 18종 11B ---
+
+function isNoop18Order(o) {
+    for (var k = 0; k < 18; k++) {
+        if (bread(NOOP18 + k) == o) return 1;
+    }
+    return 0;
+}
+
+// [0x15, x, y, 대상 0, 유닛 종류, 오더, 0]. 유닛 종류가 0xE4가 아니면 종류 검사를 건너뛰고 오더 칸에 그대로 남는다.
+function sendTargetedNoopRaw(sender, x16, y16, uType16, orderId) {
+    if (x16 >= 2048 || y16 >= 2048) return 0;
+    if (uType16 == UNIT_TYPE_NONE) return 0;
+    if (isNoop18Order(orderId) == 0) return 0;
+    var pos = beginRawAppend(sender, 11);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x15);
+    writeSendWord(pos + 1, x16);
+    writeSendWord(pos + 3, y16);
+    writeSendWord(pos + 5, 0);
+    writeSendWord(pos + 7, uType16);
+    writeSendByte(pos + 9, orderId);
+    writeSendByte(pos + 10, 0);
+    commitRawAppend(pos + 11);
+    return 1;
+}
+
+function readTargetedOrderType(u) {
+    return wread(u + 0x50);
+}
+
+function readTargetedOrderX(u) {
+    return wread(u + 0x58);
+}
+
+function readTargetedOrderY(u) {
+    return wread(u + 0x5A);
+}
+
+function readTargetedOrderId(u) {
+    return bread(u + 0x4D);
+}
+
+// --- 채널 8: 0x09 12기 순열 26B, 0x29 선택 무간섭 하차 3B ---
+
+// unitArr는 CUnit 포인터를 담은 EUDArray(최대 12칸). 12기면 정확히 26B
+function sendSelectGroupRaw(sender, unitArr, count) {
+    if (count == 0 || count > 12) return 0;
+    const arr = EUDArray.cast(unitArr);
+    for (var k = 0; k < count; k++) {
+        if (encodeUnitTag(arr[k]) == 0) return 0;
+    }
+    var pos = beginRawAppend(sender, 2 + count * 2);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x09);
+    writeSendByte(pos + 1, count);
+    for (var i = 0; i < count; i++) {
+        writeSendWord(pos + 2 + i * 2, encodeUnitTag(arr[i]));
+    }
+    commitRawAppend(pos + 2 + count * 2);
+    return 1;
+}
+
+// 공유 선택 배열은 읽기만 한다. 한 번이라도 쓰면 선택 캐시가 굳어 이후 선택 명령이 어긋난다.
+function readSharedSelSlotRO(player, slot) {
+    if (player >= 8 || slot >= 12) return 0;
+    return dwread(SHARED_SELECTION + player * 48 + slot * 4);
+}
+
+// 승객 한 기만 내린다. 유닛 명령 가운데 선택을 바꾸지 않는 유일한 명령이다.
+function sendUnloadRaw(sender, passenger) {
+    var tag = encodeUnitTag(passenger);
+    if (tag == 0) return 0;
+    var pos = beginRawAppend(sender, 3);
+    if (pos == SEND_REJECT) return 0;
+    writeSendByte(pos, 0x29);
+    writeSendWord(pos + 1, tag);
+    commitRawAppend(pos + 3);
+    return 1;
+}
+
+// 벙커는 건물 분기라 승객 쿨다운이 없고, 벙커 쿨다운을 0으로 비우면 내린 프레임에 바로 다시 태울 수 있다.
+function reboardBunkerTick0(passenger, bunker) {
+    if (isAliveUnit(passenger) == 0 || isAliveUnit(bunker) == 0) return 0;
+    if ((dwread(passenger + 0xDC) & FLAG_IN_TRANSPORT) != 0) return 0;
+    bwrite(bunker + 0x54, 0);
+    dwwrite(passenger + 0x5C, bunker);
+    bwrite(passenger + 0x4D, ORDER_ENTER_TRANSPORT);
+    bwrite(passenger + 0x4E, 0);
+    bwrite(passenger + 0x85, 0);
+    return 1;
+}

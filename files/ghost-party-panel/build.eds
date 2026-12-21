@@ -1,0 +1,8 @@
+[main]
+input: ghost-party-panel-base.scx
+output: ghost-party-panel.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

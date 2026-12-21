@@ -1,0 +1,36 @@
+// 파괴 가능한 적 디스럽션 웹 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initDestructibleWebDat();
+    S.initStage();
+    T.initWebSentinel(S.getSentinel());
+}
+
+function beforeTriggerExec() {
+    // [J] 바닐라 중립 웹을 파괴 가능한 적(P2) 디스럽션 웹으로 교체해 P12 목록에 이식
+    if (S.pressedDeployWeb() == 1) {
+        const web = S.spawnEnemyWeb();
+        if (T.activateDestructibleWeb(S.getSentinel(), web, S.WEB_HP, 0) == 1) {
+            S.onWebActivated(web);
+        }
+    }
+
+    // [K] 아군 레이스 3기에 현재 디스럽션 웹 공격 지시
+    if (S.pressedAttackWeb() == 1) {
+        S.orderWraithsAttackWeb();
+    }
+
+    // [L] 바닐라 대조 상태로 초기화
+    if (S.pressedReset() == 1) {
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

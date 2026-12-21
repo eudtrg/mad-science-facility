@@ -1,0 +1,428 @@
+// airborne-crossrace-combat-engineer: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const FOG_TICK   = 0x51CE98; // 전장 안개 즉시 재계산 카운터
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+
+// 무대 구도 (64x64-badlands-water.scx, CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 796)
+// 강 수역: y = 928..1055 (screen_y = 132..259), 북안: y <= 927, 남안: y >= 1056
+//   - P1 공병 레이스(8):          (864, 1104)  -> screen (160, 308)
+//   - P1 손상 캐리어(72):         (1024, 1104) -> screen (320, 308)  [체력 40% = 120/300]
+//   - P1 손상 뮤탈리스크(43):     (1136, 1104) -> screen (432, 308)  [체력 40% = 48/120]
+//   - P1 손상 스카우트(70, 대조): (1216, 1104) -> screen (512, 308)  [체력 40% = 60/150, 원판 그대로]
+//   - 북안 서플라이 디폿 부지:    (960, 864)   -> screen (256, 68)   [강 건너, SCV 지상 경로 불가]
+//   - 화면 밖 보급고/파일런:      (176, 176), (304, 176), (176, 288) [인구 여유 전용]
+const CAM_X          = 1024;
+const CAM_Y          = 988;
+const START_ORE      = 2000;
+const START_GAS      = 1000;
+const RIVER_TOP_Y    = 928;
+const ARENA_LEFT_X   = 640;  // 화면 밖 보급고(x < 640) 제외
+
+const PYLON_UID      = 156;
+
+const WRAITH_X       = 864;
+const FLEET_Y        = 1104;
+const CARRIER_X      = 1024;
+const MUTALISK_X     = 1136;
+const SCOUT_X        = 1216;
+const DEPOT_X        = 960;
+const DEPOT_Y        = 864;
+const DAMAGE_PCT     = 40;
+
+const ST_WRAITH_X    = 960;
+const ST_SCOUT_X     = 1088;
+const ST_MUTALISK_X  = 1184;
+
+var t              = 0;
+var wraith         = 0;
+var carrier        = 0;
+var mutalisk       = 0;
+var scout          = 0;
+var seen33         = 0;
+var seen34         = 0;
+var resetPending   = 0;
+
+// 실시간 HUD 및 관측 스냅샷
+var curDepotAll    = 0;
+var curDepotDone   = 0;
+var curCarrierHp   = 0;
+var curMutaliskHp  = 0;
+var curScoutHp     = 0;
+var curIntegrity   = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick         = 0;
+var stPhase        = 0;
+var stWait         = 0;
+var stMask         = 0;
+var stDone         = 0;
+var stWraith       = 0;
+var stScout        = 0;
+var stMutalisk     = 0;
+var stSaw33        = 0;
+var stSaw34        = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hpOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function orderOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4D);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// 아레나 북안(강 위쪽) 서플라이 디폿 수: done == 0이면 전체, 1이면 완공만
+function countNorthDepots(done) {
+    var n = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.DEPOT_UID && bread(u + 0x4D) != 0 && wread(u + 0x2A) < RIVER_TOP_Y && wread(u + 0x28) >= ARENA_LEFT_X) {
+            if (done == 0) n += 1;
+            else if ((dwread(u + 0xDC) & 1) != 0) n += 1;
+        }
+    }
+    return n;
+}
+
+// 요구조건 표 재스캔 (레이스(8) 피연산자 블록 수; 무거운 전체 스캔이라 초기화와 F12에서만 호출)
+var reqOrderHits = 0;
+var reqUnitHits  = 0;
+function rescanReqTables() {
+    reqOrderHits = T.swapReqBuilder(T.ORDER_REQ_START, T.ORDER_REQ_END, 30, 35, T.WRAITH_UID, T.WRAITH_UID);
+    reqUnitHits  = T.swapReqBuilder(T.UNIT_REQ_START, T.UNIT_REQ_END, 106, 125, T.WRAITH_UID, T.WRAITH_UID);
+}
+
+// 결합 쓰기 무결성 (10항목)
+function countIntegrity() {
+    var n = 0;
+    if (dwread(T.BTN_WRAITH + 60 + 0x08) == T.FN_ACT_REPAIR) n += 1;
+    if (dwread(T.BTN_WRAITH + 80 + 0x08) == T.FN_ACT_SUBMENU && wread(T.BTN_WRAITH + 80 + 0x0E) == T.BTNSET_BASIC) n += 1;
+    if (reqOrderHits == 4) n += 1;
+    if (reqUnitHits == 12) n += 1;
+    if (dwread(T.IMAGES_ISCRIPT + T.IMG_WRAITH * 4) == T.SCR_PROBE) n += 1;
+    if (bread(T.UNITS_AIR_WPN + T.WRAITH_UID) == T.WPN_NONE) n += 1;
+    if (bread(T.UNITS_RCLICK + T.WRAITH_UID) == T.RCLICK_WORKER) n += 1;
+    if ((dwread(T.UNITS_FLAGS + T.MUTALISK_UID * 4) & T.FLAG_MECHANICAL) != 0
+        && (dwread(T.UNITS_FLAGS + T.CARRIER_UID * 4) & T.FLAG_MECHANICAL) != 0) n += 1;
+    if ((bread(T.UNITS_GROUP + T.CARRIER_UID) & 7) == T.GROUP_TERRAN) n += 1;
+    if ((bread(T.UNITS_GROUP + T.MUTALISK_UID) & 7) == T.GROUP_TERRAN) n += 1;
+    return n;
+}
+
+function clearArenaUnits() {
+    setloc($L("Location 1"), 640, 760, 1408, 1240);
+    RemoveUnitAt(All, T.WRAITH_UID,   $L("Location 1"), P1);
+    RemoveUnitAt(All, T.CARRIER_UID,  $L("Location 1"), P1);
+    RemoveUnitAt(All, T.MUTALISK_UID, $L("Location 1"), P1);
+    RemoveUnitAt(All, T.SCOUT_UID,    $L("Location 1"), P1);
+    RemoveUnitAt(All, T.DEPOT_UID,    $L("Location 1"), P1);
+}
+
+function damageUnit(uid) {
+    ModifyUnitHitPoints(All, uid, P1, $L("Anywhere"), DAMAGE_PCT);
+}
+
+function spawnDemoActors() {
+    wraith   = spawnPtr(T.WRAITH_UID,   P1, WRAITH_X,   FLEET_Y);
+    carrier  = spawnPtr(T.CARRIER_UID,  P1, CARRIER_X,  FLEET_Y);
+    mutalisk = spawnPtr(T.MUTALISK_UID, P1, MUTALISK_X, FLEET_Y);
+    scout    = spawnPtr(T.SCOUT_UID,    P1, SCOUT_X,    FLEET_Y);
+    damageUnit(T.CARRIER_UID);
+    damageUnit(T.MUTALISK_UID);
+    damageUnit(T.SCOUT_UID);
+
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, START_GAS, Gas);
+    seen33 = 0;
+    seen34 = 0;
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    boxLoc($L("Location 1"), 784,  848,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 848,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 848,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 784,  1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 1104, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 인구 여유 (테란 종족 그룹이 된 캐리어/뮤탈리스크도 테란 인구로 계산)
+    spawnPtr(T.DEPOT_UID, P1, 176, 176);
+    spawnPtr(T.DEPOT_UID, P1, 304, 176);
+    spawnPtr(PYLON_UID,   P1, 176, 288);
+
+    rescanReqTables();
+    spawnDemoActors();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedDamage() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedHalt() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function damageFleet() {
+    damageUnit(T.CARRIER_UID);
+    damageUnit(T.MUTALISK_UID);
+    damageUnit(T.SCOUT_UID);
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, START_GAS, Gas);
+}
+
+function haltEngineer() {
+    if (isAlive(wraith) == 1) {
+        const bldg = dwread(wraith + 0x5C);
+        if (bldg != 0 && dwread(bldg + 0x80) == wraith) {
+            dwwrite(bldg + 0x80, 0);
+        }
+        dwwrite(wraith + 0x5C, 0);
+        wwrite(wraith + 0x58, WRAITH_X);
+        wwrite(wraith + 0x5A, FLEET_Y);
+        bwrite(wraith + 0x4E, 0);
+        bwrite(wraith + 0x4D, 6);
+    }
+    SetResources(P1, SetTo, START_ORE, Ore);
+    SetResources(P1, SetTo, START_GAS, Gas);
+}
+
+function resetArena() {
+    clearArenaUnits();
+    wraith   = 0;
+    carrier  = 0;
+    mutalisk = 0;
+    scout    = 0;
+    seen33   = 0;
+    seen34   = 0;
+    resetPending = 2;
+}
+
+// 스트레스 + 실시간 절제 검증 (Deaths P8 219 == 1 전용)
+// Bit 1: 10항목 결합 쓰기 무결성 + 가드 차단
+// Bit 2: 원판 스카우트(70)에 Order 34 직접 발령 -> 엔진 거부, 체력 60 유지 (종족 비트 대조)
+// Bit 4: 뮤탈리스크(43)에 Order 34 직접 발령 -> 공중 대 공중 수리로 체력 증가
+// Bit 8: 남안 레이스에 Order 30 직접 발령 -> 강 건너 북안 서플라이 디폿 Order 33 건설 완공
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            rescanReqTables();
+            if (countIntegrity() == 10
+                && T.makeRepairable(228) == 0
+                && T.setBuildTime(T.WRAITH_UID, 0) == 0
+                && T.orderTerranBuild(0, T.DEPOT_UID, DEPOT_X, DEPOT_Y) == 0
+                && T.orderRepair(0, 0) == 0) {
+                stMask |= 1;
+            }
+            clearArenaUnits();
+            wraith = 0;
+            carrier = 0;
+            mutalisk = 0;
+            scout = 0;
+            SetResources(P1, SetTo, START_ORE, Ore);
+            SetResources(P1, SetTo, START_GAS, Gas);
+        } else if (stTick == 4) {
+            stWraith   = spawnPtr(T.WRAITH_UID,   P1, ST_WRAITH_X,   FLEET_Y);
+            stScout    = spawnPtr(T.SCOUT_UID,    P1, ST_SCOUT_X,    FLEET_Y);
+            stMutalisk = spawnPtr(T.MUTALISK_UID, P1, ST_MUTALISK_X, FLEET_Y);
+            damageUnit(T.SCOUT_UID);
+            damageUnit(T.MUTALISK_UID);
+            stPhase = 1;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait == 3) {
+            T.orderRepair(stWraith, stScout);
+        } else if (stWait == 60) {
+            if (isAlive(stWraith) == 1 && hpOf(stScout) == 60 && orderOf(stWraith) != 34) {
+                stMask |= 2;
+            }
+            T.orderRepair(stWraith, stMutalisk);
+            stPhase = 2;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (orderOf(stWraith) == 34) stSaw34 = 1;
+        if (stSaw34 == 1 && hpOf(stMutalisk) >= 60) {
+            stMask |= 4;
+            stWait = 240;
+        }
+        if (stWait >= 240) {
+            SetResources(P1, SetTo, START_ORE, Ore);
+            T.orderTerranBuild(stWraith, T.DEPOT_UID, DEPOT_X, DEPOT_Y);
+            stPhase = 3;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        stWait += 1;
+        if (orderOf(stWraith) == 33) stSaw33 = 1;
+        if (stSaw33 == 1 && countNorthDepots(1) >= 1) {
+            stMask |= 8;
+            stWait = 600;
+        }
+        if (stWait >= 600) {
+            clearArenaUnits();
+            stWraith = 0;
+            stScout = 0;
+            stMutalisk = 0;
+            stDone = 1;
+            stPhase = 4;
+        }
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) {
+            spawnDemoActors();
+        }
+        return;
+    }
+
+    const ord = orderOf(wraith);
+    if (ord == 33) seen33 = 1;
+    if (ord == 34) seen34 = 1;
+}
+
+function observe() {
+    curDepotAll   = countNorthDepots(0);
+    curDepotDone  = countNorthDepots(1);
+    curCarrierHp  = hpOf(carrier);
+    curMutaliskHp = hpOf(mutalisk);
+    curScoutHp    = hpOf(scout);
+    curIntegrity  = countIntegrity();
+
+    SetDeaths(P8, SetTo, t,             200);
+    SetDeaths(P8, SetTo, curDepotDone,  201);
+    SetDeaths(P8, SetTo, curCarrierHp,  202);
+    SetDeaths(P8, SetTo, curMutaliskHp, 203);
+    SetDeaths(P8, SetTo, curScoutHp,    204);
+    SetDeaths(P8, SetTo, seen33,        205);
+    SetDeaths(P8, SetTo, seen34,        206);
+    SetDeaths(P8, SetTo, curIntegrity,  207);
+    SetDeaths(P8, SetTo, stMask,        208);
+    SetDeaths(P8, SetTo, curDepotAll,   209);
+    SetDeaths(P8, SetTo, stDone,        215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (curDepotAll == 0) {
+            printAt(0, "\x03[Air Engineer] \x04Select Wraith -> \x07Build \x04-> Supply Depot -> place it across the river");
+        } else if (curDepotDone == 0) {
+            if (orderOf(wraith) == 33) {
+                printAt(0, "\x03[Air Engineer] \x07Welding Supply Depot on the far bank");
+            } else {
+                printAt(0, "\x03[Air Engineer] \x04Construction halted  \x04|  Right-click the frame to \x07resume");
+            }
+        } else {
+            printAt(0, "\x03[Air Engineer] \x04Right-click damaged ships  \x04|  Carrier \x07{}/300  \x04Mutalisk \x07{}/120  \x04Scout \x03{}/150", curCarrierHp, curMutaliskHp, curScoutHp);
+        }
+
+        if (resetPending > 0) {
+            printAt(10, "\x04[J] Damage Fleet   \x04[K] Halt Engineer   \x07[L] Full Reset");
+        } else if (curDepotDone == 0) {
+            printAt(10, "\x04[J] Damage Fleet   \x07[K] Halt Engineer   \x04[L] Full Reset");
+        } else {
+            printAt(10, "\x07[J] Damage Fleet   \x04[K] Halt Engineer   \x04[L] Full Reset");
+        }
+        setcurpl(cp);
+    }
+}

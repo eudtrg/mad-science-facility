@@ -1,0 +1,1 @@
+{"kind":"eud","id":"eud-6283f8","name":"firstPlayerUnit[0..11]","ko":"플레이어 1~12 첫 유닛 포인터 배열","address":"0x6283F8","size":4,"count":12,"perm":"RW*","writeNote":"유효 CUnit 포인터 또는 0만 반영 (무효값 무시)","summary":"","behavior":[],"caveats":[],"uses":[],"related":[]}

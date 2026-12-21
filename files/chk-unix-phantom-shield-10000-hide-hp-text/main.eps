@@ -1,0 +1,26 @@
+// chk-unix-phantom-shield-10000-hide-hp-text: 0-EUD CHK UNIx phantom shield demo
+// Stage choreography, English HUD, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+const EXP_MARINE_SHIELD = 10000; // Non-shield Marine max shield (> 9999 hides wireframe HP text)
+
+function onPluginStart() {
+    const contractOk = T.verifyUnixContract(EXP_MARINE_SHIELD);
+    S.initStage(contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const contractOk = T.verifyUnixContract(EXP_MARINE_SHIELD);
+    const marShieldDat = T.readUnitMaxShieldDat(T.UID_MARINE);
+    const marHasShieldDat = T.readUnitHasShieldDat(T.UID_MARINE);
+    const fbShieldDat = T.readUnitMaxShieldDat(T.UID_FIREBAT);
+    S.updateStage(contractOk, marShieldDat, marHasShieldDat, fbShieldDat);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

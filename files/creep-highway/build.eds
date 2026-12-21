@@ -1,0 +1,8 @@
+[main]
+input: creep-highway-base.scx
+output: creep-highway.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

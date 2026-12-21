@@ -1,0 +1,60 @@
+// building-gate-bit21-order151-eject: 원판 건물 실시간 개폐와 자동 사출 3막 시연 흐름
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 1: 관문 보급고와 포톤 캐논을 비트 21로 개방해 양방향 A* 통과와 사격 유지 확인
+    if (S.wantsAct1Open() == 1) {
+        T.openBuildingGate(S.act1Depot());
+        T.openBuildingGate(S.act1Cannon());
+        S.onAct1Opened();
+    }
+
+    // 막 2: 열린 보급고 정중앙에 8기 밀집 후 오더 151 1바이트 봉쇄로 전원 자동 사출
+    if (S.wantsAct2Open() == 1) {
+        T.openBuildingGate(S.act2Depot());
+        S.onAct2Opened();
+    }
+    if (S.wantsAct2Close() == 1) {
+        T.closeBuildingGate(S.act2Depot());
+        S.onAct2Closed();
+    }
+
+    // 막 3: 마린 생산 중 배럭과 연사 중 포톤 캐논 20회 고속 개폐
+    if (S.wantsAct3Open() == 1) {
+        T.openBuildingGate(S.act3Rax());
+        T.openBuildingGate(S.act3Cannon());
+        S.onAct3Opened();
+    }
+    if (S.wantsAct3Close() == 1) {
+        T.closeBuildingGate(S.act3Rax());
+        T.closeBuildingGate(S.act3Cannon());
+        S.onAct3Closed();
+    }
+
+    // 샌드박스: J 키로 개방, K 키로 봉쇄 및 자동 사출 체험
+    if (S.wantsSandboxOpen() == 1) {
+        T.openBuildingGate(S.sbDepot());
+        T.openBuildingGate(S.sbCannon());
+        S.onSandboxDone();
+    }
+    if (S.wantsSandboxClose() == 1) {
+        T.closeBuildingGate(S.sbDepot());
+        T.closeBuildingGate(S.sbCannon());
+        S.onSandboxDone();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

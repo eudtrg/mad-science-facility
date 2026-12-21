@@ -1,0 +1,117 @@
+// 기존 유닛의 32층 렌더링 Z고도(0..31)를 리스폰이나 변신 없이 실시간 전환한다.
+// units.dat[9](0x663150)를 1프레임 임시 수정해 Order 169가 스프라이트 높이에 복사하게 한 뒤 원판 값으로 복원한다.
+// 매 프레임 beforeTriggerExec() 맨 앞에서 flushElevationRestores()를 호출해야 원판 복원과 150프레임 타이머 재분배 보정이 보장된다.
+
+const MAX_ELEV_PENDING = 8;
+const pendUnit = EUDArray(8);
+const pendUid  = EUDArray(8);
+const pendOrig = EUDArray(8);
+const pendAge  = EUDArray(8);
+var pendCount = 0;
+
+// Order 169 적용 시 안전한 대상인지 검사한다.
+function canSetElevation(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 76) return 0;               // 사망 중, 업그레이드 중
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    const flags = dwread(0x664080 + uid * 4);
+    if (flags == 0 || (flags & 0x10) != 0) return 0;       // 미사용, 보조유닛 단독 호출 차단
+    if (uid == 14 || uid == 33 || uid == 34 || uid == 73 || uid == 85) return 0;  // 핵, 스캐너, 특수스펠, 인터셉터, 스캐럽
+    if ((dwread(u + 0xDC) & 0x471) != 0x001) return 0;     // 완성(0x1), 비잠복(0x10), 비탑승(0x60), 비정지(0x400)
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;  // 락다운, 스테이시스, 마엘스트롬
+    return 1;
+}
+
+// 단일 개체(본체 또는 포탑 보조유닛)에 units.dat[9] 임시 쓰기와 Order 169 발행을 예약한다.
+function queueElevationSingle(u, uid, layer) {
+    if (pendCount >= MAX_ELEV_PENDING) return 0;
+    var orig = bread(0x663150 + uid);
+    for (var i = 0; i < pendCount; i++) {
+        if (pendUid[i] == uid) {
+            orig = pendOrig[i];   // 같은 틱 동종 다중 호출 시 원판 값 보존
+            break;
+        }
+    }
+    var idx = pendCount;
+    pendUnit[idx] = u;
+    pendUid[idx]  = uid;
+    pendOrig[idx] = orig;
+    pendAge[idx]  = 0;
+    pendCount += 1;
+
+    bwrite(0x663150 + uid, layer & 31);      // units.dat[9][uid] = 목표 Z층(0..31)
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x1000);  // UninterruptableOrder (본체 복귀 시 포탑 Order 169 덮어쓰기 차단, 완료 시 자동 해제)
+    bwrite(u + 0x85, 0);                     // orderQueueTimer = 0 (다음 틱 즉시 실행)
+    bwrite(u + 0x4F, bread(u + 0x4F) | 1);   // orderSignal |= 1 (Close Door 진입 신호)
+    bwrite(u + 0x4D, 169);                   // Order 169 (Close Door)
+    return 1;
+}
+
+// 기존 유닛(포탑 보조유닛 포함)의 Z고도를 0..31층으로 실시간 전환한다. 차단되면 0을 반환한다.
+function setUnitElevation(u, layer) {
+    if (canSetElevation(u) == 0) return 0;
+    var lyr = layer & 31;
+    const sub = dwread(u + 0x70);
+    if (sub != 0 && dwread(sub + 0x0C) != 0 && dwread(sub + 0x08) != 0 && bread(sub + 0x4D) != 0) {
+        if (pendCount + 2 > MAX_ELEV_PENDING) return 0;
+        const uid = wread(u + 0x64);
+        const subUid = wread(sub + 0x64);
+        if (subUid >= 228) return 0;
+        var subLyr = lyr;
+        if (subLyr < 31) subLyr += 1;        // 포탑이 본체 바로 위층에 그려지도록 보장
+        queueElevationSingle(u, uid, lyr);
+        queueElevationSingle(sub, subUid, subLyr);
+        return 1;
+    }
+    const uid = wread(u + 0x64);
+    return queueElevationSingle(u, uid, lyr);
+}
+
+// 매 프레임 beforeTriggerExec() 시작 시 호출한다.
+// Order 169 완료 후 units.dat[9]를 원판으로 복원하고, 150프레임 타이머 재분배에 밀린 개체는 1틱 재실행한다.
+function flushElevationRestores() {
+    if (pendCount == 0) return;
+    var remaining = 0;
+    for (var i = 0; i < pendCount; i++) {
+        var u = pendUnit[i];
+        var age = pendAge[i];
+        var stillPending = 0;
+        if (u != 0 && dwread(u + 0x0C) != 0 && dwread(u + 0x08) != 0
+            && bread(u + 0x4D) == 169 && (bread(u + 0x4F) & 1) != 0 && age < 2) {
+            bwrite(u + 0x85, 0);             // 150프레임 재분배 보정: 다음 틱 확정 실행
+            pendAge[i] = age + 1;
+            stillPending = 1;
+        }
+        if (stillPending != 0) {
+            if (remaining != i) {
+                pendUnit[remaining] = u;
+                pendUid[remaining]  = pendUid[i];
+                pendOrig[remaining] = pendOrig[i];
+                pendAge[remaining]  = pendAge[i];
+            }
+            remaining += 1;
+        } else {
+            var uid = pendUid[i];
+            var orig = pendOrig[i];
+            var uidBusy = 0;
+            for (var j = 0; j < remaining; j++) {
+                if (pendUid[j] == uid) uidBusy = 1;
+            }
+            for (var k = i + 1; k < pendCount; k++) {
+                if (pendUid[k] == uid) {
+                    var uk = pendUnit[k];
+                    if (uk != 0 && dwread(uk + 0x0C) != 0 && dwread(uk + 0x08) != 0
+                        && bread(uk + 0x4D) == 169 && (bread(uk + 0x4F) & 1) != 0 && pendAge[k] < 2) {
+                        uidBusy = 1;
+                    }
+                }
+            }
+            if (uidBusy == 0) {
+                bwrite(0x663150 + uid, orig);
+            }
+        }
+    }
+    pendCount = remaining;
+}

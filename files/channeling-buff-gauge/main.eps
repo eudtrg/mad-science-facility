@@ -1,0 +1,426 @@
+// channeling-buff-gauge 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT    = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const SEL_P1       = 0x6284E8; // P1 동기 공유 선택 배열 (12 x 4B)
+const P1_MINERALS  = 0x57F0F0; // P1 보유 광물 (4B, 취소 시 환불 0 실증용)
+
+const HERO_TYPE    = 0;        // Terran Marine (비건물 전투 영웅)
+const FAKE_TECH    = 35;       // 미사용 기술 슬롯 (0..43)
+const FAKE_UPG     = 55;       // 미사용 업그레이드 슬롯 (0..60)
+const TECH_MINERAL = 0x656248; // techdata.dat[0] 광물 비용 (2B x 44, 시연 환불 0 검증용)
+const UPG_MINERAL  = 0x655740; // upgrades.dat[0] 광물 비용 (2B x 61, 시연 환불 0 검증용)
+
+const ICON_STIM    = 237;      // Stim Packs
+const LABEL_STIM   = 313;
+const ICON_YAMATO  = 251;      // Yamato Gun
+const LABEL_YAMATO = 321;
+const ICON_STORM   = 275;      // Psionic Storm
+const LABEL_STORM  = 390;
+const ICON_MAEL    = 381;      // Maelstrom
+const LABEL_MAEL   = 1259;
+
+var t = 0;
+var hero = 0;
+var hero2 = 0;
+var activeHero = 0;
+var z1 = 0;
+var z2 = 0;
+var origDraw = 0;
+
+var hudPct = 0;
+var movedCenter = 0;
+var seenStim = 0;
+var seenYamato = 0;
+var seenStorm = 0;
+var s2Canceled = 0;
+
+// 날것 관측 수치 (Deaths P8 200..209에 기록, 합격 판정은 테스트 담당)
+var obsInitGuard      = 0; // P8 200: 비토글 쓰기/읽기 차단 + 0틱 초기화 + 상태창 연결 + 비안전 타입 가드
+var obsScene1         = 0; // P8 201: 1막 교전(2킬) + 스팀팩/야마토/사이오닉 스톰 순차 구동
+var obsClickImmune    = 0; // P8 202: 2막 마엘스트롬 55% 재기록 0회 + 좌클릭 2회 불변 + 환불 0
+var obsRestored       = 0; // P8 203: HP 변조 없는 전투창 즉시 복귀(Kills: 2, 40/40) + 0x00424AF0 원복
+var obsStressUpgClick = 0; // P8 204: 스트레스1 업그레이드 레이아웃 8 (55%) 좌클릭 2회 불변 + 환불 0
+var obsStressDeath    = 0; // P8 205: 스트레스2 마엘스트롬 55% 활성 중 마린 즉사 -> +0x0C==0 후 30프레임 무크래시
+var obsStressRecover  = 0; // P8 206: 스트레스3 새 마린 복원 + 0x00424AF0 + 체력 감소(25/40) 정상 복구
+
+var stressStep = 0;
+var stressWait = 0;
+var stressUpgCanceled = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function hasMinimapMoveOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function holdInPlace(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function spawnZergling(x, y) {
+    const z = spawnPtr(37, P2, x, y);
+    if (z != 0) {
+        dwwrite(z + 0x08, 18 * 256); // 18 HP -> 마린 3발 처치
+    }
+    return z;
+}
+
+function onPluginStart() {
+    SetResources(P1, SetTo, 0, Ore);
+
+    // 미사용 슬롯 35/55에 기준 시간 100 및 광물 비용 500(취소 시 환불 0 검증용) 설정
+    wwrite(TECH_MINERAL + FAKE_TECH * 2, 500);
+    wwrite(UPG_MINERAL + FAKE_UPG * 2, 500);
+    tech.configTechGaugeSlot(FAKE_TECH, 100, ICON_STIM, LABEL_STIM);
+    tech.configUpgGaugeSlot(FAKE_UPG, 100, ICON_STORM, LABEL_STORM);
+
+    // P1 영웅 테란 마린 1기(더미 0기) + 전방 P2 저글링 2기 + 시야 리빌러 1기
+    hero = spawnPtr(HERO_TYPE, P1, 800, 1024);
+    activeHero = hero;
+    z1 = spawnZergling(976, 1004);
+    z2 = spawnZergling(1008, 1044);
+
+    boxLoc($L("Location 2"), 928, 1024, 8);
+    CreateUnit(1, "Map Revealer", $L("Location 2"), P1);
+
+    // 시점 중앙 고정: (928, 1024) -> 마린(800, 1024)은 화면 (192, 188)
+    lookAt($L("Location 1"), 928, 1024);
+}
+
+// 스트레스 검증: 시연 종료(t >= 346) 이후 테스트 미니맵 좌상단 우클릭으로만 진입
+function tickStress(sel0) {
+    if (t >= 346 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(hero) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+            holdInPlace(hero);
+            tech.enableChannelStatus(HERO_TYPE);
+            tech.setUpgChannelGauge(hero, FAKE_UPG, 55); // 스트레스1: 업그레이드 레이아웃 8 55% 1회 기록
+            stressUpgCanceled = 0;
+            stressStep = 1;
+            stressWait = 0;
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    if (stressStep == 1) {
+        // 스트레스 1) 업그레이드 레이아웃 8 재기록 0회 상태에서 테스트 ctrl 0xF 좌클릭 2회 검증
+        stressWait += 1;
+        const rTid = tech.readChannelTechId(hero);
+        const rUpg = tech.readChannelUpgId(hero);
+        const rRem = tech.readChannelRemTime(hero);
+        const bbit = dwread(tech.UNITS_FLAGS + HERO_TYPE * 4) & 1;
+        if (rTid != tech.TECH_NONE || rUpg != FAKE_UPG || rRem != 45 || dwread(P1_MINERALS) != 0 || bbit != 0) {
+            stressUpgCanceled += 1;
+        }
+        if (stressWait >= 46) {
+            if (stressUpgCanceled == 0 && rUpg == FAKE_UPG && rRem == 45 && dwread(P1_MINERALS) == 0) {
+                obsStressUpgClick = 1;
+            }
+            // 스트레스 2 준비: 마엘스트롬 55% 활성 상태 진입
+            tech.setTechGaugeIcon(FAKE_TECH, ICON_MAEL, LABEL_MAEL);
+            tech.setTechChannelGauge(hero, FAKE_TECH, 55);
+            stressStep = 2;
+            stressWait = 0;
+        }
+    } else if (stressStep == 2) {
+        // 선택 중 마엘스트롬 55% 표시 유지 뒤 KillUnit 즉사
+        stressWait += 1;
+        if (stressWait >= 8) {
+            if (tech.readChannelTechId(hero) == FAKE_TECH && tech.readChannelRemTime(hero) == 45) {
+                KillUnit("Terran Marine", P1);
+                stressStep = 3;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 3) {
+        // 스프라이트 회수(+0x0C == 0) 이후 30프레임 이상 무크래시 + 사망 가드 검증
+        if (hero != 0 && dwread(hero + 0x0C) == 0) {
+            stressWait += 1;
+            if (stressWait >= 34) {
+                if (tech.isSafeChannelHero(hero) == 0 && tech.clearChannelGauge(hero) == 0) {
+                    obsStressDeath = 1;
+                }
+                // 스트레스 3 준비: 새 마린 생성(800, 1024 -> 화면 192, 188)
+                hero2 = spawnPtr(HERO_TYPE, P1, 800, 1024);
+                activeHero = hero2;
+                stressStep = 4;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 4) {
+        // 새 마린 초기화 및 게이지 55% 설정 완료 후 테스트 선택 대기 단계(5)로 전환
+        if (tech.isSafeChannelHero(hero2) == 1) {
+            tech.initHeroChannelState(hero2);
+            tech.setTechChannelGauge(hero2, FAKE_TECH, 55);
+            lookAt($L("Location 1"), 928, 1024);
+            stressStep = 5;
+            stressWait = 0;
+        }
+    } else if (stressStep == 5) {
+        // 새 마린 선택 확인 -> restoreChannelStatus -> 2프레임 뒤 restoreCombatCheckIdle -> 피격(25/40) 확인
+        if (sel0 == hero2 && tech.isSafeChannelHero(hero2) == 1) {
+            stressWait += 1;
+            if (stressWait == 4) {
+                tech.clearChannelGauge(hero2);
+                tech.restoreChannelStatus(HERO_TYPE, origDraw);
+            } else if (stressWait == 6) {
+                tech.restoreCombatCheckIdle(HERO_TYPE);
+            } else if (stressWait == 10) {
+                dwwrite(hero2 + 0x08, 25 * 256);
+            } else if (stressWait >= 24) {
+                if (dwread(hero2 + 0x08) == 25 * 256
+                    && tech.readChannelTechId(hero2) == tech.TECH_NONE
+                    && tech.readChannelUpgId(hero2) == tech.UPG_NONE
+                    && dwread(tech.UNIT_INFO + HERO_TYPE * 12 + 8) == origDraw
+                    && dwread(tech.UNIT_INFO + HERO_TYPE * 12 + 4) == tech.FN_CHECK_COMBAT_SAFE
+                    && (dwread(tech.UNITS_FLAGS + HERO_TYPE * 4) & 1) == 0) {
+                    obsStressRecover = 1;
+                    stressStep = 6;
+                }
+            }
+        }
+    }
+}
+
+function observe(sel0) {
+    const isSel = (activeHero != 0 && sel0 == activeHero) ? 1 : 0;
+    SetDeaths(P8, SetTo, obsInitGuard,      200);
+    SetDeaths(P8, SetTo, obsScene1,         201);
+    SetDeaths(P8, SetTo, obsClickImmune,    202);
+    SetDeaths(P8, SetTo, obsRestored,       203);
+    SetDeaths(P8, SetTo, obsStressUpgClick, 204);
+    SetDeaths(P8, SetTo, obsStressDeath,    205);
+    SetDeaths(P8, SetTo, obsStressRecover,  206);
+    SetDeaths(P8, SetTo, t,                 207);
+    SetDeaths(P8, SetTo, isSel,             208);
+    SetDeaths(P8, SetTo, stressStep,        209);
+}
+
+function beforeTriggerExec() {
+    t += 1;
+
+    if (t == 1) {
+        // 비토글 직접 쓰기 차단 검증
+        dwwrite(hero + 0xC8, FAKE_TECH + tech.UPG_NONE * 256);
+        const directW = tech.readChannelTechId(hero);
+
+        // 0틱 토글 초기화(+0xC8=44, +0xC9=61, 빈 생산 큐)
+        const initOk = tech.initHeroChannelState(hero);
+        const initTid = tech.readChannelTechId(hero);
+        const initUpg = tech.readChannelUpgId(hero);
+
+        // 비토글 직접 읽기 차단 검증(실값 44가 0으로 반환되어야 정상)
+        const rawR = bread(hero + 0xC8);
+
+        // 상태창에 건물 마스터 디스패처 연결 및 비안전 유닛 가드 확인
+        origDraw = tech.enableChannelStatus(HERO_TYPE);
+        const bbit = dwread(tech.UNITS_FLAGS + HERO_TYPE * 4) & 1;
+        const safeOk = (tech.isSafeChannelHeroType(0) == 1
+            && tech.isSafeChannelHeroType(7) == 0
+            && tech.isSafeChannelHeroType(11) == 0
+            && tech.isSafeChannelHeroType(72) == 0
+            && tech.isSafeChannelHeroType(83) == 0
+            && tech.isSafeChannelHeroType(106) == 0) ? 1 : 0;
+
+        if (directW == 0 && rawR == 0 && initOk == 1
+            && initTid == tech.TECH_NONE && initUpg == tech.UPG_NONE
+            && bbit == 0 && origDraw != 0 && safeOk == 1
+            && dwread(tech.UNIT_INFO + HERO_TYPE * 12 + 4) == tech.FN_CHECK_OWNED_LIVE
+            && dwread(tech.UNIT_INFO + HERO_TYPE * 12 + 8) == tech.FN_DISPLAY_BUILDING) {
+            obsInitGuard = 1;
+        }
+
+        // 초기 클릭 안정화를 위해 시점 재확정 및 마린/저글링 제자리 고정
+        lookAt($L("Location 1"), 928, 1024);
+        holdInPlace(hero);
+        holdInPlace(z1);
+        holdInPlace(z2);
+    }
+
+    // 저글링 2기는 교전 시연 동안 Hold Position 유지(마린 체력 40/40 무변조 유지)
+    if (isAlive(z1) == 1 && bread(z1 + 0x4D) != 107) bwrite(z1 + 0x4D, 107);
+    if (isAlive(z2) == 1 && bread(z2 + 0x4D) != 107) bwrite(z2 + 0x4D, 107);
+
+    const sel0 = dwread(SEL_P1);
+
+    // 공개 2장면 시연 (t = 1..336)
+    if (Deaths(P8, Exactly, 0, 219)) {
+        // [1/2] 교전 중 390종 아이콘 시전 및 버프 전환 (t = 1..180)
+        if (t == 19 && isAlive(hero) == 1) {
+            bwrite(hero + 0x4E, 0);
+            bwrite(hero + 0x4D, 2); // Attack 명령 전 Guard 복귀
+        }
+        if (t == 20) {
+            hudPct = 0;
+            tech.setTechChannelGauge(hero, FAKE_TECH, 0);
+            boxLoc($L("Location 2"), 992, 1024, 12);
+            Order("Terran Marine", P1, $L("Anywhere"), Attack, $L("Location 2"));
+        }
+        if (t >= 21 && t <= 80) {
+            hudPct = ((t - 20) * 100) / 60;
+            tech.setTechChannelGauge(hero, FAKE_TECH, hudPct);
+            if (t == 80 && tech.readChannelTechId(hero) == FAKE_TECH && tech.readChannelRemTime(hero) == 0) {
+                seenStim = 1;
+            }
+        }
+
+        // 야마토 포 아이콘 즉시 교체 및 상승 게이지 (t = 85..132)
+        if (t == 85) {
+            hudPct = 0;
+            tech.setTechGaugeIcon(FAKE_TECH, ICON_YAMATO, LABEL_YAMATO);
+            tech.setTechChannelGauge(hero, FAKE_TECH, 0);
+        }
+        if (t >= 86 && t <= 125) {
+            hudPct = ((t - 85) * 100) / 40;
+            tech.setTechChannelGauge(hero, FAKE_TECH, hudPct);
+            if (t == 125
+                && wread(tech.TECH_ICON_BASE + FAKE_TECH * 2) == ICON_YAMATO
+                && tech.readChannelTechId(hero) == FAKE_TECH
+                && tech.readChannelRemTime(hero) == 0) {
+                seenYamato = 1;
+            }
+        }
+
+        // 저글링 2기 처치 완료 시 화면 중앙으로 이동(이동 중 게이지 구동 시연)
+        if (t >= 80 && t <= 175 && movedCenter == 0 && isAlive(z1) == 0 && isAlive(z2) == 0) {
+            boxLoc($L("Location 2"), 928, 996, 4);
+            Order("Terran Marine", P1, $L("Anywhere"), Move, $L("Location 2"));
+            movedCenter = 1;
+        }
+
+        // 업그레이드 레이아웃 8 사이오닉 스톰 감소형 버프 바 (t = 133..180)
+        if (t == 133) {
+            hudPct = 100;
+            tech.setUpgChannelGauge(hero, FAKE_UPG, 100);
+        }
+        if (t >= 134 && t <= 173) {
+            const drop = ((t - 133) * 100) / 40;
+            hudPct = (drop <= 100) ? (100 - drop) : 0;
+            tech.setUpgChannelGauge(hero, FAKE_UPG, hudPct);
+            if (t == 173
+                && tech.readChannelTechId(hero) == tech.TECH_NONE
+                && tech.readChannelUpgId(hero) == FAKE_UPG
+                && tech.readChannelRemTime(hero) == 100) {
+                seenStorm = 1;
+            }
+        }
+        if (t == 180) {
+            if (seenStim == 1 && seenYamato == 1 && seenStorm == 1
+                && isAlive(z1) == 0 && isAlive(z2) == 0
+                && bread(hero + 0x8F) == 2
+                && sel0 == hero
+                && (dwread(tech.UNITS_FLAGS + HERO_TYPE * 4) & 1) == 0) {
+                obsScene1 = 1;
+            }
+        }
+
+        // [2/2] 마엘스트롬 55% 단 1회 기록(재기록 0회) -> 좌클릭 2회 취소 면역 대조 (t = 181..278)
+        if (t == 181) {
+            hudPct = 55;
+            s2Canceled = 0;
+            tech.setTechGaugeIcon(FAKE_TECH, ICON_MAEL, LABEL_MAEL);
+            tech.setTechChannelGauge(hero, FAKE_TECH, 55);
+        }
+        if (t >= 182 && t <= 278) {
+            const rTid = tech.readChannelTechId(hero);
+            const rRem = tech.readChannelRemTime(hero);
+            const bbit = dwread(tech.UNITS_FLAGS + HERO_TYPE * 4) & 1;
+            if (rTid != FAKE_TECH || rRem != 45 || dwread(P1_MINERALS) != 0 || bbit != 0) {
+                s2Canceled += 1;
+            }
+            if (t == 276 && s2Canceled == 0 && rTid == FAKE_TECH && rRem == 45
+                && dwread(P1_MINERALS) == 0 && sel0 == hero && bbit == 0) {
+                obsClickImmune = 1;
+            }
+        }
+
+        // HP 변조 없는 전투창 즉시 복귀 + 2프레임 뒤 0x00424AF0 원복 (t = 279..336)
+        if (t == 279) {
+            hudPct = 0;
+            tech.clearChannelGauge(hero);
+            tech.restoreChannelStatus(HERO_TYPE, origDraw);
+        }
+        if (t == 281) {
+            tech.restoreCombatCheckIdle(HERO_TYPE);
+        }
+        if (t == 288) {
+            if (tech.readChannelTechId(hero) == tech.TECH_NONE
+                && tech.readChannelUpgId(hero) == tech.UPG_NONE
+                && tech.readChannelRemTime(hero) == 0
+                && dwread(tech.UNIT_INFO + HERO_TYPE * 12 + 8) == origDraw
+                && dwread(tech.UNIT_INFO + HERO_TYPE * 12 + 4) == tech.FN_CHECK_COMBAT_SAFE
+                && dwread(hero + 0x08) == 40 * 256
+                && bread(hero + 0x8F) == 2
+                && sel0 == hero
+                && (dwread(tech.UNITS_FLAGS + HERO_TYPE * 4) & 1) == 0) {
+                obsRestored = 1;
+            }
+        }
+    }
+
+    tickStress(sel0);
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 340 && Deaths(P8, Exactly, 0, 219)) {
+        const remNow = tech.readChannelRemTime(hero);
+        const livePct = (remNow <= 100) ? (100 - remNow) : 0;
+        const mins = dwread(P1_MINERALS);
+        const hpNow = (hero != 0) ? dwread(hero + 0x08) / 256 : 0;
+        const killsNow = (hero != 0) ? bread(hero + 0x8F) : 0;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 20) {
+            eprintf("\x03[1/2] \x04Hero Buff Gauge (Dummies: 0)  \x07Ready  Pct: 0%");
+        } else if (t < 85) {
+            eprintf("\x03[1/2] \x04Hero Buff Gauge (Dummies: 0)  \x07Icon: Stim (237)  Pct: {}%", hudPct);
+        } else if (t < 133) {
+            eprintf("\x03[1/2] \x04Hero Buff Gauge (Dummies: 0)  \x07Icon: Yamato (251)  Pct: {}%", hudPct);
+        } else if (t <= 180) {
+            eprintf("\x03[1/2] \x04Hero Buff Gauge (Dummies: 0)  \x07Icon: Storm (275)  Pct: {}%", hudPct);
+        } else if (t < 279) {
+            eprintf("\x03[2/2] \x04Cancel-Immune (2 Clicks)  \x07Held: {}%  Refund: {}", livePct, mins);
+        } else {
+            eprintf("\x03[2/2] \x04Combat Panel Restored  \x07Kills: {}  HP: {}/40", killsNow, hpNow);
+        }
+        setcurpl(cp);
+    }
+
+    observe(sel0);
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+}

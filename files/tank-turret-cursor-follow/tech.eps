@@ -1,0 +1,142 @@
+// tank-turret-cursor-follow: P12 무적 시즈 탱크 포신으로 로컬 화면 HUD와 마우스 커서를 따라가는 순수 기법 모듈.
+// 호출 순서:
+//   1) 생성 1프레임 전: prepareTurretImage(imageId, drawFunc)
+//   2) 생성 프레임:     맵 트리거로 시즈 모드 탱크 생성 후 반드시 P12 이관 및 무적 부여 (디싱크 방지)
+//   3) 생성 3프레임 뒤: restoreTurretImage()
+//   4) 매 프레임:       sampleLocalInput() -> followCursor/followScreen/setTurretPos(...) -> commitLocalInput()
+
+const SPRITE_SIEGE_TURRET = 0x666346; // sprites.dat[0][243] 시즈 탱크 포탑 주 이미지 (2B, 원판 254)
+const IMG_TURNS           = 0x66E860; // images.dat[1] 방향 회전 플래그 (1B x 999)
+const IMG_CLICKABLE       = 0x66C150; // images.dat[2] 클릭 판정 플래그 (1B x 999)
+const IMG_FULL_ISCRIPT    = 0x66D4D8; // images.dat[3] 전체 iscript 플래그 (1B x 999)
+const IMG_DRAW_FUNC       = 0x669E28; // images.dat[5] 그리기 방식 (1B x 999)
+const IMG_ISCRIPT         = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999)
+
+const SCREEN_X            = 0x628448; // 로컬 화면 좌상단 X 좌표 (4B, 비공유)
+const SCREEN_Y            = 0x628470; // 로컬 화면 좌상단 Y 좌표 (4B, 비공유)
+const MOUSE_X             = 0x6CDDC4; // 로컬 마우스 화면 X 좌표 (4B, 비공유)
+const MOUSE_Y             = 0x6CDDC8; // 로컬 마우스 화면 Y 좌표 (4B, 비공유)
+
+const ISCRIPT_STATIC      = 89;       // 정지 비회전 iscript 번호
+const MSTATE_TURRET_LOCK  = 0x24;     // CUnit+0x97 포탑 좌표 추종 상태
+const OWNER_P12           = 11;       // P12 중립 소유자 (적 조준 디싱크 차단)
+const FLAG_INVINCIBLE     = 0x04000000;
+
+var prepared    = 0;
+var oImage      = 0;
+var oTurret     = 254;
+var oIscript    = 0;
+var oTurns      = 0;
+var oFull       = 0;
+var oDraw       = 0;
+var oClick      = 0;
+
+var inputInited = 0;
+var sx          = 0;
+var sy          = 0;
+var mx          = 0;
+var my          = 0;
+var psx         = 0;
+var psy         = 0;
+var pmx         = 0;
+var pmy         = 0;
+
+// 생성 1프레임 전: 포탑 스프라이트와 대상 이미지 속성 5칸을 백업하고 정지 표시용으로 교체
+function prepareTurretImage(imageId, drawFunc) {
+    if (imageId >= 999) return 0;
+    oImage   = imageId;
+    oTurret  = wread(SPRITE_SIEGE_TURRET);
+    oIscript = dwread(IMG_ISCRIPT + imageId * 4);
+    oTurns   = bread(IMG_TURNS + imageId);
+    oFull    = bread(IMG_FULL_ISCRIPT + imageId);
+    oDraw    = bread(IMG_DRAW_FUNC + imageId);
+    oClick   = bread(IMG_CLICKABLE + imageId);
+
+    dwwrite(IMG_ISCRIPT + imageId * 4, ISCRIPT_STATIC);
+    bwrite(IMG_TURNS + imageId, 0);
+    bwrite(IMG_FULL_ISCRIPT + imageId, 0);
+    bwrite(IMG_DRAW_FUNC + imageId, drawFunc);
+    bwrite(IMG_CLICKABLE + imageId, 0);
+    wwrite(SPRITE_SIEGE_TURRET, imageId);
+    prepared = 1;
+    return 1;
+}
+
+// 생성 3프레임 뒤: 백업해 둔 이미지 속성 5칸과 포탑 스프라이트(원판 254)를 원복
+function restoreTurretImage() {
+    if (prepared == 0) return 0;
+    dwwrite(IMG_ISCRIPT + oImage * 4, oIscript);
+    bwrite(IMG_TURNS + oImage, oTurns);
+    bwrite(IMG_FULL_ISCRIPT + oImage, oFull);
+    bwrite(IMG_DRAW_FUNC + oImage, oDraw);
+    bwrite(IMG_CLICKABLE + oImage, oClick);
+    wwrite(SPRITE_SIEGE_TURRET, oTurret);
+    prepared = 0;
+    return 1;
+}
+
+// 멀티플레이 디싱크 방지 가드: 생존 + P12 소유(11) + 무적 상태 본체만 로컬 좌표 쓰기 허용
+function isSafeLocalTurret(body) {
+    if (body == 0 || dwread(body + 0x0C) == 0 || bread(body + 0x4D) == 0) return 0;
+    if (bread(body + 0x4C) != OWNER_P12) return 0;
+    if ((dwread(body + 0xDC) & FLAG_INVINCIBLE) == 0) return 0;
+    return 1;
+}
+
+// 매 프레임 1회: 로컬 화면 좌상단(sx, sy)과 커서 좌표(mx, my)를 읽는다
+function sampleLocalInput() {
+    sx = dwread_epd(EPD(SCREEN_X));
+    sy = dwread_epd(EPD(SCREEN_Y));
+    mx = dwread_epd(EPD(MOUSE_X));
+    my = dwread_epd(EPD(MOUSE_Y));
+    if (inputInited == 0) {
+        psx = sx;
+        psy = sy;
+        pmx = mx;
+        pmy = my;
+        inputInited = 1;
+    }
+}
+
+// 매 프레임 모든 포탑 위치 갱신 뒤 호출해 다음 프레임 선행 보정용 이전 좌표를 저장한다
+function commitLocalInput() {
+    psx = sx;
+    psy = sy;
+    pmx = mx;
+    pmy = my;
+}
+
+function getMouseX() {
+    return mx;
+}
+
+function getMouseY() {
+    return my;
+}
+
+// 본체의 정지 좌표(+0x2C, +0x30)와 이동 상태(+0x97=0x24)를 갱신해 포탑 그림 위치를 지정
+function setTurretPos(body, tx, ty) {
+    if (isSafeLocalTurret(body) == 0) return 0;
+    dwwrite(body + 0x2C, tx * 256);
+    dwwrite(body + 0x30, ty * 256);
+    bwrite(body + 0x97, MSTATE_TURRET_LOCK);
+    return 1;
+}
+
+// 로컬 화면 고정 HUD 위치(화면 좌상단 선행 보정 + 오프셋 ox, oy)로 포탑 그림 이동
+function followScreen(body, ox, oy) {
+    var tx = sx + (sx - psx) + ox;
+    var ty = sy + (sy - psy) + oy;
+    return setTurretPos(body, tx, ty);
+}
+
+// 로컬 마우스 커서 위치(화면 + 커서, lead=1이면 1프레임 선행 보정 + 오프셋 ox, oy)로 포탑 그림 이동
+function followCursor(body, ox, oy, lead) {
+    var tx = sx + (sx - psx) + mx + ox;
+    var ty = sy + (sy - psy) + my + oy;
+    if (lead == 1) {
+        tx += mx - pmx;
+        ty += my - pmy;
+    }
+    return setTurretPos(body, tx, ty);
+}

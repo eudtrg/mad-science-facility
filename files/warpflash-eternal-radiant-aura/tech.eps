@@ -1,0 +1,147 @@
+// 워프 섬광(draw_mode=17) 영구 순백 발광 오라(사슬 A) 및 동작 반응형 섬광 팬텀(사슬 B).
+// 사슬 A (그림자 오라, 트리거 CPU 0%):
+//   if (beginAuraSpawn(shadowImg, forceEngframe) != 0) { CreateUnit(...); endAuraSpawn(shadowImg); }
+//   - forceEngframe=0: 대기/이동 모두 1~2틱 주기로 프레임이 바뀌는 유닛(뮤탈 39, 가디언 26, 드라군 123 등)
+//   - forceEngframe=1: 정지 대기가 긴 유닛 포함 34프레임 이상 그림자(울트라 51, 하이템플러 127, 아비터 131 등)
+// 사슬 B (본체 팬텀):
+//   if (beginPhantomSpawn(mainImg) != 0) { CreateUnit(...); endPhantomSpawn(mainImg); }
+//   매 프레임 getDirSector(u)가 36틱(자폭 48틱 직전) 동안 불변이면 pulsePhantomFlash(u) 호출.
+//   직진 이동 중 2를 반환받았으면 다음 프레임에 realignMovingPhantom(u)로 진행 방위를 복원한다.
+
+const IMAGES_TURNS        = 0x66E860; // images.dat[1] 방향별 프레임 (1B x 999)
+const IMAGES_FULL_ISCRIPT = 0x66D4D8; // images.dat[3] 전체 스크립트 (1B x 999)
+const IMAGES_DRAW_FUNC    = 0x669E28; // images.dat[5] 그리기 방식 (1B x 999, 0..17 유효)
+const IMAGES_ISCRIPT      = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999, 0..410 유효)
+const MAP_TILES_W         = 0x57F1D4; // Game+0xE4 맵 가로 타일 수 (2B)
+const MAP_TILES_H         = 0x57F1D6; // Game+0xE6 맵 세로 타일 수 (2B)
+
+const IMAGE_COUNT      = 999;
+const DRAW_WARP_FLASH  = 17;
+const ISCRIPT_ENGFRAME = 370; // engframe 0 -> wait 1 -> engframe 17 -> wait 1 -> goto (Death: wait 1 -> end)
+
+var _auraActive = 0;
+var _auraHasIsc = 0;
+var _bakAuraDraw = 0;
+var _bakAuraIsc = 0;
+
+var _phanActive = 0;
+var _bakPhanDraw = 0;
+
+// --- 사슬 A: 그림자 이미지에 영구 순백 발광 각인 (0틱 브래킷) ---
+// images.dat[3] == 0 인 그림자만 허용해 비선언 애니메이션 오동작을 차단한다.
+function beginAuraSpawn(shadowImg, forceEngframe) {
+    if (_auraActive != 0 || shadowImg >= IMAGE_COUNT) return 0;
+    if (bread(IMAGES_FULL_ISCRIPT + shadowImg) != 0) return 0;
+
+    _bakAuraDraw = bread(IMAGES_DRAW_FUNC + shadowImg);
+    _bakAuraIsc  = dwread(IMAGES_ISCRIPT + shadowImg * 4);
+    _auraHasIsc  = 0;
+    _auraActive  = 1;
+
+    bwrite(IMAGES_DRAW_FUNC + shadowImg, DRAW_WARP_FLASH);
+    if (forceEngframe != 0) {
+        dwwrite(IMAGES_ISCRIPT + shadowImg * 4, ISCRIPT_ENGFRAME);
+        _auraHasIsc = 1;
+    }
+    return 1;
+}
+
+function endAuraSpawn(shadowImg) {
+    if (_auraActive == 0) return;
+    if (shadowImg < IMAGE_COUNT) {
+        bwrite(IMAGES_DRAW_FUNC + shadowImg, _bakAuraDraw);
+        if (_auraHasIsc != 0) {
+            dwwrite(IMAGES_ISCRIPT + shadowImg * 4, _bakAuraIsc);
+        }
+    }
+    _auraHasIsc = 0;
+    _auraActive = 0;
+}
+
+// --- 사슬 B: 본체 이미지에 동작 반응형 섬광 팬텀 각인 (0틱 브래킷) ---
+// 회전 방향별 프레임(images.dat[1] != 0)이 꺼진 유닛은 방향 재점화가 불가하므로 차단한다.
+function beginPhantomSpawn(mainImg) {
+    if (_phanActive != 0 || mainImg >= IMAGE_COUNT) return 0;
+    if (bread(IMAGES_TURNS + mainImg) == 0) return 0;
+
+    _bakPhanDraw = bread(IMAGES_DRAW_FUNC + mainImg);
+    _phanActive  = 1;
+    bwrite(IMAGES_DRAW_FUNC + mainImg, DRAW_WARP_FLASH);
+    return 1;
+}
+
+function endPhantomSpawn(mainImg) {
+    if (_phanActive == 0) return;
+    if (mainImg < IMAGE_COUNT) {
+        bwrite(IMAGES_DRAW_FUNC + mainImg, _bakPhanDraw);
+    }
+    _phanActive = 0;
+}
+
+// --- 사슬 B 가드 및 33단계 방향 섹터 조회 ---
+function canPulsePhantom(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    const flags = dwread(u + 0xDC);
+    if ((flags & 0x471) != 0x001) return 0;      // 완성, 비잠복, 비탑승, 비정전
+    if ((flags & 0x30000) == 0) return 0;        // 이동 또는 회전 가능 유닛만 허용
+    if (bread(u + 0x117) != 0) return 0;         // 락다운
+    if (bread(u + 0x119) != 0) return 0;         // 스테이시스
+    if (bread(u + 0x124) != 0) return 0;         // 마엘스트롬
+    return 1;
+}
+
+function getDirSector(u) {
+    return (bread(u + 0x21) + 4) / 8;
+}
+
+// --- 사슬 B 자폭(48틱) 방지 재점화 펄스 ---
+// 정지 유닛(지상/공중)은 +0x1C/+0x1E 웨이포인트로 0px 제자리 미세 회전(약 22.5도)을 유도하고,
+// 직선 이동 중인 유닛은 +0x20 회전 비트를 1틱 끈 채 +0x21을 1섹터(+8) 비틀어 섬광을 재점화한다.
+// 반환: 0=가드 차단, 1=정지 회전 펄스, 2=직진 1섹터 펄스(다음 프레임 realignMovingPhantom 권장)
+function pulsePhantomFlash(u) {
+    if (canPulsePhantom(u) == 0) return 0;
+    const curX = wread(u + 0x28);
+    const curY = wread(u + 0x2A);
+    const dir  = bread(u + 0x21);
+    const mf   = bread(u + 0x20);
+
+    if ((wread(u + 0x10) != curX || wread(u + 0x12) != curY) && (mf & 0x02) != 0) {
+        bwrite(u + 0x20, mf & 0xFE);
+        bwrite(u + 0x21, (dir + 8) & 0xFF);
+        return 2;
+    }
+
+    const mapW = wread(MAP_TILES_W) * 32;
+    const mapH = wread(MAP_TILES_H) * 32;
+    var tx = curX + 16;
+    var baseSec = 8;
+    if (tx >= mapW) {
+        tx = curX - 16;
+        baseSec = 24;
+    }
+
+    var ty = curY;
+    if (getDirSector(u) == baseSec) {
+        if (curY + 8 < mapH) {
+            ty = curY + 8;
+        } else {
+            ty = curY - 8;
+        }
+    }
+
+    wwrite(u + 0x18, curX);
+    wwrite(u + 0x1A, curY);
+    wwrite(u + 0x1C, tx);
+    wwrite(u + 0x1E, ty);
+    return 1;
+}
+
+// 직진 1섹터 펄스 다음 프레임에 회전 비트를 복구해 본래 진행 각도로 정렬한다.
+function realignMovingPhantom(u) {
+    if (canPulsePhantom(u) == 0) return;
+    const mf = bread(u + 0x20);
+    if ((mf & 0x02) != 0) {
+        bwrite(u + 0x20, mf | 0x01);
+    }
+}

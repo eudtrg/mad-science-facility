@@ -1,0 +1,8 @@
+[main]
+input: order148-instant-clone-curse-base.scx
+output: order148-instant-clone-curse.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

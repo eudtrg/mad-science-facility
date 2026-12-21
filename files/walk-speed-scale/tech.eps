@@ -1,0 +1,41 @@
+// walk-speed-scale 순수 기법 모듈
+// 전역 DAT 수정과 매 프레임 루프 없이 보행 유닛(CUnit+0x27==2)의 CUnit 3칸만 1회 기록해
+// 개체별 이동 속도를 원하는 배율(px/프레임 * 256)로 설정한다.
+
+const MOVE_CTRL_PHYSICS = 1;      // CUnit+0x27: 물리 가속 이동 방식
+const MOVE_CTRL_ISCRIPT = 2;      // CUnit+0x27: 보행 애니메이션 스크립트 이동 방식 (원복용)
+const MAX_ACCEL         = 0x7FFF; // CUnit+0x48: 가속도 최대 (출발·감속 지연 최소화)
+const SPEED_1PX         = 256;    // 1 px/프레임 단위 (마린 기본 1024 = 4 px/프레임)
+
+function isWalkUnitAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+// 보행 유닛 u의 이동 방식을 물리 가속(1)으로 전환하고 최고 속도(speedPx256)를 1회 기록한다.
+function setWalkSpeed(u, speedPx256) {
+    if (isWalkUnitAlive(u) == 0 || speedPx256 == 0) return 0;
+    bwrite(u + 0x27, MOVE_CTRL_PHYSICS); // 이동 방식: 물리 가속 기반
+    wwrite(u + 0x48, MAX_ACCEL);         // 가속도 최대
+    dwwrite(u + 0x34, speedPx256);       // 최고 속도 (px/f * 256)
+    return 1;
+}
+
+// 이동 방식, 가속도, 최고 속도를 백업해 둔 원래 값으로 복원한다.
+function restoreWalkSpeed(u, origMoveCtrl, origAccel, origTopSpeed) {
+    if (isWalkUnitAlive(u) == 0) return 0;
+    bwrite(u + 0x27, origMoveCtrl);
+    wwrite(u + 0x48, origAccel);
+    dwwrite(u + 0x34, origTopSpeed);
+    return 1;
+}
+
+function getWalkSpeed(u) {
+    if (isWalkUnitAlive(u) == 0) return 0;
+    return dwread(u + 0x34);
+}
+
+function getMoveControl(u) {
+    if (isWalkUnitAlive(u) == 0) return 0;
+    return bread(u + 0x27);
+}

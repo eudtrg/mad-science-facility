@@ -1,0 +1,8 @@
+[main]
+input: building-gate-bit21-order151-eject-base.scx
+output: building-gate-bit21-order151-eject.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,41 @@
+// universal-squad-stimpack:
+// tech_use_req[0] 제자리 28B 패치와 CImage VAR 공식 스팀 버튼(12슬롯 OR 조건)만으로
+// DAT 0B, CUnit 쓰기 0회, 폴링 0줄 상태에서 혼합 부대와 포톤 캐논에 정품 동기 스팀팩을 연다.
+// 무대 배치, 순차 3막 연출, 샌드박스, 체험 키, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOriginals();
+    T.installUniversalStim(T.MODE_RESEARCH_GATED);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    var req = S.pendingTechReq();
+    if (req == 1) {
+        T.installUniversalStim(T.MODE_RESEARCH_GATED);
+        T.setPlayerStimTech(0, 1, 1);
+        T.setPlayerStimTech(1, 1, 1);
+        S.onTechReqApplied();
+    } else if (req == 2) {
+        T.setTechReqMode(T.MODE_RESEARCH_GATED);
+        T.setPlayerStimTech(0, 1, 0);
+        T.setPlayerStimTech(1, 1, 0);
+        S.onTechReqApplied();
+    } else if (req == 3) {
+        T.setTechReqMode(T.MODE_ALWAYS_OPEN);
+        T.setPlayerStimTech(0, 1, 0);
+        T.setPlayerStimTech(1, 1, 0);
+        S.onTechReqApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,519 @@
+// repulse-map-air-windfield: 무대 배치, 키 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (box_loc, spawn, alive, camera, key_edge) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnNeutral(uid, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    GiveUnits(1, uid, P1, $L("Location 1"), P12);
+    SetInvincibility(Enable, uid, P12, $L("Location 1"));
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준/커스텀/그리드 단축키와 커세어/마린 명령 카드가 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구역 좌표 (48px 격자 정렬, CenterView(1008, 912) -> screen_x=x-688, screen_y=y-721) ---
+// 좌측 4x4 기류 결계 존: cx=16..19, cy=16..19 (x=768..960, y=768..960, screen_x=80..272, screen_y=47..239)
+const WIND_CX1   = 16;
+const WIND_CY1   = 16;
+const WIND_CX2   = 19;
+const WIND_CY2   = 19;
+const WIND_PX_X1 = 768;
+const WIND_PX_Y1 = 768;
+const WIND_PX_X2 = 960;
+const WIND_PX_Y2 = 960;
+
+// 우측 3x3 순수 센서 존: cx=23..25, cy=16..18 (x=1104..1248, y=768..912, screen_x=416..560, screen_y=47..191)
+const SENS_CX1   = 23;
+const SENS_CY1   = 16;
+const SENS_CX2   = 25;
+const SENS_CY2   = 18;
+const SENS_PX_X1 = 1104;
+const SENS_PX_Y1 = 768;
+const SENS_PX_X2 = 1248;
+const SENS_PX_Y2 = 912;
+
+const CAM_X = 1008;
+const CAM_Y = 912;
+
+const UID_MARINE  = 0;   // Terran Marine
+const UID_WRAITH  = 8;   // Terran Wraith (스트레스 RemoveUnit용)
+const UID_CORSAIR = 60;  // Protoss Corsair
+const UID_PYLON   = 156; // Protoss Pylon (좌측 결계 모서리 마커)
+const UID_TBEACON = 195; // Terran Beacon (우측 센서 중앙 바닥 마커)
+const UID_EMITTER = 217; // Psi Emitter (우측 센서 모서리 마커)
+
+// 좌측 결계 내부 커세어 4기 초기 좌표 (서로 다른 4셀 (17,17), (18,17), (17,18), (18,18) 정중앙)
+const zAirX = [840, 888, 840, 888];
+const zAirY = [840, 840, 888, 888];
+
+// 좌측 결계 내부 지상 마린 2기 (지상 무영향 대조군)
+const zGndX = [832, 896];
+const zGndY = [924, 924];
+
+// 좌측 결계 바깥 공중 대조 커세어 2기 (cx=21: 결계와 1셀 완충, 우측 센서와 1셀 완충)
+const oAirX = [1032, 1032];
+const oAirY = [792,  936];
+
+// 우측 순수 센서 존 대기/목표 좌표
+const sGndWaitX = [1152, 1200];
+const sGndWaitY = [932,  932];
+const sGndInX   = [1152, 1200];
+const sGndInY   = [840,  840];
+
+const sAirWaitX = [1128, 1224];
+const sAirWaitY = [976,  976];
+const sAirInX   = [1128, 1224];
+const sAirInY   = [840,  840];
+
+var t = 0;
+
+const zoneAir = EUDArray(4);
+const zoneGnd = EUDArray(2);
+const outAir  = EUDArray(2);
+const sensGnd = EUDArray(2);
+const sensAir = EUDArray(2);
+
+// 대조군 초기 스냅샷 좌표 (0px 부동 검증 기준)
+const zGndInitX = EUDArray(2);
+const zGndInitY = EUDArray(2);
+const oAirInitX = EUDArray(2);
+const oAirInitY = EUDArray(2);
+const zAirInitX = EUDArray(4);
+const zAirInitY = EUDArray(4);
+
+// 실시간 HUD 및 관측 상태 (Deaths P8 200..211)
+var curWindOn       = 0;
+var curWindStrength = 192;
+var curZoneAir      = 0;
+var curSensorAir    = 0;
+var recallCount     = 0;
+var reenterMask     = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick      = 0;
+var stPhase     = 0;
+var stStep      = 0;
+var stRound     = 0;
+var stLoopOk    = 0;
+var stOobMask   = 0;
+var stChurnMask = 0;
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function isInRect(u, x1, y1, x2, y2) {
+    if (isAlive(u) == 0) return 0;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    if (ux >= x1 && ux < x2 && uy >= y1 && uy < y2) return 1;
+    return 0;
+}
+
+function orderMoveOne(u, uid, dstX, dstY) {
+    if (isAlive(u) == 0) return;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), ux, uy, 4);
+    boxLoc($L("Location 2"), dstX, dstY, 4);
+    Order(uid, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function clearAllActors() {
+    RemoveUnit(UID_CORSAIR, P1);
+    RemoveUnit(UID_WRAITH,  P1);
+    RemoveUnit(UID_MARINE,  P1);
+    RemoveUnit(UID_PYLON,   P12);
+    RemoveUnit(UID_TBEACON, P12);
+    RemoveUnit(UID_EMITTER, P12);
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    // 전역 시야 확보 (Map Revealer는 repulseMap 등록 제외 유닛)
+    boxLoc($L("Location 1"), 784,  896, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1008, 896, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1232, 896, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌측 4x4 기류 결계 존 네 꼭짓점 마커 (중립 무적 파일런 4기, 32px 타일/48px 셀 정확 일치)
+    spawnNeutral(UID_PYLON, WIND_PX_X1, WIND_PX_Y1);
+    spawnNeutral(UID_PYLON, WIND_PX_X2, WIND_PX_Y1);
+    spawnNeutral(UID_PYLON, WIND_PX_X1, WIND_PX_Y2);
+    spawnNeutral(UID_PYLON, WIND_PX_X2, WIND_PX_Y2);
+
+    // 우측 3x3 순수 센서 존 마커 (중앙 바닥 테란 비콘 1기 + 네 꼭짓점 이미터 4기)
+    spawnNeutral(UID_TBEACON, 1168, 832);
+    spawnNeutral(UID_EMITTER, SENS_PX_X1, SENS_PX_Y1);
+    spawnNeutral(UID_EMITTER, SENS_PX_X2, SENS_PX_Y1);
+    spawnNeutral(UID_EMITTER, SENS_PX_X1, SENS_PX_Y2);
+    spawnNeutral(UID_EMITTER, SENS_PX_X2, SENS_PX_Y2);
+
+    // 좌측 결계 내부 커세어 4기
+    for (var i = 0; i < 4; i++) {
+        zoneAir[i] = spawnPtr(UID_CORSAIR, P1, zAirX[i], zAirY[i]);
+        if (zoneAir[i] != 0) {
+            zAirInitX[i] = wread(zoneAir[i] + 0x28);
+            zAirInitY[i] = wread(zoneAir[i] + 0x2A);
+        }
+    }
+
+    // 좌측 결계 내부 지상 마린 2기 (지상 무영향 대조군)
+    for (var i = 0; i < 2; i++) {
+        zoneGnd[i] = spawnPtr(UID_MARINE, P1, zGndX[i], zGndY[i]);
+        if (zoneGnd[i] != 0) {
+            zGndInitX[i] = wread(zoneGnd[i] + 0x28);
+            zGndInitY[i] = wread(zoneGnd[i] + 0x2A);
+        }
+    }
+
+    // 좌측 결계 바깥 대조 커세어 2기 (결계 밖 공중 무영향 대조군)
+    for (var i = 0; i < 2; i++) {
+        outAir[i] = spawnPtr(UID_CORSAIR, P1, oAirX[i], oAirY[i]);
+        if (outAir[i] != 0) {
+            oAirInitX[i] = wread(outAir[i] + 0x28);
+            oAirInitY[i] = wread(outAir[i] + 0x2A);
+        }
+    }
+
+    // 우측 순수 센서 존 진입 대기 마린 2기 + 커세어 2기
+    for (var i = 0; i < 2; i++) {
+        sensGnd[i] = spawnPtr(UID_MARINE,  P1, sGndWaitX[i], sGndWaitY[i]);
+        sensAir[i] = spawnPtr(UID_CORSAIR, P1, sAirWaitX[i], sAirWaitY[i]);
+    }
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedToggle() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedStrength() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedRecall() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function recallZoneFlyers() {
+    recallCount += 1;
+    reenterMask = 0;
+    for (var i = 0; i < 4; i++) {
+        orderMoveOne(zoneAir[i], UID_CORSAIR, zAirX[i], zAirY[i]);
+    }
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 1: OOB 경계 무시 + 끝 셀 (170,170) RW 복원 + 255/0 포화·하한 클램프
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            if (curWindOn == 1) {
+                T.removeWindRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, curWindStrength);
+                curWindOn = 0;
+            }
+            clearAllActors();
+        } else if (stTick == 2) {
+            // 1) OOB (cx=171, cy=65535) 읽기/쓰기 무시 확인
+            const rOob1 = T.readAirCell(171, 0);
+            const rOob2 = T.readAirCell(0, 171);
+            const rOob3 = T.readAirCell(65535, 65535);
+            T.addWindCell(171, 0, 192);
+            T.addWindCell(0, 65535, 192);
+            T.removeWindCell(171, 171, 192);
+            T.addWindRect(171, 0, 175, 5, 192);
+            T.removeWindRect(0, 65535, 5, 65535, 192);
+            if (rOob1 == 0 && rOob2 == 0 && rOob3 == 0 && T.readAirCell(WIND_CX1, WIND_CY1) == 0) {
+                stOobMask |= 1;
+            }
+
+            // 2) 끝 셀 (170, 170) RW 및 복원 확인
+            const endOrig = T.readAirCell(170, 170);
+            T.addWindCell(170, 170, 192);
+            const endAdd = T.readAirCell(170, 170);
+            T.removeWindCell(170, 170, 192);
+            const endRem = T.readAirCell(170, 170);
+            if (endOrig == 0 && endAdd == 192 && endRem == 0) {
+                stOobMask |= 2;
+            }
+
+            // 3) 255 포화 클램프 & 0 하한 클램프 확인
+            T.addWindCell(170, 169, 200);
+            T.addWindCell(170, 169, 200);
+            const satVal = T.readAirCell(170, 169);
+            T.removeWindCell(170, 169, 255);
+            const z1 = T.readAirCell(170, 169);
+            T.removeWindCell(170, 169, 50);
+            const z2 = T.readAirCell(170, 169);
+            if (satVal == 255 && z1 == 0 && z2 == 0) {
+                stOobMask |= 4;
+            }
+
+            stPhase = 1;
+            stStep  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 결계 ON 내부 비행 유닛 8기 생성 -> 추방 도중 4기 KillUnit + 4기 RemoveUnit 즉사
+    if (stPhase == 1) {
+        stStep += 1;
+        if (stStep == 1) {
+            T.addWindRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192);
+            spawnPtr(UID_CORSAIR, P1, 832, 832);
+            spawnPtr(UID_CORSAIR, P1, 880, 832);
+            spawnPtr(UID_CORSAIR, P1, 832, 880);
+            spawnPtr(UID_CORSAIR, P1, 880, 880);
+            spawnPtr(UID_WRAITH,  P1, 848, 848);
+            spawnPtr(UID_WRAITH,  P1, 896, 848);
+            spawnPtr(UID_WRAITH,  P1, 848, 896);
+            spawnPtr(UID_WRAITH,  P1, 896, 896);
+            if (T.readAirRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192) == 8) {
+                stChurnMask |= 1;
+            }
+        } else if (stStep == 2) {
+            if (T.readAirRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192) == 8) {
+                stChurnMask |= 1;
+            }
+        } else if (stStep == 3) {
+            KillUnit(UID_CORSAIR, P1);
+            RemoveUnit(UID_WRAITH, P1);
+        } else if (stStep == 16) {
+            if (T.readAirRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192) == 0) {
+                stChurnMask |= 2;
+            }
+            T.removeWindRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192);
+            stPhase = 2;
+            stRound = 0;
+            stStep  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: 결계 ON/OFF 10회 연속 반복 후 16셀 전체 0 복원 확인
+    if (stPhase == 2) {
+        if (stRound < 10) {
+            if (stStep == 0) {
+                T.addWindRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192);
+                stStep = 1;
+            } else {
+                const mid = T.readAirCell(WIND_CX1, WIND_CY1);
+                T.removeWindRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 192);
+                if (mid == 192 && T.readAirRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 0) == 0) {
+                    stLoopOk += 1;
+                }
+                stRound += 1;
+                stStep = 0;
+            }
+        } else {
+            if (stLoopOk == 10) stChurnMask |= 4;
+            var allZero = 1;
+            for (var cy = WIND_CY1; cy <= WIND_CY2; cy++) {
+                for (var cx = WIND_CX1; cx <= WIND_CX2; cx++) {
+                    if (T.readAirCell(cx, cy) != 0) allZero = 0;
+                }
+            }
+            if (allZero == 1 && T.readAirRect(WIND_CX1, WIND_CY1, WIND_CX2, WIND_CY2, 0) == 0) {
+                stChurnMask |= 8;
+            }
+            stPhase = 3;
+        }
+    }
+}
+
+function updateStage(windOn, windStrength, zoneAirCnt, sensorAirCnt) {
+    curWindOn       = windOn;
+    curWindStrength = windStrength;
+    curZoneAir      = zoneAirCnt;
+    curSensorAir    = sensorAirCnt;
+
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    t += 1;
+
+    // 우측 순수 센서 존 1회 자동 대조: 마린 2기 입장(센서 0 유지) -> 커세어 2기 진입(0->2) -> 퇴장(2->0)
+    if (t == 2) {
+        for (var i = 0; i < 2; i++) {
+            orderMoveOne(sensGnd[i], UID_MARINE, sGndInX[i], sGndInY[i]);
+        }
+    }
+    if (t == 42) {
+        for (var i = 0; i < 2; i++) {
+            orderMoveOne(sensAir[i], UID_CORSAIR, sAirInX[i], sAirInY[i]);
+        }
+    }
+    if (t == 340) {
+        for (var i = 0; i < 2; i++) {
+            orderMoveOne(sensAir[i], UID_CORSAIR, sAirWaitX[i], sAirWaitY[i]);
+        }
+    }
+
+    // [L] 호출 이후 좌측 커세어 4기 개별 재진입 기록
+    for (var i = 0; i < 4; i++) {
+        if (isInRect(zoneAir[i], WIND_PX_X1, WIND_PX_Y1, WIND_PX_X2, WIND_PX_Y2) == 1) {
+            reenterMask |= (1 << i);
+        }
+    }
+}
+
+function observe() {
+    var zIn = 0;
+    var minDisp = 9999;
+    for (var i = 0; i < 4; i++) {
+        if (isInRect(zoneAir[i], WIND_PX_X1, WIND_PX_Y1, WIND_PX_X2, WIND_PX_Y2) == 1) {
+            zIn += 1;
+        }
+        if (isAlive(zoneAir[i]) == 1) {
+            const dx = absDiff(wread(zoneAir[i] + 0x28), zAirInitX[i]);
+            const dy = absDiff(wread(zoneAir[i] + 0x2A), zAirInitY[i]);
+            const d = dx + dy;
+            if (d < minDisp) minDisp = d;
+        } else {
+            minDisp = 0;
+        }
+    }
+    if (minDisp == 9999) minDisp = 0;
+
+    var ctrlMask = 0;
+    for (var i = 0; i < 2; i++) {
+        if (isAlive(zoneGnd[i]) == 1
+            && wread(zoneGnd[i] + 0x28) == zGndInitX[i]
+            && wread(zoneGnd[i] + 0x2A) == zGndInitY[i]) {
+            ctrlMask |= (1 << i);
+        }
+        if (isAlive(outAir[i]) == 1
+            && wread(outAir[i] + 0x28) == oAirInitX[i]
+            && wread(outAir[i] + 0x2A) == oAirInitY[i]) {
+            ctrlMask |= (1 << (i + 2));
+        }
+    }
+
+    var sGndIn = 0;
+    for (var i = 0; i < 2; i++) {
+        if (isInRect(sensGnd[i], SENS_PX_X1, SENS_PX_Y1, SENS_PX_X2, SENS_PX_Y2) == 1) {
+            sGndIn += 1;
+        }
+    }
+
+    var reCnt = 0;
+    for (var i = 0; i < 4; i++) {
+        if ((reenterMask & (1 << i)) != 0) reCnt += 1;
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, curZoneAir, 201);
+    SetDeaths(P8, SetTo, curSensorAir, 202);
+    SetDeaths(P8, SetTo, zIn, 203);
+    SetDeaths(P8, SetTo, minDisp, 204);
+    SetDeaths(P8, SetTo, ctrlMask, 205);
+    SetDeaths(P8, SetTo, sGndIn, 206);
+    SetDeaths(P8, SetTo, curWindOn * 1000 + curWindStrength, 207);
+    SetDeaths(P8, SetTo, recallCount, 208);
+    SetDeaths(P8, SetTo, reCnt, 209);
+    SetDeaths(P8, SetTo, stOobMask, 210);
+    SetDeaths(P8, SetTo, stChurnMask, 211);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (curWindOn == 0) {
+            if (curWindStrength == 192) {
+                eprintf("\x04Windfield: \x03OFF (Strong 192)  \x04|  Zone Air: \x07{}  \x04|  Sensor Air: \x07{}", curZoneAir, curSensorAir);
+            } else {
+                eprintf("\x04Windfield: \x03OFF (Weak 32)  \x04|  Zone Air: \x07{}  \x04|  Sensor Air: \x07{}", curZoneAir, curSensorAir);
+            }
+        } else {
+            if (curWindStrength == 192) {
+                eprintf("\x04Windfield: \x07ON (Strong 192)  \x04|  Zone Air: \x03{}  \x04|  Sensor Air: \x07{}", curZoneAir, curSensorAir);
+            } else {
+                eprintf("\x04Windfield: \x07ON (Weak 32)  \x04|  Zone Air: \x03{}  \x04|  Sensor Air: \x07{}", curZoneAir, curSensorAir);
+            }
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Windfield ON/OFF\x04   [K] Strength   [L] Recall Flyers");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Windfield ON/OFF   \x07[K] Strength\x04   [L] Recall Flyers");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Windfield ON/OFF   [K] Strength   \x07[L] Recall Flyers");
+        else                        printAt(10, "\x04[J] Windfield ON/OFF   [K] Strength   [L] Recall Flyers");
+        setcurpl(cp);
+    }
+    observe();
+}

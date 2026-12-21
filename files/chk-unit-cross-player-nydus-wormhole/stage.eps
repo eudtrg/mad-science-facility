@@ -1,0 +1,378 @@
+// chk-unit-cross-player-nydus-wormhole: 3구역 무대, 3막 연출, 샌드박스, 키 입력, HUD, 관측 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+const NEXT_UNIT = 0x628438;
+const RNG_SEED = 0x51CA14;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+
+const UID_MARINE = 0;
+const UID_ZERGLING = 37;
+const UID_DRONE = 41;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+
+// 3구역 공통 X 및 구역별 Y (화면 정중앙 320,192 -> 좌 192,192 / 우 448,192)
+const CAM_X = 1024;
+const LEFT_X = 896;
+const RIGHT_X = 1152;
+const ARENA_A_Y = 512;
+const ARENA_B_Y = 1024;
+const ARENA_C_Y = 1536;
+
+const _keyPrev = EUDArray(3);
+const a1P1Units = EUDArray(4);
+const a1P1Flags = EUDArray(4);
+const a1P3Units = EUDArray(2);
+const a1P3Flags = EUDArray(2);
+const a2P1Units = EUDArray(3);
+const a2P1Flags = EUDArray(3);
+
+// 무대 상태 및 텔레메트리 (P8 200..215)
+var t = 0;
+var phase = 1;                  // 1 막1, 2 막2, 3 막3, 4 샌드박스
+var subStep = 0;
+var actDwell = 0;
+var sA1 = 0;
+var sA2 = 0;
+var sB1 = 0;
+var sB2 = 0;
+var sC1 = 0;
+var sC2 = 0;
+var contractOk = 0;
+var act1P1Warped = 0;
+var act1P3Warped = 0;
+var act2P1Warped = 0;
+var act2P1Returned = 0;
+var act2PreInvinc = 0;
+var act2InvincKillOk = 0;
+var act3PreOwnersOk = 0;
+var act3S5OwnerAfterP3 = 255;
+var act3S6OwnerAfterP3 = 255;
+var act3ReclaimP1Ok = 0;
+var pairAAlive = 0;
+var allActsComplete = 0;
+var syncRng = 0;
+var curC1Owner = 0;
+var curC2Owner = 11;
+var act2Spawned = 0;
+var act3Spawned = 0;
+var act3Done = 0;
+
+function boxLoc(loc, x, y, r) {
+    const x1 = (x > r) ? (x - r) : 0;
+    const y1 = (y > r) ? (y - r) : 0;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | T.ST_INVINCIBLE);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+// 1인 시연에서 컴퓨터 P3 저글링이 P3 입구로 진입하도록 EnterNydusCanal 오더 부여
+function issueEnterNydus(u, nydus, nx, ny) {
+    if (T.canUnitEnterNydus(u, nydus) == 0) return;
+    bwrite(u + 0x4D, T.ORDER_ENTER_NYDUS);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x85, 0);
+    wwrite(u + 0x58, nx);
+    wwrite(u + 0x5A, ny);
+    dwwrite(u + 0x5C, nydus);
+}
+
+function spawnAct1Squad() {
+    a1P1Units[0] = spawnPtr(UID_ZERGLING, P1, 816, ARENA_A_Y - 20);
+    a1P1Units[1] = spawnPtr(UID_ZERGLING, P1, 816, ARENA_A_Y + 20);
+    a1P1Units[2] = spawnPtr(UID_ZERGLING, P1, 784, ARENA_A_Y - 20);
+    a1P1Units[3] = spawnPtr(UID_ZERGLING, P1, 784, ARENA_A_Y + 20);
+    for (var i = 0; i < 4; i++) a1P1Flags[i] = 0;
+}
+
+function spawnAct2Squad() {
+    a2P1Units[0] = spawnPtr(UID_ZERGLING, P1, 816, ARENA_B_Y - 20);
+    a2P1Units[1] = spawnPtr(UID_ZERGLING, P1, 816, ARENA_B_Y + 20);
+    a2P1Units[2] = spawnPtr(UID_ZERGLING, P1, 784, ARENA_B_Y);
+    for (var i = 0; i < 3; i++) a2P1Flags[i] = 0;
+}
+
+function keepNydusHealthy() {
+    if ((t & 7) != 0) return;
+    ModifyUnitHitPoints(All, T.UID_NYDUS, P1, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.UID_NYDUS, P3, $L("Anywhere"), 100);
+    ModifyUnitHitPoints(All, T.UID_NYDUS, P12, $L("Anywhere"), 100);
+}
+
+function initStage(nA1, nA2, nB1, nB2, nC1, nC2, ok) {
+    sA1 = nA1; sA2 = nA2; sB1 = nB1; sB2 = nB2; sC1 = nC1; sC2 = nC2;
+    contractOk = ok;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 192, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 288, 96));
+
+    spawnPtr(UID_REVEALER, P1, CAM_X, ARENA_A_Y);
+    spawnPtr(UID_REVEALER, P3, CAM_X, ARENA_A_Y);
+    spawnPtr(UID_REVEALER, P1, CAM_X, ARENA_B_Y);
+    spawnPtr(UID_REVEALER, P1, CAM_X, ARENA_C_Y);
+
+    spawnAct1Squad();
+    spawnPtr(UID_DRONE, P3, 1264, ARENA_A_Y - 24);
+    spawnPtr(UID_DRONE, P3, 1264, ARENA_A_Y + 24);
+
+    phase = 1;
+    subStep = 0;
+    actDwell = 0;
+    lookAt(CAM_X, ARENA_A_Y);
+}
+
+// Act 1: P1 <-> P3 적군 양방향 트로이 워프
+function stepAct1() {
+    for (var i = 0; i < 4; i++) {
+        if (a1P1Flags[i] == 0 && T.isAliveUnit(a1P1Units[i]) == 1 && T.readPosX(a1P1Units[i]) >= 1056) {
+            a1P1Flags[i] = 1;
+            act1P1Warped += 1;
+        }
+    }
+    if (subStep == 0) {
+        if (act1P1Warped >= 1) { subStep = 1; actDwell = 0; }
+    } else if (subStep == 1) {
+        actDwell += 1;
+        if (actDwell >= 64) {
+            a1P3Units[0] = spawnPtr(UID_ZERGLING, P3, RIGHT_X, ARENA_A_Y - 48);
+            a1P3Units[1] = spawnPtr(UID_ZERGLING, P3, RIGHT_X, ARENA_A_Y + 48);
+            a1P3Flags[0] = 0;
+            a1P3Flags[1] = 0;
+            issueEnterNydus(a1P3Units[0], sA2, RIGHT_X, ARENA_A_Y);
+            issueEnterNydus(a1P3Units[1], sA2, RIGHT_X, ARENA_A_Y);
+            subStep = 2;
+            actDwell = 0;
+        }
+    } else if (subStep == 2) {
+        actDwell += 1;
+        boxLoc(LOC_SRC, RIGHT_X, ARENA_A_Y, 96);
+        ModifyUnitHitPoints(All, UID_ZERGLING, P3, LOC_SRC, 100);
+        for (var j = 0; j < 2; j++) {
+            const u3 = a1P3Units[j];
+            if (a1P3Flags[j] == 0 && T.isAliveUnit(u3) == 1) {
+                if (T.readPosX(u3) <= 992) {
+                    a1P3Flags[j] = 1;
+                    act1P3Warped += 1;
+                } else if (bread(u3 + 0x4D) != T.ORDER_ENTER_NYDUS) {
+                    issueEnterNydus(u3, sA2, RIGHT_X, ARENA_A_Y);
+                }
+            }
+        }
+        if (act1P3Warped >= 1) { subStep = 3; actDwell = 0; }
+    }
+}
+
+// Act 2: P1 <-> P12 무적 출구 일방 탈출 + 입구 폭파 시 무적 관통 동반 폭파
+function stepAct2(b1Alive, b2Alive, b2Invinc) {
+    for (var i = 0; i < 3; i++) {
+        const u = a2P1Units[i];
+        if (T.isAliveUnit(u) == 1) {
+            const ux = T.readPosX(u);
+            if (a2P1Flags[i] == 0 && ux >= 1056) {
+                a2P1Flags[i] = 1;
+                act2P1Warped += 1;
+            } else if (a2P1Flags[i] == 1 && ux <= 992) {
+                act2P1Returned += 1;
+            }
+        }
+    }
+    if (subStep == 0) {
+        if (b1Alive == 1 && b2Alive == 1 && b2Invinc == 1) act2PreInvinc = 1;
+        if (act2P1Warped >= 1) { subStep = 1; actDwell = 0; }
+    } else if (subStep == 1) {
+        actDwell += 1;
+        if (actDwell >= 72) {
+            if (b2Alive == 1 && b2Invinc == 1) act2PreInvinc = 1;
+            boxLoc(LOC_SRC, LEFT_X, ARENA_B_Y, 32);
+            KillUnitAt(1, T.UID_NYDUS, LOC_SRC, P1);
+            subStep = 2;
+            actDwell = 0;
+        }
+    } else if (subStep == 2) {
+        actDwell += 1;
+        if (b1Alive == 0 && b2Alive == 0 && act2PreInvinc == 1) act2InvincKillOk = 1;
+    }
+}
+
+// Act 3: 소형 64x64 로케이션 GiveUnits로 256px 원거리 P12 출구 동반 탈취
+function stepAct3(c1Owner, c2Owner) {
+    if (subStep == 0) {
+        if (c1Owner == T.OWNER_P1 && c2Owner == T.OWNER_P12) act3PreOwnersOk = 1;
+        actDwell += 1;
+        if (actDwell >= 48) {
+            boxLoc(LOC_SRC, LEFT_X, ARENA_C_Y, 32);
+            GiveUnits(1, T.UID_NYDUS, P1, LOC_SRC, P3);
+            subStep = 1;
+            actDwell = 0;
+        }
+    } else if (subStep == 1) {
+        actDwell += 1;
+        if (actDwell == 2) {
+            act3S5OwnerAfterP3 = c1Owner;
+            act3S6OwnerAfterP3 = c2Owner;
+        }
+        if (actDwell >= 68) {
+            boxLoc(LOC_SRC, LEFT_X, ARENA_C_Y, 32);
+            GiveUnits(1, T.UID_NYDUS, P3, LOC_SRC, P1);
+            subStep = 2;
+            actDwell = 0;
+        }
+    } else if (subStep == 2) {
+        actDwell += 1;
+        if (actDwell >= 2 && c1Owner == T.OWNER_P1 && c2Owner == T.OWNER_P1) act3ReclaimP1Ok = 1;
+        if (actDwell >= 56) {
+            if (
+                contractOk == 1 && act1P1Warped >= 1 && act1P3Warped >= 1 &&
+                act2P1Warped >= 1 && act2P1Returned == 0 && act2InvincKillOk == 1 &&
+                act3PreOwnersOk == 1 && act3S5OwnerAfterP3 == T.OWNER_P3 &&
+                act3S6OwnerAfterP3 == T.OWNER_P3 && act3ReclaimP1Ok == 1
+            ) {
+                allActsComplete = 1;
+            }
+            if (syncRng == 0) syncRng = dwread(RNG_SEED);
+            act3Done = 1;
+            subStep = 3;
+            actDwell = 0;
+        }
+    }
+}
+
+// [J]/[K]/[L] 전 막 개방 구역 이동 및 원격 탈취 토글
+function pollStageKeys(b1Alive, b2Alive, b2Invinc, c1Owner) {
+    if (keyPressed(0, KEY_J) == 1) {
+        phase = 1;
+        boxLoc(LOC_SRC, LEFT_X - 80, ARENA_A_Y, 96);
+        if (Bring(P1, AtMost, 1, UID_ZERGLING, LOC_SRC)) spawnAct1Squad();
+        lookAt(CAM_X, ARENA_A_Y);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        phase = 2;
+        if (act2Spawned == 0 && b1Alive == 1) {
+            act2Spawned = 1;
+            subStep = 0;
+            actDwell = 0;
+            if (b2Alive == 1 && b2Invinc == 1) act2PreInvinc = 1;
+            spawnAct2Squad();
+        } else if (b1Alive == 0) {
+            subStep = 3;
+        }
+        lookAt(CAM_X, ARENA_B_Y);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        phase = 3;
+        if (act3Spawned == 0) {
+            act3Spawned = 1;
+            subStep = 0;
+            actDwell = 0;
+            spawnPtr(UID_MARINE, P1, 816, ARENA_C_Y);
+            spawnPtr(UID_MARINE, P1, 1232, ARENA_C_Y);
+        } else if (act3Done == 1) {
+            boxLoc(LOC_SRC, LEFT_X, ARENA_C_Y, 32);
+            if (c1Owner == T.OWNER_P1) GiveUnits(1, T.UID_NYDUS, P1, LOC_SRC, P3);
+            else if (c1Owner == T.OWNER_P3) GiveUnits(1, T.UID_NYDUS, P3, LOC_SRC, P1);
+        }
+        lookAt(CAM_X, ARENA_C_Y);
+    }
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+function updateStage(pairAOk, b1Alive, b2Alive, b2Invinc, c1Owner, c2Owner) {
+    if (t == 1) lookAt(CAM_X, ARENA_A_Y);
+    pairAAlive = pairAOk;
+    curC1Owner = (c1Owner < 12) ? c1Owner : 0;
+    curC2Owner = (c2Owner < 12) ? c2Owner : 0;
+    keepNydusHealthy();
+    pollStageKeys(b1Alive, b2Alive, b2Invinc, c1Owner);
+
+    if (phase == 1) stepAct1();
+    else if (phase == 2) stepAct2(b1Alive, b2Alive, b2Invinc);
+    else if (phase == 3) stepAct3(c1Owner, c2Owner);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, contractOk, 201);
+    SetDeaths(P8, SetTo, phase, 202);
+    SetDeaths(P8, SetTo, act1P1Warped, 203);
+    SetDeaths(P8, SetTo, act1P3Warped, 204);
+    SetDeaths(P8, SetTo, act2P1Warped, 205);
+    SetDeaths(P8, SetTo, act2P1Returned, 206);
+    SetDeaths(P8, SetTo, act2PreInvinc, 207);
+    SetDeaths(P8, SetTo, act2InvincKillOk, 208);
+    SetDeaths(P8, SetTo, act3PreOwnersOk, 209);
+    SetDeaths(P8, SetTo, act3S5OwnerAfterP3, 210);
+    SetDeaths(P8, SetTo, act3S6OwnerAfterP3, 211);
+    SetDeaths(P8, SetTo, act3ReclaimP1Ok, 212);
+    SetDeaths(P8, SetTo, pairAAlive, 213);
+    SetDeaths(P8, SetTo, allActsComplete, 214);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(RNG_SEED), 215);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (phase == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Enemy Cross-Owner Nydus  \x07P1->P3: {}  P3->P1: {}", act1P1Warped, act1P3Warped);
+        printAt(9, "\x04P1 Zerglings enter left P1 Nydus and ambush out of right enemy P3 exit");
+        printAt(10, "\x07[J] P1 <-> P3 Wormhole   \x04[K] Invincible Pierce   [L] Remote Hijack");
+    } else if (phase == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Neutral Invincible Exit  \x07Escaped: {}  Exit Pierced: {}", act2P1Warped, act2InvincKillOk);
+        printAt(9, "\x04P1 escapes one-way into P12 Invincible exit; killing P1 entrance destroys both");
+        printAt(10, "\x04[J] P1 <-> P3 Wormhole   \x07[K] Invincible Pierce   \x04[L] Remote Hijack");
+    } else if (phase == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Remote GiveUnits Hijack  \x07Left Owner: P{}  Right Owner: P{}", curC1Owner + 1, curC2Owner + 1);
+        printAt(9, "\x04Tiny 64x64 GiveUnits on left P1 entrance flips right P12 exit 256px away");
+        printAt(10, "\x04[J] P1 <-> P3 Wormhole   [K] Invincible Pierce   \x07[L] Remote Hijack");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04Right-click left P1 Nydus with Zerglings to raid enemy P3 exit");
+        printAt(9, "\x04Pure map-data links remain active across arenas for live testing");
+        printAt(10, "\x07[J] Arena A (P1<->P3)   \x04[K] Arena B (Crater)   [L] Arena C (Toggle Hijack)");
+    }
+    setcurpl(cp);
+}

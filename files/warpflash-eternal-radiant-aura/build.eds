@@ -1,0 +1,8 @@
+[main]
+input: warpflash-eternal-radiant-aura-base.scx
+output: warpflash-eternal-radiant-aura.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

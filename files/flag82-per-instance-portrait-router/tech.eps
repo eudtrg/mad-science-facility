@@ -1,0 +1,63 @@
+// 깃발 초상화 82 라우터 기반 개체별 19종 초상화 자동 분기와 로컬 전환
+// units.dat[39][uid] = 82를 지정하면 엔진이 CSprite+0x0A(0..11)와 색 초상화 매핑 표(0x58F442)를
+// 선택 및 대사 시점에 직접 조합해 19종 원판 초상화(깃발 12종 + 브루드워 7종)를 즉시 분기한다.
+
+const UNIT_PORTRAIT  = 0x662F88; // units.dat[39] 초상화 번호 표 (u16[228])
+const COLOR_PORT_MAP = 0x58F442; // 플레이어 색 초상화 매핑 표 (u8[8], 값 0..11 엄수)
+const FLAG82_ROUTER  = 82;       // UFlag1 동적 초상화 분기 트리거 값
+
+// 0x58F442 안전 코드 상수 (0 -> 82+slot, 1..11 -> 98+code, 12 이상 금지)
+const CODE_FLAG      = 0;  // 82..89  UFlag1..8 (슬롯 기본 깃발)
+const CODE_DARCHON   = 1;  // 99      Dark Archon
+const CODE_CORSAIR   = 2;  // 100     Corsair
+const CODE_KAKARU    = 3;  // 101     Kakaru
+const CODE_RAGNASAUR = 4;  // 102     Ragnasaur
+const CODE_URSADON   = 5;  // 103     Ursadon
+const CODE_URAJ      = 6;  // 104     Uraj Crystal
+const CODE_KHALIS    = 7;  // 105     Khalis Crystal
+const CODE_FLAG9     = 8;  // 106     UFlag9
+const CODE_FLAG10    = 9;  // 107     UFlag10
+const CODE_FLAG11    = 10; // 108     UFlag11
+const CODE_FLAG12    = 11; // 109     UFlag12
+
+// 대상 유닛 종류의 초상화를 82 라우터로 활성화한다. (전역 units.dat[39] 기록)
+function enableUnitPortraitRouter(uid) {
+    if (uid >= 228) return 0;
+    wwrite(UNIT_PORTRAIT + uid * 2, FLAG82_ROUTER);
+    return 1;
+}
+
+// 개체 스프라이트 색 슬롯(CSprite+0x0A)을 지정한다. (반드시 전 클라이언트 동기 호출)
+// slot 0..7은 0x58F442[slot]을 경유하고, slot 8..11은 UFlag9..12(106..109)로 직결된다.
+function setUnitPortraitSlot(u, slot) {
+    if (u == 0 || slot >= 12) return 0;
+    if (dwread(u + 0x08) == 0 || bread(u + 0x4D) == 0) return 0;
+    const spr = dwread(u + 0x0C);
+    if (spr == 0) return 0;
+    bwrite(spr + 0x0A, slot);
+    return 1;
+}
+
+// 색 슬롯(0..7)의 초상화 코드(0..11)를 기록한다.
+// code >= 12는 초상화 번호 110 이상 경계 초과 크래시를 유발하므로 반드시 차단한다.
+function setSlotPortraitCode(slot, code) {
+    if (slot >= 8 || code >= 12) return 0;
+    bwrite(COLOR_PORT_MAP + slot, code);
+    return 1;
+}
+
+// 로컬 클라이언트 플레이어 번호(getuserplayerid)에 따라 슬롯 초상화 코드를 비대칭 지정한다.
+// 0x58F442는 초상화 패널과 종료 스코어 막대 색만 읽으므로 로컬 분기 시 디싱크가 없다.
+function setLocalSlotPortraitCode(slot, targetPlayer, codeIfMatch, codeIfOther) {
+    if (getuserplayerid() == targetPlayer) {
+        return setSlotPortraitCode(slot, codeIfMatch);
+    }
+    return setSlotPortraitCode(slot, codeIfOther);
+}
+
+// 게임 종료 전 스코어 화면 막대 색 보존을 위해 0x58F442[0..7]을 기본값(0)으로 복원한다.
+function resetSlotPortraitMap() {
+    for (var s = 0; s < 8; s++) {
+        bwrite(COLOR_PORT_MAP + s, 0);
+    }
+}

@@ -1,0 +1,106 @@
+// minimap-ghost-and-spy: firstPlayerUnit[0..11] 목록 분리·센티널 이식·안전 복원 라이브러리
+// 논리 소유자(CUnit+0x4C)는 유지한 채 플레이어 유닛 연결 목록(+0x68/+0x6C)만 조작한다.
+
+// 유닛 표·플레이어 유닛 목록 주소
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const FIRST_PLAYER_UNIT = 0x6283F8;
+const FLAG_INVINCIBLE = 0x04000000;
+
+// 살아 있는 유효 CUnit 포인터인지 검사
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 대상 유닛이 특정 플레이어의 목록(firstPlayerUnit[player])에 들어 있는지 검사
+function isInPlayerList(u, player) {
+    if (u < CUNIT_BASE || u >= CUNIT_END || player >= 12) return 0;
+    var cur = dwread(FIRST_PLAYER_UNIT + player * 4);
+    var steps = 0;
+    while (cur != 0 && steps < 1700) {
+        if (cur == u) return 1;
+        cur = dwread(cur + 0x6C);
+        steps += 1;
+    }
+    return 0;
+}
+
+// 어느 플레이어 목록에도 속하지 않은 레이더 고스트 상태인지 검사
+function isUnlinked(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (dwread(u + 0x68) != 0 || dwread(u + 0x6C) != 0) return 0;
+    for (var q = 0; q < 12; q++) {
+        if (dwread(FIRST_PLAYER_UNIT + q * 4) == u) return 0;
+    }
+    return 1;
+}
+
+// 이식 기준점으로 쓸 무적 센티널이 유효하고 자기 소유 목록에 연결되어 있는지 검사
+function isValidSentinel(sent) {
+    if (isAliveUnit(sent) == 0) return 0;
+    if ((dwread(sent + 0xDC) & FLAG_INVINCIBLE) == 0) return 0;
+    const owner = bread(sent + 0x4C);
+    if (owner >= 12) return 0;
+    return isInPlayerList(sent, owner);
+}
+
+// 레이더 고스트: u를 현재 연결된 플레이어 목록에서 안전 분리 (미니맵 소멸 + 글로벌 KillUnit 면역)
+function unlinkFromPlayerList(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const p = bread(u + 0x4C);
+    if (p >= 12) return 0;
+    const prev = dwread(u + 0x68);
+    const next = dwread(u + 0x6C);
+    if (prev != 0) {
+        dwwrite(prev + 0x6C, next);
+    } else {
+        var wasHead = 0;
+        for (var q = 0; q < 12; q++) {
+            if (dwread(FIRST_PLAYER_UNIT + q * 4) == u) {
+                dwwrite(FIRST_PLAYER_UNIT + q * 4, next);
+                wasHead = 1;
+            }
+        }
+        if (wasHead == 0 && next == 0) return 0;
+    }
+    if (next != 0) dwwrite(next + 0x68, prev);
+    dwwrite(u + 0x68, 0);
+    dwwrite(u + 0x6C, 0);
+    return 1;
+}
+
+// 미니맵 스파이: 무적 센티널(sent) 바로 뒤에 u를 이식 (u+0x68 == sent != 0 보장)
+function spliceBehindSentinel(sent, u) {
+    if (sent == u) return 0;
+    if (isAliveUnit(u) == 0) return 0;
+    if (isValidSentinel(sent) == 0) return 0;
+    if (bread(u + 0x4C) >= 12) return 0;
+    unlinkFromPlayerList(u);
+    const oldNext = dwread(sent + 0x6C);
+    dwwrite(u + 0x68, sent);
+    dwwrite(u + 0x6C, oldNext);
+    if (oldNext != 0) dwwrite(oldNext + 0x68, u);
+    dwwrite(sent + 0x6C, u);
+    return 1;
+}
+
+// 안전 복원: 분리·이식된 u를 논리 소유자(CUnit+0x4C)의 원래 목록 머리에 재삽입
+function restoreOriginalList(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const p = bread(u + 0x4C);
+    if (p >= 12) return 0;
+    if (isInPlayerList(u, p) == 1) return 0;
+    unlinkFromPlayerList(u);
+    const headAddr = FIRST_PLAYER_UNIT + p * 4;
+    const oldHead = dwread(headAddr);
+    dwwrite(u + 0x68, 0);
+    dwwrite(u + 0x6C, oldHead);
+    if (oldHead != 0) dwwrite(oldHead + 0x68, u);
+    dwwrite(headAddr, u);
+    return 1;
+}

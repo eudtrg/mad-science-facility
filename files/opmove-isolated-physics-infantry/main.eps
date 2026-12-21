@@ -1,0 +1,23 @@
+// opmove-isolated-physics-infantry:
+// 0틱 생성 브래킷으로 차체(23)와 보병 스킨 보조유닛(24)을 한 쌍으로 생성하고 즉시 DAT를 복원한다.
+// 생성 이후 매 프레임 트리거 루프 없이 MoveControl=0 가속, 관성, 제동과 32방향 보행이 동작한다.
+// 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOriginals();
+    T.applyProfile(T.DEFAULT_HALT);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

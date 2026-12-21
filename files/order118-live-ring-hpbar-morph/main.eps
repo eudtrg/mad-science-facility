@@ -1,0 +1,45 @@
+// Order 118 상태 2 실시간 선택원과 체력바 크기 변형 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const SPR_TEMPLE    = 497; // 젤나가 사원 (특대 선택원 9, 체력바 150px)
+const SPR_COMMAND   = 252; // 커맨드센터 (대형 선택원 8, 체력바 110px)
+const SPR_ZERGLING  = 159; // 저글링 (극소형 선택원 0, 체력바 19px)
+const SPR_INTERCEPT = 193; // 인터셉터 (극소형 선택원 0, 체력바 19px)
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 150프레임 타이머 재분배 보정과 flingy.dat 원복을 매 프레임 처리한다.
+    T.pollMorphRings();
+
+    // [J] 좌측 주연 3기에 보스급 초대형 선택원과 체력바(150px / 110px)를 적용한다.
+    if (S.pressedGiantRing() == 1) {
+        T.morphRing(S.heroMar, SPR_TEMPLE);
+        T.morphRing(S.heroUlt, SPR_COMMAND);
+        T.morphRing(S.heroBc,  SPR_TEMPLE);
+    }
+
+    // [K] 좌측 주연 3기에 극소형 미니 선택원과 체력바(19px)를 적용한다.
+    if (S.pressedMiniRing() == 1) {
+        T.morphRing(S.heroMar, SPR_ZERGLING);
+        T.morphRing(S.heroUlt, SPR_ZERGLING);
+        T.morphRing(S.heroBc,  SPR_INTERCEPT);
+    }
+
+    // [L] 좌측 주연 3기의 선택원과 체력바를 원판 크기로 복원한다.
+    if (S.pressedResetRing() == 1) {
+        T.resetRing(S.heroMar);
+        T.resetRing(S.heroUlt);
+        T.resetRing(S.heroBc);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

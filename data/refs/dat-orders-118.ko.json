@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-118","table":"orders","index":118,"name":"Unburrow","does":"땅 위로 나오는 동작을 하고 보조 오더를 Nothing 2 (Normal)(23)으로 바꿈. 동작이 끝나면 잠복 · 은폐가 풀림","ends":"동작이 끝나면 다음 오더로 넘어감","runs":"9프레임마다"}

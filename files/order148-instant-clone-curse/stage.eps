@@ -1,0 +1,799 @@
+// order148-instant-clone-curse: 무대 배치, 키 입력, 리버 스캐럽 장전, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const FIRST_UNIT    = 0x628430; // 활성 유닛 연결 리스트 머리 포인터
+const NEXT_UNIT     = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const TECH_SC_AVAIL = 0x58CE24; // P1 SC 기술 사용 가능 표
+const TECH_SC_RES   = 0x58CF44; // P1 SC 기술 연구 완료 표
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀, 그리드 단축키 및 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnTank(owner, x, y) {
+    var u = spawnPtr(5, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 6) u = dwread(u + 0x70);
+    return u;
+}
+
+function spawnSiegeTank(owner, x, y) {
+    var u = spawnPtr(30, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 31) u = dwread(u + 0x70);
+    return u;
+}
+
+function spawnVessel(owner, x, y) {
+    var u = spawnPtr(9, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 10) u = dwread(u + 0x70);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 좌측 [J]: 시즈모드 탱크(804, 936 -> 100, 135) + 리버 5스캐럽(804, 1036 -> 100, 235)
+// 중앙 [K]: 적 배틀크루저(1044, 924 -> 340, 123) vs 아군 마린(988, 1036 -> 284, 235)
+// 우측 [L]: 베슬(1172, 924 -> 468, 123) + 보스1 배틀(1244, 924 -> 540, 123)
+//           스테이시스 무적 아콘(1172, 1036 -> 468, 235) + 무적 울트라 보스2(1248, 1036 -> 544, 235)
+const CAM_X         = 1024;
+const CAM_Y         = 992;
+const TANK_X        = 804;
+const TANK_Y        = 936;
+const REAVER_X      = 804;
+const REAVER_Y      = 1036;
+const ENEMY_BC_X    = 1044;
+const ENEMY_BC_Y    = 924;
+const HERO_MAR_X    = 988;
+const HERO_MAR_Y    = 1036;
+const VES_X         = 1172;
+const VES_Y         = 924;
+const BOSS1_X       = 1244;
+const BOSS1_Y       = 924;
+const BOSS_STASIS_X = 1172;
+const BOSS_STASIS_Y = 1036;
+const BOSS2_X       = 1248;
+const BOSS2_Y       = 1036;
+
+var t = 0;
+
+// main.eps에서 참조하는 핵심 유닛 포인터
+var heroTank   = 0;
+var heroReaver = 0;
+var heroMar    = 0;
+var enemyBc    = 0;
+var helperVes  = 0;
+var helperArb  = 0;
+var boss1      = 0;
+var bossStasis = 0;
+var boss2      = 0;
+
+// 우측 보스 저주 및 리스폰 상태
+var rightCurseFired    = 0;
+var boss1CastDelay     = 0;
+var boss1MatrixPending = 0;
+
+// 실시간 환영 집계 캐시 (HUD 및 P8 관측 공용)
+var obsTankHallu   = 0;
+var obsReaverHallu = 0;
+var obsReavScarabs = 0;
+var obsBcHallu     = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase        = 0;
+var stWait         = 0;
+var stGuardMask    = 0;
+var stHangarMask   = 0;
+var stLoopCount    = 0;
+var stLoopHallu    = 0;
+var stDone         = 0;
+
+var stTank         = 0;
+var stMar          = 0;
+var stInv          = 0;
+var stPylon        = 0;
+var stCarr         = 0;
+var stCancel       = 0;
+var stClear        = 0;
+var stClearOk      = 0;
+var stVes          = 0;
+var stStasTgt      = 0;
+var stArb          = 0;
+var stStasCursed   = 0;
+var stKillCast     = 0;
+var stKillRc       = 0;
+
+var stReav         = 0;
+var stDrop         = 0;
+var stPass         = 0;
+var stPassFired    = 0;
+
+var stLoopMar      = 0;
+var stLoopPylon    = 0;
+var stLoopRound    = 0;
+var stLoopStep     = 0;
+var stLoopPostWait = 0;
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function keepHpAtLeast(u, minHpPts) {
+    if (isAlive(u) == 0) return;
+    const minRaw = minHpPts * 256;
+    if (dwread(u + 0x08) < minRaw) dwwrite(u + 0x08, minRaw);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function castMatrixOrder(ves, tgt) {
+    if (isAlive(ves) == 0 || isAlive(tgt) == 0) return;
+    wwrite(ves + 0xA2, 200 * 256);
+    wwrite(ves + 0x58, wread(tgt + 0x28));
+    wwrite(ves + 0x5A, wread(tgt + 0x2A));
+    dwwrite(ves + 0x5C, tgt);
+    bwrite(ves + 0x4E, 0);
+    bwrite(ves + 0x54, 0);
+    bwrite(ves + 0x85, 0);
+    bwrite(ves + 0x4D, 141);
+}
+
+function castStasisOrder(arb, tx, ty) {
+    if (isAlive(arb) == 0) return;
+    wwrite(arb + 0xA2, 200 * 256);
+    wwrite(arb + 0x58, tx);
+    wwrite(arb + 0x5A, ty);
+    dwwrite(arb + 0x5C, 0);
+    bwrite(arb + 0x4E, 0);
+    bwrite(arb + 0x54, 0);
+    bwrite(arb + 0x85, 0);
+    bwrite(arb + 0x4D, 147);
+}
+
+function boardTransport(u, tr) {
+    if (isAlive(u) == 0 || isAlive(tr) == 0) return;
+    if ((dwread(u + 0xDC) & 0x60) == 0x40) return;
+    wwrite(u + 0x58, wread(tr + 0x28));
+    wwrite(u + 0x5A, wread(tr + 0x2A));
+    dwwrite(u + 0x5C, tr);
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 92);
+}
+
+function isStasisInvincible(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x119) > 0 && (dwread(u + 0xDC) & 0x04000000) != 0) return 1;
+    return 0;
+}
+
+function clearCombatUnits() {
+    RemoveUnit(0,   P1);
+    RemoveUnit(5,   P1);
+    RemoveUnit(9,   P1);
+    RemoveUnit(11,  P1);
+    RemoveUnit(12,  P1);
+    RemoveUnit(30,  P1);
+    RemoveUnit(71,  P1);
+    RemoveUnit(72,  P1);
+    RemoveUnit(83,  P1);
+    RemoveUnit(156, P1);
+
+    RemoveUnit(0,   P2);
+    RemoveUnit(12,  P2);
+    RemoveUnit(39,  P2);
+    RemoveUnit(68,  P2);
+    RemoveUnit(156, P2);
+}
+
+function spawnRightBosses() {
+    rightCurseFired    = 0;
+    boss1CastDelay     = 0;
+    boss1MatrixPending = 0;
+
+    // 우측 상단: 풀체력(500) 배틀크루저 보스 #1 (0피해 디펜시브 매트릭스 저주 즉사 대상)
+    boss1 = spawnPtr(12, P2, BOSS1_X, BOSS1_Y);
+    holdUnit(boss1);
+
+    // 우측 하단 좌: 아콘(68) -> 임시 아비터가 스테이시스 필드로 얼려 무적(+0xDC) 상태 확정
+    bossStasis = spawnPtr(68, P2, BOSS_STASIS_X, BOSS_STASIS_Y);
+    holdUnit(bossStasis);
+
+    bwrite(TECH_SC_AVAIL + 22, 1);
+    bwrite(TECH_SC_RES   + 22, 1);
+    helperArb = spawnPtr(71, P1, BOSS_STASIS_X, BOSS_STASIS_Y - 40);
+    if (isAlive(helperArb) == 1) {
+        boxLoc($L("Location 1"), BOSS_STASIS_X, BOSS_STASIS_Y - 40, 16);
+        SetInvincibility(Enable, 71, P1, $L("Location 1"));
+        castStasisOrder(helperArb, BOSS_STASIS_X, BOSS_STASIS_Y);
+    }
+
+    // 우측 하단 우: 무적 울트라리스크 보스 #2 (제거 타이머 24프레임 무적 관통 처형 대상)
+    boss2 = spawnPtr(39, P2, BOSS2_X, BOSS2_Y);
+    if (isAlive(boss2) == 1) {
+        boxLoc($L("Location 1"), BOSS2_X, BOSS2_Y, 16);
+        SetInvincibility(Enable, 39, P2, $L("Location 1"));
+        holdUnit(boss2);
+    }
+}
+
+function scanDemoClones() {
+    var tCnt = 0;
+    var rCnt = 0;
+    var rScr = 0;
+    var bCnt = 0;
+
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        if (isAlive(u) == 1 && bread(u + 0x4C) == 0 && (dwread(u + 0xDC) & 0x40000000) != 0) {
+            const uid = wread(u + 0x64);
+            if (uid == 30) {
+                if (dwread(u + 0x70) != 0) tCnt += 1;
+            } else if (uid == 83) {
+                rCnt += 1;
+                rScr += bread(u + 0xC8) + bread(u + 0xC9);
+            } else if (uid == 12) {
+                bCnt += 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+
+    obsTankHallu   = tCnt;
+    obsReaverHallu = rCnt;
+    obsReavScarabs = rScr;
+    obsBcHallu     = bCnt;
+}
+
+function countP1MarineHallus() {
+    var cnt = 0;
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        if (isAlive(u) == 1 && bread(u + 0x4C) == 0 && wread(u + 0x64) == 0
+            && (dwread(u + 0xDC) & 0x40000000) != 0) {
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // P1 디펜시브 매트릭스 해금 (할루시네이션 기술은 의도적으로 미해금 유지)
+    bwrite(TECH_SC_AVAIL + 6, 1);
+    bwrite(TECH_SC_RES   + 6, 1);
+    bwrite(TECH_SC_AVAIL + 20, 0);
+    bwrite(TECH_SC_RES   + 20, 0);
+
+    // 좌측 [J]: P1 시즈모드 탱크(30) + P1 리버(83, 스캐럽 5발 사전 장전)
+    heroTank = spawnSiegeTank(P1, TANK_X, TANK_Y);
+    if (isAlive(heroTank) == 1) wwrite(heroTank + 0xA2, 0);
+
+    heroReaver = spawnPtr(83, P1, REAVER_X, REAVER_Y);
+    if (isAlive(heroReaver) == 1) {
+        wwrite(heroReaver + 0xA2, 0);
+        boxLoc($L("Location 1"), REAVER_X, REAVER_Y, 24);
+        ModifyUnitHangarCount(5, 1, "Protoss Reaver", P1, $L("Location 1"));
+        holdUnit(heroReaver);
+    }
+
+    // 중앙 [K]: P2 적 배틀크루저(12) vs P1 마린(0, 에너지 0)
+    enemyBc = spawnPtr(12, P2, ENEMY_BC_X, ENEMY_BC_Y);
+    holdUnit(enemyBc);
+
+    heroMar = spawnPtr(0, P1, HERO_MAR_X, HERO_MAR_Y);
+    if (isAlive(heroMar) == 1) {
+        wwrite(heroMar + 0xA2, 0);
+        holdUnit(heroMar);
+    }
+
+    // 우측 [L]: P1 무적 사이언스 베슬(9) + 보스 3종
+    helperVes = spawnVessel(P1, VES_X, VES_Y);
+    if (isAlive(helperVes) == 1) {
+        boxLoc($L("Location 1"), VES_X, VES_Y, 16);
+        SetInvincibility(Enable, 9, P1, $L("Location 1"));
+        holdUnit(helperVes);
+    }
+    spawnRightBosses();
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedSelfClone() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedEnemyClone() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedCurseExecute() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function rightBossesReady() {
+    if (rightCurseFired != 0) return 0;
+    if (isAlive(boss1) == 0 || isAlive(boss2) == 0) return 0;
+    if (isStasisInvincible(bossStasis) == 0) return 0;
+    return 1;
+}
+
+function rightBossesAllDead() {
+    if (isAlive(boss1) == 0 && isAlive(bossStasis) == 0 && isAlive(boss2) == 0) return 1;
+    return 0;
+}
+
+function castMatrixOnBoss1() {
+    rightCurseFired = 1;
+    boss1CastDelay  = 10; // 저주 적용 후 10틱 뒤 0피해 디펜시브 매트릭스 시전으로 1-2-3 연쇄 폭발 분리
+}
+
+function respawnRightAndClearClones() {
+    // 기존 P1 환영만 제거 타이머(1틱)로 정리해 원판 파란 소멸 연출과 함께 무대를 초기화한다.
+    var u = dwread(FIRST_UNIT);
+    var guard = 0;
+    while (u != 0 && guard < 200) {
+        if (isAlive(u) == 1 && bread(u + 0x4C) == 0 && (dwread(u + 0xDC) & 0x40000000) != 0) {
+            T.applyDoomTimer(u, 1);
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    if (helperArb != 0) {
+        RemoveUnit(71, P1);
+        helperArb = 0;
+    }
+    spawnRightBosses();
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stWait += 1;
+
+    // 스트레스 0: 가드 차단(포탑 보조유닛, 생산 보조오더 38/63, 무적/건물/인터셉터/NULL),
+    //             제거타이머 0 취소, 저주 해제 매트릭스 생존, 건물/무적 관통, 스테이시스 관통, 시전 직후 KillUnit 안전
+    if (stPhase == 0) {
+        if (stWait == 1) {
+            clearCombatUnits();
+            heroTank   = 0;
+            heroReaver = 0;
+            heroMar    = 0;
+            enemyBc    = 0;
+            helperVes  = 0;
+            helperArb  = 0;
+            boss1      = 0;
+            bossStasis = 0;
+            boss2      = 0;
+            bwrite(TECH_SC_AVAIL + 6,  1);
+            bwrite(TECH_SC_RES   + 6,  1);
+            bwrite(TECH_SC_AVAIL + 22, 1);
+            bwrite(TECH_SC_RES   + 22, 1);
+        } else if (stWait == 3) {
+            stTank  = spawnTank(P1, 860, 940);
+            stMar   = spawnPtr(0,   P1, 920, 940);
+            stInv   = spawnPtr(0,   P1, 960, 940);
+            boxLoc($L("Location 1"), 960, 940, 12);
+            SetInvincibility(Enable, 0, P1, $L("Location 1"));
+            stPylon = spawnPtr(156, P1, 1020, 940);
+
+            stCarr  = spawnPtr(72,  P1, 860, 1020);
+            boxLoc($L("Location 1"), 860, 1020, 24);
+            ModifyUnitHangarCount(4, 1, "Protoss Carrier", P1, $L("Location 1"));
+
+            stCancel   = spawnPtr(0, P1, 920,  1020);
+            stClear    = spawnPtr(0, P1, 980,  1020);
+            stVes      = spawnVessel(P1, 980,  980);
+            stKillCast = spawnPtr(0, P1, 1060, 1020);
+
+            stStasTgt  = spawnPtr(12, P2, 1260, 940);
+            holdUnit(stStasTgt);
+            stArb      = spawnPtr(71, P1, 1260, 1000);
+            if (isAlive(stArb) == 1) {
+                boxLoc($L("Location 1"), 1260, 1000, 16);
+                SetInvincibility(Enable, 71, P1, $L("Location 1"));
+                castStasisOrder(stArb, 1260, 940);
+            }
+        } else if (stWait == 5) {
+            // Bit 1: 단독 포탑 보조유닛(6) 분신/저주 4중 차단
+            const sub = dwread(stTank + 0x70);
+            if (sub != 0 && wread(sub + 0x64) == 6
+                && T.applyDoomTimer(sub, 1) == 0
+                && T.applySpellFragilityCurse(sub) == 0
+                && T.castInstantClone(stMar, sub) == 0
+                && T.castInstantClone(sub, stMar) == 0) {
+                stGuardMask |= 1;
+            }
+
+            // Bit 2: 생산 진행 보조 오더(38/63) 덮어쓰기 고아화 차단
+            bwrite(stPylon + 0xA6, 38);
+            const r38 = T.applySpellFragilityCurse(stPylon);
+            bwrite(stPylon + 0xA6, 63);
+            const r63 = T.applySpellFragilityCurse(stPylon);
+            bwrite(stPylon + 0xA6, 23);
+            if (r38 == 0 && r63 == 0 && bread(stPylon + 0xA6) == 23) {
+                stGuardMask |= 2;
+            }
+
+            // Bit 4: 무적, 건물, 인터셉터(73), NULL 대상 분신 차단
+            const stInt = dwread(stCarr + 0xC0);
+            if (stInt != 0 && wread(stInt + 0x64) == 73
+                && T.castInstantClone(stMar, stInv) == 0
+                && T.castInstantClone(stMar, stPylon) == 0
+                && T.castInstantClone(stMar, stInt) == 0
+                && T.castInstantClone(0, stMar) == 0
+                && T.applyDoomTimer(0, 1) == 0) {
+                stGuardMask |= 4;
+            }
+
+            // Bit 8 준비: 제거 타이머 10틱 설정 후 3틱 뒤 0 직기록 취소
+            T.applyDoomTimer(stCancel, 10);
+
+            // Bit 16 준비: 저주 부여 후 clearSpellFragilityCurse 해제 -> 매트릭스 생존 확인
+            const c1 = T.applySpellFragilityCurse(stClear);
+            const c2 = T.clearSpellFragilityCurse(stClear);
+            if (c1 == 1 && c2 == 1 && bread(stClear + 0xA6) == 23) {
+                stClearOk = 1;
+                castMatrixOrder(stVes, stClear);
+            }
+
+            // Bit 32 준비: 건물 + 무적 개체 제거 타이머 1틱 관통 처형
+            T.applyDoomTimer(stPylon, 1);
+            T.applyDoomTimer(stInv,   1);
+
+            // Bit 128 준비: 자가분신 호출 같은 틱 KillUnit 무크래시
+            boxLoc($L("Location 1"), wread(stKillCast + 0x28), wread(stKillCast + 0x2A), 16);
+            stKillRc = T.castSelfClone(stKillCast);
+            KillUnitAt(1, 0, $L("Location 1"), P1);
+        } else if (stWait == 8) {
+            if (isAlive(stCancel) == 1 && wread(stCancel + 0x110) > 0) {
+                T.applyDoomTimer(stCancel, 0);
+            }
+            if (isAlive(stPylon) == 0 && isAlive(stInv) == 0) {
+                stGuardMask |= 32;
+            }
+            if (stKillRc == 1 && isAlive(stKillCast) == 0 && T.canInstantClone(stKillCast, stKillCast) == 0) {
+                stGuardMask |= 128;
+            }
+        }
+
+        if (stWait >= 6 && stWait <= 26) {
+            if (stClearOk == 1 && isAlive(stClear) == 1 && wread(stClear + 0x112) == 0
+                && isAlive(stVes) == 1 && bread(stVes + 0x4D) != 141) {
+                castMatrixOrder(stVes, stClear);
+            }
+            if (stStasCursed == 0 && isAlive(stStasTgt) == 1) {
+                if (isStasisInvincible(stStasTgt) == 1) {
+                    if (T.applySpellFragilityCurse(stStasTgt) == 1) stStasCursed = 1;
+                } else if (isAlive(stArb) == 1 && bread(stArb + 0x4D) != 147) {
+                    castStasisOrder(stArb, 1260, 940);
+                }
+            }
+        }
+
+        if (stWait == 28) {
+            if (isAlive(stCancel) == 1 && wread(stCancel + 0x110) == 0) stGuardMask |= 8;
+            if (stClearOk == 1 && isAlive(stClear) == 1 && wread(stClear + 0x112) > 0) stGuardMask |= 16;
+            if (stStasCursed == 1 && isAlive(stStasTgt) == 0) stGuardMask |= 64;
+            stPhase = 1;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 1: 리버 재귀 스캐럽 복제(10기) vs 캐리어 0 인터셉터 대조 + 수송선 탑승객 숨김 관통 처형
+    if (stPhase == 1) {
+        if (stWait == 1) {
+            clearCombatUnits();
+            stPassFired = 0;
+        } else if (stWait == 3) {
+            stReav = spawnPtr(83, P1, 860, 960);
+            boxLoc($L("Location 1"), 860, 960, 24);
+            ModifyUnitHangarCount(5, 1, "Protoss Reaver", P1, $L("Location 1"));
+
+            stCarr = spawnPtr(72, P1, 1020, 960);
+            boxLoc($L("Location 1"), 1020, 960, 24);
+            ModifyUnitHangarCount(4, 1, "Protoss Carrier", P1, $L("Location 1"));
+
+            stDrop = spawnPtr(11, P1, 1180, 960);
+            stPass = spawnPtr(0,  P1, 1180, 968);
+        } else if (stWait == 5) {
+            T.castSelfClone(stReav);
+            T.castSelfClone(stCarr);
+            boardTransport(stPass, stDrop);
+        } else if (stWait == 10) {
+            var rCnt = 0;
+            var rScr = 0;
+            var cCnt = 0;
+            var cInt = 0;
+            var u = dwread(FIRST_UNIT);
+            var guard = 0;
+            while (u != 0 && guard < 200) {
+                if (isAlive(u) == 1 && bread(u + 0x4C) == 0 && (dwread(u + 0xDC) & 0x40000000) != 0) {
+                    const uid = wread(u + 0x64);
+                    if (uid == 83) {
+                        rCnt += 1;
+                        rScr += bread(u + 0xC8) + bread(u + 0xC9);
+                    } else if (uid == 72) {
+                        cCnt += 1;
+                        cInt += bread(u + 0xC8) + bread(u + 0xC9);
+                    }
+                }
+                u = dwread(u + 0x04);
+                guard += 1;
+            }
+            if (rCnt == 2 && rScr == 10) stHangarMask |= 1;
+            if (cCnt == 2 && cInt == 0)  stHangarMask |= 2;
+        }
+
+        if (stWait >= 6 && stWait <= 52) {
+            if (stPassFired == 0) {
+                if (isAlive(stPass) == 1 && (dwread(stPass + 0xDC) & 0x60) == 0x40) {
+                    if (T.applySpellFragilityCurse(stPass) == 0) stHangarMask |= 4;
+                    T.applyDoomTimer(stPass, 1);
+                    stPassFired = stWait;
+                } else if (isAlive(stPass) == 1 && bread(stPass + 0x4D) != 92) {
+                    boardTransport(stPass, stDrop);
+                }
+            } else if (stWait >= stPassFired + 4 && stWait >= 12) {
+                if (isAlive(stPass) == 0 && isAlive(stDrop) == 1) stHangarMask |= 8;
+                stPhase = 2;
+                stWait  = 0;
+                return;
+            }
+        }
+        if (stWait >= 54) {
+            stPhase = 2;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 공격 중(nobrkcode | attackLock) 마린 10회 연속 자가분신 무크래시 + 무한 분신 루프 없음 확인
+    if (stPhase == 2) {
+        if (stWait == 1) {
+            clearCombatUnits();
+            stLoopRound    = 0;
+            stLoopStep     = 0;
+            stLoopCount    = 0;
+            stLoopHallu    = 0;
+            stLoopPostWait = 0;
+        } else if (stWait == 3) {
+            stLoopMar   = spawnPtr(0,   P1, 960,  960);
+            if (isAlive(stLoopMar) == 1) wwrite(stLoopMar + 0xA2, 0);
+            stLoopPylon = spawnPtr(156, P2, 1024, 960);
+            attackTarget(stLoopMar, stLoopPylon);
+        } else if (stWait >= 5) {
+            keepHpAtLeast(stLoopPylon, 250);
+            if (stLoopRound < 10) {
+                if (stLoopStep == 0) {
+                    if (isAlive(stLoopMar) == 1) {
+                        dwwrite(stLoopMar + 0xDC, dwread(stLoopMar + 0xDC) | 0x3000);
+                        T.castSelfClone(stLoopMar);
+                    }
+                    stLoopStep = 1;
+                } else if (stLoopStep == 1) {
+                    stLoopStep = 2;
+                } else {
+                    if (isAlive(stLoopMar) == 1 && bread(stLoopMar + 0x4D) != 148 && wread(stLoopMar + 0xA2) == 0) {
+                        stLoopCount += 1;
+                    }
+                    stLoopRound += 1;
+                    stLoopStep   = 0;
+                }
+            } else {
+                stLoopPostWait += 1;
+                if (stLoopPostWait == 15) {
+                    stLoopHallu = countP1MarineHallus();
+                    stDone      = 1;
+                    stPhase     = 3;
+                }
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    // 임시 아비터가 우측 보스 아콘을 스테이시스로 얼리면 즉시 퇴장
+    if (helperArb != 0) {
+        if (isStasisInvincible(bossStasis) == 1) {
+            RemoveUnit(71, P1);
+            helperArb = 0;
+            bwrite(TECH_SC_AVAIL + 22, 0);
+            bwrite(TECH_SC_RES   + 22, 0);
+        } else if (isAlive(helperArb) == 1 && bread(helperArb + 0x4D) != 147) {
+            castStasisOrder(helperArb, BOSS_STASIS_X, BOSS_STASIS_Y);
+        }
+    }
+
+    // [L] 직후 6틱 지연 뒤 베슬이 0피해 디펜시브 매트릭스 시전
+    if (boss1CastDelay > 0) {
+        boss1CastDelay -= 1;
+        if (boss1CastDelay == 0) {
+            boss1MatrixPending = 1;
+            castMatrixOrder(helperVes, boss1);
+        }
+    }
+    if (boss1MatrixPending == 1) {
+        if (isAlive(boss1) == 0) {
+            boss1MatrixPending = 0;
+        } else if (isAlive(helperVes) == 1 && bread(helperVes + 0x4D) != 141) {
+            castMatrixOrder(helperVes, boss1);
+        }
+    }
+
+    // 중앙 대치 유지: 마린과 적 배틀크루저 생존 보전 및 오더 복귀 정리
+    keepHpAtLeast(heroMar, 40);
+    keepHpAtLeast(enemyBc, 500);
+    keepHpAtLeast(boss1,   500);
+    if (isAlive(heroMar) == 1) {
+        const mOrd = bread(heroMar + 0x4D);
+        if (mOrd == 2 || mOrd == 3) holdUnit(heroMar);
+    }
+    if (isAlive(heroReaver) == 1) {
+        const rOrd = bread(heroReaver + 0x4D);
+        if (rOrd == 2 || rOrd == 3) holdUnit(heroReaver);
+    }
+
+    scanDemoClones();
+}
+
+function observe() {
+    const marE = (isAlive(heroMar) == 1) ? wread(heroMar + 0xA2) : 99999;
+    const b1A  = isAlive(boss1);
+    const b1S  = (b1A == 1) ? bread(boss1 + 0xA6) : 0;
+
+    var bStState = 0;
+    if (isAlive(bossStasis) == 1) {
+        if (isStasisInvincible(bossStasis) == 1) bStState = 2;
+        else bStState = 1;
+    }
+
+    var b2State = 0;
+    if (isAlive(boss2) == 1) {
+        if ((dwread(boss2 + 0xDC) & 0x04000000) != 0) b2State = 2;
+        else b2State = 1;
+    }
+    const b2Tm = (isAlive(boss2) == 1) ? wread(boss2 + 0x110) : 0;
+
+    SetDeaths(P8, SetTo, t,              200);
+    SetDeaths(P8, SetTo, obsTankHallu,   201);
+    SetDeaths(P8, SetTo, obsReaverHallu, 202);
+    SetDeaths(P8, SetTo, obsReavScarabs, 203);
+    SetDeaths(P8, SetTo, obsBcHallu,     204);
+    SetDeaths(P8, SetTo, marE,           205);
+    SetDeaths(P8, SetTo, b1A,            206);
+    SetDeaths(P8, SetTo, b1S,            207);
+    SetDeaths(P8, SetTo, bStState,       208);
+    SetDeaths(P8, SetTo, b2State,        209);
+    SetDeaths(P8, SetTo, b2Tm,           210);
+    SetDeaths(P8, SetTo, stGuardMask,    211);
+    SetDeaths(P8, SetTo, stHangarMask,   212);
+    SetDeaths(P8, SetTo, stLoopCount,    213);
+    SetDeaths(P8, SetTo, stLoopHallu,    214);
+    SetDeaths(P8, SetTo, stDone,         215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const bAlive = isAlive(boss1) + isAlive(bossStasis) + isAlive(boss2);
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (bAlive == 3) {
+            eprintf("\x03Clones \x04Tank {}  Reaver {} ({} Scarab)  Ally BC {}  |  \x03Bosses \x043/3", obsTankHallu, obsReaverHallu, obsReavScarabs, obsBcHallu);
+        } else if (bAlive == 0) {
+            eprintf("\x03Clones \x04Tank {}  Reaver {} ({} Scarab)  Ally BC {}  |  \x07Executed 3/3", obsTankHallu, obsReaverHallu, obsReavScarabs, obsBcHallu);
+        } else {
+            eprintf("\x03Clones \x04Tank {}  Reaver {} ({} Scarab)  Ally BC {}  |  \x07Bosses {}/3", obsTankHallu, obsReaverHallu, obsReavScarabs, obsBcHallu, bAlive);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Self Clone (1t)\x04   [K] Clone Enemy BC   [L] Curse Kill / Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Self Clone (1t)   \x07[K] Clone Enemy BC\x04   [L] Curse Kill / Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Self Clone (1t)   [K] Clone Enemy BC   \x07[L] Curse Kill / Reset");
+        else                        printAt(10, "\x04[J] Self Clone (1t)   [K] Clone Enemy BC   [L] Curse Kill / Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

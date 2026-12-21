@@ -1,0 +1,40 @@
+// Order 148 즉발 분신술과 보조 오더 149 및 제거 타이머 저주 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 연구와 하이템플러 없이 시즈모드 탱크(포탑 포함)와 리버(스캐럽 동반)를 1틱 자가 분신한다.
+    if (S.pressedSelfClone() == 1) {
+        T.castSelfClone(S.heroTank);
+        T.castSelfClone(S.heroReaver);
+    }
+
+    // [K] 에너지 0인 아군 마린이 적 배틀크루저를 복제해 아군 배틀크루저 환영 2기를 소환한다.
+    if (S.pressedEnemyClone() == 1) {
+        T.castInstantClone(S.heroMar, S.enemyBc);
+    }
+
+    // [L] 우측 보스 3종에 0피해 매트릭스 즉사, 스테이시스 무적 관통, 1초 제거 타이머를 적용한다.
+    //     전원 처형 후 다시 [L]을 누르면 우측 보스를 리스폰하고 기존 환영을 정리한다.
+    if (S.pressedCurseExecute() == 1) {
+        if (S.rightBossesReady() == 1) {
+            T.applySpellFragilityCurse(S.boss1);
+            S.castMatrixOnBoss1();
+            T.applySpellFragilityCurse(S.bossStasis);
+            T.applyDoomTimer(S.boss2, 24);
+        } else if (S.rightBossesAllDead() == 1) {
+            S.respawnRightAndClearClones();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

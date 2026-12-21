@@ -1,0 +1,529 @@
+// pylon-warp-cop-boundary-blink: 배드랜드 강 무대, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT      = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const UNIT_CNT_TABLE = 0x584DE4; // Completed Unit Counts [uid * 12 + player] x 4B
+const UID_PROBE      = 64;
+const UID_MINERAL    = 176;
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (1인 테스트 스트레스 진입 전용)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801
+// 강 수역: y = 928..1055 (screen_y = 127..254), 북안: y <= 927, 남안: y >= 1056
+const CAM_X          = 1024;
+const CAM_Y          = 992;
+const RIVER_NORTH_Y  = 928;
+const RIVER_SOUTH_Y  = 1056;
+
+// 무대 좌표 (타일 정렬)
+const SOUTH_PYLON_X  = 832;  // 남안 P1 파일론 (2x2: screen 128, 319)
+const SOUTH_PYLON_Y  = 1120;
+const SOUTH_ZEALOT_X = 1168; // 남안 전력장 밖 시작 질럿 (screen 464, 303)
+const SOUTH_ZEALOT_Y = 1104;
+const NORTH_PYLON_X  = 1024; // 북안 P1 파일론 (2x2: screen 320, 63)
+const NORTH_PYLON_Y  = 864;
+const P2_FLAG1_X     = 1136; // 북안 적 P2 깃발 #1 (screen 432, 111)
+const P2_FLAG1_Y     = 912;
+const P2_FLAG2_X     = 1168; // 북안 적 P2 깃발 #2 (screen 464, 111)
+const P2_FLAG2_Y     = 912;
+const PROBE_HOME_X   = 1216; // 북안 P1 프로브 대기 (screen 512, 111)
+const PROBE_HOME_Y   = 912;
+
+var t             = 0;
+var zealot        = 0;
+var probe         = 0;
+var southPylon    = 0;
+var northPylon    = 0;
+const p2Flags     = EUDArray(2);
+
+// 실측 관측 상태 (Deaths P8 200..208, 215, 219)
+var prevP1Flags         = 0;
+var anchorX             = 0;
+var anchorY             = 0;
+var hasAnchor           = 0;
+var walkedOffFlag       = 0;
+var everEnteredOrder154 = 0;
+var lockdownTicks       = 0;
+var lockdownEverBlinked = 0;
+var lockdownBlocked     = 0;
+var probeCmdCooldown    = 0;
+
+// F12 자동 스트레스 + 라이브 어블레이션 상태 (Deaths P8 219 == 1 전용)
+var stTick         = 0;
+var stMask         = 0;
+var stDone         = 0;
+var stBaseFlags    = 0;
+var stFlagPtr      = 0;
+var stEnemyFlag    = 0;
+var stProbe        = 0;
+var stAnchorX      = 0;
+var stAnchorY      = 0;
+var stPurgeStarted = 0;
+var stWalkStarted  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// P9..P12 중립 생성은 반드시 P1 생성 후 GiveUnits(1, ...)로 이관
+function spawnNeutral(uid, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    boxLoc($L("Location 1"), x, y, 24);
+    GiveUnits(1, uid, P1, $L("Location 1"), P12);
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function countP1Flags() {
+    return dwread(UNIT_CNT_TABLE + (T.UID_FLAG * 12 + 0) * 4);
+}
+
+function countP2Flags() {
+    return isAlive(p2Flags[0]) + isAlive(p2Flags[1]);
+}
+
+function respawnEnemyFlags() {
+    RemoveUnit(T.UID_FLAG, P2);
+    p2Flags[0] = spawnPtr(T.UID_FLAG, P2, P2_FLAG1_X, P2_FLAG1_Y);
+    p2Flags[1] = spawnPtr(T.UID_FLAG, P2, P2_FLAG2_X, P2_FLAG2_Y);
+}
+
+function resetZealotArena() {
+    RemoveUnit(T.UID_FLAG, P1);
+    RemoveUnit(T.UID_ZEALOT, P1);
+    zealot = spawnPtr(T.UID_ZEALOT, P1, SOUTH_ZEALOT_X, SOUTH_ZEALOT_Y);
+    holdUnit(zealot);
+
+    RemoveUnit(UID_PROBE, P1);
+    probe = spawnPtr(UID_PROBE, P1, PROBE_HOME_X, PROBE_HOME_Y);
+    holdUnit(probe);
+
+    prevP1Flags = countP1Flags();
+    hasAnchor = 0;
+    anchorX = 0;
+    anchorY = 0;
+    walkedOffFlag = 0;
+    lockdownTicks = 0;
+    lockdownEverBlinked = 0;
+    lockdownBlocked = 0;
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 화면 밖 서쪽 끝(x=0..95) 지형 연결 띠를 중립 미네랄로 물리 봉쇄 (강 도보 우회 차단)
+    spawnNeutral(UID_MINERAL, 32, 992);
+    spawnNeutral(UID_MINERAL, 96, 992);
+
+    // 전장 시야 확보 (남안 + 강 + 북안)
+    boxLoc($L("Location 1"), 832,  992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, 992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 남안/북안 파일론 + 전력장 밖 시작 질럿 + 북안 적 깃발 2기 + 북안 프로브 1기
+    southPylon = spawnPtr(T.UID_PYLON,  P1, SOUTH_PYLON_X,  SOUTH_PYLON_Y);
+    northPylon = spawnPtr(T.UID_PYLON,  P1, NORTH_PYLON_X,  NORTH_PYLON_Y);
+    zealot     = spawnPtr(T.UID_ZEALOT, P1, SOUTH_ZEALOT_X, SOUTH_ZEALOT_Y);
+    holdUnit(zealot);
+
+    respawnEnemyFlags();
+    probe = spawnPtr(UID_PROBE, P1, PROBE_HOME_X, PROBE_HOME_Y);
+    holdUnit(probe);
+
+    prevP1Flags = countP1Flags();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedCycleClock() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedRespawnFlags() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedResetZealot() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 질럿이 북안에서 Order 154로 전환되면 북안 프로브가 원판 Order 97로 적 깃발을 집어
+// 질럿 본체에 겹쳐 원판 Order 154 소거를 구동한다 (트리거 강제 제거 0회).
+function updateProbeCourier() {
+    if (isAlive(probe) == 0 || isAlive(zealot) == 0) return;
+
+    const zOrd = bread(zealot + 0x4D);
+    const zX   = wread(zealot + 0x28);
+    const zY   = wread(zealot + 0x2A);
+    const pX   = wread(probe + 0x28);
+    const pY   = wread(probe + 0x2A);
+
+    if (probeCmdCooldown > 0) probeCmdCooldown -= 1;
+
+    // 질럿이 북안 Order 154 상태일 때만 적 깃발 운반 진행
+    if (zY < RIVER_NORTH_Y && zOrd == 154) {
+        const carried = dwread(probe + 0xC0);
+        if (carried != 0) {
+            // 일꾼 무충돌 비트 유지로 질럿 중심에 겹쳐 Order 154 탐색 상자에 진입
+            dwwrite(probe + 0xDC, dwread(probe + 0xDC) | 0x00800000);
+            const distZ = absDiff(pX, zX) + absDiff(pY, zY);
+            if (distZ <= 6) {
+                holdUnit(probe);
+            } else if (probeCmdCooldown == 0 || bread(probe + 0x4D) != 6) {
+                boxLoc($L("Location 2"), zX, zY, 6);
+                Order(UID_PROBE, P1, $L("Anywhere"), Move, $L("Location 2"));
+                probeCmdCooldown = 6;
+            }
+            return;
+        }
+
+        // 아직 미소거 적 깃발이 남았으면 프로브가 이동해 원판 Order 97로 픽업
+        var targetF = 0;
+        if (isAlive(p2Flags[1]) == 1)      targetF = p2Flags[1];
+        else if (isAlive(p2Flags[0]) == 1) targetF = p2Flags[0];
+
+        if (targetF != 0) {
+            dwwrite(probe + 0xDC, dwread(probe + 0xDC) | 0x00800000);
+            if (probeCmdCooldown == 0 || bread(probe + 0x4D) != 6) {
+                boxLoc($L("Location 2"), wread(targetF + 0x28), wread(targetF + 0x2A), 6);
+                Order(UID_PROBE, P1, $L("Anywhere"), Move, $L("Location 2"));
+                probeCmdCooldown = 6;
+            }
+            return;
+        }
+    }
+
+    // 운반 대상이 없거나 질럿이 Order 154를 벗어나면 프로브를 대기 위치로 정리
+    if (absDiff(pX, PROBE_HOME_X) + absDiff(pY, PROBE_HOME_Y) > 12) {
+        if (probeCmdCooldown == 0 || bread(probe + 0x4D) != 6) {
+            boxLoc($L("Location 2"), PROBE_HOME_X, PROBE_HOME_Y, 8);
+            Order(UID_PROBE, P1, $L("Anywhere"), Move, $L("Location 2"));
+            probeCmdCooldown = 8;
+        }
+    } else if (bread(probe + 0x4D) != 107) {
+        holdUnit(probe);
+    }
+}
+
+// 스트레스 + 라이브 어블레이션 검증 (테스트 press F12 -> Deaths P8 219 == 1 전용)
+function tickStress() {
+    stTick += 1;
+
+    // 1) 초기 정리 및 Mode 500 순수 점멸 검증 시작 (깃발 투하 0 확인)
+    if (stTick == 1) {
+        RemoveUnit(T.UID_FLAG, P1);
+        RemoveUnit(T.UID_FLAG, P2);
+        RemoveUnit(UID_PROBE, P1);
+        RemoveUnit(T.UID_ZEALOT, P1);
+        zealot = spawnPtr(T.UID_ZEALOT, P1, SOUTH_ZEALOT_X, SOUTH_ZEALOT_Y);
+        holdUnit(zealot);
+        T.setClockMode(T.CLOCK_PURE_BLINK);
+        return;
+    }
+
+    if (stTick == 3) {
+        stBaseFlags = countP1Flags();
+        // 남안 파일론 전력 내 타일 (28, 34) = (912, 1104)로 원판 Order 155 점멸 발행
+        wwrite(zealot + 0x58, 912);
+        wwrite(zealot + 0x5A, 1104);
+        dwwrite(zealot + 0x5C, 0);
+        bwrite(zealot + 0x4E, 0);
+        bwrite(zealot + 0x4D, 155);
+        return;
+    }
+
+    // 2) Bit 0 (+1): Mode 500에서 텔레포트 성공 + 깃발 0기 투하 + Order 154 미진입 확인
+    if (stTick == 16) {
+        const zx = wread(zealot + 0x28);
+        const zy = wread(zealot + 0x2A);
+        if (dwread(T.ELAPSED_TIME) < 600
+            && absDiff(zx, 912) <= 16 && absDiff(zy, 1104) <= 16
+            && countP1Flags() == stBaseFlags
+            && bread(zealot + 0x4D) != 154) {
+            stMask |= 1;
+        }
+
+        // Mode 600 경계 전환 -> 북안 파일론 전력 내 (1072, 912)로 강 너머 점멸 + 닻 깃발 투하
+        T.setClockMode(T.CLOCK_ANCHOR_PURGE);
+        stBaseFlags = countP1Flags();
+        stFlagPtr = dwread(NEXT_UNIT);
+        wwrite(zealot + 0x58, 1072);
+        wwrite(zealot + 0x5A, 912);
+        dwwrite(zealot + 0x5C, 0);
+        bwrite(zealot + 0x4E, 0);
+        bwrite(zealot + 0x4D, 155);
+        return;
+    }
+
+    // 3) Mode 600 투하 확인 -> 깃발 고도 12 (CUnit+0x105 bit0 == 0) + Order 154 진입 확인 후
+    //    적 P2 깃발 + P1 프로브 투입해 원판 Order 154 소거 검증 개시
+    if (stTick == 30) {
+        const zx2 = wread(zealot + 0x28);
+        const zy2 = wread(zealot + 0x2A);
+        const flagNoCol = (stFlagPtr != 0
+            && wread(stFlagPtr + 0x64) == T.UID_FLAG
+            && (bread(stFlagPtr + 0x105) & 1) == 0) ? 1 : 0;
+
+        if (dwread(T.ELAPSED_TIME) == 600
+            && zy2 < RIVER_NORTH_Y
+            && countP1Flags() == stBaseFlags + 1
+            && bread(zealot + 0x4D) == 154
+            && flagNoCol == 1) {
+            stAnchorX = zx2;
+            stAnchorY = zy2;
+            stEnemyFlag = spawnPtr(T.UID_FLAG, P2, 1136, 912);
+            stProbe = spawnPtr(UID_PROBE, P1, 1168, 912);
+            stPurgeStarted = 1;
+        }
+        return;
+    }
+
+    // 4) Bit 2 (+4): 원판 Order 97 + Order 154로 적 P2 깃발 소거 검증
+    if (stPurgeStarted == 1 && stWalkStarted == 0) {
+        if (isAlive(stEnemyFlag) == 0) {
+            stMask |= 4;
+            // 적 깃발 소거 완료 후 프로브 정리하고 질럿이 닻 깃발 위에서 자유 보행 이탈 검증 개시
+            RemoveUnit(UID_PROBE, P1);
+            wwrite(zealot + 0x58, stAnchorX + 96);
+            wwrite(zealot + 0x5A, stAnchorY);
+            dwwrite(zealot + 0x5C, 0);
+            bwrite(zealot + 0x4E, 0);
+            bwrite(zealot + 0x54, 0);
+            bwrite(zealot + 0x85, 0);
+            bwrite(zealot + 0x4D, 6);
+            stWalkStarted = stTick;
+            return;
+        }
+        if (isAlive(stProbe) == 1) {
+            dwwrite(stProbe + 0xDC, dwread(stProbe + 0xDC) | 0x00800000);
+            if (dwread(stProbe + 0xC0) != 0) {
+                const d = absDiff(wread(stProbe + 0x28), stAnchorX) + absDiff(wread(stProbe + 0x2A), stAnchorY);
+                if (d <= 6) {
+                    holdUnit(stProbe);
+                } else if (bread(stProbe + 0x4D) != 6) {
+                    boxLoc($L("Location 2"), stAnchorX, stAnchorY, 6);
+                    Order(UID_PROBE, P1, $L("Anywhere"), Move, $L("Location 2"));
+                }
+            } else if (bread(stProbe + 0x4D) != 6) {
+                boxLoc($L("Location 2"), 1136, 912, 6);
+                Order(UID_PROBE, P1, $L("Anywhere"), Move, $L("Location 2"));
+            }
+        }
+        if (stTick >= 120) {
+            stWalkStarted = stTick;
+        }
+        return;
+    }
+
+    // 5) Bit 1 (+2) 질럿 이탈 거리 >= 32px 확인 + Bit 3 (+8) Mode 601 봉쇄/가드/복원 확인
+    if (stWalkStarted > 0 && stTick == stWalkStarted + 40) {
+        const distWalk = absDiff(wread(zealot + 0x28), stAnchorX) + absDiff(wread(zealot + 0x2A), stAnchorY);
+        if (distWalk >= 32 && bread(T.UNITS_ELEVATION + T.UID_FLAG) == T.ELEV_NONCOLLIDE) {
+            stMask |= 2;
+        }
+
+        // Mode 601 전환, 잘못된 모드 거부 가드(99 -> 0), 6개 주소 무결성 확인
+        const modeOk = T.setClockMode(T.CLOCK_LOCKDOWN);
+        const badRej = T.setClockMode(99);
+        if (modeOk == 1 && badRej == 0
+            && dwread(T.ELAPSED_TIME) >= 601
+            && T.isChainIntact() == 1) {
+            stMask |= 8;
+        }
+
+        // 정상 Mode 600 복원
+        T.setClockMode(T.CLOCK_ANCHOR_PURGE);
+        stDone = 1;
+        return;
+    }
+
+    // 비정상 지연 방지 안전 종료 (실측 비트마스크를 즉시 반환)
+    if (stTick >= 180 && stDone == 0) {
+        T.setClockMode(T.CLOCK_ANCHOR_PURGE);
+        stDone = 1;
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (isAlive(zealot) == 1) {
+        T.restoreBlinkCard(zealot);
+        const zOrd = bread(zealot + 0x4D);
+        const zX   = wread(zealot + 0x28);
+        const zY   = wread(zealot + 0x2A);
+
+        if (zOrd == 154) {
+            everEnteredOrder154 = 1;
+        }
+
+        // 새 P1 깃발 투하 시 닻 위치 기록
+        const curP1Flags = countP1Flags();
+        if (curP1Flags > prevP1Flags) {
+            anchorX = zX;
+            anchorY = zY;
+            hasAnchor = 1;
+        }
+        prevP1Flags = curP1Flags;
+
+        // 투하된 깃발 위에서 충돌 끼임 없이 >= 32px 보행 이탈 관측
+        if (hasAnchor == 1 && zY < RIVER_NORTH_Y) {
+            if (absDiff(zX, anchorX) >= 32 || absDiff(zY, anchorY) >= 32) {
+                walkedOffFlag = 1;
+            }
+        }
+
+        // Mode 601 전역 봉쇄 검증: 봉쇄 상태에서 남안에 유지되고 점멸이 차단됨을 기록
+        if (T.clockMode == T.CLOCK_LOCKDOWN && dwread(T.ELAPSED_TIME) >= 601) {
+            if (zY < RIVER_NORTH_Y || zOrd == 155 || zOrd == 154) {
+                lockdownEverBlinked = 1;
+                lockdownBlocked = 0;
+            } else {
+                lockdownTicks += 1;
+                if (lockdownTicks >= 20 && lockdownEverBlinked == 0) {
+                    lockdownBlocked = 1;
+                }
+            }
+        } else {
+            lockdownTicks = 0;
+            lockdownEverBlinked = 0;
+        }
+    }
+
+    updateProbeCourier();
+}
+
+function observe() {
+    const northNow = (isAlive(zealot) == 1 && wread(zealot + 0x2A) < RIVER_NORTH_Y) ? 1 : 0;
+    SetDeaths(P8, SetTo, t,                   200);
+    SetDeaths(P8, SetTo, T.clockMode,         201);
+    SetDeaths(P8, SetTo, countP1Flags(),      202);
+    SetDeaths(P8, SetTo, countP2Flags(),      203);
+    SetDeaths(P8, SetTo, northNow,            204);
+    SetDeaths(P8, SetTo, walkedOffFlag,       205);
+    SetDeaths(P8, SetTo, everEnteredOrder154, 206);
+    SetDeaths(P8, SetTo, lockdownBlocked,     207);
+    SetDeaths(P8, SetTo, stMask,              208);
+    SetDeaths(P8, SetTo, stDone,              215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const p1f = countP1Flags();
+        const p2f = countP2Flags();
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (T.clockMode == T.CLOCK_ANCHOR_PURGE) {
+            eprintf("\x03[Clock 600] \x04Warp-Blink + Anchor Drop + Purge  |  \x07Anchors: {}  \x04Enemy Flags: {}", p1f, p2f);
+        } else if (T.clockMode == T.CLOCK_PURE_BLINK) {
+            eprintf("\x03[Clock 500] \x04Pure Pylon Warp-Blink (No Flag)  |  \x07Anchors: {}  \x04Enemy Flags: {}", p1f, p2f);
+        } else {
+            eprintf("\x06[Clock 601] \x04Global Warp Lockdown (Blocked)  |  \x07Anchors: {}  \x04Enemy Flags: {}", p1f, p2f);
+        }
+
+        if (keyFlashSlot == 0) {
+            printAt(0, "\x07[J] Cycle Clock (600/500/601)\x04   [K] Respawn Enemy Flags   [L] Reset Zealot");
+        } else if (keyFlashSlot == 1) {
+            printAt(0, "\x04[J] Cycle Clock (600/500/601)   \x07[K] Respawn Enemy Flags\x04   [L] Reset Zealot");
+        } else if (keyFlashSlot == 2) {
+            printAt(0, "\x04[J] Cycle Clock (600/500/601)   [K] Respawn Enemy Flags   \x07[L] Reset Zealot");
+        } else {
+            printAt(0, "\x04[J] Cycle Clock (600/500/601)   [K] Respawn Enemy Flags   [L] Reset Zealot");
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

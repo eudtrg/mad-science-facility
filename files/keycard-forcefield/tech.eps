@@ -1,0 +1,107 @@
+// 키카드 역장 관문 라이브러리
+// 관문 건물을 중립(P12)으로 넘긴 뒤 스프라이트의 소유 채널을 가상 채널로 바꾸면,
+// 동맹 표의 한 칸만 바꿔도 플레이어별 통과/차단이 즉시 바뀐다.
+// 데이터 파일 수정도, 매 프레임 충돌 검사도 필요 없다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const NEXT_UNIT = 0x628438;
+
+const ALLIANCE_MATRIX = 0x58D634;
+
+const FLAG_KEYCARD_GATE = 0x00400000;
+const FLAG_INVINCIBLE = 0x04000000;
+const FLAG_GATE_ACTIVE = 0x04400000;
+const MASK_CLEAR_GATE = 0xFFBFFFFF;
+
+const DEFAULT_GATE_CH = 8;
+const UID_WARP_GATE = 189;
+
+// 로케이션을 (x, y) 중심, 반지름 r 사각형으로 옮긴다
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+    return 1;
+}
+
+// 유닛 슬롯 범위 안이고, 죽는 중이 아니며, 체력과 스프라이트가 있으면 살아 있음
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 중립 관문을 채널 gateCh에 묶고 관문 비트와 무적을 켠다
+function configureKeycardGate(gateU, gateCh) {
+    if (isAliveUnit(gateU) == 0) return 0;
+    if (gateCh >= 12) return 0;
+    if (bread(gateU + 0x4C) != 11) return 0;
+    bwrite(dwread(gateU + 0x0C) + 0x0A, gateCh);
+    dwwrite(gateU + 0xDC, dwread(gateU + 0xDC) | FLAG_GATE_ACTIVE);
+    return 1;
+}
+
+// P1로 만든 뒤 P12에 넘기고 채널을 묶는다. 성공하면 유닛 주소, 실패하면 0
+function spawnKeycardGate(loc, x, y, uid, gateCh) {
+    if (uid >= 228) return 0;
+    if (gateCh >= 12) return 0;
+    setLocBox(loc, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (isAliveUnit(u) == 0) return 0;
+    setLocBox(loc, wread(u + 0x28), wread(u + 0x2A), 16);
+    GiveUnits(1, uid, P1, loc, P12);
+    if (configureKeycardGate(u, gateCh) == 0) return 0;
+    return u;
+}
+
+// 관문 비트만 끈다 (무적은 그대로)
+function disableKeycardGate(gateU) {
+    if (isAliveUnit(gateU) == 0) return 0;
+    dwwrite(gateU + 0xDC, dwread(gateU + 0xDC) & MASK_CLEAR_GATE);
+    return 1;
+}
+
+// 플레이어가 채널 관문을 통과할지 정한다 (0 = 통과, 1 = 막힘)
+function setGateAccess(playerId, gateCh, allowPass) {
+    if (playerId >= 12 || gateCh >= 12) return 0;
+    if (allowPass != 0) {
+        bwrite(ALLIANCE_MATRIX + playerId * 12 + gateCh, 0);
+    } else {
+        bwrite(ALLIANCE_MATRIX + playerId * 12 + gateCh, 1);
+    }
+    return 1;
+}
+
+// 지금 통과 가능하면 1
+function canPassGate(playerId, gateCh) {
+    if (playerId >= 12 || gateCh >= 12) return 0;
+    if (bread(ALLIANCE_MATRIX + playerId * 12 + gateCh) == 0) return 1;
+    return 0;
+}
+
+// 관문이 묶인 채널, 유닛이 없으면 255
+function getGateChannel(gateU) {
+    if (isAliveUnit(gateU) == 0) return 255;
+    return bread(dwread(gateU + 0x0C) + 0x0A);
+}
+
+// 중립 소유이고 관문 비트가 켜져 있으면 1
+function isKeycardGateActive(gateU) {
+    if (isAliveUnit(gateU) == 0) return 0;
+    if (bread(gateU + 0x4C) == 11 && (dwread(gateU + 0xDC) & FLAG_KEYCARD_GATE) != 0) return 1;
+    return 0;
+}
+
+// 일반 플레이어 동맹 한 방향을 정한다
+function setPlayerAlliance(pFrom, pTo, allied) {
+    if (pFrom >= 12 || pTo >= 12) return 0;
+    if (allied != 0) {
+        bwrite(ALLIANCE_MATRIX + pFrom * 12 + pTo, 1);
+    } else {
+        bwrite(ALLIANCE_MATRIX + pFrom * 12 + pTo, 0);
+    }
+    return 1;
+}

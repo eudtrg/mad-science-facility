@@ -1,0 +1,49 @@
+// 개체별 체력막대 폭 실시간 신축 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOriginalWidthWord();
+    S.initStage();
+    var left = S.getScaledUnit();
+    var origId = T.enableUnitScale(left, 255);
+    S.onScaleArmed(origId, 255);
+}
+
+function beforeTriggerExec() {
+    // [J] 체력막대 폭 단계 순환 (255 -> 120 -> 48 -> 0 -> 255), 복구 상태면 재활성화
+    if (S.pressedCycleWidth() == 1) {
+        var left = S.getScaledUnit();
+        if (S.isScaleActive() == 0) {
+            var origId = T.enableUnitScale(left, 255);
+            S.onScaleArmed(origId, 255);
+        } else {
+            var nextW = S.nextPresetWidth();
+            if (T.setUnderflowWidth(nextW) == 1) {
+                S.onWidthChanged(nextW);
+            }
+        }
+    }
+
+    // [K] 왼쪽 저글링 체력 비율 순환 (100% -> 55% -> 25% -> 100%)
+    if (S.pressedCycleHp() == 1) {
+        S.cycleScaledHp();
+    }
+
+    // [L] 원래 스프라이트 번호와 전역 폭 칸 복구
+    if (S.pressedRestore() == 1) {
+        var left = S.getScaledUnit();
+        if (S.isScaleActive() == 1) {
+            T.restoreUnitSprite(left, S.getSavedSpriteId());
+            T.restoreUnderflowWidth();
+        }
+        S.onRestored();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

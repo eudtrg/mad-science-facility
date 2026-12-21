@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-118","table":"orders","index":118,"name":"Unburrow","does":"Plays the animation of coming up out of the ground and changes the secondary order to Nothing 2 (Normal)(23). When the animation ends, the burrowed · cloaked state is cleared","ends":"Goes on to the next order when the animation ends","runs":"every 9 frames"}

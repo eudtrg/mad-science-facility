@@ -1,0 +1,67 @@
+// wireframe-inventory-8: 일반 지상 영웅 하단 8칸 가변 크기 컬러 와이어프레임 클릭 인벤토리 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 영웅 수송 상태창(8칸), 패드 용량 0(OOB 차단 필수), 대리 유닛 4종 크기(4+2+1+1=8) 설정
+    T.enableHeroTransportUi(S.HERO_TYPE, 8);
+    T.configureZeroSpacePad(S.PAD_TYPE);
+    T.setItemSlotSize(S.ITEM_TANK, 4);
+    T.setItemSlotSize(S.ITEM_VULT, 2);
+    T.setItemSlotSize(S.ITEM_MED,  1);
+    T.setItemSlotSize(S.ITEM_FBAT, 1);
+
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    if (S.handleStageControl() == 1) return;
+
+    // 1) 초기 1회: 대리 유닛 4기를 Order 92로 영웅에 적재
+    if (S.needInitialBoard() == 1) {
+        S.collectItems();
+        for (var k = 0; k < 4; k++) {
+            T.boardItemToHero(S.getItemPtr(k), S.hero);
+        }
+    }
+
+    // 2) 4기 탑승 완료 시 소속(+0x80)을 구석 건물 패드로 전환해 0쿨다운 클릭 무장
+    if (S.armed == 0 && S.boardSent == 1) {
+        if (T.armInventorySlots(S.uPtr, 4, S.hero, S.pad) == 1) {
+            S.setArmed();
+        }
+    }
+
+    // 3) 영웅 생존 중 슬롯 좌클릭(+0x80 == 0) 감지 -> 즉시 패드 재무장 및 슬롯 효과 실행
+    if (S.armed == 1 && S.heroKilled == 0) {
+        for (var k = 0; k < 4; k++) {
+            if (T.pollAndRearmSlot(S.hero, S.pad, S.getItemPtr(k), S.getItemEpd(k)) == 1) {
+                S.onSlotClick(k);
+            }
+        }
+    }
+
+    // 4) 시연 단계별 적 배치 및 와이어프레임 3색(초록/노랑/빨강) 실시간 전환
+    var colorPhase = S.stepDemoScene();
+    if (colorPhase == 1) {
+        T.setSlotHp(S.getItemPtr(0), 75);
+        T.setSlotHp(S.getItemPtr(1), 40);
+        T.setSlotHp(S.getItemPtr(2), 60);
+        T.setSlotHp(S.getItemPtr(3), 25);
+        T.refreshStatusPanel();
+    } else if (colorPhase == 2) {
+        T.setSlotHp(S.getItemPtr(0), 22);
+        T.setSlotHp(S.getItemPtr(1), 40);
+        T.setSlotHp(S.getItemPtr(2), 60);
+        T.setSlotHp(S.getItemPtr(3), 8);
+        T.refreshStatusPanel();
+    }
+
+    S.drawHud();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    S.publishStatus();
+}

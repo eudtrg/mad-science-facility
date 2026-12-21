@@ -1,0 +1,67 @@
+// ghost-party-panel: 선택 전환 뒤에도 유지되는 클릭형 실시간 파티바 핵심 기법
+// 호출 순서:
+//   1) 초기화 시:  getStatusDisplayFn(uid)로 단독 선택 대상 유닛 종류의 원래 상태창 표시 함수 백업
+//   2) 파티바 고정: 플레이어가 2~12기 파티를 선택한 뒤, 이후 단독 클릭할 아군과 적 유닛 종류에
+//                  enableGhostPartyPanel(uid) 호출 (+0x08 display_fn만 교체, +0x04 check_fn 보존)
+//   3) 매 프레임:   isPartyUnitAlive(u)로 파티원 생존 감시; 1기라도 사망하면 즉시
+//                  flushGhostPartyOnDeath(uid, origFn)로 죽은 슬롯 위젯을 숨겨 클릭 크래시 차단
+//   4) 정상 복귀:   restoreStatusDisplay(uid, origFn)로 원래 상태창 표시 함수 복원 및 갱신 요청
+
+const UNIT_INFO           = 0x5193A0;   // 유닛별 상태창 함수 표 (228 x 12B: +0 id, +4 check_fn, +8 display_fn)
+const FN_STATUS_NOOP      = 0x00424500; // 허용 목록 0인자 무동작 함수 (display_fn 교차 주입용)
+const FN_CHECK_OWNED_LIVE = 0x00424AC0; // 허용 목록 소유 유닛 매 프레임 갱신 검사 함수 (사망 즉시 플러시용)
+const STAT_REFRESH        = 0x59723C;   // 상태창 선택 동기화 갱신 플래그 (1B)
+const UNIT_TYPE_COUNT     = 228;        // 상태창 함수 표 항목 수
+
+// 파티원 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+// 사망한 파티원의 고정 아이콘을 클릭하면 스프라이트 NULL 역참조 크래시가 발생하므로 사전 감지 필수
+function isPartyUnitAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 유닛 종류 uid의 현재 상태창 표시 함수(+0x08) 조회 (범위 밖이면 0)
+function getStatusDisplayFn(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    return dwread(UNIT_INFO + uid * 12 + 8);
+}
+
+// 단독 선택 시 기존 다중 선택 파티바를 숨기지 않도록 display_fn(+0x08)에만 무동작 함수 교차 주입
+// check_fn(+0x04)은 건드리지 않아 기본 전투 유닛 검사 함수의 태그 불일치 복원 불가를 회피한다
+// 반환: 교체 직전 원래 display_fn 포인터 (실패 시 0)
+function enableGhostPartyPanel(uid) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    const addr = UNIT_INFO + uid * 12 + 8;
+    const orig = dwread(addr);
+    dwwrite(addr, FN_STATUS_NOOP);
+    return orig;
+}
+
+// 상태창 동기화 갱신 요청
+function requestStatusRefresh() {
+    bwrite(STAT_REFRESH, 1);
+}
+
+// display_fn(+0x08)을 원래 함수로 복원하고 상태창 갱신 요청 (성공 1, 실패 0)
+function restoreStatusDisplay(uid, origDisplayFn) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    if (origDisplayFn == 0 || origDisplayFn == FN_STATUS_NOOP) return 0;
+    dwwrite(UNIT_INFO + uid * 12 + 8, origDisplayFn);
+    bwrite(STAT_REFRESH, 1);
+    return 1;
+}
+
+// 파티원 사망 감지 시 즉시 플러시 가드:
+// display_fn 복원 + 소유 유닛 매 프레임 검사 함수(+0x04) 적용으로
+// 파티 0번 슬롯과 체력이 같은 아군을 선택 중이어도 다음 프레임에 죽은 파티바를 즉시 숨긴다
+function flushGhostPartyOnDeath(uid, origDisplayFn) {
+    if (uid >= UNIT_TYPE_COUNT) return 0;
+    if (origDisplayFn == 0 || origDisplayFn == FN_STATUS_NOOP) return 0;
+    dwwrite(UNIT_INFO + uid * 12 + 8, origDisplayFn);
+    dwwrite(UNIT_INFO + uid * 12 + 4, FN_CHECK_OWNED_LIVE);
+    bwrite(STAT_REFRESH, 1);
+    return 1;
+}

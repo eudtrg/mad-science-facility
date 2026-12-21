@@ -1,0 +1,8 @@
+[main]
+input: hero-queue-actionbar-base.scx
+output: hero-queue-actionbar.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

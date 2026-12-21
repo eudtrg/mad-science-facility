@@ -1,0 +1,619 @@
+// chk-upgx-uint16-twos-complement-decay-cost-time: 무대 배치, 3막 관측, 샌드박스, 키 입력, HUD, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT = 0x628438;
+const RES_MIN_P1 = 0x57F0F0;
+const RES_GAS_P1 = 0x57F120;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const RNG_SEED = 0x51CA14;
+const VK_ARRAY = 0x596A18;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_SCI_FAC = 116;
+const UID_EB = 122;
+
+const ST_INVINCIBLE = 0x04000000;
+
+// 4x3 엔지니어링 베이 타일 정렬 중심 좌표 (화면 정중앙 320, 192 일치)
+const CAM_X = 1024;
+const CAM_Y = 944;
+const EB_X = 1024;
+const EB_Y = 944;
+const SCI_X = 1216;
+const SCI_Y = 848;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 무대 전역 상태 ----
+var t = 0;
+var phase = 1;                  // 1 막1, 2 막2, 3 막3, 4 샌드박스
+var subStep = 0;
+var isMulti = 0;
+var eb = 0;
+var ebAlive = 0;
+var syncRng = 0;
+var upgDatBaseSum = 0;
+
+// ---- 실시간 연구 추적 ----
+var upgxContractOk = 0;
+var upg7Lvl = 0;
+var upg0Lvl = 0;
+var prevMin = 3000;
+var prevGas = 1500;
+
+var activeUpgId = 61;
+var resStartTick = 0;
+var resStartLvl = 0;
+var resInitTicks = 1;
+var resPreMin = 0;
+var resPreGas = 0;
+var resPostMin = 0;
+var resPostGas = 0;
+var resSpentMin = 0;
+var resSpentGas = 0;
+var killDelayT = 0;
+var respawnWaitT = 0;
+var preKillMin = 0;
+var preKillGas = 0;
+
+// ---- 핵심 텔레메트리 (P8 200..218) ----
+var upg7LastMinCost = 0;
+var upg7LastGasCost = 0;
+var upg7LastDuration = 0;
+var act2Cancel100Ok = 0;
+var act2Destroy75MinRefund = 0;
+var act2Destroy75GasRefund = 0;
+var act2FreeCancelOk = 0;
+var act2FreeDestroyOk = 0;
+var act3Time1Ticks = 0;
+var act3Time1Count = 0;
+var allActsComplete = 0;
+
+// ---- [F12] 추가 점검 상태 (1인 전용) ----
+var stressT = 0;
+var stStep = 0;                 // 0 준비, 1 time=1 3연속, 2 0/0 파괴 2연속, 3 체크섬 마감, 4 완료
+var stBit0 = 0;
+var stBit1 = 0;
+var stBit2 = 0;
+var stBit3 = 0;
+var stTime1OkRuns = 0;
+var stFreeKillOkRuns = 0;
+var stKillT = 0;
+var stRespawnT = 0;
+var stKilling = 0;
+var stressPassedMask = 0;
+var stressDone = 0;
+
+// ---- 공용 유틸 ----
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function computeUpgDatChecksum() {
+    var s = 0;
+    for (var i = 0; i < T.UPG_COUNT; i++) {
+        s += T.readUpgradeMinBase(i) * (i + 1);
+        s += T.readUpgradeMinFactor(i) * (i + 3);
+        s += T.readUpgradeGasBase(i) * (i + 5);
+        s += T.readUpgradeGasFactor(i) * (i + 7);
+        s += T.readUpgradeTimeBase(i) * (i + 11);
+        s += T.readUpgradeTimeFactor(i) * (i + 13);
+    }
+    return s;
+}
+
+function spawnBay() {
+    eb = spawnPtr(UID_EB, P1, EB_X, EB_Y);
+    if (eb != 0 && T.isAliveUnit(eb) == 1) {
+        ebAlive = 1;
+    } else {
+        eb = 0;
+        ebAlive = 0;
+    }
+}
+
+function killBayNow(curMin, curGas) {
+    preKillMin = curMin;
+    preKillGas = curGas;
+    boxLoc(LOC_SRC, EB_X, EB_Y, 80);
+    KillUnitAt(1, UID_EB, LOC_SRC, P1);
+    eb = 0;
+    ebAlive = 0;
+    activeUpgId = T.UPG_IDLE_ID;
+    killDelayT = 0;
+    respawnWaitT = 0;
+}
+
+function isBayAreaClear() {
+    boxLoc(LOC_SRC, EB_X, EB_Y, 96);
+    if (Bring(P1, Exactly, 0, UID_EB, LOC_SRC)) return 1;
+    return 0;
+}
+
+// ---- 초기화 ----
+function initStage(contractOk) {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+    upgxContractOk = contractOk;
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(cp0);
+
+    SetResources(P1, SetTo, 3000, Ore);
+    SetResources(P1, SetTo, 1500, Gas);
+    SetResources(P2, SetTo, 1000, Ore);
+    SetResources(P2, SetTo, 500, Gas);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 앵커 건물 (파괴 연출 중에도 게임 종료 방지 및 보급 확보)
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 96, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P1, 192, 96));
+    makeInvincible(spawnPtr(UID_DEPOT, P2, 288, 96));
+
+    // 상시 시야
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y);
+
+    // 주연 엔지니어링 베이 + Lv 2..5 해금용 사이언스 퍼실리티 + 아래 마린 6기 진열
+    spawnBay();
+    makeInvincible(spawnPtr(UID_SCI_FAC, P1, SCI_X, SCI_Y));
+
+    spawnPtr(UID_MARINE, P1, 944, 1040);
+    spawnPtr(UID_MARINE, P1, 976, 1040);
+    spawnPtr(UID_MARINE, P1, 1008, 1040);
+    spawnPtr(UID_MARINE, P1, 1040, 1040);
+    spawnPtr(UID_MARINE, P1, 1072, 1040);
+    spawnPtr(UID_MARINE, P1, 1104, 1040);
+
+    upgDatBaseSum = computeUpgDatChecksum();
+    prevMin = dwread(RES_MIN_P1);
+    prevGas = dwread(RES_GAS_P1);
+
+    phase = 1;
+    subStep = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---- 연구 시작/완료/취소 공통 감시 ----
+function trackResearchTransitions(upgId, upgTimer, curMin, curGas) {
+    // 1) idle -> researching 전이: 차감 비용과 시작 틱 기록
+    if (activeUpgId == T.UPG_IDLE_ID && upgId != T.UPG_IDLE_ID) {
+        activeUpgId = upgId;
+        resStartTick = t;
+        resStartLvl = (upgId == T.UPG_INF_WEAPONS) ? upg7Lvl : upg0Lvl;
+        const expTime = T.calcModular16(
+            T.readUpgradeTimeBase(upgId),
+            T.readUpgradeTimeFactor(upgId),
+            resStartLvl
+        );
+        resInitTicks = (upgTimer < expTime) ? 1 : 0;
+        resPreMin = prevMin;
+        resPreGas = prevGas;
+        resPostMin = curMin;
+        resPostGas = curGas;
+        resSpentMin = (prevMin >= curMin) ? (prevMin - curMin) : 0;
+        resSpentGas = (prevGas >= curGas) ? (prevGas - curGas) : 0;
+        killDelayT = 0;
+
+        if (upgId == T.UPG_INF_WEAPONS) {
+            upg7LastMinCost = resSpentMin;
+            upg7LastGasCost = resSpentGas;
+        }
+        return 0;
+    }
+
+    // 2) researching -> idle 전이 (건물 생존): 완료(1) 또는 취소(2) 반환
+    if (activeUpgId != T.UPG_IDLE_ID && upgId == T.UPG_IDLE_ID && ebAlive == 1) {
+        var doneId = activeUpgId;
+        var curLvl = (doneId == T.UPG_INF_WEAPONS) ? upg7Lvl : upg0Lvl;
+        activeUpgId = T.UPG_IDLE_ID;
+        killDelayT = 0;
+
+        if (curLvl > resStartLvl) {
+            var dur = (t - resStartTick) + resInitTicks;
+            if (doneId == T.UPG_INF_WEAPONS) {
+                upg7LastDuration = dur;
+                if (resStartLvl == 4 && curLvl == 5) {
+                    act3Time1Ticks = dur;
+                    act3Time1Count += 1;
+                }
+            }
+            return 1;
+        }
+
+        // 레벨이 오르지 않았으므로 네이티브 취소 환불 경로
+        if (phase == 2 && doneId == T.UPG_INF_ARMOR) {
+            if (subStep == 0 && resStartLvl == 0) {
+                if (resPreMin == 1000 && resPreGas == 500 && resPostMin == 900 && resPostGas == 450 && curMin == 1000 && curGas == 500) {
+                    act2Cancel100Ok = 1;
+                    subStep = 1;
+                }
+            } else if (subStep == 4 && resStartLvl == 2) {
+                if (resPreMin == 1000 && resPreGas == 500 && resPostMin == 1000 && resPostGas == 500 && curMin == 1000 && curGas == 500) {
+                    act2FreeCancelOk = 1;
+                    subStep = 5;
+                }
+            }
+        }
+        return 2;
+    }
+
+    return 0;
+}
+
+// ---- 3막 진행 제어 ----
+function stepNormalActs(upgId, curMin, curGas) {
+    if (phase == 1) {
+        // Act 1: upg 7 Lv 1..4 완료 시 자동으로 Act 2 전환
+        if (upg7Lvl >= 4 && upgId == T.UPG_IDLE_ID && activeUpgId == T.UPG_IDLE_ID) {
+            SetResources(P1, SetTo, 1000, Ore);
+            SetResources(P1, SetTo, 500, Gas);
+            phase = 2;
+            subStep = 0;
+        }
+    } else if (phase == 2) {
+        if (subStep == 1) {
+            // 2A 완료 뒤 upg 0 Lv 1(100/50) 연구 완료 대기
+            if (upg0Lvl >= 1 && upgId == T.UPG_IDLE_ID && activeUpgId == T.UPG_IDLE_ID) {
+                SetResources(P1, SetTo, 1000, Ore);
+                SetResources(P1, SetTo, 500, Gas);
+                subStep = 2;
+            }
+        } else if (subStep == 2) {
+            // 2B: upg 0 Lv 2(50/25) 연구 개시 후 12틱 뒤 파괴하여 75% 환불(+37m/+18g) 실측
+            if (activeUpgId == T.UPG_INF_ARMOR && resStartLvl == 1 && ebAlive == 1) {
+                killDelayT += 1;
+                if (killDelayT >= 12) {
+                    killBayNow(curMin, curGas);
+                    subStep = 25;
+                }
+            }
+        } else if (subStep == 25) {
+            respawnWaitT += 1;
+            if (respawnWaitT >= 10 && isBayAreaClear() == 1) {
+                const dMin = (curMin >= preKillMin) ? (curMin - preKillMin) : 0;
+                const dGas = (curGas >= preKillGas) ? (curGas - preKillGas) : 0;
+                act2Destroy75MinRefund = dMin;
+                act2Destroy75GasRefund = dGas;
+                spawnBay();
+                subStep = 3;
+            }
+        } else if (subStep == 3) {
+            // 재생성 베이로 upg 0 Lv 2(50/25) 완료 대기 -> 다음 Lv 3은 0/0 무료
+            if (upg0Lvl >= 2 && upgId == T.UPG_IDLE_ID && activeUpgId == T.UPG_IDLE_ID) {
+                SetResources(P1, SetTo, 1000, Ore);
+                SetResources(P1, SetTo, 500, Gas);
+                subStep = 4;
+            }
+        } else if (subStep == 5) {
+            // 2C: upg 0 Lv 3(0/0 무료) 연구 개시 후 10틱 뒤 파괴하여 0환불 무악용 실측
+            if (activeUpgId == T.UPG_INF_ARMOR && resStartLvl == 2 && ebAlive == 1) {
+                killDelayT += 1;
+                if (killDelayT >= 10) {
+                    killBayNow(curMin, curGas);
+                    subStep = 55;
+                }
+            }
+        } else if (subStep == 55) {
+            respawnWaitT += 1;
+            if (respawnWaitT >= 10 && isBayAreaClear() == 1) {
+                if (curMin == preKillMin && curGas == preKillGas && curMin == 1000 && curGas == 500) {
+                    act2FreeDestroyOk = 1;
+                }
+                spawnBay();
+                SetResources(P1, SetTo, 1000, Ore);
+                SetResources(P1, SetTo, 500, Gas);
+                phase = 3;
+                subStep = 0;
+            }
+        }
+    } else if (phase == 3) {
+        // Act 3: upg 7 Lv 5(time=1 실 2틱) + upg 0 Lv 3(0/0 무료, SD 진행바) 모두 완료 시 마감
+        if (upg7Lvl == 5 && upg0Lvl == 3 && upgId == T.UPG_IDLE_ID && activeUpgId == T.UPG_IDLE_ID) {
+            if (
+                upgxContractOk == 1 &&
+                act2Cancel100Ok == 1 &&
+                act2Destroy75MinRefund == 37 &&
+                act2Destroy75GasRefund == 18 &&
+                act2FreeCancelOk == 1 &&
+                act2FreeDestroyOk == 1 &&
+                act3Time1Ticks == 2 &&
+                act3Time1Count >= 1
+            ) {
+                allActsComplete = 1;
+            }
+            if (syncRng == 0) syncRng = dwread(RNG_SEED);
+            phase = 4;
+            subStep = 0;
+        }
+    }
+}
+
+// ---- 1인 체험 키 [J]/[K]/[L] (반드시 idle 상태에서만 레벨 초기화) ----
+function pollReplayKeys(upgId) {
+    if (isMulti == 1) return;
+    if (ebAlive == 0 || upgId != T.UPG_IDLE_ID || activeUpgId != T.UPG_IDLE_ID) return;
+
+    if (keyPressed(0, KEY_J) == 1) {
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 0);
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_ARMOR, 0);
+        SetResources(P1, SetTo, 3000, Ore);
+        SetResources(P1, SetTo, 1500, Gas);
+        phase = 1;
+        subStep = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 4);
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_ARMOR, 0);
+        SetResources(P1, SetTo, 1000, Ore);
+        SetResources(P1, SetTo, 500, Gas);
+        phase = 2;
+        subStep = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 4);
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_ARMOR, 2);
+        SetResources(P1, SetTo, 1000, Ore);
+        SetResources(P1, SetTo, 500, Gas);
+        phase = 3;
+        subStep = 0;
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- [F12] 스트레스 점검 (1인 전용, 정식 클릭 경로 기반 4비트 검증) ----
+function checkStressBit0Static() {
+    var ok = 1;
+    if (allActsComplete != 1 || upgxContractOk != 1) ok = 0;
+    // upg 7 5단계 모듈러 비용/시간 행렬 확인
+    if (T.calcModular16(500, T.NEG_STEP_100, 0) != 500) ok = 0;
+    if (T.calcModular16(500, T.NEG_STEP_100, 4) != 100) ok = 0;
+    if (T.calcModular16(200, T.NEG_STEP_50, 4) != 0) ok = 0;
+    if (T.calcModular16(121, T.NEG_STEP_30, 4) != 1) ok = 0;
+    // upg 0 3단계 모듈러 비용/시간 및 75% 환불 공식 확인
+    if (T.calcModular16(100, T.NEG_STEP_50, 2) != 0) ok = 0;
+    if (T.calcModular16(50, T.NEG_STEP_25, 2) != 0) ok = 0;
+    if (T.calcModular16(100, T.NEG_STEP_30, 2) != 40) ok = 0;
+    if (T.calcDestroyRefund75(50) != 37) ok = 0;
+    if (T.calcDestroyRefund75(25) != 18) ok = 0;
+    if (T.calcDestroyRefund75(0) != 0) ok = 0;
+    // 0나눗셈(#DE) 및 비래핑 가드 거부 확인
+    if (T.isSafeDecayTimeSchedule(121, T.NEG_STEP_30, 0, 5) != 1) ok = 0;
+    if (T.isSafeDecayTimeSchedule(120, T.NEG_STEP_30, 0, 5) != 0) ok = 0;
+    if (T.isSafeDecayTimeSchedule(99, T.NEG_STEP_100, 0, 3) != 0) ok = 0;
+    return ok;
+}
+
+function tickStress(upgId, upgTimer, curMin, curGas) {
+    if (stressDone == 1) return;
+
+    if (stStep == 0) {
+        stBit0 = checkStressBit0Static();
+        if (ebAlive == 0) {
+            if (isBayAreaClear() == 1) spawnBay();
+            return;
+        }
+        if (upgId != T.UPG_IDLE_ID || activeUpgId != T.UPG_IDLE_ID) return;
+        // 안전한 idle 상태에서 Lv 4 / Lv 2로 정렬
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 4);
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_ARMOR, 2);
+        upg7Lvl = 4;
+        upg0Lvl = 2;
+        SetResources(P1, SetTo, 1000, Ore);
+        SetResources(P1, SetTo, 500, Gas);
+        stTime1OkRuns = 0;
+        stFreeKillOkRuns = 0;
+        stKilling = 0;
+        stStep = 1;
+        return;
+    }
+
+    const ev = trackResearchTransitions(upgId, upgTimer, curMin, curGas);
+
+    if (stStep == 1) {
+        // Bit 1 (2): 정식 클릭으로 upg 7 Lv 4 -> 5 (100/0, time=1, 실 2틱) 3연속 검증
+        if (ev == 1 && upg7Lvl == 5) {
+            if (resSpentMin == 100 && resSpentGas == 0 && upg7LastDuration == 2) {
+                stTime1OkRuns += 1;
+            }
+            if (stTime1OkRuns >= 3) {
+                stBit1 = 1;
+                SetResources(P1, SetTo, 1000, Ore);
+                SetResources(P1, SetTo, 500, Gas);
+                stStep = 2;
+            } else {
+                // idle 상태에서 다시 Lv 4로 내려 다음 클릭 수용
+                bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 4);
+                upg7Lvl = 4;
+            }
+        }
+    } else if (stStep == 2) {
+        // Bit 2 (4): 정식 클릭으로 upg 0 Lv 3 (0/0 무료) 파괴 0환불 2연속 검증
+        if (stKilling == 0) {
+            if (activeUpgId == T.UPG_INF_ARMOR && resStartLvl == 2 && ebAlive == 1) {
+                stKillT += 1;
+                if (stKillT >= 6) {
+                    killBayNow(curMin, curGas);
+                    stKilling = 1;
+                    stKillT = 0;
+                    stRespawnT = 0;
+                }
+            }
+        } else {
+            stRespawnT += 1;
+            if (stRespawnT >= 10 && isBayAreaClear() == 1) {
+                if (curMin == 1000 && curGas == 500 && preKillMin == 1000 && preKillGas == 500) {
+                    stFreeKillOkRuns += 1;
+                }
+                spawnBay();
+                stKilling = 0;
+                if (stFreeKillOkRuns >= 2) {
+                    stBit2 = 1;
+                    stStep = 3;
+                }
+            }
+        }
+    } else if (stStep == 3) {
+        // Bit 3 (8): 전체 61종 upgrades.dat[0..5] 무변조 체크섬 확정 + 최종 레벨 복원
+        if (computeUpgDatChecksum() == upgDatBaseSum && upgxContractOk == 1) {
+            stBit3 = 1;
+        }
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_WEAPONS, 5);
+        bwrite(T.UPG_LVL_SC_BASE + T.UPG_INF_ARMOR, 3);
+        upg7Lvl = 5;
+        upg0Lvl = 3;
+        stressPassedMask = stBit0 | (stBit1 * 2) | (stBit2 * 4) | (stBit3 * 8);
+        stressDone = 1;
+        stStep = 4;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function activeBay() {
+    return eb;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    return t;
+}
+
+function updateStage(contractOk, upgId, upgTimer, u7Lvl, u0Lvl) {
+    if (t == 1) lookAt(CAM_X, CAM_Y);
+    if (isMulti == 0) pollStressKey();
+
+    upgxContractOk = contractOk;
+    upg7Lvl = u7Lvl;
+    upg0Lvl = u0Lvl;
+    if (eb != 0 && T.isAliveUnit(eb) == 0) {
+        eb = 0;
+        ebAlive = 0;
+    }
+
+    const curMin = dwread(RES_MIN_P1);
+    const curGas = dwread(RES_GAS_P1);
+
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress(upgId, upgTimer, curMin, curGas);
+    } else {
+        trackResearchTransitions(upgId, upgTimer, curMin, curGas);
+        stepNormalActs(upgId, curMin, curGas);
+        pollReplayKeys(upgId);
+    }
+
+    prevMin = dwread(RES_MIN_P1);
+    prevGas = dwread(RES_GAS_P1);
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, upgxContractOk, 201);
+    SetDeaths(P8, SetTo, upg7Lvl, 202);
+    SetDeaths(P8, SetTo, upg7LastMinCost, 203);
+    SetDeaths(P8, SetTo, upg7LastGasCost, 204);
+    SetDeaths(P8, SetTo, upg7LastDuration, 205);
+    SetDeaths(P8, SetTo, upg0Lvl, 206);
+    SetDeaths(P8, SetTo, act2Cancel100Ok, 207);
+    SetDeaths(P8, SetTo, act2Destroy75MinRefund, 208);
+    SetDeaths(P8, SetTo, act2Destroy75GasRefund, 209);
+    SetDeaths(P8, SetTo, act2FreeCancelOk, 210);
+    SetDeaths(P8, SetTo, act2FreeDestroyOk, 211);
+    SetDeaths(P8, SetTo, act3Time1Ticks, 212);
+    SetDeaths(P8, SetTo, act3Time1Count, 213);
+    SetDeaths(P8, SetTo, ebAlive, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressPassedMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(RNG_SEED), 218);
+}
+
+// 관전자 창에서도 HUD가 뜨도록 printAt(DisplayText)만 사용한다
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Contract, 2-tick repeats, free destroy, and checksum  \x07Mask: {}", stressPassedMask);
+        printAt(9, "\x04Verifying modular schedule guards and zero-mutation upgrades table");
+        printAt(10, "\x04Results are written to P8 counters");
+    } else if (phase == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Decay Cost and Fast Research  \x07Wep Lv:{}/5  Last: {}m/{}g  {}t", upg7Lvl, upg7LastMinCost, upg7LastGasCost, upg7LastDuration);
+        printAt(9, "\x04Weapons decay 500/200 -> 400/150 -> 300/100 -> 200/50 and speed up each level");
+        printAt(10, "\x07[J] Decay 1..4   \x04[K] Refund and Free 0/0   [L] 2-Tick Mastery");
+    } else if (phase == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Refund Parity and Free 0/0  \x07Arm Lv:{}/3  100%:{}  75%:{}m/{}g  0/0:{}/{}", upg0Lvl, act2Cancel100Ok, act2Destroy75MinRefund, act2Destroy75GasRefund, act2FreeCancelOk, act2FreeDestroyOk);
+        printAt(9, "\x04Armor decays 100/50 -> 50/25 -> 0/0 with exact cancel and destroy refunds");
+        printAt(10, "\x04[J] Decay 1..4   \x07[K] Refund and Free 0/0   \x04[L] 2-Tick Mastery");
+    } else if (phase == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Mastery 2-Tick Finish and SD Bar  \x07Wep:{}/5  Arm:{}/3  Time1: {}t", upg7Lvl, upg0Lvl, act3Time1Ticks);
+        printAt(9, "\x04Weapons Lv5 costs 100/0 and finishes in 2 ticks; Armor Lv3 is 0/0 free");
+        printAt(10, "\x04[J] Decay 1..4   [K] Refund and Free 0/0   \x07[L] 2-Tick Mastery");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Wep +{}  Arm +{}  Press J, K, or L to replay", upg7Lvl, upg0Lvl);
+        printAt(9, "\x04Select Marines to inspect +5/+3 stats or press J/K/L when idle to replay");
+        printAt(10, "\x07[J] Decay 1..4   \x04[K] Refund and Free 0/0   [L] 2-Tick Mastery");
+    }
+    setcurpl(cp);
+}

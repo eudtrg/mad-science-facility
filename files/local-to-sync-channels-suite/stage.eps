@@ -1,0 +1,1021 @@
+// local-to-sync-channels-suite 무대 배치, 8장면 타임라인, 비콘 패드 판정, 수신 감지, HUD, P8 관측 모듈
+import tech as T;
+
+const L_CAM = 1;
+const L_WORK = 2;
+const L_DST = 3;
+
+const LOC_TABLE = 0x58DC60;
+const NEXT_UNIT = 0x628438;
+const PLAYER_TYPE = 0x57EEE8;     // 플레이어 정보표 type 바이트 (36B 간격, 2 = 사람)
+const RNG_SEED = 0x51CA14;        // 공유 난수 시드 (동기)
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const MARINE = 0;
+const GHOST = 1;
+const VULTURE = 2;
+const FIREBAT = 32;
+const CORSAIR = 60;
+const DARK_ARCHON = 63;
+const PROBE = 64;
+const ZEALOT = 65;
+const SHUTTLE = 69;
+const REVEALER = 101;
+const SUPPLY_DEPOT = 109;
+const BARRACKS = 111;
+const BUNKER = 125;
+const ZERG_BEACON = 194;
+const TERRAN_BEACON = 195;
+const PROTOSS_BEACON = 196;
+
+const INVINCIBLE = 0x04000000;
+const IN_TRANSPORT = 0x40;
+const ORDER_STOP = 1;
+const ORDER_MOVE = 6;
+const ORDER_ATTACK_UNIT = 10;
+const ORDER_ATTACK_MOVE = 14;
+const ORDER_FOLLOW = 49;          // 중립 비콘 우클릭 시 엔진이 주는 Follow 오더
+const ORDER_BUILDING_LIFTOFF = 0x48;
+const ORDER_LIFTING_OFF = 0x4A;
+
+const NO_EXPECT = 0xFFFF;
+const MAX_ACTORS = 32;
+const PAD_COOLDOWN = 8;
+const HUMAN_KEEP = 0x03;          // P1, P2 사람 시야 비트 보존
+const NOOP_UTYPE = 0xABCD;        // 0xE4가 아닌 유닛 종류 칸
+const VULTURE_NEAR = 24;
+
+// main.eps가 받아 가는 송신 요청 번호
+const ACT_VISION = 1;
+const ACT_ALLIES = 2;
+const ACT_VISION_ALLIES = 3;
+const ACT_LATENCY = 4;
+const ACT_TURN_RATE = 5;
+const ACT_CHAT = 6;
+const ACT_SELECT_ONE = 7;
+const ACT_LIFTOFF = 8;
+const ACT_TARGETED_NOOP = 9;
+const ACT_SELECT_GROUP = 10;
+const ACT_UNLOAD = 11;
+
+// main.eps가 받아 가는 수신 직후 교정 번호
+const FIX_REARM = 1;
+const FIX_REARM_BUGGY = 2;
+const FIX_REBOARD = 3;
+
+const actor = EUDArray(MAX_ACTORS);
+const padUnit = EUDArray(3);
+const wpX = EUDArray(8);
+const wpY = EUDArray(8);
+const probe = EUDArray(12);
+const marine6 = EUDArray(6);
+const perm1 = EUDArray(12);
+const perm2 = EUDArray(12);
+const argArr = EUDArray(12);
+
+// 동기 무대 상태 (모든 창이 같은 값)
+var t = 0;
+var isWin2 = 0;
+var ctrlMarine = 0;
+var curScene = 0;
+var sceneTick = 0;
+var padCooldown = 0;
+var scenePassMask = 0;
+var actorCount = 0;
+var initHuman1 = 0;
+var initSelfDiag1 = 1;
+var trDirty = 0;
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+
+// main.eps 전달 칸 (동기)
+var pendAct = 0;
+var argA = 0;
+var argB = 0;
+var argC = 0;
+var argUnit = 0;
+var pendFix = 0;
+var fixUnit = 0;
+var fixBunker = 0;
+
+// 장면 공용 (동기)
+var marker = 0;
+var hudRx = 0;
+var hudLat = 0;
+var sendT = 0;
+var expVis = 0xFFFF;
+var expAlly = 0xFFFF;
+var expDiag = 0;
+
+var s1Count = 0;
+var s2Marine = 0;
+var s2Depot = 0;
+var s2Armed = 0;
+var s2Rx1 = 0;
+var s2Rx2 = 0;
+var s2RxCount = 0;
+var s2CancelOk = 0;
+var s3Count = 0;
+var s4Vulture = 0;
+var vultLeg = 0;
+var vultHold = 0;
+var s4Ping1SendT = 0;
+var s4Ping2SendT = 0;
+var s4Ping1Rx = 0;
+var s4Ping2Rx = 0;
+var s4Delay12 = 0;
+var s4Delay24 = 0;
+var s5SendT = 0;
+var rBarracks = 0;
+var lBarracks = 0;
+var rStartX = 0;
+var rStartY = 0;
+var lStartX = 0;
+var lStartY = 0;
+var s6RightBits = 0;
+var s6RightRx = 0;
+var s6LeftSeen = 0;
+var s6LeftDrift = 0;
+var zealot = 0;
+var zStartX = 0;
+var zStartY = 0;
+var s7Count = 0;
+var s7Drifted = 0;
+var s7LastX = 0xFFFF;
+var s7LastY = 0xFFFF;
+var bunker = 0;
+var firebat = 0;
+var s8aBits = 0;
+var s8bArmed = 0;
+var s8bRxCount = 0;
+var s8bSelKept = 0;
+var s8bWaitReboard = 0;
+var s8bReboardCount = 0;
+
+// 관측 전용 (창마다 다를 수 있음, 동기 분기 금지)
+var locS4Obs = 0;
+var locChatRxMask = 0;
+var locChatLat = 0;
+var locMinUsed = 0xFFFFFFFF;
+
+// --- 공용 유틸 ---
+
+function rectLoc(loc, l, tp, r, b) {
+    const a = LOC_TABLE + (loc - 1) * 20;
+    dwwrite(a, l);
+    dwwrite(a + 4, tp);
+    dwwrite(a + 8, r);
+    dwwrite(a + 12, b);
+}
+
+function boxLoc(loc, x, y, r) {
+    rectLoc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_CAM);
+    setcurpl(cp);
+}
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isLoaded(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & IN_TRANSPORT) != 0) return 1;
+    return 0;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    var before = dwread(NEXT_UNIT);
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function setInvincible(u) {
+    if (isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+// P1로 만든 비콘 1기만 중립(P12)으로 넘긴다. 3x2 비콘은 가로 타일 정렬로 중심이 16px 밀릴 수 있어 48px 상자로 잡는다.
+function spawnPad(uid, x, y) {
+    var u = spawnPtr(uid, P1, x, y);
+    if (u == 0) return 0;
+    boxLoc(L_WORK, x, y, 48);
+    GiveUnits(1, uid, P1, L_WORK, P12);
+    setInvincible(u);
+    return u;
+}
+
+// 장면 배우는 목록에 넣어 두었다가 장면을 바꿀 때 이 목록만 지운다.
+function spawnActor(uid, owner, x, y, invincible) {
+    var u = spawnPtr(uid, owner, x, y);
+    if (u == 0) return 0;
+    if (invincible == 1) setInvincible(u);
+    if (actorCount < MAX_ACTORS) {
+        actor[actorCount] = u;
+        actorCount += 1;
+    }
+    return u;
+}
+
+function removeActor(u) {
+    if (isAliveUnit(u) == 0) return;
+    if (isLoaded(u) == 1) return;
+    var uid = wread(u + 0x64);
+    var owner = bread(u + 0x4C);
+    boxLoc(L_WORK, wread(u + 0x28), wread(u + 0x2A), 2);
+    RemoveUnitAt(1, uid, L_WORK, owner);
+}
+
+// 비콘 패드, 마린 컨트롤러, 시야 유닛은 남기고 장면 배우만 지운다. 벙커 안 파이어뱃은 벙커를 지운 뒤 한 번 더 치운다.
+function clearSceneActors() {
+    for (var i = 0; i < actorCount; i++) {
+        removeActor(actor[i]);
+        actor[i] = 0;
+    }
+    actorCount = 0;
+    RemoveUnit(FIREBAT, P1);
+}
+
+// 표시용 상대 유닛을 좌표로 바로 옮긴다.
+function jumpUnit(u, x, y) {
+    if (isAliveUnit(u) == 0) return;
+    boxLoc(L_WORK, wread(u + 0x28), wread(u + 0x2A), 4);
+    boxLoc(L_DST, x, y, 4);
+    MoveUnit(1, wread(u + 0x64), bread(u + 0x4C), L_WORK, L_DST);
+}
+
+function jumpMarkerTo(k) {
+    jumpUnit(marker, wpX[k], wpY[k]);
+}
+
+function setWaypoint(k, x, y) {
+    wpX[k] = x;
+    wpY[k] = y;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function popcount8(m) {
+    var n = 0;
+    var bit = 1;
+    for (var i = 0; i < 8; i++) {
+        if ((m & bit) != 0) n += 1;
+        bit *= 2;
+    }
+    return n;
+}
+
+function latchSyncRng() {
+    var seed = dwread(RNG_SEED);
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed >> 16) & 0xFFFF;
+}
+
+function setPassBit(bit) {
+    if ((scenePassMask & bit) != 0) return;
+    scenePassMask |= bit;
+    latchSyncRng();
+}
+
+function queueSend(act, a, b, c) {
+    pendAct = act;
+    argA = a;
+    argB = b;
+    argC = c;
+}
+
+function queueSendUnit(act, u) {
+    pendAct = act;
+    argUnit = u;
+}
+
+function queueFix(code, u, b) {
+    pendFix = code;
+    fixUnit = u;
+    fixBunker = b;
+}
+
+function sendVisionStep(v) {
+    queueSend(ACT_VISION, v, 0, 0);
+    expVis = v;
+    sendT = t;
+}
+
+function sendAlliesStep(payload8, selfDiag) {
+    queueSend(ACT_ALLIES, payload8, selfDiag, 0);
+    expAlly = payload8;
+    expDiag = selfDiag;
+    sendT = t;
+}
+
+function sendBothStep(payload6, payload8, selfDiag) {
+    queueSend(ACT_VISION_ALLIES, payload6, payload8, selfDiag);
+    expVis = payload6;
+    expAlly = payload8;
+    expDiag = selfDiag;
+    sendT = t;
+}
+
+function fillArrFrom(src, count) {
+    const a = EUDArray.cast(src);
+    for (var i = 0; i < count; i++) argArr[i] = a[i];
+}
+
+// 공유 선택 배열 12칸이 순열 배열과 같으면 1 (읽기 전용)
+function selectionMatches(src) {
+    const a = EUDArray.cast(src);
+    for (var k = 0; k < 12; k++) {
+        if (T.readSharedSelSlotRO(P1, k) != a[k]) return 0;
+    }
+    return 1;
+}
+
+function countMarinesKept() {
+    var n = 0;
+    for (var k = 0; k < 12; k++) {
+        var v = T.readSharedSelSlotRO(P1, k);
+        if (v != 0) {
+            for (var m = 0; m < 6; m++) {
+                if (v == marine6[m]) n += 1;
+            }
+        }
+    }
+    return n;
+}
+
+// --- 장면 배치 ---
+
+function setupScene(n) {
+    expVis = NO_EXPECT;
+    expAlly = NO_EXPECT;
+    hudRx = 0;
+    hudLat = 0;
+    marker = 0;
+    if (n == 1) {
+        s1Count = 0;
+        spawnActor(MARINE, P1, 848, 840, 1);
+        marker = spawnActor(SHUTTLE, P2, 1088, 840, 1);
+        setWaypoint(0, 1140, 804);
+        setWaypoint(1, 1224, 840);
+        setWaypoint(2, 1140, 896);
+        setWaypoint(3, 1088, 840);
+    } else if (n == 2) {
+        s2Armed = 0;
+        s2Rx1 = 0;
+        s2Rx2 = 0;
+        s2RxCount = 0;
+        s2CancelOk = 0;
+        s2Marine = spawnActor(MARINE, P1, 832, 840, 1);
+        // 무적 유닛에는 강제 공격 표적이 걸리지 않아 보급고만 무적 없이 두고 매 프레임 체력을 채운다.
+        s2Depot = spawnActor(SUPPLY_DEPOT, P2, 928, 840, 0);
+        marker = spawnActor(SHUTTLE, P2, 1152, 840, 1);
+        setWaypoint(0, 1200, 804);
+        setWaypoint(1, 1236, 892);
+        setWaypoint(2, 1152, 840);
+    } else if (n == 3) {
+        s3Count = 0;
+        spawnActor(MARINE, P1, 800, 816, 1);
+        spawnActor(MARINE, P1, 840, 816, 1);
+        spawnActor(MARINE, P1, 880, 816, 1);
+        spawnActor(MARINE, P1, 800, 872, 1);
+        spawnActor(MARINE, P1, 840, 872, 1);
+        spawnActor(MARINE, P1, 880, 872, 1);
+        marker = spawnActor(CORSAIR, P2, 1120, 840, 1);
+        setWaypoint(0, 1180, 804);
+        setWaypoint(1, 1250, 840);
+        setWaypoint(2, 1180, 896);
+        setWaypoint(3, 1120, 896);
+        setWaypoint(4, 1120, 840);
+    } else if (n == 4) {
+        s4Ping1SendT = 0;
+        s4Ping2SendT = 0;
+        s4Ping1Rx = 0;
+        s4Ping2Rx = 0;
+        s4Delay12 = 0;
+        s4Delay24 = 0;
+        locS4Obs = 0;
+        vultLeg = 0;
+        vultHold = 0;
+        s4Vulture = spawnActor(VULTURE, P1, 824, 856, 1);
+        marker = spawnActor(SHUTTLE, P2, 1200, 824, 1);
+        setWaypoint(0, 1200, 796);
+        setWaypoint(1, 1200, 896);
+    } else if (n == 5) {
+        s5SendT = 0;
+        locChatRxMask = 0;
+        locChatLat = 0;
+        spawnActor(GHOST, P1, 896, 844, 1);
+        spawnActor(DARK_ARCHON, P2, 1152, 844, 1);
+    } else if (n == 6) {
+        s6RightBits = 0;
+        s6RightRx = 0;
+        s6LeftSeen = 0;
+        s6LeftDrift = 0;
+        rBarracks = spawnActor(BARRACKS, P1, 1152, 872, 1);
+        lBarracks = spawnActor(BARRACKS, P1, 864, 872, 1);
+    } else if (n == 7) {
+        s7Count = 0;
+        s7Drifted = 0;
+        s7LastX = 0xFFFF;
+        s7LastY = 0xFFFF;
+        zealot = spawnActor(ZEALOT, P1, 864, 844, 1);
+        marker = spawnActor(SHUTTLE, P2, 1152, 844, 1);
+        setWaypoint(0, 1200, 804);
+        setWaypoint(1, 1260, 844);
+        setWaypoint(2, 1200, 896);
+        setWaypoint(3, 1104, 896);
+        setWaypoint(4, 1056, 844);
+        setWaypoint(5, 1104, 804);
+    } else {
+        s8aBits = 0;
+        s8bArmed = 0;
+        s8bRxCount = 0;
+        s8bSelKept = 0;
+        s8bWaitReboard = 0;
+        s8bReboardCount = 0;
+        for (var i = 0; i < 12; i++) probe[i] = spawnActor(PROBE, P1, 768 + i * 44, 800, 1);
+        marine6[0] = spawnActor(MARINE, P1, 816, 860, 1);
+        marine6[1] = spawnActor(MARINE, P1, 856, 860, 1);
+        marine6[2] = spawnActor(MARINE, P1, 896, 860, 1);
+        marine6[3] = spawnActor(MARINE, P1, 816, 896, 1);
+        marine6[4] = spawnActor(MARINE, P1, 856, 896, 1);
+        marine6[5] = spawnActor(MARINE, P1, 896, 896, 1);
+        bunker = spawnActor(BUNKER, P1, 1088, 876, 1);
+        firebat = spawnActor(FIREBAT, P1, 1088, 924, 1);
+        marker = spawnActor(SHUTTLE, P2, 1216, 876, 1);
+        setWaypoint(0, 1216, 824);
+        setWaypoint(1, 1216, 876);
+        // 순열 1 [0, 11, 1, 10, 2, 9, 3, 8, 4, 7, 5, 6], 순열 2 [11..0]
+        for (var k = 0; k < 6; k++) {
+            perm1[k * 2] = probe[k];
+            perm1[k * 2 + 1] = probe[11 - k];
+        }
+        for (var j = 0; j < 12; j++) perm2[j] = probe[11 - j];
+    }
+}
+
+function enterScene(n) {
+    clearSceneActors();
+    curScene = n;
+    sceneTick = 0;
+    setupScene(n);
+    latchSyncRng();
+}
+
+// --- 장면 타임라인 (고정 장면 프레임과 동기 칸만 읽음) ---
+
+function scene1() {
+    if (sceneTick == 12) sendVisionStep(0x25);
+    else if (sceneTick == 34) sendVisionStep(0x3A);
+    else if (sceneTick == 56) sendVisionStep(0x15);
+    else if (sceneTick == 78) sendVisionStep(0x00);
+
+    if (expVis != NO_EXPECT && T.readVisionPayload6(P1) == expVis) {
+        expVis = NO_EXPECT;
+        if (s1Count < 4) jumpMarkerTo(s1Count);
+        s1Count += 1;
+        hudRx = s1Count;
+        hudLat = t - sendT;
+    }
+    if (s1Count >= 4 && T.readVisionPayload6(P1) == 0 && (T.readVisionMask(P1) & HUMAN_KEEP) == initHuman1) setPassBit(1);
+}
+
+function scene2() {
+    var m = s2Marine;
+    if (isAliveUnit(s2Depot) == 1) {
+        boxLoc(L_WORK, wread(s2Depot + 0x28), wread(s2Depot + 0x2A), 8);
+        ModifyUnitHitPoints(1, SUPPLY_DEPOT, P2, L_WORK, 100);
+    }
+    // 동맹 보급고 강제 공격: 다음 0x0E 수신 때 엔진이 아군 표적을 비우는지 본다.
+    if (sceneTick == 6 && isAliveUnit(m) == 1 && isAliveUnit(s2Depot) == 1) {
+        dwwrite(m + 0x5C, s2Depot);
+        bwrite(m + 0x4D, ORDER_ATTACK_UNIT);
+        bwrite(m + 0x4E, 0);
+        bwrite(m + 0x85, 0);
+    }
+    if (sceneTick == 16 && isAliveUnit(m) == 1 && dwread(m + 0x5C) == s2Depot) s2Armed = 1;
+
+    if (sceneTick == 20) sendAlliesStep(0xA5, 2);
+    else if (sceneTick == 52) sendAlliesStep(0x5A, 3);
+    else if (sceneTick == 80) sendAlliesStep(0x00, initSelfDiag1);
+
+    if (expAlly != NO_EXPECT && T.readAlliesPayload8(P1) == expAlly && T.readAlliesSelfDiag(P1) == expDiag) {
+        expAlly = NO_EXPECT;
+        if (s2RxCount < 3) jumpMarkerTo(s2RxCount);
+        s2RxCount += 1;
+        hudRx = s2RxCount;
+        hudLat = t - sendT;
+        if (s2RxCount == 1) {
+            s2Rx1 = 1;
+            if (s2Armed == 1 && isAliveUnit(m) == 1 && dwread(m + 0x5C) == 0) s2CancelOk = 1;
+        } else if (s2RxCount == 2) {
+            s2Rx2 = 1;
+        }
+    }
+    if (s2Rx1 == 1 && s2Rx2 == 1 && s2CancelOk == 1 && T.readAlliesPayload8(P1) == 0) setPassBit(2);
+}
+
+function scene3() {
+    if (sceneTick == 12) sendBothStep(0x11, 0x22, 2);
+    else if (sceneTick == 32) sendBothStep(0x22, 0x44, 3);
+    else if (sceneTick == 52) sendBothStep(0x33, 0x88, 2);
+    else if (sceneTick == 72) sendBothStep(0x07, 0xCC, 3);
+    else if (sceneTick == 92) sendBothStep(0x00, 0x00, initSelfDiag1);
+
+    // 시야 칸과 동맹 칸이 같은 프레임에 함께 바뀌어야 1회로 센다.
+    if (expVis != NO_EXPECT && T.readVisionPayload6(P1) == expVis) {
+        if (T.readAlliesPayload8(P1) == expAlly && T.readAlliesSelfDiag(P1) == expDiag) {
+            expVis = NO_EXPECT;
+            expAlly = NO_EXPECT;
+            if (s3Count < 5) jumpMarkerTo(s3Count);
+            s3Count += 1;
+            hudRx = s3Count;
+            hudLat = t - sendT;
+        }
+    }
+    if (s3Count >= 4 && T.readVisionPayload6(P1) == 0 && T.readAlliesPayload8(P1) == 0) setPassBit(4);
+}
+
+// 벌처를 두 지점 사이로 왕복시킨다 (표준 Move 오더).
+function driveVulture() {
+    var u = s4Vulture;
+    if (isAliveUnit(u) == 0) return;
+    if (vultHold != 0) {
+        vultHold -= 1;
+        return;
+    }
+    var goalX = 1112;
+    if (vultLeg == 1) goalX = 824;
+    if (absDiff(wread(u + 0x28), goalX) <= VULTURE_NEAR || bread(u + 0x4D) != ORDER_MOVE) {
+        if (absDiff(wread(u + 0x28), goalX) <= VULTURE_NEAR) {
+            vultLeg = 1 - vultLeg;
+            goalX = 1112;
+            if (vultLeg == 1) goalX = 824;
+        }
+        boxLoc(L_WORK, wread(u + 0x28), wread(u + 0x2A), 24);
+        boxLoc(L_DST, goalX, 856, 4);
+        Order(VULTURE, P1, L_WORK, Move, L_DST);
+        vultHold = 4;
+    }
+}
+
+// 턴 레이트 칸은 리플레이와 동기 체크섬 밖이라 진행은 고정 장면 프레임으로만 한다.
+function scene4() {
+    driveVulture();
+    if (sceneTick == 8) {
+        queueSend(ACT_LATENCY, 12, 0, 0);
+        trDirty = 1;
+    } else if (sceneTick == 24) {
+        s4Ping1SendT = t;
+        sendVisionStep(0x09);
+    } else if (sceneTick == 44) {
+        queueSend(ACT_TURN_RATE, 0x9A, 0, 0);
+    } else if (sceneTick == 64) {
+        queueSend(ACT_LATENCY, 24, 0, 0);
+        trDirty = 0;
+    } else if (sceneTick == 80) {
+        s4Ping2SendT = t;
+        sendVisionStep(0x12);
+    } else if (sceneTick == 96) {
+        sendVisionStep(0x00);
+    }
+
+    // 관측 전용 래치 (P8에만 기록)
+    if (sceneTick == 60 && T.readTurnRate() == 154) locS4Obs |= 1;
+    if (sceneTick == 96 && T.readTurnRate() == 24) locS4Obs |= 2;
+
+    var pay = T.readVisionPayload6(P1);
+    if (s4Ping1Rx == 0 && s4Ping1SendT != 0 && pay == 0x09) {
+        s4Ping1Rx = 1;
+        s4Delay12 = t - s4Ping1SendT;
+        hudRx = 1;
+        hudLat = s4Delay12;
+        jumpMarkerTo(0);
+    }
+    if (s4Ping2Rx == 0 && s4Ping2SendT != 0 && pay == 0x12) {
+        s4Ping2Rx = 1;
+        s4Delay24 = t - s4Ping2SendT;
+        hudRx = 2;
+        hudLat = s4Delay24;
+        jumpMarkerTo(1);
+    }
+    if (sceneTick >= 96 && s4Ping1Rx == 1 && s4Ping2Rx == 1) setPassBit(8);
+}
+
+// 채팅 줄 버퍼 해독은 HUD 쪽 로컬 관측만 하고, 통과 판정은 고정 장면 프레임으로 한다.
+function scene5() {
+    if (sceneTick == 16) {
+        s5SendT = t;
+        queueSend(ACT_CHAT, 1, 3, 0);
+    } else if (sceneTick == 44) {
+        s5SendT = t;
+        queueSend(ACT_CHAT, 2, 11, 0);
+    }
+    if (sceneTick >= 68) setPassBit(16);
+}
+
+function scene6() {
+    var r = rBarracks;
+    var l = lBarracks;
+    if (sceneTick == 2) {
+        if (isAliveUnit(r) == 1) {
+            rStartX = wread(r + 0x28);
+            rStartY = wread(r + 0x2A);
+        }
+        if (isAliveUnit(l) == 1) {
+            lStartX = wread(l + 0x28);
+            lStartY = wread(l + 0x2A);
+        }
+    } else if (sceneTick == 4) {
+        queueSendUnit(ACT_SELECT_ONE, r);
+    } else if (sceneTick == 12) {
+        sendT = t;
+        queueSend(ACT_LIFTOFF, 0x8000, 0xFFFF, 0);
+    } else if (sceneTick == 28) {
+        sendT = t;
+        queueSend(ACT_LIFTOFF, 0xBEEF, 0xCAFE, 0);
+    } else if (sceneTick == 44) {
+        if (isAliveUnit(r) == 1 && wread(r + 0x28) == rStartX && wread(r + 0x2A) == rStartY) s6RightBits |= 4;
+    } else if (sceneTick == 46) {
+        queueSendUnit(ACT_SELECT_ONE, l);
+    } else if (sceneTick == 54) {
+        sendT = t;
+        queueSend(ACT_LIFTOFF, 0x8000, 0xFFFF, 0);
+    } else if (sceneTick == 92) {
+        if (isAliveUnit(l) == 1 && s6LeftSeen == 1) {
+            if (wread(l + 0x28) != lStartX || wread(l + 0x2A) != lStartY) s6LeftDrift = 1;
+        }
+        queueSendUnit(ACT_SELECT_ONE, ctrlMarine);
+    }
+
+    // 이륙 명령이 도착한 프레임: 우측은 교정 재무장, 좌측은 미교정 대조
+    if (isAliveUnit(r) == 1) {
+        var ordR = bread(r + 0x4D);
+        if (ordR == ORDER_BUILDING_LIFTOFF || ordR == ORDER_LIFTING_OFF) {
+            var rx = wread(r + 0x58);
+            var ry = wread(r + 0x5A);
+            if (rx == 0x8000 && ry == 0xFFFF) s6RightBits |= 1;
+            if (rx == 0xBEEF && ry == 0xCAFE) s6RightBits |= 2;
+            s6RightRx += 1;
+            hudRx = s6RightRx;
+            hudLat = t - sendT;
+            queueFix(FIX_REARM, r, 0);
+        }
+    }
+    if (s6LeftSeen == 0 && isAliveUnit(l) == 1) {
+        var ordL = bread(l + 0x4D);
+        if (ordL == ORDER_BUILDING_LIFTOFF || ordL == ORDER_LIFTING_OFF) {
+            s6LeftSeen = 1;
+            hudRx = s6RightRx + 1;
+            hudLat = t - sendT;
+            queueFix(FIX_REARM_BUGGY, l, 0);
+        }
+    }
+    if (sceneTick >= 92 && s6RightBits == 7 && s6LeftDrift == 1) setPassBit(32);
+}
+
+function scene7() {
+    var z = zealot;
+    if (sceneTick == 2 && isAliveUnit(z) == 1) {
+        zStartX = wread(z + 0x28);
+        zStartY = wread(z + 0x2A);
+    } else if (sceneTick == 6) {
+        queueSendUnit(ACT_SELECT_ONE, z);
+    } else if (sceneTick == 16) {
+        sendT = t;
+        queueSend(ACT_TARGETED_NOOP, 1234, 1567, 0x05);
+    } else if (sceneTick == 28) {
+        sendT = t;
+        queueSend(ACT_TARGETED_NOOP, 777, 1888, 0x3F);
+    } else if (sceneTick == 40) {
+        sendT = t;
+        queueSend(ACT_TARGETED_NOOP, 1999, 512, 0xBC);
+    } else if (sceneTick == 52) {
+        sendT = t;
+        queueSend(ACT_TARGETED_NOOP, 420, 1337, 0x18);
+    } else if (sceneTick == 64) {
+        sendT = t;
+        queueSend(ACT_TARGETED_NOOP, 1600, 900, 0x6E);
+    } else if (sceneTick == 76) {
+        sendT = t;
+        queueSend(ACT_TARGETED_NOOP, 1024, 768, 0x8A);
+    } else if (sceneTick == 88) {
+        queueSendUnit(ACT_SELECT_ONE, ctrlMarine);
+    }
+
+    // 좌표 쌍이 바뀐 프레임을 수신 1회로 센다. 무동작 오더라 질럿은 제자리에 있어야 한다.
+    if (sceneTick > 2 && isAliveUnit(z) == 1) {
+        if (T.readTargetedOrderType(z) == NOOP_UTYPE) {
+            var ox = T.readTargetedOrderX(z);
+            var oy = T.readTargetedOrderY(z);
+            if (ox != s7LastX || oy != s7LastY) {
+                s7LastX = ox;
+                s7LastY = oy;
+                if (s7Count < 6) jumpMarkerTo(s7Count);
+                s7Count += 1;
+                hudRx = s7Count;
+                hudLat = t - sendT;
+            }
+        }
+        if (wread(z + 0x28) != zStartX || wread(z + 0x2A) != zStartY) s7Drifted = 1;
+    }
+    if (sceneTick >= 88 && s7Count >= 6 && s7Drifted == 0) setPassBit(64);
+}
+
+function scene8() {
+    if (sceneTick == 1) {
+        queueFix(FIX_REBOARD, firebat, bunker);
+    } else if (sceneTick == 12) {
+        fillArrFrom(perm1, 12);
+        sendT = t;
+        queueSend(ACT_SELECT_GROUP, 0, 0, 12);
+    } else if (sceneTick == 28) {
+        fillArrFrom(perm2, 12);
+        sendT = t;
+        queueSend(ACT_SELECT_GROUP, 0, 0, 12);
+    } else if (sceneTick == 50) {
+        fillArrFrom(marine6, 6);
+        queueSend(ACT_SELECT_GROUP, 0, 0, 6);
+    } else if (sceneTick == 64 || sceneTick == 92) {
+        if (isAliveUnit(bunker) == 1) bwrite(bunker + 0x54, 0);
+        if (isLoaded(firebat) == 1) {
+            s8bArmed = 1;
+            sendT = t;
+            queueSendUnit(ACT_UNLOAD, firebat);
+        }
+    } else if (sceneTick == 114) {
+        queueSendUnit(ACT_SELECT_ONE, ctrlMarine);
+    }
+
+    // 8A: 공유 선택 배열 12칸을 읽기만 해서 순열 두 개를 확인한다.
+    if (sceneTick > 12 && (s8aBits & 1) == 0 && selectionMatches(perm1) == 1) {
+        s8aBits |= 1;
+        hudRx = 1;
+        hudLat = t - sendT;
+    }
+    if (sceneTick > 28 && (s8aBits & 2) == 0 && selectionMatches(perm2) == 1) {
+        s8aBits |= 2;
+        hudRx = 2;
+        hudLat = t - sendT;
+    }
+
+    // 8B: 하차 도착 프레임에 마린 6기 선택이 그대로인지 세고, 같은 프레임에 다시 태운다.
+    if (s8bArmed == 1 && isAliveUnit(firebat) == 1 && isLoaded(firebat) == 0) {
+        s8bArmed = 0;
+        var kept = countMarinesKept();
+        if (s8bRxCount == 0 || kept < s8bSelKept) s8bSelKept = kept;
+        s8bRxCount += 1;
+        s8bWaitReboard = 1;
+        hudRx = 2 + s8bRxCount;
+        hudLat = t - sendT;
+        jumpMarkerTo(0);
+        queueFix(FIX_REBOARD, firebat, bunker);
+    } else if (s8bWaitReboard == 1 && isLoaded(firebat) == 1) {
+        s8bWaitReboard = 0;
+        s8bReboardCount += 1;
+        jumpMarkerTo(1);
+    }
+    if (sceneTick >= 114 && s8aBits == 3 && s8bRxCount >= 2 && s8bReboardCount >= 2 && s8bSelKept == 6) setPassBit(128);
+}
+
+// 장면 진입 직후, 이전 장면에서 남은 신호값과 턴 레이트를 동기 칸 기준으로 되돌린다.
+function restoreLeftovers() {
+    if (sceneTick == 1) {
+        if (T.readVisionPayload6(P1) != 0 || T.readAlliesPayload8(P1) != 0 || T.readAlliesSelfDiag(P1) != initSelfDiag1) {
+            queueSend(ACT_VISION_ALLIES, 0, 0, initSelfDiag1);
+        }
+    } else if (sceneTick == 2 && trDirty == 1) {
+        queueSend(ACT_LATENCY, 24, 0, 0);
+        trDirty = 0;
+    }
+}
+
+function runScene() {
+    restoreLeftovers();
+    if (curScene == 1) scene1();
+    else if (curScene == 2) scene2();
+    else if (curScene == 3) scene3();
+    else if (curScene == 4) scene4();
+    else if (curScene == 5) scene5();
+    else if (curScene == 6) scene6();
+    else if (curScene == 7) scene7();
+    else scene8();
+    sceneTick += 1;
+}
+
+// --- 비콘 패드 판정 (마린 컨트롤러의 동기 칸만 읽음) ---
+
+function padFromX(x) {
+    if (x >= 800 && x <= 928) return 1;
+    if (x >= 960 && x <= 1088) return 2;
+    if (x >= 1120 && x <= 1248) return 3;
+    return 0;
+}
+
+// 같은 패드를 연달아 눌러도 매번 넘어가도록 쿨다운으로만 중복을 막는다.
+function pollControllerPad() {
+    if (padCooldown != 0) {
+        padCooldown -= 1;
+        return;
+    }
+    var u = ctrlMarine;
+    if (isAliveUnit(u) == 0) return;
+    var ord = bread(u + 0x4D);
+    if (ord != ORDER_MOVE && ord != ORDER_ATTACK_MOVE && ord != ORDER_FOLLOW) return;
+    var tu = dwread(u + 0x5C);
+    var tx = wread(u + 0x58);
+    var ty = wread(u + 0x5A);
+    var hitPad = 0;
+    if (tu != 0 && tu == padUnit[0]) hitPad = 1;
+    else if (tu != 0 && tu == padUnit[1]) hitPad = 2;
+    else if (tu != 0 && tu == padUnit[2]) hitPad = 3;
+    else if (ty >= 920 && ty <= 1000) hitPad = padFromX(tx);
+    if (hitPad == 0) return;
+
+    // 마린을 그 자리에 세운다. 오더 상태와 오더 타이머를 비워 Stop이 다음 프레임에 바로 끝나게 한다.
+    padCooldown = PAD_COOLDOWN;
+    bwrite(u + 0x4D, ORDER_STOP);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x58, dwread(u + 0x28));
+
+    if (hitPad == 1) {
+        if (curScene > 1) enterScene(curScene - 1);
+        else enterScene(8);
+    } else if (hitPad == 2) {
+        enterScene(curScene);
+    } else {
+        if (curScene < 8) enterScene(curScene + 1);
+        else enterScene(1);
+    }
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    isWin2 = 0;
+    if (bread(PLAYER_TYPE + 36) == 2) isWin2 = 1;
+
+    // P1과 P2 상호 동맹 (동맹 보급고 강제 공격 표적 장면에 필요)
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, AlliedVictory);
+    setcurpl(P2);
+    SetAllianceStatus(P1, AlliedVictory);
+    setcurpl(cp);
+
+    // 비콘 패드 3기를 마린보다 먼저 만든다 (화면 y = 192, x = 160, 320, 480 — 하단 HUD 8..10번 줄 위)
+    padUnit[0] = spawnPad(TERRAN_BEACON, 864, 960);
+    padUnit[1] = spawnPad(PROTOSS_BEACON, 1024, 960);
+    padUnit[2] = spawnPad(ZERG_BEACON, 1184, 960);
+
+    // P1 마린 컨트롤러 (화면 (80, 192), 왼쪽 비콘 경계와 32px 이격)
+    ctrlMarine = spawnPtr(MARINE, P1, 784, 960);
+    setInvincible(ctrlMarine);
+
+    // 양 창 무대 전체 시야 (화면 구석 바깥에 두어 무대 유닛과 겹치지 않게 한다)
+    spawnPtr(REVEALER, P1, 864, 940);
+    spawnPtr(REVEALER, P1, 1184, 940);
+    spawnPtr(REVEALER, P2, 864, 940);
+    spawnPtr(REVEALER, P2, 1184, 940);
+
+    initHuman1 = T.readVisionMask(P1) & HUMAN_KEEP;
+    initSelfDiag1 = T.readAlliesSelfDiag(P1);
+    if (initSelfDiag1 == 0) initSelfDiag1 = 1;
+
+    lookAt(CAM_X, CAM_Y);
+    enterScene(1);
+    latchSyncRng();
+}
+
+// 폭 0 채팅 줄 해독 (로컬 관측 전용, 결과는 HUD와 P8에만 쓴다)
+// drawHud()의 printAt보다 먼저 실행해 같은 프레임에 도착한 0x5C 줄을 덮어쓰기 전에 읽는다.
+function pollInvisibleChatLocal() {
+    if (curScene != 5 || s5SendT == 0) return;
+    if ((locChatRxMask & 1) == 0 && T.scanInvisibleChatLocal(1) == 1) {
+        locChatRxMask |= 1;
+        locChatLat = t - s5SendT;
+    }
+    if ((locChatRxMask & 2) == 0 && T.scanInvisibleChatLocal(2) == 1) {
+        locChatRxMask |= 2;
+        locChatLat = t - s5SendT;
+    }
+}
+
+function stepFrame() {
+    t += 1;
+    if (t >= 4) {
+        var used = dwread(T.NET_SEND_USED);
+        if (used < locMinUsed) locMinUsed = used;
+    }
+    pollInvisibleChatLocal();
+    pollControllerPad();
+    runScene();
+}
+
+function pollSceneSend() {
+    var act = pendAct;
+    pendAct = 0;
+    return act;
+}
+
+function pollSceneFix() {
+    var fix = pendFix;
+    pendFix = 0;
+    return fix;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, curScene, 201);
+    SetDeaths(P8, SetTo, scenePassMask, 202);
+    SetDeaths(P8, SetTo, s1Count, 203);
+    SetDeaths(P8, SetTo, s2Rx1 + s2Rx2 * 2 + s2CancelOk * 4, 204);
+    SetDeaths(P8, SetTo, s3Count, 205);
+    SetDeaths(P8, SetTo, locS4Obs, 206);
+    SetDeaths(P8, SetTo, s4Delay12, 207);
+    SetDeaths(P8, SetTo, s4Delay24, 208);
+    SetDeaths(P8, SetTo, s6RightBits, 209);
+    SetDeaths(P8, SetTo, s6LeftDrift, 210);
+    if (s7Drifted != 0) SetDeaths(P8, SetTo, 0, 211);
+    else SetDeaths(P8, SetTo, s7Count, 211);
+    SetDeaths(P8, SetTo, s8aBits, 212);
+    var m8 = 0;
+    if (s8bRxCount >= 2) m8 |= 1;
+    if (s8bReboardCount >= 2) m8 |= 2;
+    if (s8bSelKept == 6) m8 |= 4;
+    SetDeaths(P8, SetTo, m8, 213);
+    SetDeaths(P8, SetTo, getuserplayerid() + 1, 214);
+    if (locChatRxMask == 3) SetDeaths(P8, SetTo, 1, 215);
+    else SetDeaths(P8, SetTo, 0, 215);
+    SetDeaths(P8, SetTo, syncRngLo16, 216);
+    SetDeaths(P8, SetTo, syncRngHi16, 217);
+    if (locMinUsed == 0xFFFFFFFF) SetDeaths(P8, SetTo, 0, 218);
+    else SetDeaths(P8, SetTo, locMinUsed, 218);
+    SetDeaths(P8, SetTo, isWin2, 219);
+}
+
+// 모든 창이 매 프레임 커서를 0으로 맞춘 뒤 하단 8..10번 줄에 HUD를 찍고, 장면 5에서만 채팅 커서를 4번 줄에 세운다.
+function drawHud() {
+    T.parkChatRing(0);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    var pno = getuserplayerid() + 1;
+    var passN = popcount8(scenePassMask);
+
+    if (curScene == 1) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x0D Vision \x04| 3B | 6b | APM 0 | Sel Keep | Rep ON", pno, curScene);
+    } else if (curScene == 2) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x0E Alliance \x04| 5B | 9.6b | APM 0 | Sel Keep | Rep ON", pno, curScene);
+    } else if (curScene == 3) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x0D + 0x0E \x04| 8B in 1 Turn | 15.6b | APM 0 | Sel Keep", pno, curScene);
+    } else if (curScene == 4) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x5F + 0x66 Turn Rate \x04| 2B + 4B | TR12 -> TR24 | Rep OFF", pno, curScene);
+    } else if (curScene == 5) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x5C Zero-Width Chat \x04| 82B | 0px | No Name | Local Read", pno, curScene);
+    } else if (curScene == 6) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x2F LiftOff int16 \x04| 5B | 30.6b | APM +1 | Rearm vs Drift", pno, curScene);
+    } else if (curScene == 7) {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x15 Targeted NO-OP \x04| 11B | 46.2b | APM +1 | 18 Orders", pno, curScene);
+    } else {
+        printAt(8, "\x03[P{}] \x04Scene {}/8 \x070x09 Select 26B + 0x29 Unload 3B \x04| Sel Keep | Reboard", pno, curScene);
+    }
+
+    if (curScene == 4) {
+        printAt(9, "\x04TR12 Ping: \x07{}f \x04| TR24 Ping: \x07{}f \x04| Pass: \x07{}/8", s4Delay12, s4Delay24, passN);
+    } else if (curScene == 5) {
+        printAt(9, "\x04Local Decode: \x07{}/2 \x04| Lat: \x07{}f \x04| Pass: \x07{}/8", popcount8(locChatRxMask), locChatLat, passN);
+    } else {
+        printAt(9, "\x04RX: \x07{} \x04| Lat: \x07{}f \x04| Pass: \x07{}/8", hudRx, hudLat, passN);
+    }
+
+    printAt(10, "\x04Marine Right-Click Pad: \x07[PREV]   [ACT / REPLAY]   [NEXT]");
+    setcurpl(cp);
+
+    if (curScene == 5) T.parkChatRing(4);
+    observe();
+}

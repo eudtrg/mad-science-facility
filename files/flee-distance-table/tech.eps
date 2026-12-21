@@ -1,0 +1,78 @@
+// 피격 시 도주 거리 5단계 표(0x51ABFC, 4바이트 부호 있는 정수 5칸)를 런타임 수정하고 원복한다.
+// 원판 값은 192, 128, 64, 32, 16px(6, 4, 2, 1, 0.5타일)이며, 0을 넣으면 제자리 도주 봉쇄,
+// 양수를 키우면 장거리 산개, 32비트 2의 보수 음수를 넣으면 공격자 정면으로 180도 역도주한다.
+// 전역 표이므로 아군·적군·컴퓨터 AI·크리터의 모든 피격 도주에 동시 적용된다.
+
+var fleeSaved = 0;
+var origFlee0 = 192;
+var origFlee1 = 128;
+var origFlee2 = 64;
+var origFlee3 = 32;
+var origFlee4 = 16;
+
+function backupFleeDistances() {
+    if (fleeSaved != 0) return;
+    origFlee0 = dwread(0x51ABFC + 0);
+    origFlee1 = dwread(0x51ABFC + 4);
+    origFlee2 = dwread(0x51ABFC + 8);
+    origFlee3 = dwread(0x51ABFC + 12);
+    origFlee4 = dwread(0x51ABFC + 16);
+    fleeSaved = 1;
+}
+
+// 부호 있는 32비트 거리가 [-16384, +16384]px 안전 범위 안인지 unsigned 래핑으로 검사한다.
+// 극좌표 32비트 부호 곱셈 오버플로(|dist| >= 8,388,608)와 비정상 극단값을 차단한다.
+function isSafeFleeDistance(dist) {
+    var shifted = dist;
+    shifted += 16384;
+    if (shifted > 32768) return 0;
+    return 1;
+}
+
+// 단일 도주 단계(0..4)의 거리를 4바이트 부호 있는 픽셀 값으로 수정한다.
+function setFleeStep(idx, dist) {
+    if (idx >= 5) return 0;
+    if (isSafeFleeDistance(dist) == 0) return 0;
+    backupFleeDistances();
+    dwwrite(0x51ABFC + idx * 4, dist);
+    return 1;
+}
+
+// 도주 거리 5단계 표 전체를 검증한 뒤 일괄 기록한다. 하나라도 범위 밖이면 표를 바꾸지 않고 0을 반환한다.
+function setFleeDistances(d0, d1, d2, d3, d4) {
+    if (isSafeFleeDistance(d0) == 0 || isSafeFleeDistance(d1) == 0
+        || isSafeFleeDistance(d2) == 0 || isSafeFleeDistance(d3) == 0
+        || isSafeFleeDistance(d4) == 0) return 0;
+    backupFleeDistances();
+    dwwrite(0x51ABFC + 0, d0);
+    dwwrite(0x51ABFC + 4, d1);
+    dwwrite(0x51ABFC + 8, d2);
+    dwwrite(0x51ABFC + 12, d3);
+    dwwrite(0x51ABFC + 16, d4);
+    return 1;
+}
+
+// 피격 시 도주 봉쇄 (5단계 전부 0px: 제자리 정지).
+function setFleeBlock() {
+    setFleeDistances(0, 0, 0, 0, 0);
+}
+
+// 장거리 대폭 산개 (448, 320, 224, 128, 64px = 14, 10, 7, 4, 2타일).
+function setFleeWideScatter() {
+    setFleeDistances(448, 320, 224, 128, 64);
+}
+
+// 음수 역도주 (-192, -128, -64, -32, -16px: 공격자 정면으로 180도 거꾸로 돌진).
+function setFleeReverseCharge() {
+    setFleeDistances(0xFFFFFF40, 0xFFFFFF80, 0xFFFFFFC0, 0xFFFFFFE0, 0xFFFFFFF0);
+}
+
+// 백업해 둔 원판 5단계 도주 거리(192, 128, 64, 32, 16px)로 즉시 원복한다.
+function restoreFleeDistances() {
+    if (fleeSaved == 0) return;
+    dwwrite(0x51ABFC + 0, origFlee0);
+    dwwrite(0x51ABFC + 4, origFlee1);
+    dwwrite(0x51ABFC + 8, origFlee2);
+    dwwrite(0x51ABFC + 12, origFlee3);
+    dwwrite(0x51ABFC + 16, origFlee4);
+}

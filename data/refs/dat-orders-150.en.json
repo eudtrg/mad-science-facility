@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-150","table":"orders","index":150,"name":"Reset Collision (2 Units)","does":"Resets the unit's elevation to its type's default and turns collision back on","ends":"Goes on to the next order right away","runs":"every frame"}

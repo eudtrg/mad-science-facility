@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-129","table":"orders","index":129,"name":"Nuke Track (Ghost)","does":"핵 조준 동작을 하고 표적 좌표에 조준점을 만들어 미사일이 내려올 때까지 유지함","ends":"미사일이 떨어지는 단계에 들어가거나 미사일이 사라지면 조준점을 거두고 다음 오더로 넘어감","runs":"한 번"}

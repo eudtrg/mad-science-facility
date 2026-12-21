@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-3","table":"orders","index":3,"name":"Guard (Player)","does":"제자리 경계. 기억해 둔 자동 표적이 아직 적이고 칠 수 있으면 공격하고, 아니면 오더 타이머(CUnit+0x54)가 0이 될 때마다 주변 표적을 찾음","ends":"표적이 생기면 units.dat 대상 공격 명령으로 넘어감(AI가 맡은 Siege Tank 시즈 모드는 경우에 따라 Tank Mode(99)). 표적이 없으면 머묾","runs":"9프레임마다"}

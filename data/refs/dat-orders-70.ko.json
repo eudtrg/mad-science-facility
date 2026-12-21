@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-70","table":"orders","index":70,"name":"Land (Drone)","does":"Drone이 지을 자리(대상 좌표 CUnit+0x58)로 가서 자리를 검사하고 그 자리에 정확히 섬. Extractor는 그 자리의 가스를 찾음","ends":"제자리에 서면 예약해 둔 Drone Mutate(26)으로 넘어감. 자리가 막혔거나 128 밖에서 멈추면 예약한 26을 지우고 units.dat 복귀 명령으로 넘어감(도착 뒤 실패는 Reset Collision (2 Units)(150)을 앞에 끼우고 다음 오더로 넘어감)","runs":"9프레임마다"}

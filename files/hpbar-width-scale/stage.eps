@@ -1,0 +1,373 @@
+// 시연 무대: 좌우 저글링 2기 대조, 키 입력, HUD 안내, P8 관측, F12 자가 점검
+import tech as T;
+
+// 키 입력 (1인 체험 전용)
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// P1 공유 선택 배열
+const SYNC_SEL_P1 = 0x6284E8;
+
+// 카메라·유닛 기준 좌표 (640x480 화면 기준: 왼쪽 220,192 / 오른쪽 440,192)
+const CAM_X = 1024;
+const CAM_Y = 960;
+const LEFT_X = 924;
+const RIGHT_X = 1144;
+const UNIT_Y = 964;
+
+const UID_ZERGLING = 37;
+const ZERGLING_SPRITE = 159;
+
+// 프리셋 폭(255 -> 120 -> 48 -> 0) 및 체력(35=100%, 19=54% 노랑, 9=25% 빨강)
+const widthPresets = [255, 120, 48, 0];
+const hpPresets = [35, 19, 9];
+const stressWidths = [0, 1, 19, 22, 128, 231, 253, 255];
+
+const keyPrev = EUDArray(4);
+
+// 무대 유닛 및 상태
+var anchor = 0;
+var uScaled = 0;
+var uControl = 0;
+var savedSpriteId = 0;
+var origNeighborWord = 0;
+var scaleActive = 0;
+var widthIdx = 0;
+var hpIdx = 0;
+var curWidthVal = 0;
+var widthCycleCount = 0;
+var hpCycleCount = 0;
+var restoreCount = 0;
+var t = 0;
+
+// HUD 표시용 캐시
+var liveSel = 0;
+var liveHp = 35;
+var liveWidth = 255;
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+// F12 자가 점검 상태
+var stressTick = 0;
+var stressMask = 0;
+var stressWriteCount = 0;
+var stressDone = 0;
+var stUnitA = 0;
+var stUnitB = 0;
+var stSpawnOk = 0;
+
+// 로케이션을 (x, y) 중심 반경 r 상자로 이동
+function setLocBox(x, y, r) {
+    setloc($L("Location 1"), x - r, y - r, x + r, y + r);
+}
+
+// 지정 좌표에 P1 유닛 1기를 생성하고 포인터를 반환 (실패 시 0)
+function spawnAt(uid, x, y) {
+    setLocBox(x, y, 8);
+    var before = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), P1);
+    if (dwread(T.NEXT_UNIT) == before) return 0;
+    if (T.isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+// 이번 프레임에 새로 눌렸으면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (down >= 1 && keyPrev[slot] == 0) {
+        hit = 1;
+        if (slot <= 2) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 24;
+        }
+    }
+    keyPrev[slot] = down;
+    return hit;
+}
+
+// F12: 자가 점검이 돌고 있지 않을 때만 새로 시작
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressTick = 0;
+            stressMask = 0;
+            stressWriteCount = 0;
+            stressDone = 0;
+            stUnitA = 0;
+            stUnitB = 0;
+            stSpawnOk = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+// P1 공유 선택 배열에서 살아 있는 선택 유닛 수 집계
+function countP1Selection() {
+    var cnt = 0;
+    for (var i = 0; i < 12; i++) {
+        var ptr = dwread(SYNC_SEL_P1 + i * 4);
+        if (ptr == 0) break;
+        if (T.isAliveUnit(ptr) == 1) cnt += 1;
+    }
+    return cnt;
+}
+
+function initStage() {
+    origNeighborWord = wread(T.HPBAR_NEIGHBOR_ADDR);
+
+    // 승패 방지용 화면 밖 무적 보급고 및 중앙 시야 확보
+    anchor = spawnAt(109, 176, 160);
+    if (anchor != 0) {
+        dwwrite(anchor + 0xDC, dwread(anchor + 0xDC) | 0x04000000);
+    }
+    spawnAt(101, CAM_X, CAM_Y);
+
+    // 같은 종류 저글링 2기 나란히 배치 (왼쪽: 신축 대상, 오른쪽: 바닐라 대조)
+    uScaled = spawnAt(UID_ZERGLING, LEFT_X, UNIT_Y);
+    uControl = spawnAt(UID_ZERGLING, RIGHT_X, UNIT_Y);
+
+    // 카메라 중앙 고정
+    setLocBox(CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+
+    scaleActive = 0;
+    widthIdx = 0;
+    hpIdx = 0;
+    curWidthVal = 255;
+    widthCycleCount = 0;
+    hpCycleCount = 0;
+    restoreCount = 0;
+}
+
+function getScaledUnit() {
+    return uScaled;
+}
+
+function getSavedSpriteId() {
+    return savedSpriteId;
+}
+
+function isScaleActive() {
+    return scaleActive;
+}
+
+function pressedCycleWidth() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedCycleHp() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedRestore() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function onScaleArmed(origId, initW) {
+    if (origId != 0xFFFF) {
+        if (origId != 0) savedSpriteId = origId;
+        scaleActive = 1;
+        widthIdx = 0;
+        curWidthVal = initW;
+        if (t > 0) widthCycleCount += 1;
+    }
+}
+
+function nextPresetWidth() {
+    widthIdx = (widthIdx + 1) % 4;
+    return widthPresets[widthIdx];
+}
+
+function onWidthChanged(newW) {
+    curWidthVal = newW;
+    widthCycleCount += 1;
+}
+
+function cycleScaledHp() {
+    if (T.isAliveUnit(uScaled) == 0) return;
+    hpIdx = (hpIdx + 1) % 3;
+    var hp = hpPresets[hpIdx];
+    dwwrite(uScaled + 0x08, hp * 256);
+    hpCycleCount += 1;
+}
+
+function onRestored() {
+    scaleActive = 0;
+    widthIdx = 0;
+    hpIdx = 0;
+    curWidthVal = T.getUnderflowWidth();
+    if (T.isAliveUnit(uScaled) == 1) {
+        dwwrite(uScaled + 0x08, 35 * 256);
+    }
+    restoreCount += 1;
+}
+
+// F12 자가 점검: 가드 + 경계폭 8종 + 복구/미복구 사망 안전 + 완전 원복
+function tickStress() {
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        // 1: 잘못된 인자·범위 초과·비대상 복원 가드 확인
+        var gOk = 1;
+        if (T.enableUnitScale(0, 255) != 0xFFFF) gOk = 0;
+        if (T.enableUnitScale(0x500000, 255) != 0xFFFF) gOk = 0;
+        if (T.enableUnitScale(uScaled, 256) != 0xFFFF) gOk = 0;
+        if (T.setUnderflowWidth(256) != 0) gOk = 0;
+        if (T.restoreUnitSprite(uControl, ZERGLING_SPRITE) != 0) gOk = 0;
+        if (T.restoreUnitSprite(uScaled, 228) != 0) gOk = 0;
+        if (T.restoreUnitSprite(0, ZERGLING_SPRITE) != 0) gOk = 0;
+        if (T.canRestoreSpriteId(ZERGLING_SPRITE) != 1) gOk = 0;
+        if (T.canRestoreSpriteId(227) != 1) gOk = 0;
+        if (T.canRestoreSpriteId(228) != 0) gOk = 0;
+        if (gOk == 1) stressMask |= 1;
+
+        // 2: 0..255 경계 폭 8종(231·255 포함) 연속 기록 및 인접 2B(0x6664EC) 비손상 확인
+        if (T.getSpriteId(uScaled) != 0) {
+            T.enableUnitScale(uScaled, 255);
+        }
+        for (var i = 0; i < 8; i++) {
+            var w = stressWidths[i];
+            if (T.setUnderflowWidth(w) == 1) {
+                if (T.getUnderflowWidth() == w && wread(T.HPBAR_NEIGHBOR_ADDR) == origNeighborWord) {
+                    stressWriteCount += 1;
+                }
+            }
+        }
+        if (stressWriteCount == 8) stressMask |= 2;
+
+        // 4 준비: 임시 저글링 2기 언더플로 후 A는 복원 사망, B는 미복원(0) 상태 사망 안전 확인
+        stUnitA = spawnAt(UID_ZERGLING, 640, UNIT_Y);
+        stUnitB = spawnAt(UID_ZERGLING, 680, UNIT_Y);
+        stSpawnOk = 0;
+        if (T.isAliveUnit(stUnitA) == 1 && T.isAliveUnit(stUnitB) == 1) {
+            var idA = T.enableUnitScale(stUnitA, 255);
+            var idB = T.enableUnitScale(stUnitB, 255);
+            if (idA == ZERGLING_SPRITE && idB == ZERGLING_SPRITE) {
+                if (T.getSpriteId(stUnitA) == 0 && T.getSpriteId(stUnitB) == 0) {
+                    if (T.restoreUnitSprite(stUnitA, idA) == 1 && T.getSpriteId(stUnitA) == ZERGLING_SPRITE) {
+                        stSpawnOk = 1;
+                    }
+                }
+            }
+            setLocBox(660, UNIT_Y, 48);
+            KillUnitAt(2, UID_ZERGLING, $L("Location 1"), P1);
+        }
+    } else if (stressTick == 8) {
+        // 4 확인: 임시 2기 정상 사망 + 본 무대 2기 무사 생존
+        var dOk = 1;
+        if (stSpawnOk != 1) dOk = 0;
+        if (T.isAliveUnit(stUnitA) != 0) dOk = 0;
+        if (T.isAliveUnit(stUnitB) != 0) dOk = 0;
+        if (T.isAliveUnit(uScaled) != 1) dOk = 0;
+        if (T.isAliveUnit(uControl) != 1) dOk = 0;
+        if (dOk == 1) stressMask |= 4;
+
+        // 8 확인: 스프라이트 번호 및 0x6664EE 완전 원복 확인
+        if (T.getSpriteId(uScaled) == 0) {
+            T.restoreUnitSprite(uScaled, savedSpriteId);
+        }
+        T.restoreUnderflowWidth();
+        scaleActive = 0;
+        widthIdx = 0;
+        hpIdx = 0;
+        if (T.isAliveUnit(uScaled) == 1) {
+            dwwrite(uScaled + 0x08, 35 * 256);
+        }
+        var rOk = 1;
+        if (T.getSpriteId(uScaled) != ZERGLING_SPRITE) rOk = 0;
+        if (T.getSpriteId(uControl) != ZERGLING_SPRITE) rOk = 0;
+        if (T.getUnderflowWidth() != T.getOriginalWidthWord()) rOk = 0;
+        if (wread(T.HPBAR_NEIGHBOR_ADDR) != origNeighborWord) rOk = 0;
+        if (rOk == 1) stressMask |= 8;
+
+        if (stressMask == 15) stressDone = 1;
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+    }
+}
+
+// 관측값을 P8 사망 수(200..215)에 기록
+function observe() {
+    t += 1;
+
+    var leftSp = T.getSpriteId(uScaled);
+    var rightSp = T.getSpriteId(uControl);
+    var neighborOk = 0;
+    if (wread(T.HPBAR_NEIGHBOR_ADDR) == origNeighborWord) neighborOk = 1;
+
+    var ready = 0;
+    if (T.isAliveUnit(uScaled) == 1 && T.isAliveUnit(uControl) == 1 && rightSp == ZERGLING_SPRITE && neighborOk == 1) {
+        ready = 1;
+    }
+
+    liveSel = countP1Selection();
+    liveWidth = T.getUnderflowWidth();
+    liveHp = 0;
+    if (T.isAliveUnit(uScaled) == 1) {
+        liveHp = dwread(uScaled + 0x08) / 256;
+    }
+
+    var activeNow = 0;
+    if (leftSp == 0) activeNow = 1;
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, ready, 201);
+    SetDeaths(P8, SetTo, activeNow, 202);
+    SetDeaths(P8, SetTo, liveWidth, 203);
+    SetDeaths(P8, SetTo, leftSp, 204);
+    SetDeaths(P8, SetTo, rightSp, 205);
+    SetDeaths(P8, SetTo, liveSel, 206);
+    SetDeaths(P8, SetTo, liveHp, 207);
+    SetDeaths(P8, SetTo, restoreCount, 208);
+    SetDeaths(P8, SetTo, neighborOk, 209);
+    SetDeaths(P8, SetTo, widthCycleCount, 210);
+    SetDeaths(P8, SetTo, hpCycleCount, 211);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressWriteCount, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+// 3색 안내 HUD
+function drawHud() {
+    observe();
+
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (scaleActive == 1) {
+            eprintf("\x03[HP Bar Scale]   \x07Left: {}px   \x04Right: \x0319px   \x04Left HP: \x07{}/35   \x04Selected: \x07{}/2", liveWidth, liveHp, liveSel);
+        } else {
+            eprintf("\x03[HP Bar Scale]   \x04Mode: \x03RESTORED   \x04Left: \x0319px   \x04Right: \x0319px   \x04Selected: \x07{}/2", liveSel);
+        }
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Cycle Width (255/120/48/0)   \x04[K] Cycle HP (100/55/25%)   [L] Restore");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Cycle Width (255/120/48/0)   \x07[K] Cycle HP (100/55/25%)   \x04[L] Restore");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Cycle Width (255/120/48/0)   [K] Cycle HP (100/55/25%)   \x07[L] Restore");
+        } else {
+            printAt(10, "\x04[J] Cycle Width (255/120/48/0)   [K] Cycle HP (100/55/25%)   [L] Restore");
+        }
+        setcurpl(cp);
+    }
+}

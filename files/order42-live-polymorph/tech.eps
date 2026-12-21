@@ -1,0 +1,40 @@
+// 현장 실시간 변신과 폴리모프. 전역 DAT를 건드리지 않고 Order 42 상태 2로 유닛을 즉시 교체한다.
+// 비저그(건설 이미지 0)는 다음 프레임에 즉시 완료되고, 저그 전투 유닛은 원판 부화 연출(약 15프레임)을 거쳐 완료된다.
+// 저글링(37), 스커지(47), 디바우링 원(54)처럼 2기 동시 부화 속성이 붙은 목표는 부화 완료 시 2기로 분열된다.
+
+// canPolymorph()를 통과한 유닛에 Order 42 상태 2와 완료 신호 비트 4를 기록한다.
+function castPolymorph(u, targetUid) {
+    wwrite(u + 0x98, targetUid);             // buildQueue[0] = 목표 유닛 ID
+    bwrite(u + 0xA4, 0);                     // buildQueueSlot = 0
+    bwrite(u + 0x4E, 2);                     // orderState = 2 (라바·자원·알 전환 생략)
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);   // orderSignal |= 4 (즉시 교체 트리거)
+    bwrite(u + 0x4D, 42);                    // Order 42 (Unit Morph, 다음 프레임 즉시 실행)
+}
+
+// 보조유닛 크래시, 건물·잠복·탑승·마비·격납고 고아화, 사운드 표 범위 밖을 거른다.
+function canPolymorph(u, targetUid) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    const order = bread(u + 0x4D);
+    if (order == 0 || order == 76) return 0;            // 사망 중, 업그레이드 중
+    if (targetUid >= 106) return 0;                     // 건물·특수 슬롯 및 준비 사운드 표(0..105) 범위 밖
+    if (wread(0x6607C0 + targetUid * 2) != 228) return 0;  // 포탑 보조유닛이 필요한 목표 차단 (탱크·골리앗)
+    const tFlags = dwread(0x664080 + targetUid * 4);
+    if (tFlags == 0 || (tFlags & 0x11) != 0) return 0;  // 미사용·건물(0x01)·보조유닛(0x10) 목표 차단
+
+    const srcUid = wread(u + 0x64);
+    if (srcUid >= 228) return 0;
+    if ((dwread(0x664080 + srcUid * 4) & 0x11) != 0) return 0;  // 건물·보조유닛 원본 차단
+    if (dwread(u + 0x70) != 0 || wread(0x6607C0 + srcUid * 2) != 228) return 0;  // 포탑 보유 원본 크래시 차단
+    if ((dwread(u + 0xDC) & 0x471) != 0x001) return 0;  // 완성(0x1), 비잠복(0x10), 비탑승(0x60), 비정지(0x400)
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;  // 락다운·스테이시스·마엘스트롬
+    if ((srcUid == 72 || srcUid == 81 || srcUid == 82 || srcUid == 83)
+        && (dwread(u + 0xC0) != 0 || dwread(u + 0xC4) != 0)) return 0;  // 격납고 자식 고아화 차단
+    return 1;
+}
+
+// 가드까지 한 번에 실행한다. 차단되면 0을 반환한다.
+function polymorphUnit(u, targetUid) {
+    if (canPolymorph(u, targetUid) == 0) return 0;
+    castPolymorph(u, targetUid);
+    return 1;
+}

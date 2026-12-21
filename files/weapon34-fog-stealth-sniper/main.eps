@@ -1,0 +1,34 @@
+// weapon34-fog-stealth-sniper: 무기 34 비은폐 안개 무공개 저격 2창 대조 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 1. 무기 34 직통 저격 변환 및 우측 스투코프(100) 장착 후 좌/우 대조군 배치
+    if (t == 1) {
+        T.enableStealthSniper(100, 25, 288, 18);
+        S.spawnArena();
+    }
+
+    // 2. 좌측 일반 W2(고스트) vs 우측 무기 34(스투코프, 비은폐) 동시 사격 개시
+    if (t == 24) {
+        S.openFire();
+    }
+
+    // 3. P2 정찰 프로브 북상 -> 디텍터 없이 시야만 밝혀 비은폐 저격수 즉시 발각 및 반격 검증
+    if (t == 220) {
+        S.sendScout();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

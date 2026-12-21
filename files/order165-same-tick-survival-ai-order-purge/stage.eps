@@ -1,0 +1,1233 @@
+// order165-same-tick-survival-ai-order-purge:
+// 무대 배치, 3막 연출, 샌드박스, 키 입력, 상단 HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const NEXT_UNIT        = 0x628438;
+const SHARED_VIS       = 0x57F1EC;
+const FOG_TICK         = 0x51CE98;
+const VK_ARRAY         = 0x596A18;
+const SYNC_RNG_ADDR    = 0x51CA14;
+const PLAYER_TYPE_BASE = 0x57EEE8; // Player+0x8 (stride 36: 1=컴퓨터, 2=사람)
+const SYNC_SEL_P1      = 0x6284E8; // P1 동기 공유 선택 배열 (12 x 4B)
+const HOTKEY_P1_G1     = 0x57FE90; // P1 1번 부대지정 배열 (0x57FE60 + 0x30 * 1, 12 x 4B)
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE      = 0;
+const UID_VULTURE     = 2;
+const UID_TANK        = 5;
+const UID_TANK_TURRET = 6;
+const UID_SCV         = 7;
+const UID_REVEALER    = 101;
+const UID_DEPOT       = 109;
+const UID_BARRACKS    = 111;
+const UID_MINERAL     = 176;
+
+const OWNER_P5      = 4;
+const ST_INVINCIBLE = 0x04000000;
+
+// 64x64 Badlands 평지 카메라 기준 (CAM_X=1024, CAM_Y=918 -> screen_x = x-704, screen_y = y-727)
+// 모든 무대 유닛을 world_y = 896..1036 (screen_y = 169..309px) 안에 배치해 상하단 HUD 비겹침 보장
+const CAM_X = 1024;
+const CAM_Y = 918;
+
+const _keyPrev = EUDArray(4);
+const reqUnits = EUDArray(16);
+const reqOrds  = EUDArray(16);
+var   reqCount = 0;
+
+// ---- 전역 무대 상태 ----
+var t       = 0;
+var act     = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT    = 0;
+var replay  = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+
+// ---- 전역 DAT 0B 무변조 해시 ----
+var initDatHash = 0;
+
+// ---- 막 1 상태 및 관측 (4종 AI 무이양 적출 + 탱크 포탑 보존) ----
+var a1Step            = 0;
+var a1WaitT           = 0;
+var a1CtrlScv         = 0;
+var a1CtrlRax         = 0;
+var a1CtrlTank        = 0;
+var a1CtrlMar         = 0;
+var a1TgtScv          = 0;
+var a1TgtRax          = 0;
+var a1TgtTank         = 0;
+var a1TgtMar          = 0;
+var a1RecapCnt        = 0;
+var a1CtrlSawScvAi    = 0;
+var a1CtrlSawRaxAi    = 0;
+var a1CtrlSawCombatAi = 0;
+var act1ExtractedCount = 0;
+var act1AiIsolatedOk   = 0;
+var act1TurretAlive    = 0;
+
+// ---- 막 2 상태 및 관측 (선택/1번 부대지정 보존 1틱 오더 큐 청소) ----
+const a2Squad = EUDArray(5);
+const a2StopX = EUDArray(5);
+const a2StopY = EUDArray(5);
+var a2Step              = 0;
+var a2WaitT             = 0;
+var a2MarchHold         = 0;
+var a2PurgeImmediateOk  = 0;
+var act2QueueBefore     = 0;
+var act2InputReady      = 0;
+var act2PurgePreserveOk = 0;
+var act2SelAfterCount   = 0;
+
+// ---- 막 3 상태 및 관측 (적출 유닛 재명령 및 전투 사살 안전성) ----
+const a3Units = EUDArray(4);
+const a3Atk   = EUDArray(6);
+var a3Step           = 0;
+var a3WaitT          = 0;
+var a3TankX0         = 0;
+var a3MarX0          = 0;
+var a3ReorderOk      = 0;
+var act3CombatKillOk = 0;
+var allActsComplete  = 0;
+
+// ---- [F12] 추가 점검 상태 (Bit 1, 2, 4, 8) ----
+var stressMask      = 0;
+var stressDone      = 0;
+var stPhase         = 0;
+var stWaitT         = 0;
+var h1Ai4TypesOk    = 0;
+var h2aTickHeadOk   = 0;
+var h2bQueue20Ok    = 0;
+var h3GuardBlockOk  = 0;
+
+// Bit 1 (H1) 개체
+var stH1Scv      = 0;
+var stH1Rax      = 0;
+var stH1Tank     = 0;
+var stH1Mar      = 0;
+var stH1Recap    = 0;
+var stH1TurretOk = 0;
+
+// Bit 2 (H2a) 최선두 vs 후미 MoveUnit/Bring 실측 상태
+var stH2aUnit      = 0;
+var stH2aArmed     = 0;
+var stH2aSawZero   = 0;
+var stH2aPreMoved  = 1;
+var stH2aPostMoved = 0;
+var stH2aPosMoved  = 0;
+
+// Bit 4 (H2b) 20회 연속 오더 큐 청소
+var stH2bUnit       = 0;
+var stH2bRound      = 0;
+var stH2bSub        = 0;
+var stH2bStackedCnt = 0;
+var stH2bCleanCnt   = 0;
+
+// Bit 8 (H3) CC/비활성/미완성 가드 및 비마킹 전투 사망자 오생환 차단
+var stH3GuardU  = 0;
+var stH3Marked  = 0;
+var stH3Victim  = 0;
+var stH3ApiOk   = 0;
+
+// ---- 공용 유틸 ----
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnTank(owner, x, y) {
+    var u = spawnPtr(UID_TANK, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == UID_TANK_TURRET) {
+        u = dwread(u + 0x70);
+    }
+    return u;
+}
+
+function spawnNeutralMineral(x, y) {
+    boxLoc(LOC_SRC, x, y, 24);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_MINERAL, LOC_SRC, P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, UID_MINERAL, P1, LOC_SRC, P12);
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function isTurretAlive(tankHull) {
+    if (T.isAliveUnit(tankHull) == 0) return 0;
+    var tur = dwread(tankHull + 0x70);
+    if (T.isValidUnitPtr(tur) == 0) return 0;
+    if (wread(tur + 0x64) != UID_TANK_TURRET) return 0;
+    if (bread(tur + 0x4D) == 0 || dwread(tur + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isAiOrder(ord) {
+    if (ord == T.ORDER_COMPUTER_AI || ord == T.ORDER_ATK_MOVE_EP || ord == 160) return 1;
+    if (ord >= 80 && ord <= 89) return 1;
+    return 0;
+}
+
+function isScvAiRecap(u, checkPos, maxX) {
+    if (T.isAliveUnit(u) == 0) return 1;
+    if (bread(u + 0x4C) != OWNER_P5) return 1;
+    var o = bread(u + 0x4D);
+    // Order 2(Guard)는 컴퓨터 소유 유닛에 AI 포인터가 0이어도 무동작 대기 오더 156을 쓰므로
+    // 실제 일꾼 AI 재탈취는 채굴 오더(80..89), 공격이동(157/14), GuardPost(160), 미네랄 재접근으로 판정한다.
+    if (o >= 80 && o <= 89) return 1;
+    if (o == T.ORDER_ATK_MOVE_EP || o == T.ORDER_ATTACK_MOVE || o == 160) return 1;
+    if (checkPos != 0 && wread(u + 0x28) > maxX) return 1;
+    return 0;
+}
+
+function isCombatAiRecap(u, checkPos, minX) {
+    if (T.isAliveUnit(u) == 0) return 1;
+    if (bread(u + 0x4C) != OWNER_P5) return 1;
+    var o = bread(u + 0x4D);
+    // Order 2(Guard)는 컴퓨터 소유 유닛에 AI 포인터가 0이어도 무동작 대기 오더 156을 쓰되,
+    // AI가 실제로 연결된 경우에만 GuardPost(160)나 출동 스크립트의 AttackMoveEP(157)/AttackMove(14)·서쪽 이탈이 발생한다.
+    if (o == T.ORDER_ATK_MOVE_EP || o == T.ORDER_ATTACK_MOVE || o == 160) return 1;
+    if (checkPos != 0 && wread(u + 0x28) < minX) return 1;
+    return 0;
+}
+
+function issueStop(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, T.ORDER_STOP);
+}
+
+function issueOrderPos(u, ord, x, y) {
+    if (T.isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function runP5Suic() {
+    var cp = getcurpl();
+    setcurpl(P5);
+    RunAIScript("Send All Units on Strategic Suicide Missions");
+    setcurpl(cp);
+}
+
+function encodeUnitTag(u) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    var idx = (u - T.CUNIT_BASE) / T.CUNIT_STRIDE;
+    return ((idx + 1) | (bread(u + 0xA5) * 2048)) & 0xFFFF;
+}
+
+function countSquadSelectedP1() {
+    var cnt = 0;
+    for (var i = 0; i < 5; i++) {
+        var u = a2Squad[i];
+        if (u == 0) continue;
+        var found = 0;
+        for (var j = 0; j < 12; j++) {
+            var s = dwread(SYNC_SEL_P1 + j * 4);
+            if (s == 0) break;
+            if (s == u) {
+                found = 1;
+                break;
+            }
+        }
+        cnt += found;
+    }
+    return cnt;
+}
+
+function countSquadInHotkey1P1() {
+    var cnt = 0;
+    for (var i = 0; i < 5; i++) {
+        var u = a2Squad[i];
+        var tag = encodeUnitTag(u);
+        if (tag == 0) continue;
+        var found = 0;
+        for (var j = 0; j < 12; j++) {
+            var g = dwread(HOTKEY_P1_G1 + j * 4) & 0xFFFF;
+            if (g == 0) break;
+            if (g == tag) {
+                found = 1;
+                break;
+            }
+        }
+        cnt += found;
+    }
+    return cnt;
+}
+
+function minSquadQueueCount() {
+    var minQ = 99;
+    for (var i = 0; i < 5; i++) {
+        var u = a2Squad[i];
+        if (T.isAliveUnit(u) == 0) return 0;
+        var q = bread(u + 0x84);
+        if (q < minQ) minQ = q;
+    }
+    return (minQ == 99) ? 0 : minQ;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// 전역 DAT 0B 무변조 확인용 읽기 전용 해시
+function calcDatHash() {
+    var h = 0x24681357;
+    h += dwread(0x662350 + UID_MARINE * 4) + dwread(0x662350 + UID_TANK * 4);
+    h += dwread(0x662350 + UID_SCV * 4) + dwread(0x662350 + UID_BARRACKS * 4);
+    h += dwread(0x664080 + UID_SCV * 4) + dwread(0x664080 + UID_BARRACKS * 4);
+    h += bread(0x660178 + UID_SCV) * 19 + bread(0x660178 + UID_TANK) * 31;
+    h += bread(0x662268 + UID_SCV) + bread(0x662268 + UID_BARRACKS);
+    h += bread(0x664D40 + 0) + bread(0x664D40 + 165);
+    h += bread(0x665040 + 0) + bread(0x665040 + 165);
+    h += dwread(0x656EB0 + 0) + dwread(0x666160 + 0);
+    return h;
+}
+
+function checkInvariants() {
+    if (bread(PLAYER_TYPE_BASE + 0) != 2) return 0;            // P1 사람
+    if (bread(PLAYER_TYPE_BASE + OWNER_P5 * 36) != 1) return 0; // P5 컴퓨터
+    if (bread(PLAYER_TYPE_BASE + OWNER_P5 * 36 + 1) != 1) return 0; // P5 테란
+    if (calcDatHash() != initDatHash) return 0;
+    return 1;
+}
+
+// ---- main.eps 배치 요청 인터페이스 ----
+function queuePurge(u, restoreOrd) {
+    if (reqCount >= 16) return;
+    reqUnits[reqCount] = u;
+    reqOrds[reqCount] = restoreOrd;
+    reqCount += 1;
+}
+
+function pendingBatchCount()  { return reqCount; }
+function pendingBatchUnit(i)  { return reqUnits[i]; }
+function pendingBatchOrder(i) { return reqOrds[i]; }
+function clearPendingBatch() {
+    for (var i = 0; i < reqCount; i++) {
+        reqUnits[i] = 0;
+        reqOrds[i] = 0;
+    }
+    reqCount = 0;
+}
+
+// ---- 무대 정리 (오프카메라 무적 보급고 앵커는 유지) ----
+function clearStageUnits() {
+    T.resetPurgeQueue();
+    clearPendingBatch();
+
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_VULTURE, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_SCV, P1);
+    RemoveUnit(UID_MARINE, P5);
+    RemoveUnit(UID_TANK, P5);
+    RemoveUnit(UID_SCV, P5);
+    RemoveUnit(UID_BARRACKS, P5);
+    RemoveUnit(UID_MINERAL, P12);
+
+    a1CtrlScv = 0; a1CtrlRax = 0; a1CtrlTank = 0; a1CtrlMar = 0;
+    a1TgtScv = 0;  a1TgtRax = 0;  a1TgtTank = 0;  a1TgtMar = 0;
+    for (var i = 0; i < 5; i++) a2Squad[i] = 0;
+    for (var j = 0; j < 4; j++) a3Units[j] = 0;
+    for (var k = 0; k < 6; k++) a3Atk[k] = 0;
+
+    stH1Scv = 0; stH1Rax = 0; stH1Tank = 0; stH1Mar = 0;
+    stH2aUnit = 0; stH2aArmed = 0;
+    stH2bUnit = 0;
+    stH3GuardU = 0; stH3Marked = 0; stH3Victim = 0;
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    replay = 0;
+    clearStageUnits();
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P5, SetTo, 0, OreAndGas);
+
+    // 샌드박스 자유 조작 부대 배치
+    a2Squad[0] = spawnPtr(UID_MARINE, P1, 928, 944);
+    a2Squad[1] = spawnPtr(UID_MARINE, P1, 928, 976);
+    a2Squad[2] = spawnPtr(UID_MARINE, P1, 956, 944);
+    a2Squad[3] = spawnPtr(UID_MARINE, P1, 956, 976);
+    a2Squad[4] = spawnTank(P1, 992, 960);
+    for (var i = 0; i < 5; i++) {
+        if (a2Squad[i] != 0) bwrite(a2Squad[i] + 0x4D, T.ORDER_HOLD);
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    clearStageUnits();
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P5, SetTo, 0, OreAndGas);
+
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1RecapCnt = 0;
+        a1CtrlSawScvAi = 0;
+        a1CtrlSawRaxAi = 0;
+        a1CtrlSawCombatAi = 0;
+        act1ExtractedCount = 0;
+        act1AiIsolatedOk = 0;
+        act1TurretAlive = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2MarchHold = 0;
+        a2PurgeImmediateOk = 0;
+        act2QueueBefore = 0;
+        act2InputReady = 0;
+        act2PurgePreserveOk = 0;
+        act2SelAfterCount = 0;
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3WaitT = 0;
+        a3ReorderOk = 0;
+        act3CombatKillOk = 0;
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(PLAYER_TYPE_BASE + 36) == 2) isMulti = 1;
+    initDatHash = calcDatHash();
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P5, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally); SetAllianceStatus(P6, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P5, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally); SetAllianceStatus(P6, Ally);
+    setcurpl(P5); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Ally); SetAllianceStatus(P4, Ally); SetAllianceStatus(P6, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(P4); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(P6); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally); SetAllianceStatus(P5, Ally);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P5, SetTo, 0, OreAndGas);
+
+    // 승패 방지용 오프카메라 무적 건물:
+    // P1 서쪽 보급고(576, 960)는 P5 군사 AI의 서쪽 공격 표적 역할을 겸한다.
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P1, 576, 960));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 576, 864));
+    // P5 북동쪽 무적 보급고 2기는 AiTown 영구 앵커와 보급 확보를 겸한다.
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P5, 1792, 128));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P5, 1888, 128));
+
+    // P1, P2, P5 무대 및 서쪽 표적 시야 확보
+    spawnPtr(UID_REVEALER, P1, 800, 864);
+    spawnPtr(UID_REVEALER, P1, 1024, 864);
+    spawnPtr(UID_REVEALER, P1, 1248, 864);
+    spawnPtr(UID_REVEALER, P1, 800, 1056);
+    spawnPtr(UID_REVEALER, P1, 1024, 1056);
+    spawnPtr(UID_REVEALER, P1, 1248, 1056);
+
+    spawnPtr(UID_REVEALER, P2, 800, 864);
+    spawnPtr(UID_REVEALER, P2, 1024, 864);
+    spawnPtr(UID_REVEALER, P2, 1248, 864);
+    spawnPtr(UID_REVEALER, P2, 800, 1056);
+    spawnPtr(UID_REVEALER, P2, 1024, 1056);
+    spawnPtr(UID_REVEALER, P2, 1248, 1056);
+
+    spawnPtr(UID_REVEALER, P5, 576, 960);
+    spawnPtr(UID_REVEALER, P5, 864, 960);
+    spawnPtr(UID_REVEALER, P5, 1184, 960);
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function runSetup() {
+    if (actT == 1) {
+        // P5 테란 컴퓨터에 Area Town 1회 개설 (영구 앵커 보급고 2기에 부착, 전역 쓰기 0B)
+        boxLoc(LOC_SRC, 1840, 128, 128);
+        var cp = getcurpl();
+        setcurpl(P5);
+        RunAIScriptAt("Terran Campaign Area Town", LOC_SRC);
+        setcurpl(cp);
+    } else if (actT >= 6) {
+        startAct(1);
+    }
+}
+
+// ---- 막 1 ([J]): 4종 AI 생체 무이양 적출 (좌측 대조군 vs 우측 적출 대상 + 탱크 포탑 보존) ----
+function runAct1() {
+    SetResources(P5, SetTo, 0, OreAndGas);
+
+    if (a1Step == 0) {
+        spawnNeutralMineral(808, 904);
+        spawnNeutralMineral(1240, 904);
+
+        // 좌측 미적출 대조군 (P5): WorkerAI SCV, BuildingAI 배럭, MilitaryAI 마린
+        a1CtrlScv = spawnPtr(UID_SCV, P5, 864, 916);
+        a1CtrlRax = spawnBldgPtr(UID_BARRACKS, P5, 856, 984);
+        a1CtrlMar = spawnPtr(UID_MARINE, P5, 968, 1004);
+
+        // 우측 적출 대상 (P5): WorkerAI SCV, BuildingAI 배럭, MilitaryAI 마린
+        a1TgtScv = spawnPtr(UID_SCV, P5, 1184, 916);
+        a1TgtRax = spawnBldgPtr(UID_BARRACKS, P5, 1192, 984);
+        a1TgtMar = spawnPtr(UID_MARINE, P5, 1080, 1004);
+
+        a1WaitT = 0;
+        a1Step = 1;
+        return;
+    }
+
+    if (a1Step == 1) {
+        a1WaitT += 1;
+        if (a1WaitT == 4) {
+            // 마린 2기에 MilitaryAI 부여 (서쪽 P1 표적 향해 출동 개시)
+            runP5Suic();
+        } else if (a1WaitT == 8) {
+            // 탱크 2기 생성 (순수 GuardAI + 포탑 보유)
+            a1CtrlTank = spawnTank(P5, 960, 924);
+            a1TgtTank  = spawnTank(P5, 1088, 924);
+        } else if (a1WaitT == 12) {
+            issueStop(a1CtrlTank);
+            issueStop(a1TgtTank);
+        } else if (a1WaitT == 26) {
+            // 우측 4기에 소유자 이양(GiveUnits) 0회로 오더 165 일괄 투입
+            queuePurge(a1TgtScv,  T.ORDER_PLAYER_GUARD);
+            queuePurge(a1TgtRax,  T.ORDER_NOTHING2);
+            queuePurge(a1TgtTank, T.ORDER_GUARD);
+            queuePurge(a1TgtMar,  T.ORDER_GUARD);
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+
+    if (a1Step == 2) {
+        // T+1 최선두 생환 직후: 생존, 소유자 P5 유지, 탱크 포탑 보존 확인
+        var okCnt = 0;
+        if (T.isAliveUnit(a1TgtScv)  == 1 && bread(a1TgtScv  + 0x4C) == OWNER_P5) okCnt += 1;
+        if (T.isAliveUnit(a1TgtRax)  == 1 && bread(a1TgtRax  + 0x4C) == OWNER_P5) okCnt += 1;
+        if (T.isAliveUnit(a1TgtTank) == 1 && bread(a1TgtTank + 0x4C) == OWNER_P5) okCnt += 1;
+        if (T.isAliveUnit(a1TgtMar)  == 1 && bread(a1TgtMar  + 0x4C) == OWNER_P5) okCnt += 1;
+        act1ExtractedCount = okCnt;
+        act1TurretAlive = isTurretAlive(a1TgtTank);
+
+        // 좌우 양쪽에 동일한 명령을 내려 대조: 좌측은 AI가 즉시 재탈취, 우측은 영구 독립
+        issueStop(a1CtrlRax);
+        issueStop(a1TgtRax);
+        issueOrderPos(a1CtrlScv,  T.ORDER_MOVE, 912, 900);
+        issueOrderPos(a1TgtScv,   T.ORDER_MOVE, 1128, 900);
+        issueOrderPos(a1CtrlTank, T.ORDER_MOVE, 960, 924);
+        issueOrderPos(a1TgtTank,  T.ORDER_MOVE, 1104, 924);
+        issueOrderPos(a1CtrlMar,  T.ORDER_MOVE, 960, 1004);
+        issueOrderPos(a1TgtMar,   T.ORDER_MOVE, 1104, 1004);
+
+        a1WaitT = 0;
+        a1Step = 3;
+        return;
+    }
+
+    if (a1Step == 3) {
+        a1WaitT += 1;
+        if (a1WaitT == 6) {
+            // AI 재출동 스크립트 재실행 + 일꾼/배럭/마린 정지 프로브: 좌측 대조군만 재탈취됨을 실증
+            runP5Suic();
+            issueStop(a1CtrlScv);
+            issueStop(a1CtrlRax);
+            issueStop(a1CtrlMar);
+            issueStop(a1TgtRax);
+        }
+
+        // 우측 적출 4기 68프레임 무재탈취 감시 (배럭은 156 완전 차단, 일꾼은 채굴·미네랄 회귀 차단, 전투유닛은 160/157/14·서쪽 이탈 차단)
+        if (a1WaitT >= 2 && a1WaitT <= 68) {
+            var chkPos = (a1WaitT >= 36) ? 1 : 0;
+            if (isScvAiRecap(a1TgtScv, chkPos, 1172) == 1) a1RecapCnt += 1;
+            if (T.isAliveUnit(a1TgtRax) == 0 || bread(a1TgtRax + 0x4C) != OWNER_P5 || isAiOrder(bread(a1TgtRax + 0x4D)) == 1) a1RecapCnt += 1;
+            if (isCombatAiRecap(a1TgtTank, chkPos, 1056) == 1) a1RecapCnt += 1;
+            if (isCombatAiRecap(a1TgtMar,  chkPos, 1056) == 1) a1RecapCnt += 1;
+            if (isTurretAlive(a1TgtTank) == 0) act1TurretAlive = 0;
+
+            // 좌측 미적출 대조군 AI 활성 관측
+            if (T.isAliveUnit(a1CtrlScv) == 1 && isAiOrder(bread(a1CtrlScv + 0x4D)) == 1) a1CtrlSawScvAi = 1;
+            if (T.isAliveUnit(a1CtrlRax) == 1 && bread(a1CtrlRax + 0x4D) == T.ORDER_COMPUTER_AI) a1CtrlSawRaxAi = 1;
+            if (T.isAliveUnit(a1CtrlTank) == 1) {
+                var cto = bread(a1CtrlTank + 0x4D);
+                if (cto == T.ORDER_ATK_MOVE_EP || cto == T.ORDER_ATTACK_MOVE || wread(a1CtrlTank + 0x28) < 928) a1CtrlSawCombatAi = 1;
+            }
+            if (T.isAliveUnit(a1CtrlMar) == 1) {
+                var cmo = bread(a1CtrlMar + 0x4D);
+                if (cmo == T.ORDER_ATK_MOVE_EP || cmo == T.ORDER_ATTACK_MOVE || wread(a1CtrlMar + 0x28) < 928) a1CtrlSawCombatAi = 1;
+            }
+        }
+
+        if (a1WaitT >= 72) {
+            if (act1ExtractedCount == 4 && a1RecapCnt == 0 && act1TurretAlive == 1 && a1CtrlSawScvAi == 1 && a1CtrlSawRaxAi == 1 && a1CtrlSawCombatAi == 1) {
+                act1AiIsolatedOk = 1;
+            }
+            a1WaitT = 0;
+            a1Step = 4;
+        }
+        return;
+    }
+
+    if (a1Step == 4) {
+        a1WaitT += 1;
+        if (isMulti != 0 && a1WaitT >= 14) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2 ([K]): 선택/1번 부대지정 100% 보존 1틱 예약 오더 큐 전량 청소 ----
+function runAct2() {
+    if (a2Step == 0) {
+        // 드래그 상자 (180,176)-(332,294) 안쪽에 5기 밀집 배치 (화면 224..288, 217..249)
+        a2Squad[0] = spawnPtr(UID_MARINE, P1, 928, 944);
+        a2Squad[1] = spawnPtr(UID_MARINE, P1, 928, 976);
+        a2Squad[2] = spawnPtr(UID_MARINE, P1, 956, 944);
+        a2Squad[3] = spawnPtr(UID_MARINE, P1, 956, 976);
+        a2Squad[4] = spawnTank(P1, 992, 960);
+        for (var i = 0; i < 5; i++) {
+            if (a2Squad[i] != 0) bwrite(a2Squad[i] + 0x4D, T.ORDER_HOLD);
+        }
+        act2InputReady = 1;
+        a2WaitT = 0;
+        a2MarchHold = 0;
+        a2Step = 1;
+        return;
+    }
+
+    if (a2Step == 1) {
+        a2WaitT += 1;
+        var selCnt = countSquadSelectedP1();
+        var hkCnt  = countSquadInHotkey1P1();
+        var minQ   = minSquadQueueCount();
+
+        if (selCnt == 5 && hkCnt == 5 && minQ >= 5) {
+            a2MarchHold += 1;
+            if (a2MarchHold >= 8) {
+                act2QueueBefore = minQ;
+                for (var i = 0; i < 5; i++) {
+                    queuePurge(a2Squad[i], T.ORDER_STOP);
+                }
+                a2WaitT = 0;
+                a2Step = 2;
+            }
+        } else {
+            a2MarchHold = 0;
+        }
+        return;
+    }
+
+    if (a2Step == 2) {
+        // T+1 최선두 생환 직후: 1틱 만에 5기 전원 큐 0 + 선택 5/5 + 1번 부대 5/5 + 탱크 포탑 생존
+        var alive5 = 0;
+        var zeroQ5 = 0;
+        for (var i = 0; i < 5; i++) {
+            var u = a2Squad[i];
+            if (T.isAliveUnit(u) == 1) {
+                alive5 += 1;
+                if (bread(u + 0x84) == 0) zeroQ5 += 1;
+            }
+        }
+        var selNow = countSquadSelectedP1();
+        var hkNow  = countSquadInHotkey1P1();
+        var turOk  = isTurretAlive(a2Squad[4]);
+        if (alive5 == 5 && zeroQ5 == 5 && selNow == 5 && hkNow == 5 && turOk == 1) {
+            a2PurgeImmediateOk = 1;
+        }
+        act2SelAfterCount = selNow;
+        act2InputReady = 2;
+        a2WaitT = 0;
+        a2Step = 3;
+        return;
+    }
+
+    if (a2Step == 3) {
+        a2WaitT += 1;
+        if (a2WaitT == 4) {
+            for (var i = 0; i < 5; i++) {
+                var u = a2Squad[i];
+                a2StopX[i] = (u != 0) ? wread(u + 0x28) : 0;
+                a2StopY[i] = (u != 0) ? wread(u + 0x2A) : 0;
+            }
+        } else if (a2WaitT >= 38) {
+            var still5 = 0;
+            var zero5  = 0;
+            for (var j = 0; j < 5; j++) {
+                var u2 = a2Squad[j];
+                if (T.isAliveUnit(u2) == 1) {
+                    if (bread(u2 + 0x84) == 0) zero5 += 1;
+                    if (absDiff(wread(u2 + 0x28), a2StopX[j]) <= 6 && absDiff(wread(u2 + 0x2A), a2StopY[j]) <= 6) {
+                        still5 += 1;
+                    }
+                }
+            }
+            var selFinal = countSquadSelectedP1();
+            var hkFinal  = countSquadInHotkey1P1();
+            act2SelAfterCount = selFinal;
+            if (a2PurgeImmediateOk == 1 && still5 == 5 && zero5 == 5 && selFinal == 5 && hkFinal == 5 && isTurretAlive(a2Squad[4]) == 1) {
+                act2PurgePreserveOk = 1;
+            }
+            a2Step = 4;
+            if (isMulti != 0) startAct(3);
+        }
+    }
+}
+
+// ---- 막 3 ([L]): 적출된 전 AI 4종 정상 재명령 및 실전 전투 사살 무크래시 확인 ----
+function runAct3() {
+    SetResources(P5, SetTo, 0, OreAndGas);
+
+    if (a3Step == 0) {
+        spawnNeutralMineral(1232, 904);
+        a3Units[0] = spawnPtr(UID_SCV, P5, 1176, 916);
+        a3Units[1] = spawnBldgPtr(UID_BARRACKS, P5, 1184, 984);
+        a3Units[2] = spawnPtr(UID_MARINE, P5, 1104, 1004);
+        a3WaitT = 0;
+        a3Step = 1;
+        return;
+    }
+
+    if (a3Step == 1) {
+        a3WaitT += 1;
+        if (a3WaitT == 3) {
+            runP5Suic();
+        } else if (a3WaitT == 6) {
+            a3Units[3] = spawnTank(P5, 1104, 924);
+        } else if (a3WaitT == 12) {
+            queuePurge(a3Units[0], T.ORDER_PLAYER_GUARD);
+            queuePurge(a3Units[1], T.ORDER_NOTHING2);
+            queuePurge(a3Units[2], T.ORDER_GUARD);
+            queuePurge(a3Units[3], T.ORDER_GUARD);
+            a3WaitT = 0;
+            a3Step = 2;
+        }
+        return;
+    }
+
+    if (a3Step == 2) {
+        // 적출 생환 직후 정상 재명령 하달 (서쪽으로 이동 배치)
+        a3MarX0  = (a3Units[2] != 0) ? wread(a3Units[2] + 0x28) : 0;
+        a3TankX0 = (a3Units[3] != 0) ? wread(a3Units[3] + 0x28) : 0;
+        issueOrderPos(a3Units[0], T.ORDER_MOVE, 1128, 916);
+        issueOrderPos(a3Units[2], T.ORDER_MOVE, 1060, 996);
+        issueOrderPos(a3Units[3], T.ORDER_MOVE, 1060, 928);
+        a3WaitT = 0;
+        a3Step = 3;
+        return;
+    }
+
+    if (a3Step == 3) {
+        a3WaitT += 1;
+        if (a3WaitT == 12) {
+            if (T.isAliveUnit(a3Units[3]) == 1 && isTurretAlive(a3Units[3]) == 1 && wread(a3Units[3] + 0x28) < a3TankX0 - 4) {
+                a3ReorderOk = 1;
+            } else if (T.isAliveUnit(a3Units[2]) == 1 && wread(a3Units[2] + 0x28) < a3MarX0 - 4) {
+                a3ReorderOk = 1;
+            }
+            // 실전 교전 속도를 위해 적출 4기 체력 조정 후 아군 돌격 부대 투입
+            if (T.isAliveUnit(a3Units[0]) == 1) dwwrite(a3Units[0] + 0x08, 35 * 256);
+            if (T.isAliveUnit(a3Units[1]) == 1) dwwrite(a3Units[1] + 0x08, 85 * 256);
+            if (T.isAliveUnit(a3Units[2]) == 1) dwwrite(a3Units[2] + 0x08, 30 * 256);
+            if (T.isAliveUnit(a3Units[3]) == 1) dwwrite(a3Units[3] + 0x08, 65 * 256);
+
+            a3Atk[0] = spawnTank(P1, 908, 932);
+            a3Atk[1] = spawnTank(P1, 908, 988);
+            a3Atk[2] = spawnPtr(UID_MARINE, P1, 948, 912);
+            a3Atk[3] = spawnPtr(UID_MARINE, P1, 948, 944);
+            a3Atk[4] = spawnPtr(UID_MARINE, P1, 948, 976);
+            a3Atk[5] = spawnPtr(UID_MARINE, P1, 948, 1008);
+            for (var i = 0; i < 6; i++) {
+                makeInvincible(a3Atk[i]);
+                issueOrderPos(a3Atk[i], T.ORDER_ATTACK_MOVE, 1148, 956);
+            }
+            a3WaitT = 0;
+            a3Step = 4;
+        }
+        return;
+    }
+
+    if (a3Step == 4) {
+        a3WaitT += 1;
+        var aliveCnt = 0;
+        var targetU = 0;
+        for (var i = 0; i < 4; i++) {
+            if (T.isAliveUnit(a3Units[i]) == 1) {
+                aliveCnt += 1;
+                targetU = a3Units[i];
+            }
+        }
+        if (aliveCnt == 0) {
+            a3WaitT = 0;
+            a3Step = 5;
+            return;
+        }
+        if ((a3WaitT % 14 == 0) && targetU != 0) {
+            var tx = wread(targetU + 0x28);
+            var ty = wread(targetU + 0x2A);
+            for (var k = 0; k < 6; k++) {
+                issueOrderPos(a3Atk[k], T.ORDER_ATTACK_MOVE, tx, ty);
+            }
+        }
+        return;
+    }
+
+    if (a3Step == 5) {
+        a3WaitT += 1;
+        if (a3WaitT >= 18) {
+            if (a3ReorderOk == 1) act3CombatKillOk = 1;
+            if (act1ExtractedCount == 4 && act1AiIsolatedOk == 1 && act2PurgePreserveOk == 1 && act3CombatKillOk == 1 && checkInvariants() == 1) {
+                allActsComplete = 1;
+            }
+            if (syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+            a3Step = 6;
+            if (isMulti != 0) enterSandbox();
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 막 전환 키 (1인 전용 게이트, Act 1..4) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        startAct(3);
+    }
+}
+
+// ---- 샌드박스 ----
+function runSandbox() {
+}
+
+// ---- [F12] 4비트 스트레스 및 파괴 가설 검증 (1인 전용) ----
+function finalizeStress() {
+    stressMask = 0;
+    if (h1Ai4TypesOk == 1)   stressMask |= 1;
+    if (h2aTickHeadOk == 1)  stressMask |= 2;
+    if (h2bQueue20Ok == 1)   stressMask |= 4;
+    if (h3GuardBlockOk == 1) stressMask |= 8;
+    if (stressMask == 15 && checkInvariants() == 1) {
+        stressDone = 1;
+    } else {
+        stressDone = 2;
+    }
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+    SetResources(P5, SetTo, 0, OreAndGas);
+
+    // Bit 1 (H1): 4종 AI 적출 + 60틱 무재탈취 + 포탑 생존 + 전투 사살 무크래시
+    if (stPhase == 0) {
+        clearStageUnits();
+        spawnNeutralMineral(1240, 904);
+        stH1Scv = spawnPtr(UID_SCV, P5, 1184, 916);
+        stH1Rax = spawnBldgPtr(UID_BARRACKS, P5, 1184, 984);
+        stH1Mar = spawnPtr(UID_MARINE, P5, 1104, 1004);
+        stH1Recap = 0;
+        stH1TurretOk = 0;
+        stWaitT = 0;
+        stPhase = 1;
+        return;
+    }
+    if (stPhase == 1) {
+        stWaitT += 1;
+        if (stWaitT == 3) {
+            runP5Suic();
+        } else if (stWaitT == 6) {
+            stH1Tank = spawnTank(P5, 1104, 924);
+        } else if (stWaitT == 12) {
+            T.requestOrder165Purge(stH1Scv,  T.ORDER_PLAYER_GUARD);
+            T.requestOrder165Purge(stH1Rax,  T.ORDER_NOTHING2);
+            T.requestOrder165Purge(stH1Tank, T.ORDER_GUARD);
+            T.requestOrder165Purge(stH1Mar,  T.ORDER_GUARD);
+            stWaitT = 0;
+            stPhase = 2;
+        }
+        return;
+    }
+    if (stPhase == 2) {
+        stWaitT += 1;
+        if (stWaitT == 1) {
+            stH1TurretOk = isTurretAlive(stH1Tank);
+            issueStop(stH1Rax);
+            issueOrderPos(stH1Scv,  T.ORDER_MOVE, 1128, 900);
+            issueOrderPos(stH1Tank, T.ORDER_MOVE, 1088, 924);
+            issueOrderPos(stH1Mar,  T.ORDER_MOVE, 1088, 1004);
+        } else if (stWaitT == 5) {
+            runP5Suic();
+            issueStop(stH1Rax);
+        }
+        var stChkPos = (stWaitT >= 32) ? 1 : 0;
+        if (isScvAiRecap(stH1Scv, stChkPos, 1172) == 1) stH1Recap += 1;
+        if (T.isAliveUnit(stH1Rax) == 0 || bread(stH1Rax + 0x4C) != OWNER_P5 || isAiOrder(bread(stH1Rax + 0x4D)) == 1) stH1Recap += 1;
+        if (isCombatAiRecap(stH1Tank, stChkPos, 1048) == 1) stH1Recap += 1;
+        if (isCombatAiRecap(stH1Mar,  stChkPos, 1048) == 1) stH1Recap += 1;
+        if (isTurretAlive(stH1Tank) == 0) stH1TurretOk = 0;
+
+        if (stWaitT >= 62) {
+            // 60틱 무재탈취 통과 뒤 전투 사살 무크래시 검증
+            if (T.isAliveUnit(stH1Scv)  == 1) dwwrite(stH1Scv  + 0x08, 25 * 256);
+            if (T.isAliveUnit(stH1Rax)  == 1) dwwrite(stH1Rax  + 0x08, 60 * 256);
+            if (T.isAliveUnit(stH1Tank) == 1) dwwrite(stH1Tank + 0x08, 45 * 256);
+            if (T.isAliveUnit(stH1Mar)  == 1) dwwrite(stH1Mar  + 0x08, 20 * 256);
+            a3Atk[0] = spawnTank(P1, 936, 944);
+            makeInvincible(a3Atk[0]);
+            issueOrderPos(a3Atk[0], T.ORDER_ATTACK_MOVE, 1148, 956);
+            for (var i = 1; i < 6; i++) {
+                var a = spawnPtr(UID_MARINE, P1, 964, 904 + i * 20);
+                makeInvincible(a);
+                issueOrderPos(a, T.ORDER_ATTACK_MOVE, 1148, 956);
+                a3Atk[i] = a;
+            }
+            stWaitT = 0;
+            stPhase = 3;
+        }
+        return;
+    }
+    if (stPhase == 3) {
+        stWaitT += 1;
+        var rem = T.isAliveUnit(stH1Scv) + T.isAliveUnit(stH1Rax) + T.isAliveUnit(stH1Tank) + T.isAliveUnit(stH1Mar);
+        if (rem == 0) {
+            stWaitT = 0;
+            stPhase = 4;
+            return;
+        }
+        if (stWaitT % 12 == 0) {
+            var tx = 1148;
+            var ty = 956;
+            if (T.isAliveUnit(stH1Rax) == 1) { tx = wread(stH1Rax + 0x28); ty = wread(stH1Rax + 0x2A); }
+            else if (T.isAliveUnit(stH1Scv) == 1) { tx = wread(stH1Scv + 0x28); ty = wread(stH1Scv + 0x2A); }
+            else if (T.isAliveUnit(stH1Tank) == 1) { tx = wread(stH1Tank + 0x28); ty = wread(stH1Tank + 0x2A); }
+            else if (T.isAliveUnit(stH1Mar) == 1) { tx = wread(stH1Mar + 0x28); ty = wread(stH1Mar + 0x2A); }
+            for (var k = 0; k < 6; k++) issueOrderPos(a3Atk[k], T.ORDER_ATTACK_MOVE, tx, ty);
+        }
+        if (stWaitT >= 140) {
+            stWaitT = 0;
+            stPhase = 4;
+        }
+        return;
+    }
+    if (stPhase == 4) {
+        stWaitT += 1;
+        if (stWaitT >= 10) {
+            var rem2 = T.isAliveUnit(stH1Scv) + T.isAliveUnit(stH1Rax) + T.isAliveUnit(stH1Tank) + T.isAliveUnit(stH1Mar);
+            if (stH1Recap == 0 && stH1TurretOk == 1 && rem2 == 0) {
+                h1Ai4TypesOk = 1;
+            }
+            // Bit 2 (H2a) 준비: 최선두 생환 직전 vs 직후 MoveUnit/Bring 판정 대조
+            clearStageUnits();
+            stH2aUnit = spawnPtr(UID_VULTURE, P1, 864, 960);
+            if (stH2aUnit != 0) bwrite(stH2aUnit + 0x4D, T.ORDER_HOLD);
+            stH2aArmed = 0;
+            stH2aSawZero = 0;
+            stH2aPreMoved = 1;
+            stH2aPostMoved = 0;
+            stH2aPosMoved = 0;
+            stWaitT = 0;
+            stPhase = 20;
+        }
+        return;
+    }
+
+    // Bit 2 (H2a): 전용 벌처에 오더 165 투입 -> 다음 틱 onTickStart/onTickRescued 동틱 대조
+    if (stPhase == 20) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            stH2aArmed = 1;
+            T.requestOrder165Purge(stH2aUnit, T.ORDER_GUARD);
+        } else if (stWaitT >= 5) {
+            if (stH2aArmed == 3 && stH2aSawZero == 1 && stH2aPreMoved == 0 && stH2aPostMoved == 1 && stH2aPosMoved == 1 && T.isAliveUnit(stH2aUnit) == 1) {
+                h2aTickHeadOk = 1;
+            }
+            // Bit 4 (H2b) 준비: 20회 연속 5단 예약 오더 큐 무누수 청소
+            clearStageUnits();
+            stH2bUnit = spawnPtr(UID_MARINE, P1, 960, 960);
+            stH2bRound = 0;
+            stH2bSub = 0;
+            stH2bStackedCnt = 0;
+            stH2bCleanCnt = 0;
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 4 (H2b): 20회 연속 실제 오더 큐 5개 적재 -> 1틱 오더 165 생환 청소 (총 100노드 반환)
+    if (stPhase == 30) {
+        if (stH2bSub == 0) {
+            if (T.isAliveUnit(stH2bUnit) == 1) {
+                var ux = wread(stH2bUnit + 0x28);
+                var uy = wread(stH2bUnit + 0x2A);
+                boxLoc(LOC_SRC, ux, uy, 48);
+                boxLoc(LOC_DST, 1184, 960, 32);
+                var origDc = dwread(stH2bUnit + 0xDC);
+                dwwrite(stH2bUnit + 0xDC, origDc | 0x10);
+                Order(UID_MARINE, P1, LOC_SRC, Move,   LOC_DST);
+                Order(UID_MARINE, P1, LOC_SRC, Attack, LOC_DST);
+                Order(UID_MARINE, P1, LOC_SRC, Patrol, LOC_DST);
+                Order(UID_MARINE, P1, LOC_SRC, Move,   LOC_DST);
+                Order(UID_MARINE, P1, LOC_SRC, Attack, LOC_DST);
+                dwwrite(stH2bUnit + 0xDC, origDc);
+                if (bread(stH2bUnit + 0x84) >= 5) stH2bStackedCnt += 1;
+                T.requestOrder165Purge(stH2bUnit, T.ORDER_GUARD);
+            }
+            stH2bSub = 1;
+        } else {
+            if (T.isAliveUnit(stH2bUnit) == 1 && bread(stH2bUnit + 0x84) == 0 && bread(stH2bUnit + 0x4D) == T.ORDER_GUARD) {
+                stH2bCleanCnt += 1;
+            }
+            stH2bRound += 1;
+            stH2bSub = 0;
+            if (stH2bRound >= 20) {
+                if (stH2bStackedCnt == 20 && stH2bCleanCnt == 20 && T.isAliveUnit(stH2bUnit) == 1) {
+                    h2bQueue20Ok = 1;
+                }
+                // Bit 8 (H3) 준비: CC/비활성/미완성 차단 가드 + 비마킹 전투 사망자 오생환 차단
+                clearStageUnits();
+                stH3GuardU = spawnPtr(UID_MARINE, P1, 928, 960);
+                stH3Marked = spawnPtr(UID_MARINE, P1, 960, 920);
+                stH3Victim = spawnPtr(UID_MARINE, P5, 1024, 960);
+                if (stH3Victim != 0) {
+                    dwwrite(stH3Victim + 0x08, 5 * 256);
+                    bwrite(stH3Victim + 0x4D, T.ORDER_HOLD);
+                }
+                for (var j = 0; j < 4; j++) {
+                    var f = spawnPtr(UID_MARINE, P1, 984, 932 + j * 18);
+                    makeInvincible(f);
+                    issueOrderPos(f, T.ORDER_ATTACK_MOVE, 1024, 960);
+                }
+                stH3ApiOk = 0;
+                stWaitT = 0;
+                stPhase = 40;
+            }
+        }
+        return;
+    }
+
+    // Bit 8 (H3): 가드 6종 거부 검증 + 동시 생환 중 비마킹 전투 사망자 정상 사망 확인
+    if (stPhase == 40) {
+        stWaitT += 1;
+        if (stWaitT == 2) {
+            var gOk = 1;
+            var u = stH3GuardU;
+            if (u == 0) {
+                gOk = 0;
+            } else {
+                // 1) 락다운(+0x117) 거부
+                bwrite(u + 0x117, 30);
+                if (T.isSafeForOrder165Purge(u) != 0 || T.requestOrder165Purge(u, T.ORDER_GUARD) != 0) gOk = 0;
+                bwrite(u + 0x117, 0);
+
+                // 2) 스테이시스(+0x119) 거부
+                bwrite(u + 0x119, 30);
+                if (T.isSafeForOrder165Purge(u) != 0 || T.requestOrder165Purge(u, T.ORDER_GUARD) != 0) gOk = 0;
+                bwrite(u + 0x119, 0);
+
+                // 3) 마엘스트롬(+0x124) 거부
+                bwrite(u + 0x124, 30);
+                if (T.isSafeForOrder165Purge(u) != 0 || T.requestOrder165Purge(u, T.ORDER_GUARD) != 0) gOk = 0;
+                bwrite(u + 0x124, 0);
+
+                // 4) 비활성(+0xDC & 0x400), 미완성(+0xDC & 1 == 0), 탑승/숨김(+0xDC & 0x40) 거부
+                var baseDc = dwread(u + 0xDC);
+                dwwrite(u + 0xDC, baseDc | 0x400);
+                if (T.isSafeForOrder165Purge(u) != 0) gOk = 0;
+                dwwrite(u + 0xDC, baseDc & 0xFFFFFFFE);
+                if (T.isSafeForOrder165Purge(u) != 0) gOk = 0;
+                dwwrite(u + 0xDC, baseDc | 0x40);
+                if (T.isSafeForOrder165Purge(u) != 0) gOk = 0;
+                dwwrite(u + 0xDC, baseDc);
+
+                // 5) 정상 상태 복구 시 통과 확인
+                if (T.isSafeForOrder165Purge(u) != 1) gOk = 0;
+            }
+            stH3ApiOk = gOk;
+            // 비마킹 적군 사망 직전 구간에 마킹된 아군만 생환시켜 오생환 부재 교차 확인
+            T.requestOrder165Purge(stH3Marked, T.ORDER_GUARD);
+        } else if (stWaitT == 4) {
+            T.requestOrder165Purge(stH3Marked, T.ORDER_GUARD);
+        } else if (stWaitT >= 36) {
+            if (stH3ApiOk == 1 && T.isAliveUnit(stH3Marked) == 1 && T.isAliveUnit(stH3Victim) == 0 && checkInvariants() == 1) {
+                h3GuardBlockOk = 1;
+            }
+            finalizeStress();
+            stPhase = 50;
+        }
+    }
+}
+
+// ---- main.eps 최선두 생환 전후 훅 ----
+function onTickStart() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        // H2a: 생환 직전(오더 0 상태) MoveUnit 호출 -> 사망 판정으로 이동 생략 실측
+        if (stH2aArmed == 1 && stH2aUnit != 0) {
+            if (bread(stH2aUnit + 0x4D) == 0) stH2aSawZero = 1;
+            boxLoc(LOC_SRC, 864, 960, 48);
+            boxLoc(LOC_DST, 1088, 960, 48);
+            MoveUnit(1, UID_VULTURE, P1, LOC_SRC, LOC_DST);
+            if (Bring(P1, AtLeast, 1, UID_VULTURE, LOC_DST)) stH2aPreMoved = 1;
+            else stH2aPreMoved = 0;
+            stH2aArmed = 2;
+        }
+        return;
+    }
+    actT += 1;
+}
+
+function onTickRescued(rescued) {
+    // H2a: 같은 프레임 생환 직후 MoveUnit 재호출 -> 생존 복구로 즉시 이동 성공 실측
+    if (stH2aArmed == 2 && stH2aUnit != 0) {
+        boxLoc(LOC_SRC, 864, 960, 48);
+        boxLoc(LOC_DST, 1088, 960, 48);
+        MoveUnit(1, UID_VULTURE, P1, LOC_SRC, LOC_DST);
+        if (Bring(P1, AtLeast, 1, UID_VULTURE, LOC_DST)) stH2aPostMoved = 1;
+        else stH2aPostMoved = 0;
+        if (wread(stH2aUnit + 0x28) >= 1024) stH2aPosMoved = 1;
+        stH2aArmed = 3;
+    }
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else runSandbox();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1ExtractedCount, 202);
+    SetDeaths(P8, SetTo, act1AiIsolatedOk, 203);
+    SetDeaths(P8, SetTo, act2QueueBefore, 204);
+    SetDeaths(P8, SetTo, act2InputReady, 205);
+    SetDeaths(P8, SetTo, act2PurgePreserveOk, 206);
+    SetDeaths(P8, SetTo, act3CombatKillOk, 207);
+    SetDeaths(P8, SetTo, act1TurretAlive, 208);
+    SetDeaths(P8, SetTo, checkInvariants(), 209);
+    SetDeaths(P8, SetTo, h1Ai4TypesOk, 210);
+    SetDeaths(P8, SetTo, h2aTickHeadOk, 211);
+    SetDeaths(P8, SetTo, h2bQueue20Ok, 212);
+    SetDeaths(P8, SetTo, h3GuardBlockOk, 213);
+    SetDeaths(P8, SetTo, act2SelAfterCount, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if (act >= 4 && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+// 상단 3줄 HUD (printAt 0..2 전용, 무대 유닛 y=169..309px 비겹침)
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(0, "\x03[Check] \x044-Type AI Detach, Tick-Head, 20x Queue Purge, Guards  \x07Mask: {}", stressMask);
+        printAt(1, "\x04Verifying pre/post-rescue MoveUnit gate and 100-node COrder pool return");
+        printAt(2, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(0, "\x03[Setup] \x04Order 165 Same-Tick Survival Stage (CPU Terran Base Active)");
+        printAt(1, "\x04Detaches live AI without ownership transfer and purges Shift queues in 1 tick");
+        printAt(2, "\x07[J] 4-Type AI Detach   \x04[K] Queue Purge (Keep Sel)   [L] Command & Kill");
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Zero-Give Live AI Detach  \x07Detached:{}/4  Turret:{}  Free:{}", act1ExtractedCount, act1TurretAlive, act1AiIsolatedOk);
+        printAt(1, "\x04Left Control (AI active) vs Right 4 units (SCV/Rax/Tank/Marine keep owner)");
+        printAt(2, "\x07[J] 4-Type AI Detach   \x04[K] Queue Purge (Keep Sel)   [L] Command & Kill");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Selection-Safe Queue Purge  \x07PreQ:{}  SelKept:{}/5  Pass:{}", act2QueueBefore, act2SelAfterCount, act2PurgePreserveOk);
+        printAt(1, "\x04Drag-select + Group 1 kept while 6-step Shift queue clears in 1 frame");
+        printAt(2, "\x04[J] 4-Type AI Detach   \x07[K] Queue Purge (Keep Sel)   \x04[L] Command & Kill");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Re-Command & Live Combat Kill  \x07SafeKill:{}", act3CombatKillOk);
+        printAt(1, "\x04Issuing fresh orders to all 4 detached AI units then destroying them safely");
+        printAt(2, "\x04[J] 4-Type AI Detach   [K] Queue Purge (Keep Sel)   \x07[L] Command & Kill");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Total Rescues:{}  Press J/K/L to replay", T.getTotalRescued());
+        printAt(1, "\x07[J] 4-Type AI Detach   [K] Queue Purge (Keep Sel)   [L] Command & Kill");
+        printAt(2, "\x04Zero DAT writes; preserves owner, selection, hotkey group 1, and tank turret");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,172 @@
+// Order 118 상태 2와 flingy.dat 1틱 스왑으로 기존 유닛의 외형과 종류를 보존한 채
+// 선택원 크기와 체력바·실드바·에너지바 폭(CSprite+0x08)만 실시간으로 변형한다.
+// 매 프레임 pollMorphRings()를 호출해 150프레임 타이머 재분배 보정과 flingy.dat 원복을 완료한다.
+
+const MAX_SLOTS = 16;
+
+const slotUnit   = EUDArray(MAX_SLOTS);
+const slotFid    = EUDArray(MAX_SLOTS);
+const slotTarget = EUDArray(MAX_SLOTS);
+const slotPhase  = EUDArray(MAX_SLOTS);
+
+const fidRef  = EUDArray(209);
+const fidOrig = EUDArray(209);
+const fidSwap = EUDArray(209);
+
+function releaseFid(fid) {
+    var ref = fidRef[fid];
+    if (ref == 0) return;
+    ref -= 1;
+    fidRef[fid] = ref;
+    if (ref == 0) {
+        wwrite(0x6CA318 + fid * 2, fidOrig[fid]);
+    }
+}
+
+// 대상 유닛과 목표 스프라이트 번호(130..516)가 안전하게 변형 가능한지 검사한다.
+// OOB 스프라이트, 체력바 폭 0 스프라이트, 잠복·탑승·미완성·마비·활성 버프 8종(오버레이 중복 누수),
+// 포탑 보조유닛, 생산·업그레이드 중인 건물, 작업 중단 애니 불일치 조합을 차단한다.
+function canMorphRing(u, targetSprite) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    var order = bread(u + 0x4D);
+    if (order == 0) return 0;
+    if (targetSprite < 130 || targetSprite >= 517) return 0;
+    if (bread(0x665E50 + targetSprite - 130) == 0) return 0;
+
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    var fid = bread(0x6644F8 + uid);
+    if (fid >= 209) return 0;
+    var uFlags = dwread(0x664080 + uid * 4);
+    if (uFlags == 0 || (uFlags & 0x10) != 0) return 0;
+
+    var flags = dwread(u + 0xDC);
+    if ((flags & 0x1471) != 0x001) return 0;
+
+    if ((uFlags & 0x01) != 0) {
+        if (order != 23 && order != 18) return 0;
+        var sec = bread(u + 0xA6);
+        if (sec != 23 && sec != 102) return 0;
+        if (targetSprite == 140 || targetSprite == 194
+            || targetSprite == 239 || targetSprite == 489) return 0;
+    } else {
+        if (order == 41 || order == 42 || order == 75 || order == 76
+            || order == 116 || order == 117 || order == 118) return 0;
+        if ((uid == 36 || uid == 59 || uid == 97) && targetSprite == 489) return 0;
+    }
+
+    if (bread(u + 0x114) != 0 || bread(u + 0x116) != 0
+        || bread(u + 0x117) != 0 || bread(u + 0x118) != 0) return 0;
+    if (bread(u + 0x119) != 0 || bread(u + 0x11A) != 0
+        || bread(u + 0x124) != 0 || bread(u + 0x126) != 0) return 0;
+    return 1;
+}
+
+function launchSlot(idx) {
+    var u = slotUnit[idx];
+    var target = slotTarget[idx];
+    if (canMorphRing(u, target) == 0) {
+        slotUnit[idx] = 0;
+        slotPhase[idx] = 0;
+        return 0;
+    }
+    var fid = slotFid[idx];
+    if (fidRef[fid] == 0) {
+        fidOrig[fid] = wread(0x6CA318 + fid * 2);
+        fidSwap[fid] = target;
+        wwrite(0x6CA318 + fid * 2, target);
+    }
+    fidRef[fid] += 1;
+
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFFFFDFFF) | 0x1000);
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 118);
+    slotPhase[idx] = 1;
+    return 1;
+}
+
+// 대상 유닛의 선택원·체력바 크기를 targetSprite(130..516, sprites.dat[1]>0) 기준으로 변형 요청한다.
+// 대표 목표: 220/497(사원 최대 150px), 252/211(커맨드/넥서스 110px), 225(배틀 73px), 159/193(저글링/인터셉터 19px).
+// 같은 flingy 슬롯에 다른 목표가 스왑 중이면 대기열에 넣고 다음 틱 원복 직후 자동 발사한다.
+function morphRing(u, targetSprite) {
+    if (canMorphRing(u, targetSprite) == 0) return 0;
+    var emptyIdx = MAX_SLOTS;
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        var su = slotUnit[i];
+        if (su == u) return 0;
+        if (su == 0 && emptyIdx == MAX_SLOTS) emptyIdx = i;
+    }
+    if (emptyIdx == MAX_SLOTS) return 0;
+
+    var uid = wread(u + 0x64);
+    var fid = bread(0x6644F8 + uid);
+    slotUnit[emptyIdx] = u;
+    slotFid[emptyIdx] = fid;
+    slotTarget[emptyIdx] = targetSprite;
+    slotPhase[emptyIdx] = 0;
+
+    if (fidRef[fid] == 0 || fidSwap[fid] == targetSprite) {
+        return launchSlot(emptyIdx);
+    }
+    return 1;
+}
+
+// 대상 유닛의 선택원·체력바 크기를 원판 스프라이트 번호로 복원한다.
+function resetRing(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    var fid = bread(0x6644F8 + uid);
+    if (fid >= 209) return 0;
+    var origSprite = wread(0x6CA318 + fid * 2);
+    if (fidRef[fid] != 0) origSprite = fidOrig[fid];
+    return morphRing(u, origSprite);
+}
+
+// 매 프레임 호출한다. 150프레임 타이머 재분배로 지연된 Order 118에 +0x85=0을 재보정하고,
+// case 2 완료(또는 유닛 사망·중단) 즉시 flingy.dat[0]을 원복한 뒤 대기 중인 같은 flingy 요청을 발사한다.
+function pollMorphRings() {
+    var completed = 0;
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        var u = slotUnit[i];
+        if (u == 0) continue;
+        var phase = slotPhase[i];
+        if (phase == 1) {
+            if (dwread(u + 0x0C) != 0 && dwread(u + 0x08) != 0
+                && bread(u + 0x4D) == 118 && bread(u + 0x4E) == 2) {
+                bwrite(u + 0x85, 0);
+            } else {
+                releaseFid(slotFid[i]);
+                if (dwread(u + 0x0C) != 0 && dwread(u + 0x08) != 0
+                    && bread(u + 0x4D) == 118 && bread(u + 0x4E) == 3) {
+                    bwrite(u + 0x85, 0);
+                    slotPhase[i] = 2;
+                    completed += 1;
+                } else {
+                    slotUnit[i] = 0;
+                    slotPhase[i] = 0;
+                }
+            }
+        } else if (phase == 2) {
+            if (dwread(u + 0x0C) != 0 && dwread(u + 0x08) != 0
+                && bread(u + 0x4D) == 118 && bread(u + 0x4E) == 3) {
+                bwrite(u + 0x85, 0);
+            } else {
+                slotUnit[i] = 0;
+                slotPhase[i] = 0;
+            }
+        }
+    }
+
+    for (var j = 0; j < MAX_SLOTS; j++) {
+        if (slotUnit[j] != 0 && slotPhase[j] == 0) {
+            var fid = slotFid[j];
+            if (fidRef[fid] == 0 || fidSwap[fid] == slotTarget[j]) {
+                launchSlot(j);
+            }
+        }
+    }
+    return completed;
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-67","table":"orders","index":67,"name":"Recharge Shields (Global)","does":"Shield Battery가 대상 유닛, 또는 대상 좌표 반경 128 안의 충전 가능한 유닛 모두에게 자기를 대상으로 Follow(49)를 줘 충전을 받으러 오게 함","ends":"한 번 돌고 바로 다음 오더로 넘어감. 보조 오더는 Shield Battery Is Recharging(68)이 됨","runs":"9프레임마다"}

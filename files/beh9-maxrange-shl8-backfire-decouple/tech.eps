@@ -1,0 +1,189 @@
+// 탄 행동 9 무기의 최대 사거리에 0x01000000 - (D + 20)을 넣는다.
+// 사거리 판정은 이 값을 32비트 양수로 읽어 맵 전체를 사거리로 보고,
+// 탄 목적지 계산은 (사거리 + 20)을 8비트 왼쪽으로 밀어 상위 비트를 잃으므로 -D가 되어 사수 등 뒤 D px로 날아간다.
+// 탄은 처음 겨눈 전방 표적을 계속 들고 가고, 기폭 순간 피해 자리는 폭발 분류가 고른다.
+//   3(적 스플래시): 등 뒤 탄 자리에서 터진다.
+//   12(스테이시스): 기폭 순간 전방 표적 자리에 걸린다.
+//   15(야마토 직격): 전방 표적에 바로 들어간다. D = 0이면 사수 발밑에서 곧바로 터진다.
+// 바꾸는 칸은 모든 플레이어가 공유하는 전역 weapons.dat, flingy.dat이므로 모든 플레이어 트리거에서 같은 순서로 실행한다.
+
+const WEP_FLINGY    = 0x656CA8;  // weapons.dat[1]  탄 flingy (4B x 130)
+const WEP_MAX_RNG   = 0x657470;  // weapons.dat[5]  최대 사거리 (4B x 130)
+const WEP_BEHAVIOR  = 0x656670;  // weapons.dat[8]  탄 행동 (1B x 130)
+const WEP_REMOVE    = 0x657040;  // weapons.dat[9]  탄 수명 (1B x 130)
+const WEP_EXPLOSION = 0x6566F8;  // weapons.dat[10] 폭발 분류 (1B x 130)
+const WEP_INNER_SPL = 0x656888;  // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEP_MID_SPL   = 0x6570C8;  // weapons.dat[12] 중간 스플래시 반경 (2B x 130)
+const WEP_OUTER_SPL = 0x657780;  // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const WEP_DAMAGE    = 0x656EB0;  // weapons.dat[14] 피해량 (2B x 130)
+const WEP_COOLDOWN  = 0x656FB8;  // weapons.dat[16] 재공격 대기 (1B x 130)
+const WEP_ATK_ANGLE = 0x656990;  // weapons.dat[18] 발사 허용 각도 (1B x 130)
+const FLINGY_TOPSPD = 0x6C9EF8;  // flingy.dat[1]   최고 속도 (4B x 209, 256 = 1px/프레임)
+const UNITS_AIR_WEP = 0x6616E0;  // units.dat[19]   공중 무기 (1B x 228)
+
+const WEP_FENIX = 67;            // Phase Disruptor (Fenix Dragoon), 영웅 Fenix (Dragoon)만 쓴다
+const UNIT_ARBITER = 71;
+
+// 발사 직후 wait 1을 거친 뒤 sigorder 1로 출발하는 탄만 쓴다
+const FL_YAMATO = 158;
+const FL_DISRUPTOR = 159;
+const FL_GRENADE = 145;
+const FL_SPINES = 203;
+
+const EXP_NORMAL = 1;
+const EXP_ENEMY_SPLASH = 3;
+const EXP_STASIS = 12;
+const EXP_DIRECT = 15;
+
+// 스테이시스가 걸렸는지 확인할 때 읽는 CUnit 칸 (1B, 0이 아니면 동결)
+const STASIS_TIMER_OFF = 0x119;
+
+// 처음 바꿀 때 원판 값을 한 번만 적어 둔다
+const savedWep = EUDArray(130);
+const bkFlingy = EUDArray(130);
+const bkRange = EUDArray(130);
+const bkBehavior = EUDArray(130);
+const bkRemove = EUDArray(130);
+const bkExplosion = EUDArray(130);
+const bkInner = EUDArray(130);
+const bkMid = EUDArray(130);
+const bkOuter = EUDArray(130);
+const bkDamage = EUDArray(130);
+const bkCooldown = EUDArray(130);
+const bkAngle = EUDArray(130);
+const savedFl = EUDArray(209);
+const bkTopSpeed = EUDArray(209);
+
+// D = 0(발밑) 또는 32..4096px만 받는다
+function isValidBackfireDist(dist) {
+    if (dist == 0) return 1;
+    if (dist >= 32 && dist <= 4096) return 1;
+    return 0;
+}
+
+function isSafeBackfireFlingy(fl) {
+    if (fl == FL_YAMATO || fl == FL_DISRUPTOR) return 1;
+    if (fl == FL_GRENADE || fl == FL_SPINES) return 1;
+    return 0;
+}
+
+// 아비터 클로킹 필드는 공중 무기 사거리를 16비트로 잘라 쓰므로 그 무기는 막는다
+function isSafeBackfireWeapon(w) {
+    if (w >= 130) return 0;
+    if (w == bread(UNITS_AIR_WEP + UNIT_ARBITER)) return 0;
+    return 1;
+}
+
+function isSafeBackfireExp(expType) {
+    if (expType == EXP_NORMAL || expType == EXP_ENEMY_SPLASH) return 1;
+    if (expType == EXP_STASIS || expType == EXP_DIRECT) return 1;
+    return 0;
+}
+
+// (값 + 20) << 8의 하위 32비트가 -D << 8이 되는 최대 사거리 값
+function encodeBackfireRange(dist) {
+    return 0x01000000 - (dist + 20);
+}
+
+function backupWeapon(w) {
+    if (savedWep[w] == 1) return;
+    bkFlingy[w] = dwread(WEP_FLINGY + w * 4);
+    bkRange[w] = dwread(WEP_MAX_RNG + w * 4);
+    bkBehavior[w] = bread(WEP_BEHAVIOR + w);
+    bkRemove[w] = bread(WEP_REMOVE + w);
+    bkExplosion[w] = bread(WEP_EXPLOSION + w);
+    bkInner[w] = wread(WEP_INNER_SPL + w * 2);
+    bkMid[w] = wread(WEP_MID_SPL + w * 2);
+    bkOuter[w] = wread(WEP_OUTER_SPL + w * 2);
+    bkDamage[w] = wread(WEP_DAMAGE + w * 2);
+    bkCooldown[w] = bread(WEP_COOLDOWN + w);
+    bkAngle[w] = bread(WEP_ATK_ANGLE + w);
+    savedWep[w] = 1;
+}
+
+function backupFlingy(fl) {
+    if (savedFl[fl] == 1) return;
+    bkTopSpeed[fl] = dwread(FLINGY_TOPSPD + fl * 4);
+    savedFl[fl] = 1;
+}
+
+// 폭발 분류 3만 스플래시 반경을 쓴다. 바깥 splashR(최소 16), 중간 5/6, 안쪽 2/3
+function writeSplash(w, expType, splashR) {
+    var outR = 0;
+    if (expType == EXP_ENEMY_SPLASH) {
+        outR = splashR;
+        if (outR < 16) outR = 16;
+    }
+    wwrite(WEP_INNER_SPL + w * 2, outR * 2 / 3);
+    wwrite(WEP_MID_SPL + w * 2, outR * 5 / 6);
+    wwrite(WEP_OUTER_SPL + w * 2, outR);
+}
+
+// 무기 w를 등 뒤 dist px 역발사 무기로 바꾼다. 가드에 걸리면 아무것도 바꾸지 않고 0
+function applyBackfireWeapon(w, dist, expType, dmg, splashR, fl, topSpeed, cooldown) {
+    if (isSafeBackfireWeapon(w) == 0 || isValidBackfireDist(dist) == 0) return 0;
+    if (isSafeBackfireExp(expType) == 0 || isSafeBackfireFlingy(fl) == 0) return 0;
+    if (cooldown < 1) cooldown = 1;
+    backupWeapon(w);
+    dwwrite(WEP_FLINGY + w * 4, fl);
+    dwwrite(WEP_MAX_RNG + w * 4, encodeBackfireRange(dist));
+    bwrite(WEP_BEHAVIOR + w, 9);
+    bwrite(WEP_REMOVE + w, 255);
+    bwrite(WEP_EXPLOSION + w, expType);
+    writeSplash(w, expType, splashR);
+    wwrite(WEP_DAMAGE + w * 2, dmg);
+    bwrite(WEP_COOLDOWN + w, cooldown);
+    bwrite(WEP_ATK_ANGLE + w, 8);
+    if (topSpeed >= 256 && topSpeed <= 17067) {
+        backupFlingy(fl);
+        dwwrite(FLINGY_TOPSPD + fl * 4, topSpeed);
+    }
+    return 1;
+}
+
+// 전방 표적을 쏘면 등 뒤 dist px에서 적 스플래시로 터진다 (전방 표적 피해 0)
+function configureBackblast(w, dist, dmg, splashR) {
+    return applyBackfireWeapon(w, dist, EXP_ENEMY_SPLASH, dmg, splashR, FL_YAMATO, 1536, 26);
+}
+
+// 탄은 등 뒤 dist px에서 터지고, 그 순간 전방 표적에 스테이시스가 걸린다
+function configureDelayedStasis(w, dist) {
+    return applyBackfireWeapon(w, dist, EXP_STASIS, 0, 0, FL_YAMATO, 1536, 30);
+}
+
+// 탄이 사수 발밑에서 바로 터지고 피해는 거리와 상관없이 전방 표적에 들어간다
+function configureZeroInstantSnipe(w, dmg) {
+    return applyBackfireWeapon(w, 0, EXP_DIRECT, dmg, 0, FL_YAMATO, 8533, 20);
+}
+
+// 무기 w의 바꾼 칸을 원판 값으로 되돌린다 (탄 속도는 restoreAll이 되돌린다)
+function restoreWeapon(w) {
+    if (w >= 130) return 0;
+    if (savedWep[w] == 0) return 0;
+    dwwrite(WEP_FLINGY + w * 4, bkFlingy[w]);
+    dwwrite(WEP_MAX_RNG + w * 4, bkRange[w]);
+    bwrite(WEP_BEHAVIOR + w, bkBehavior[w]);
+    bwrite(WEP_REMOVE + w, bkRemove[w]);
+    bwrite(WEP_EXPLOSION + w, bkExplosion[w]);
+    wwrite(WEP_INNER_SPL + w * 2, bkInner[w]);
+    wwrite(WEP_MID_SPL + w * 2, bkMid[w]);
+    wwrite(WEP_OUTER_SPL + w * 2, bkOuter[w]);
+    wwrite(WEP_DAMAGE + w * 2, bkDamage[w]);
+    bwrite(WEP_COOLDOWN + w, bkCooldown[w]);
+    bwrite(WEP_ATK_ANGLE + w, bkAngle[w]);
+    savedWep[w] = 0;
+    return 1;
+}
+
+// 바꾼 모든 무기 칸과 탄 속도를 원판 값으로 되돌린다
+function restoreAll() {
+    for (var w = 0; w < 130; w++) {
+        restoreWeapon(w);
+    }
+    for (var fl = 0; fl < 209; fl++) {
+        if (savedFl[fl] == 1) {
+            dwwrite(FLINGY_TOPSPD + fl * 4, bkTopSpeed[fl]);
+            savedFl[fl] = 0;
+        }
+    }
+}

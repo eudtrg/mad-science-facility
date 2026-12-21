@@ -1,0 +1,22 @@
+// human-order96-auto-airlift-taxi: 1클릭 공수 버튼과 Order 96 해금으로 인간 플레이어 자동 공수를 구현하는 진입점
+// 무대 배치, 막 전환, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initOrders17Airlift();
+    T.installAirliftButtons();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    T.tickAirliftDispatch();
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

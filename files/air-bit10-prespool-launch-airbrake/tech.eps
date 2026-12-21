@@ -1,0 +1,135 @@
+// air-bit10-prespool-launch-airbrake:
+// 전역 DAT 0B, 루프 0줄. 공중 유닛 CUnit+0x20(movementFlags) 1바이트만 조작해
+// 제자리 속도 예열과 0초 로켓 발진(bit 4 = 0x10), 비행 중 역추진 에어브레이크(bit 6 = 0x40),
+// 원복(&= 0xAF)과 Stop/Hold/교전 자동 소거 이후 재무장을 제어한다.
+// 금지 칸(CUnit+0x74, CUnit+0x134, CSprite+0xD, CSprite+0xE)은 미접근한다.
+
+const FIRST_ACTIVE_UNIT   = 0x628430; // 활성 CUnit 연결 리스트 헤드 (+0x04 next)
+const FLAG_PRESPOOL       = 0x10;     // bit 4: HasPathWaypoints (제자리 속도 예열 및 로켓 발진)
+const FLAG_AIRBRAKE       = 0x40;     // bit 6: 역추진 감속 에어브레이크
+const FLAG_BRAKE_PAIR     = 0x50;     // bit 4 + bit 6 동시 ON
+const MASK_CLEAR_AIRBRAKE = 0xBF;     // bit 6만 소거 (~0x40)
+const MASK_RESTORE_FLAGS  = 0xAF;     // bit 4, bit 6 동시 소거 (~0x50)
+const STATUS_IN_AIR       = 0x04;     // CUnit+0xDC bit 2 (공중 유닛 판별)
+
+// 공중 물리 적용 안전 가드: 생존, 스프라이트, 공중 상태, Flingy 물리, 가속/선회 1 이상 확인
+function isAirPhysicsReady(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if ((dwread(u + 0xDC) & STATUS_IN_AIR) == 0) return 0;
+    if (bread(u + 0x27) != 0) return 0;
+    if (wread(u + 0x48) == 0) return 0;
+    if (bread(u + 0x22) == 0) return 0;
+    return 1;
+}
+
+// 제자리 예열 및 로켓 발진 무장: bit 4 ON, bit 6 OFF
+function armAirPrespool(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    var f = bread(u + 0x20);
+    bwrite(u + 0x20, (f & MASK_CLEAR_AIRBRAKE) | FLAG_PRESPOOL);
+    return 1;
+}
+
+// Stop(Order 1), HoldPosition, 적 사거리 진입으로 0x10이 소거된 공중 유닛 재무장
+function rearmAirPrespool(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    var f = bread(u + 0x20);
+    if ((f & FLAG_BRAKE_PAIR) == FLAG_PRESPOOL) return 0;
+    bwrite(u + 0x20, (f & MASK_CLEAR_AIRBRAKE) | FLAG_PRESPOOL);
+    return 1;
+}
+
+// 비행 중 역추진 에어브레이크 ON: bit 4 + bit 6 동시 활성화
+function setAirbrake(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    var f = bread(u + 0x20);
+    bwrite(u + 0x20, f | FLAG_BRAKE_PAIR);
+    return 1;
+}
+
+// 에어브레이크 해제(bit 6 OFF, bit 4 예열 유지)
+function releaseAirbrake(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    var f = bread(u + 0x20);
+    bwrite(u + 0x20, (f & MASK_CLEAR_AIRBRAKE) | FLAG_PRESPOOL);
+    return 1;
+}
+
+// 에어브레이크 토글 (반환값: 1=에어브레이크 활성, 0=예열 발진 상태)
+function toggleAirbrake(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    var f = bread(u + 0x20);
+    if ((f & FLAG_AIRBRAKE) != 0) {
+        bwrite(u + 0x20, (f & MASK_CLEAR_AIRBRAKE) | FLAG_PRESPOOL);
+        return 0;
+    }
+    bwrite(u + 0x20, f | FLAG_BRAKE_PAIR);
+    return 1;
+}
+
+// 바닐라 이동 플래그 원복: bit 4와 bit 6 동시 소거
+function restoreAirFlags(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0) return 0;
+    var f = bread(u + 0x20);
+    bwrite(u + 0x20, f & MASK_RESTORE_FLAGS);
+    return 1;
+}
+
+// 예열 무장 상태 판별 (bit 4 ON && bit 6 OFF)
+function isAirPrespooled(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    if ((bread(u + 0x20) & FLAG_BRAKE_PAIR) == FLAG_PRESPOOL) return 1;
+    return 0;
+}
+
+// 에어브레이크 감속 상태 판별 (bit 4 ON && bit 6 ON)
+function isAirbraking(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    if ((bread(u + 0x20) & FLAG_BRAKE_PAIR) == FLAG_BRAKE_PAIR) return 1;
+    return 0;
+}
+
+// 현재 내부 비행 속도 및 최고 속도 조회
+function getAirSpeed(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    return dwread(u + 0x38);
+}
+
+function getAirTopSpeed(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    return dwread(u + 0x34);
+}
+
+// 예열률(0..100%) 정수 계산
+function getPrespoolPct(u) {
+    if (isAirPhysicsReady(u) == 0) return 0;
+    var top = dwread(u + 0x34);
+    if (top == 0) return 0;
+    var spd = dwread(u + 0x38);
+    if (spd >= top) return 100;
+    return (spd * 100) / top;
+}
+
+// 라운드 정리용 일괄 원복: 지정 플레이어(12 이상이면 전체) 공중 유닛의 0x10/0x40 일괄 해제
+function restoreAllAirFlags(owner) {
+    var u = dwread(FIRST_ACTIVE_UNIT);
+    var step = 0;
+    var cnt = 0;
+    while (u != 0 && step < 1700) {
+        if (bread(u + 0x4D) != 0 && (dwread(u + 0xDC) & STATUS_IN_AIR) != 0) {
+            if (owner >= 12 || bread(u + 0x4C) == owner) {
+                var f = bread(u + 0x20);
+                if ((f & FLAG_BRAKE_PAIR) != 0) {
+                    bwrite(u + 0x20, f & MASK_RESTORE_FLAGS);
+                    cnt += 1;
+                }
+            }
+        }
+        u = dwread(u + 0x04);
+        step += 1;
+    }
+    return cnt;
+}

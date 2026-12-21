@@ -1,0 +1,8 @@
+[main]
+input: run-gun-chasm-leap-base.scx
+output: run-gun-chasm-leap.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

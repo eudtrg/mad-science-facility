@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-177","table":"orders","index":177,"name":"Move (Medic)","does":"Medic이 대상 좌표(CUnit+0x58)로 이동하며 오더 타이머(CUnit+0x54)가 0이 될 때마다 치료할 유닛을 찾음. 대상 유닛이 치료할 수 있는 유닛이면 바로 치료함","ends":"닿으면 다음 오더로 넘어감. 치료할 유닛을 찾으면 Use Ability (Heal)(176)으로 바뀌고 177이 다시 예약됨","runs":"프레임마다"}

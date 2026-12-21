@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-42","table":"orders","index":42,"name":"Unit Morph","does":"Larva · Hydralisk · Mutalisk가 비용을 내고 알(고치)로 변해 만들 유닛의 생산 시간만큼 기다린 뒤 그 유닛으로 바뀜","ends":"다 되면 Zerg Birth(41)로 넘어가거나 바로 완성되어 기본 오더로 넘어감. 처음에 비용을 못 내면 units.dat 복귀 명령으로 넘어감","runs":"프레임마다"}

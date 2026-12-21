@@ -1,0 +1,24 @@
+// chk-pupx-upgrade60-psistorm-building-armor: 0-EUD CHK PUPx 숨은 업그레이드 #60 시연
+// 무대 배치, 3막 흐름, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    const contractOk = T.verifyPupxContract(50, 0, 0, 255, 0);
+    S.initStage(contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const contractOk = T.verifyPupxContract(50, 0, 0, 255, 0);
+    const p1Lvl = T.readUpgrade60Level(0);
+    const p4Lvl = T.readUpgrade60Level(3);
+    const p5Lvl = T.readUpgrade60Level(4);
+    S.updateStage(contractOk, p1Lvl, p4Lvl, p5Lvl);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

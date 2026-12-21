@@ -1,0 +1,435 @@
+// terrain-video 시연 무대: 공중 유닛 순찰, 비콘·키 제어, 3색 HUD, P8 관측, F12 추가 점검
+import tech as T;
+
+// 숫자 로케이션 (base.scx 로케이션 1..63은 이름 없음)
+const L_VIEW = 1;
+const L_WORK = 2;
+const L_BEACON = 10;
+
+// 카메라 중심 (4:3 좌상단 1728, 832 타일 경계 정렬)
+const CAM_X = 2048;
+const CAM_Y = 1023;
+
+// 하단 제어 비콘 4개 (재생, 일시정지, 되감기, 원래 지형)
+const beaconX = [1872, 2000, 2128, 2256];
+const BEACON_Y = 1088;
+const beaconInside = EUDArray(4);
+
+// 키 입력
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+const keyPrev = EUDArray(4);
+
+// 공중 유닛 포인터
+const NEXT_UNIT = 0x628438;
+var dropshipU = 0;
+var wraith0 = 0;
+var wraith1 = 0;
+var wraith0Dir = 1;
+var wraith1Dir = 0;
+var prevW0X = 0;
+var prevW1X = 0;
+
+// 진행 상태
+var t = 0;
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+// 관측 누적값
+var curMode = 0;
+var curF = 0;
+var airAlive = 0;
+var prevMode = 0;
+var prevFrame = 0;
+var obsStarted = 0;
+var fwdSteps = 0;
+var revSteps = 0;
+var pauseHoldTicks = 0;
+var restoreCount = 0;
+var airMoveCount = 0;
+
+// F12 스트레스 상태
+var stPhase = 0;
+var stIdx = 0;
+var stWait = 0;
+var stRestoreOk = 0;
+var stressMask = 0;
+var stressFramesChecked = 0;
+var stressDone = 0;
+
+function lockCamera() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_VIEW);
+    setcurpl(cp);
+}
+
+function spawnPtr(unitType, player, x, y) {
+    setloc(L_WORK, x - 8, y - 8, x + 8, y + 8);
+    const ptr = dwread(NEXT_UNIT);
+    CreateUnit(1, unitType, L_WORK, player);
+    if (dwread(NEXT_UNIT) == ptr) return 0;
+    return ptr;
+}
+
+function moveOrder(u, x, y) {
+    if (u == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 6);
+    bwrite(u + 0x85, 0);
+}
+
+function setInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+}
+
+function unitAlive(u, unitType) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (wread(u + 0x64) != unitType) return 0;
+    return 1;
+}
+
+function countAirAlive() {
+    var n = 0;
+    n += unitAlive(dropshipU, 11);
+    n += unitAlive(wraith0, 8);
+    n += unitAlive(wraith1, 8);
+    return n;
+}
+
+function laneTargetX(dir) {
+    if (dir == 1) return 2256;
+    return 1840;
+}
+
+function patrolWraith(u, dir, laneY) {
+    if (unitAlive(u, 8) == 0) return dir;
+    const x = wread(u + 0x28);
+    var nd = dir;
+    if (dir == 1) {
+        if (x >= 2224) nd = 0;
+    } else {
+        if (x <= 1872) nd = 1;
+    }
+    if (nd != dir || bread(u + 0x4D) != 6) {
+        moveOrder(u, laneTargetX(nd), laneY);
+    }
+    return nd;
+}
+
+function keyPressed(slot, vk) {
+    var down = 0;
+    if (bread(VK_ARRAY + vk) != 0) down = 1;
+    var hit = 0;
+    if (down == 1 && keyPrev[slot] == 0) hit = 1;
+    keyPrev[slot] = down;
+    if (hit == 1 && slot <= 2) {
+        keyFlashSlot = slot;
+        keyFlashTimer = 24;
+    }
+    return hit;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stPhase = 0;
+            stIdx = 0;
+            stWait = 0;
+            stRestoreOk = 0;
+            stressMask = 0;
+            stressFramesChecked = 0;
+            stressDone = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function videoFrameOk(expF) {
+    if (T.getFrame() == expF
+        && dwread(T.MAP_SIZE) == T.getVideoMapSize()
+        && dwread(T.SCREEN_TILE) == expF * T.FRAME_COLS + T.getStartRow() * 65536
+        && dwread(T.FOG_TIMER) == T.FOG_HOLD) {
+        return 1;
+    }
+    return 0;
+}
+
+// F12 스트레스 (P8 데스 219 == 1 전용)
+function tickStress() {
+    T.holdFogVision();
+    lockCamera();
+
+    if (stPhase == 0) {
+        var bad = 0;
+        if (T.initVideo(0, 64, 64, 7, 51, 3) != 0) bad += 1;
+        if (T.initVideo(257, 64, 64, 7, 51, 3) != 0) bad += 1;
+        if (T.initVideo(128, 64, 0, 7, 51, 3) != 0) bad += 1;
+        if (T.initVideo(128, 64, 100, 7, 51, 3) != 0) bad += 1;
+        if (T.initVideo(128, 64, 64, 7, 18, 3) != 0) bad += 1;
+        if (T.initVideo(128, 64, 64, 2, 51, 3) != 0) bad += 1;
+        if (T.seekFrame(64) != 0) bad += 1;
+        if (T.seekFrame(999) != 0) bad += 1;
+        if (bad == 0 && T.getFrameCount() == 64) {
+            stressMask |= 1;
+        }
+        stPhase = 1;
+        stIdx = 0;
+    } else if (stPhase == 1) {
+        for (var j = 0; j < 8; j++) {
+            const fr = stIdx + j;
+            if (fr == 0) {
+                T.seekFrame(0);
+            } else {
+                T.stepForward();
+            }
+            if (videoFrameOk(fr) == 1) stressFramesChecked += 1;
+        }
+        stIdx += 8;
+        if (stIdx >= 64) {
+            if (stressFramesChecked == 64) stressMask |= 2;
+            T.seekFrame(0);
+            stPhase = 2;
+            stIdx = 0;
+        }
+    } else if (stPhase == 2) {
+        for (var j = 0; j < 8; j++) {
+            const expF = 63 - (stIdx + j);
+            T.stepBackward();
+            if (videoFrameOk(expF) == 1) stressFramesChecked += 1;
+        }
+        stIdx += 8;
+        if (stIdx >= 64) {
+            if (stressFramesChecked == 128) stressMask |= 4;
+            stPhase = 3;
+            stWait = 0;
+            stRestoreOk = 0;
+        }
+    } else if (stPhase == 3) {
+        stWait += 1;
+        if (stWait == 1) {
+            T.restoreOriginalTerrain();
+            if (T.isVideoActive() == 0
+                && dwread(T.MAP_SIZE) == T.getOrigMapSize()
+                && dwread(T.SCREEN_TILE) == (dwread(T.SCREEN_X) / 32) + (dwread(T.SCREEN_Y) / 32) * 65536) {
+                stRestoreOk = 1;
+            }
+        } else if (stWait == 4) {
+            T.seekFrame(0);
+            if (T.isVideoActive() == 1
+                && dwread(T.MAP_SIZE) == T.getVideoMapSize()
+                && dwread(T.SCREEN_TILE) == T.getStartRow() * 65536
+                && countAirAlive() == 3
+                && stRestoreOk == 1) {
+                stressMask |= 8;
+            }
+            if (stressMask == 15) stressDone = 1;
+            T.restoreOriginalTerrain();
+            stPhase = 4;
+        }
+    }
+}
+
+function initStage() {
+    setloc(L_VIEW, CAM_X, CAM_Y);
+    foreach (k : py_range(4)) {
+        setloc(L_BEACON + k, beaconX[k] - 40, BEACON_Y - 16, beaconX[k] + 40, BEACON_Y + 32);
+        beaconInside[k] = 0;
+    }
+
+    // 맵 크기 전환 전(128x64 상태)에 공중 유닛 3기 생성 및 무적 설정
+    RemoveUnit(11, P1);
+    dropshipU = spawnPtr(11, P1, 2048, 1016);
+    wraith0 = spawnPtr(8, P1, 1856, 924);
+    wraith1 = spawnPtr(8, P1, 2240, 984);
+
+    setInvincible(dropshipU);
+    setInvincible(wraith0);
+    setInvincible(wraith1);
+
+    wraith0Dir = 1;
+    wraith1Dir = 0;
+    moveOrder(wraith0, 2256, 924);
+    moveOrder(wraith1, 1840, 984);
+
+    prevW0X = 0;
+    prevW1X = 0;
+    if (wraith0 != 0) prevW0X = wread(wraith0 + 0x28);
+    if (wraith1 != 0) prevW1X = wread(wraith1 + 0x28);
+
+    t = 0;
+    keyFlashSlot = 255;
+    keyFlashTimer = 0;
+    obsStarted = 0;
+    fwdSteps = 0;
+    revSteps = 0;
+    pauseHoldTicks = 0;
+    restoreCount = 0;
+    airMoveCount = 0;
+
+    lockCamera();
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return 0;
+    }
+    t += 1;
+    lockCamera();
+    wraith0Dir = patrolWraith(wraith0, wraith0Dir, 924);
+    wraith1Dir = patrolWraith(wraith1, wraith1Dir, 984);
+    return t;
+}
+
+function pressedPlayPause() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedReverse() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedRestore() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 드랍십이 하단 비콘에 들어간 순간 명령 번호 (1 재생, 2 정지, 3 되감기, 4 원래 지형)
+function pollBeaconCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    var cmd = 0;
+    foreach (k : py_range(4)) {
+        if (Bring(P1, AtLeast, 1, 11, L_BEACON + k)) {
+            if (beaconInside[k] == 0) {
+                beaconInside[k] = 1;
+                if (cmd == 0) cmd = k + 1;
+            }
+        } else {
+            beaconInside[k] = 0;
+        }
+    }
+    return cmd;
+}
+
+function observe() {
+    curMode = T.getMode();
+    curF = T.getFrame();
+    airAlive = countAirAlive();
+
+    var strideOk = 0;
+    if (T.isVideoActive() == 1
+        && dwread(T.MAP_SIZE) == T.getVideoMapSize()
+        && dwread(T.SCREEN_TILE) == curF * T.FRAME_COLS + T.getStartRow() * 65536
+        && dwread(T.FOG_TIMER) == T.FOG_HOLD) {
+        strideOk = 1;
+    }
+
+    var origOk = 0;
+    if (T.isVideoActive() == 0
+        && dwread(T.MAP_SIZE) == T.getOrigMapSize()
+        && dwread(T.SCREEN_TILE) == (dwread(T.SCREEN_X) / 32) + (dwread(T.SCREEN_Y) / 32) * 65536) {
+        origOk = 1;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (obsStarted == 0) {
+            prevMode = curMode;
+            prevFrame = curF;
+            obsStarted = 1;
+        } else {
+            if (curMode == 1 && prevMode == 1 && ((prevFrame + 1) % 64) == curF) {
+                fwdSteps += 1;
+            }
+            if (curMode == 3 && prevMode == 3 && ((curF + 1) % 64) == prevFrame) {
+                revSteps += 1;
+            }
+            if (curMode == 2 && prevMode == 2 && curF == prevFrame) {
+                pauseHoldTicks += 1;
+            } else {
+                pauseHoldTicks = 0;
+            }
+            if (curMode == 0 && prevMode != 0) {
+                restoreCount += 1;
+            }
+            if (T.isVideoActive() == 1) {
+                var w0x = prevW0X;
+                var w1x = prevW1X;
+                if (unitAlive(wraith0, 8) == 1) w0x = wread(wraith0 + 0x28);
+                if (unitAlive(wraith1, 8) == 1) w1x = wread(wraith1 + 0x28);
+                if (w0x != prevW0X || w1x != prevW1X) {
+                    airMoveCount += 1;
+                }
+                prevW0X = w0x;
+                prevW1X = w1x;
+            }
+            prevMode = curMode;
+            prevFrame = curF;
+        }
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, curMode, 201);
+    SetDeaths(P8, SetTo, curF, 202);
+    SetDeaths(P8, SetTo, fwdSteps, 203);
+    SetDeaths(P8, SetTo, revSteps, 204);
+    SetDeaths(P8, SetTo, pauseHoldTicks, 205);
+    SetDeaths(P8, SetTo, strideOk, 206);
+    SetDeaths(P8, SetTo, origOk, 207);
+    SetDeaths(P8, SetTo, airAlive, 208);
+    SetDeaths(P8, SetTo, airMoveCount, 209);
+    SetDeaths(P8, SetTo, restoreCount, 210);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressFramesChecked, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+function drawHud() {
+    observe();
+
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        const mode = T.getMode();
+        if (mode == T.MODE_PLAY) {
+            printAt(0, "\x03[Terrain Video]  \x07PLAY\x04   Frame \x07{}\x04/64   |   Air Units Live on Video Floor", T.getFrame() + 1);
+        } else if (mode == T.MODE_PAUSE) {
+            printAt(0, "\x03[Terrain Video]  \x04PAUSED   Frame \x07{}\x04/64   |   Air Units Live on Frozen Frame", T.getFrame() + 1);
+        } else if (mode == T.MODE_REVERSE) {
+            printAt(0, "\x03[Terrain Video]  \x07REWIND\x04   Frame \x07{}\x04/64   |   Reverse Playback Active", T.getFrame() + 1);
+        } else {
+            printAt(0, "\x03[Terrain Video]  \x04ORIGINAL TERRAIN   |   Standard 128x64 Ice Floor");
+        }
+
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Play / Pause\x04   [K] Rewind   [L] Original Terrain");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Play / Pause   \x07[K] Rewind\x04   [L] Original Terrain");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Play / Pause   [K] Rewind   \x07[L] Original Terrain");
+        } else {
+            printAt(10, "\x04[J] Play / Pause   [K] Rewind   [L] Original Terrain");
+        }
+
+        setcurpl(cp);
+    }
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-44","table":"orders","index":44,"name":"Building Is Constructed (Terran)","does":"짓는 중인 Terran 건물. 체력이 최대의 1/5 · 2/5 · 3/5를 넘을 때마다 짓는 그림 단계를 바꿈","ends":"체력이 최대의 4/5를 넘으면 Nothing 2 (Normal)(23)으로 넘어감","runs":"프레임마다"}

@@ -1,0 +1,107 @@
+// dweb-whitelist-pierce-arena: 디스럽션 웹 전역 게이트, 실시간 상자 크기, 주문 오더 화이트리스트 관통 기법
+
+const DWEB_GATE_ADDR  = 0x5861C0; // CompletedUnitCounts[105][11] (P12 디스럽션 웹 전역 게이트)
+const DWEB_BOX_ADDR   = 0x661B10; // units.dat[38][105] (L, T, R, B 각 2B)
+const DWEB_AVAIL_ADDR = 0x6615EA; // units.dat[53][105] (CreateUnit 해금 플래그)
+const DWEB_BOX_LIMIT  = 8192;     // 부호 있는 16비트 상자 래핑 방지 상한
+
+const ORD_PIERCE      = 121;      // Spawn Broodlings (AI 분기 없음, 화이트리스트 관통용)
+const ORD_BLOCKED     = 180;      // Restoration (AI 분기 없음, 비화이트리스트 대조용)
+const WPN_PIERCE      = 50;       // Venom 미사용 슬롯 (디스럽션 웹 허용 23종 포함)
+const WPN_BLOCKED     = 30;       // Yamato Gun (화이트리스트 제외 대조 무기)
+const REQ_ATTACK      = 173;      // Order 10 요구조건 인덱스 (우클릭 허용 복사)
+
+const UID_GHOST       = 1;        // 지상 시전자 (원판 anim 7 castspell 보유)
+const UID_STUKOV      = 100;      // 동일 고스트 모델 대조 시전자 (원판 anim 7 보유)
+const UID_DWEB        = 105;      // Disruption Web
+
+// 두 무기(관통 W50, 대조 W30)의 외형, 사거리, 피해, 쿨다운을 동일하게 맞춘다.
+function setupWeapon(wpnId, flingyId, rangePx, dmg, cooldown) {
+    dwwrite(0x656CA8 + wpnId * 4, flingyId); // weapons.dat[1] flingy (158 야마토 탄환)
+    wwrite(0x657998  + wpnId * 2, 3);        // weapons.dat[3] target_flags (공중+지상)
+    dwwrite(0x657470 + wpnId * 4, rangePx);  // weapons.dat[5] max_range
+    bwrite(0x657258  + wpnId,     3);        // weapons.dat[7] damage_type (Normal)
+    bwrite(0x656670  + wpnId,     1);        // weapons.dat[8] behavior (1=유도 투사체)
+    bwrite(0x6566F8  + wpnId,     1);        // weapons.dat[10] explosion (단일 일반 폭발)
+    wwrite(0x656EB0  + wpnId * 2, dmg);      // weapons.dat[14] damage
+    bwrite(0x656FB8  + wpnId,     cooldown); // weapons.dat[16] cooldown
+}
+
+// 주문 오더를 에너지 0, 무기 표적 판정의 상시 자동 사격 오더로 설정한다.
+function setupSpellOrder(orderId, wpnId) {
+    bwrite(0x664B00 + orderId, 1);     // orders.dat[1] use_weapon_targeting
+    bwrite(0x665880 + orderId, wpnId); // orders.dat[13] weapon ID
+    bwrite(0x664E00 + orderId, 44);    // orders.dat[14] tech = None (에너지 0, 연구 불필요)
+}
+
+// 지상 시전자의 공격 오더와 무기, 탐색 사거리, 우클릭 동작을 연결한다.
+function equipCaster(uid, orderId, wpnId, seekTiles) {
+    bwrite(0x663320 + uid, orderId);   // units.dat[15] attack_unit_order
+    bwrite(0x6636B8 + uid, wpnId);     // units.dat[17] ground_weapon
+    bwrite(0x662DB8 + uid, seekTiles); // units.dat[23] acquire_range
+    bwrite(0x662098 + uid, 1);         // units.dat[28] right_click_action (일반 공격)
+}
+
+// 초기 1회 설정: 디스럽션 웹 생성 해금 + 관통(Order 121/W50) vs 차단(Order 180/W30) 구성.
+function initArenaTech() {
+    wwrite(DWEB_AVAIL_ADDR, 0x1CF);
+
+    setupWeapon(WPN_PIERCE,  158, 256, 30, 15);
+    setupWeapon(WPN_BLOCKED, 158, 256, 30, 15);
+
+    setupSpellOrder(ORD_PIERCE,  WPN_PIERCE);
+    setupSpellOrder(ORD_BLOCKED, WPN_BLOCKED);
+
+    equipCaster(UID_GHOST,  ORD_PIERCE,  WPN_PIERCE,  8);
+    equipCaster(UID_STUKOV, ORD_BLOCKED, WPN_BLOCKED, 8);
+}
+
+// 엔진 지연 초기화가 orders.dat[17]을 0으로 덮어쓴 뒤 우클릭 요구조건(173)을 유지한다.
+function syncOrderReqs() {
+    if (wread(0x665580 + ORD_PIERCE * 2) != REQ_ATTACK) {
+        wwrite(0x665580 + ORD_PIERCE * 2, REQ_ATTACK);
+    }
+    if (wread(0x665580 + ORD_BLOCKED * 2) != REQ_ATTACK) {
+        wwrite(0x665580 + ORD_BLOCKED * 2, REQ_ATTACK);
+    }
+}
+
+// 생성된 디스럽션 웹의 수명 타이머를 0으로 고정해 영구 유지한다.
+function makePermanentWeb(u) {
+    if (u == 0 || wread(u + 0x64) != UID_DWEB) return 0;
+    wwrite(u + 0x110, 0);
+    return 1;
+}
+
+// 맵 전체 디스럽션 웹 오라를 1 DWORD 쓰기로 즉시 켜거나 끈다.
+function setBarrierGate(on) {
+    if (on != 0) dwwrite(DWEB_GATE_ADDR, 1);
+    else dwwrite(DWEB_GATE_ADDR, 0);
+}
+
+// 단일 디스럽션 웹의 침묵 판정 반경(L, T, R, B)을 실시간 변경한다. 8192px 초과 입력은 거부한다.
+function setBarrierBox(halfW, halfH) {
+    if (halfW > DWEB_BOX_LIMIT || halfH > DWEB_BOX_LIMIT) return 0;
+    wwrite(DWEB_BOX_ADDR + 0, halfW);
+    wwrite(DWEB_BOX_ADDR + 2, halfH);
+    wwrite(DWEB_BOX_ADDR + 4, halfW);
+    wwrite(DWEB_BOX_ADDR + 6, halfH);
+    return 1;
+}
+
+// 새 디스럽션 웹을 생성/양도하기 전에 원판 충돌 상자 크기([60, 40, 59, 39])로 되돌린다.
+function resetBarrierBoxVanilla() {
+    wwrite(DWEB_BOX_ADDR + 0, 60);
+    wwrite(DWEB_BOX_ADDR + 2, 40);
+    wwrite(DWEB_BOX_ADDR + 4, 59);
+    wwrite(DWEB_BOX_ADDR + 6, 39);
+}
+
+// 살아 있는 유닛이 현재 디스럽션 웹 오라(UnderDWeb) 아래인지 반환한다.
+function isUnderWeb(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) {
+        return 0;
+    }
+    if ((dwread(u + 0xDC) & 0x8000) != 0) return 1;
+    return 0;
+}

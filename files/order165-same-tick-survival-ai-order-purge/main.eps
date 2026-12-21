@@ -1,0 +1,37 @@
+// order165-same-tick-survival-ai-order-purge:
+// 전역 DAT 수정 0B, 소유자 이양 0회로 오더 165를 투입하고
+// 다음 프레임 트리거 최선두에서 생환해 4종 AI 언링크와 예약 오더 큐 전량 청소를 수행한다.
+// 무대 배치, 3막 연출, 샌드박스, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.onTickStart();
+
+    // 핵심: 다음 프레임 트리거 최선두에서 마킹된 오더 165 대상만 생환 (표준 트리거보다 선행)
+    var rescued = T.rescuePurgedUnits();
+    S.onTickRescued(rescued);
+
+    S.updateStage();
+
+    // 무대가 예약한 대상이 있으면 안전 가드를 거쳐 오더 165 투입
+    var batch = S.pendingBatchCount();
+    if (batch > 0) {
+        for (var i = 0; i < batch; i++) {
+            var u = S.pendingBatchUnit(i);
+            var ro = S.pendingBatchOrder(i);
+            T.requestOrder165Purge(u, ro);
+        }
+        S.clearPendingBatch();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

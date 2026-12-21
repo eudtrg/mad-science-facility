@@ -1,0 +1,8 @@
+[main]
+input: modular-damage-factor-base.scx
+output: modular-damage-factor.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

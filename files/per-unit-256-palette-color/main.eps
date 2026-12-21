@@ -1,0 +1,53 @@
+// 개체별 256색 팔레트 팀색 지정과 로컬 색상 분기 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+
+    // 중앙 부대(슬롯 8): 시즈 탱크(본체+포탑)와 마린을 P1 창 순백(255), P2 창 시안(128)으로 지정
+    T.setUnitColorSlot(S.slotATank,    T.SLOT_P9);
+    T.setUnitColorSlot(S.slotAMarine1, T.SLOT_P9);
+    T.setUnitColorSlot(S.slotAMarine2, T.SLOT_P9);
+    T.setLocalSlotPalette(T.SLOT_P9, 0, 255, 128);
+
+    // 우측 부대(슬롯 9): 메딕과 마린을 P1 창 순흑(0), P2 창 노랑(135)으로 지정
+    T.setUnitColorSlot(S.slotBMedic,   T.SLOT_P10);
+    T.setUnitColorSlot(S.slotBMarine1, T.SLOT_P10);
+    T.setUnitColorSlot(S.slotBMarine2, T.SLOT_P10);
+    T.setLocalSlotPalette(T.SLOT_P10, 0, 0, 135);
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 1막. 시즈 모드 변신과 이동 명령으로 포탑 동반 변색과 소유권 유지를 확인한다.
+    if (t == 52)  S.deploySiegeTanks();
+    if (t == 64)  S.patrolSquadB(976);
+    if (t == 128) S.patrolSquadB(916);
+
+    // 2막. 유닛을 다시 만들지 않고 슬롯 첫 바이트만 교차 교체해 양창 독립 변색을 확인한다.
+    if (t == 204) {
+        T.setLocalSlotPalette(T.SLOT_P9,  0, 165, 117);
+        T.setLocalSlotPalette(T.SLOT_P10, 0, 156, 164);
+    }
+    if (t == 236) {
+        T.setLocalSlotPalette(T.SLOT_P9,  0, 117, 164);
+        T.setLocalSlotPalette(T.SLOT_P10, 0, 128, 255);
+    }
+    if (t == 268) {
+        T.setLocalSlotPalette(T.SLOT_P9,  0, 164, 156);
+        T.setLocalSlotPalette(T.SLOT_P10, 0, 135, 0);
+    }
+    if (t == 300) {
+        T.setLocalSlotPalette(T.SLOT_P9,  0, 255, 128);
+        T.setLocalSlotPalette(T.SLOT_P10, 0, 0,   135);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

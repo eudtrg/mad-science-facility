@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-97","table":"orders","index":97,"name":"Idle (Power-Up)","does":"The powerup looks for a unit to pick it up within a radius of 24. When it finds one, attaches the powerup graphic to that unit and hides itself","ends":"Goes on to Nothing 2 (Normal)(23) when picked up. Stays if there is no unit to pick it up","runs":"every 9 frames"}

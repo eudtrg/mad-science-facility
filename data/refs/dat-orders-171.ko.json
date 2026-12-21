@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-171","table":"orders","index":171,"name":"Attack (Trap)","does":"함정이 공격 준비 동작을 함","ends":"동작이 끝나면 다음 오더로 넘어감","runs":"9프레임마다"}

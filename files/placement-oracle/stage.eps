@@ -1,0 +1,857 @@
+// 시연 무대: [J] 4구역 순차 판정, [K] 파일런 파괴 전력 반전, [L] 파일런 토글 재판정, 키 입력, HUD, P8 관측, F12 추가 점검
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용)
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;   // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev = EUDArray(4);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// --- 유닛 번호 ---
+const UID_VESSEL = 9;
+const UID_LARVA = 35;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_BUNKER = 125;
+const UID_HATCHERY = 131;
+const UID_SUNKEN = 146;
+const UID_PYLON = 156;
+const UID_GATEWAY = 160;
+const UID_CANNON = 162;
+
+// --- 카메라와 배치 좌표 (CenterView(992, 1024) -> 화면 좌상단 (672, 832)) ---
+const CAM_X = 992;
+const CAM_Y = 1024;
+const ORACLE_X = 64;      // 화면 밖 구석, 4구역과 1000px 이상 떨어짐
+const ORACLE_Y = 64;
+const Z1_X = 752;         // 구역 1 개활지 타일 (23, 32)
+const Z1_Y = 1040;
+const Z2_X = 912;         // 구역 2 해처리 남쪽 크립 타일 (28, 31)
+const Z2_Y = 1008;
+const Z3_X = 1072;        // 구역 3 파일런 남쪽 전력 타일 (33, 32)
+const Z3_Y = 1040;
+const Z4_X = 1232;        // 구역 4 벙커가 덮은 타일 (38, 32)
+const Z4_Y = 1040;
+const HATCH_X = 928;      // 4x3, 타일 27..30, 28..30
+const HATCH_Y = 944;
+const PYLON_X = 1088;     // 2x2, 타일 33..34, 29..30 (구역 1과 가로 336px)
+const PYLON_Y = 960;
+const CANNON_X = 1152;    // 2x2, 타일 35..36, 29..30
+const CANNON_Y = 960;
+const BUNKER_X = 1232;    // 3x2, 타일 37..39, 31..32
+const BUNKER_Y = 1024;
+
+const ZONE_HOLD = 26;     // 구역마다 판정을 보여 주는 프레임
+const KILL_HOLD = 16;     // 파괴 전 전력 상태를 보여 주는 프레임
+const PSI_WARMUP = 6;     // 새 파일런이 전력 목록에 오를 때까지 기다리는 프레임
+const POLL_CAP = 24;      // 토글 뒤 전력 반전을 기다리는 최대 프레임
+const STRESS_TOTAL = 168; // 150프레임 대기 타이머 재분배를 넘기는 연속 질의 수
+
+// --- main.eps가 읽는 질의 상태 ---
+var t = 0;
+var oracle = 0;
+var homeX = 0;
+var homeY = 0;
+var homeReady = 0;
+var activeQuery = 0;
+var nextQuery = 0;
+var qUid = 0;
+var qX = 0;
+var qY = 0;
+var hasRes = 0;
+var lastRes = 0;
+
+// --- 무대 ---
+var uHatch = 0;
+var uCursor = 0;
+var pylonAlive = 0;
+var pylonSince = 0;
+
+// 구역별 판정 (0 불가, 1 가능, 9 아직 안 물음)
+const zDep = EUDArray(4);
+const zSun = EUDArray(4);
+const zGat = EUDArray(4);
+
+// --- 장면 상태 ---
+var actMode = 1;
+
+var act1Done = 0;
+var a1Zone = 0;
+var a1Step = 0;
+var a1Probe = 0;
+var a1Lead = 0;
+var a1Wait = 0;
+
+var a2Step = 0;
+var a2Wait = 0;
+var act2Before = 9;
+var act2After = 9;
+var act2Done = 0;
+var killTick = 0;
+var psiFlipDelta = 0;
+
+var a3Step = 4;
+var a3Target = 0;
+var a3Begin = 0;
+var a3Start = 0;
+var a3Delta = 0;
+var restoreTick = 0;
+var psiRestoreDelta = 0;
+var act3ToggleCnt = 0;
+
+// --- 불변 검사 ---
+var movedCount = 0;
+var movedPx = 0;
+var builtCount = 0;
+var datFailCount = 0;
+var pendingRetries = 0;
+const datBase = EUDArray(9);
+
+// --- F12 추가 점검 ---
+var stActive = 0;
+var stStage = 0;
+var stWait = 0;
+var stGuardOk = 0;
+var stDoneCount = 0;
+var stPassCount = 0;
+var stFinished = 0;
+
+// --- HUD 문구 ---
+const LBL_OK = Db(b"\x07OK\x00");
+const LBL_NO = Db(b"\x04NO\x00");
+const LBL_WAIT = Db(b"\x04..\x00");
+const LBL_POWER_OK = Db(b"\x07POWER OK\x00");
+const LBL_NO_POWER = Db(b"\x03NO POWER\x00");
+const LBL_ON = Db(b"\x07ON\x00");
+const LBL_OFF = Db(b"\x03OFF\x00");
+const LBL_OPEN = Db(b"OPEN\x00");
+const LBL_CREEP = Db(b"CREEP\x00");
+const LBL_PYLON = Db(b"PYLON\x00");
+const LBL_BUNKER = Db(b"BUNKER\x00");
+const LBL_NONE = Db(b"NONE\x00");
+const LBL_DEPOT = Db(b"DEPOT\x00");
+const LBL_SUNKEN = Db(b"SUNKEN\x00");
+const LBL_GATEWAY = Db(b"GATEWAY\x00");
+const LBL_DEP_SUN = Db(b"DEPOT+SUNKEN\x00");
+const LBL_DEP_GATE = Db(b"DEPOT+GATEWAY\x00");
+const LBL_SUN_GATE = Db(b"SUNKEN+GATEWAY\x00");
+const LBL_ALL = Db(b"ALL 3\x00");
+
+// --- 공용 유틸 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+// --- 구역과 프로브 표 ---
+function probeUidOf(p) {
+    if (p == 0) return UID_DEPOT;
+    if (p == 1) return UID_SUNKEN;
+    return UID_GATEWAY;
+}
+
+function zoneX(z) {
+    if (z == 0) return Z1_X;
+    if (z == 1) return Z2_X;
+    if (z == 2) return Z3_X;
+    return Z4_X;
+}
+
+function zoneY(z) {
+    if (z == 0) return Z1_Y;
+    if (z == 1) return Z2_Y;
+    if (z == 2) return Z3_Y;
+    return Z4_Y;
+}
+
+// 파일런이 살아 있을 때 기대 비트 (디포, 성큰, 게이트웨이): 개활지 1 0 0, 크립 0 1 0, 파일런 1 0 1, 벙커 0 0 0
+function expectBit(z, p) {
+    if (z == 0 && p == 0) return 1;
+    if (z == 1 && p == 1) return 1;
+    if (z == 2 && p != 1) return 1;
+    return 0;
+}
+
+function clearZone(z) {
+    zDep[z] = 9;
+    zSun[z] = 9;
+    zGat[z] = 9;
+}
+
+function storeProbe(z, p, res) {
+    if (p == 0) {
+        zDep[z] = res;
+    } else if (p == 1) {
+        zSun[z] = res;
+    } else {
+        zGat[z] = res;
+    }
+}
+
+// 디포*100 + 성큰*10 + 게이트웨이, 하나라도 안 물었으면 999
+function zoneCode(z) {
+    var d = zDep[z];
+    var s = zSun[z];
+    var g = zGat[z];
+    if (d == 9 || s == 9 || g == 9) return 999;
+    return d * 100 + s * 10 + g;
+}
+
+// --- 프로브 3종의 units.dat[36], [38] 원본 9 DWORD ---
+function captureDatBase() {
+    for (var p = 0; p < 3; p++) {
+        var uid = probeUidOf(p);
+        datBase[p * 3] = dwread(0x662860 + 4 * uid);
+        datBase[p * 3 + 1] = dwread(0x6617C8 + 8 * uid);
+        datBase[p * 3 + 2] = dwread(0x6617C8 + 8 * uid + 4);
+    }
+}
+
+function checkDatIntact() {
+    var ok = 1;
+    for (var p = 0; p < 3; p++) {
+        var uid = probeUidOf(p);
+        var box = dwread(0x662860 + 4 * uid);
+        var lt = dwread(0x6617C8 + 8 * uid);
+        var rb = dwread(0x6617C8 + 8 * uid + 4);
+        if (box != datBase[p * 3]) ok = 0;
+        if (lt != datBase[p * 3 + 1]) ok = 0;
+        if (rb != datBase[p * 3 + 2]) ok = 0;
+    }
+    return ok;
+}
+
+// --- 무대 유닛 ---
+// 해처리는 생성 프레임에 깔린 크립만 남기고 확산 오더를 멈춘다 (옆 구역으로 크립이 번지지 않게)
+function freezeHatchery() {
+    if (isAlive(uHatch) == 0) return;
+    bwrite(uHatch + 0x4D, 23);
+    bwrite(uHatch + 0xA6, 23);
+}
+
+function holdCursor() {
+    if (isAlive(uCursor) == 0) return;
+    bwrite(uCursor + 0x4D, 107);
+    bwrite(uCursor + 0x4E, 0);
+}
+
+// 사이언스 베슬 커서를 판정 타일 위로 옮긴다 (그림자가 타일 위에 놓인다)
+function moveCursor(x, y) {
+    if (isAlive(uCursor) == 0) return;
+    var cx = wread(uCursor + 0x28);
+    var cy = wread(uCursor + 0x2A);
+    boxLoc($L("Location 2"), cx, cy, 32);
+    boxLoc($L("Location 1"), x, y, 0);
+    MoveUnit(1, UID_VESSEL, P1, $L("Location 2"), $L("Location 1"));
+    holdCursor();
+}
+
+function spawnPylon() {
+    if (pylonAlive == 1) return 1;
+    var u = spawnPtr(UID_PYLON, P8, PYLON_X, PYLON_Y);
+    if (u == 0) return 0;
+    pylonAlive = 1;
+    pylonSince = t;
+    return 1;
+}
+
+function pylonReady() {
+    if (pylonAlive == 1 && t >= pylonSince + PSI_WARMUP) return 1;
+    return 0;
+}
+
+function killPylon() {
+    KillUnit(UID_PYLON, P8);
+    pylonAlive = 0;
+    killTick = t;
+}
+
+// --- 질의 연결 (main.eps가 부른다) ---
+function setHome(hx, hy) {
+    homeX = hx;
+    homeY = hy;
+    if (hx != 0 || hy != 0) homeReady = 1;
+}
+
+function requestQuery(uid, x, y) {
+    qUid = uid;
+    qX = x;
+    qY = y;
+    nextQuery = 1;
+}
+
+function onQueryIssued() {
+    activeQuery = 1;
+    nextQuery = 0;
+}
+
+function onQueryResult(res) {
+    if (res == 2) {
+        pendingRetries += 1;
+        return;
+    }
+    activeQuery = 0;
+    if (checkDatIntact() == 0) datFailCount += 1;
+    lastRes = res;
+    hasRes = 1;
+}
+
+// 장면을 바꿀 때 걸려 있던 질의를 풀고 줄여 둔 DAT를 되돌린다
+function abortQuery() {
+    if (activeQuery == 1) {
+        T.resetOracle(oracle, homeX, homeY);
+        T.restoreProbeDat();
+    }
+    activeQuery = 0;
+    nextQuery = 0;
+    hasRes = 0;
+}
+
+// --- [J] 4구역 순차 판정 ---
+function startAct1(leadIn) {
+    abortQuery();
+    actMode = 1;
+    act1Done = 0;
+    a1Zone = 0;
+    a1Step = 0;
+    a1Probe = 0;
+    a1Lead = leadIn;
+    a1Wait = 0;
+    for (var z = 0; z < 4; z++) {
+        clearZone(z);
+    }
+    spawnPylon();
+}
+
+function tickAct1() {
+    if (pylonAlive == 0) spawnPylon();
+    if (a1Step == 0) {
+        // 구역 진입: 커서를 옮기고 같은 프레임에 디포부터 묻는다
+        if (a1Lead > 0) {
+            a1Lead -= 1;
+            return;
+        }
+        if (homeReady == 0) return;
+        if (a1Zone == 2 && pylonReady() == 0) return;
+        var zx = zoneX(a1Zone);
+        var zy = zoneY(a1Zone);
+        moveCursor(zx, zy);
+        a1Probe = 0;
+        requestQuery(UID_DEPOT, zx, zy);
+        a1Step = 1;
+    } else if (a1Step == 1) {
+        // 디포 -> 성큰 -> 게이트웨이를 판독한 프레임에 바로 이어서 묻는다
+        if (hasRes == 0) return;
+        storeProbe(a1Zone, a1Probe, lastRes);
+        a1Probe += 1;
+        if (a1Probe < 3) {
+            var uid = probeUidOf(a1Probe);
+            var qx = zoneX(a1Zone);
+            var qy = zoneY(a1Zone);
+            requestQuery(uid, qx, qy);
+        } else {
+            // 마지막 구역이 끝나면 바로 4구역 요약으로 넘어간다
+            act1Done += 1;
+            a1Wait = 0;
+            if (a1Zone < 3) {
+                a1Step = 2;
+            } else {
+                a1Step = 3;
+            }
+        }
+    } else if (a1Step == 2) {
+        a1Wait += 1;
+        if (a1Wait >= ZONE_HOLD) {
+            a1Wait = 0;
+            a1Zone += 1;
+            a1Step = 0;
+        }
+    }
+}
+
+// --- [K] 파일런 파괴 직후 게이트웨이 전력 반전 ---
+function startAct2() {
+    abortQuery();
+    actMode = 2;
+    a2Step = 0;
+    a2Wait = 0;
+    act2Before = 9;
+    act2After = 9;
+    act2Done = 0;
+    psiFlipDelta = 0;
+    moveCursor(Z3_X, Z3_Y);
+    spawnPylon();
+}
+
+function tickAct2() {
+    if (a2Step == 0) {
+        if (pylonAlive == 0) spawnPylon();
+        if (homeReady == 0 || pylonReady() == 0) return;
+        requestQuery(UID_GATEWAY, Z3_X, Z3_Y);
+        a2Step = 1;
+    } else if (a2Step == 1) {
+        if (hasRes == 0) return;
+        act2Before = lastRes;
+        zGat[2] = lastRes;
+        a2Step = 2;
+        a2Wait = 0;
+    } else if (a2Step == 2) {
+        a2Wait += 1;
+        if (a2Wait >= KILL_HOLD) {
+            killPylon();
+            requestQuery(UID_GATEWAY, Z3_X, Z3_Y);
+            a2Step = 3;
+        }
+    } else if (a2Step == 3) {
+        // 파괴한 프레임부터 매 프레임 다시 물어 1 -> 0 으로 바뀌는 프레임을 잡는다
+        if (hasRes == 0) return;
+        if (lastRes == 1 && t < killTick + 48) {
+            requestQuery(UID_GATEWAY, Z3_X, Z3_Y);
+            return;
+        }
+        act2After = lastRes;
+        psiFlipDelta = t - killTick;
+        zGat[2] = lastRes;
+        zDep[2] = 9;
+        zSun[2] = 9;
+        requestQuery(UID_DEPOT, Z3_X, Z3_Y);
+        a2Step = 4;
+    } else if (a2Step == 4) {
+        if (hasRes == 0) return;
+        zDep[2] = lastRes;
+        requestQuery(UID_SUNKEN, Z3_X, Z3_Y);
+        a2Step = 5;
+    } else if (a2Step == 5) {
+        if (hasRes == 0) return;
+        zSun[2] = lastRes;
+        act2Done = 1;
+        a2Step = 6;
+    }
+}
+
+// --- [L] 누를 때마다 파일런을 세우거나 부수고 구역 3을 다시 판정 ---
+function startAct3() {
+    abortQuery();
+    actMode = 3;
+    a3Step = 0;
+    a3Begin = t;
+    a3Target = 1;
+    if (pylonAlive == 1) a3Target = 0;
+    clearZone(2);
+    moveCursor(Z3_X, Z3_Y);
+}
+
+function tickAct3() {
+    if (a3Step == 0) {
+        if (homeReady == 0) return;
+        if (a3Target == 1) {
+            var built = spawnPylon();
+            if (built == 0 && t < a3Begin + POLL_CAP) return;
+            restoreTick = t;
+        } else {
+            killPylon();
+        }
+        a3Start = t;
+        requestQuery(UID_GATEWAY, Z3_X, Z3_Y);
+        a3Step = 1;
+    } else if (a3Step == 1) {
+        // 게이트웨이 비트가 목표(세웠으면 1, 부쉈으면 0)가 될 때까지 매 프레임 다시 묻는다
+        if (hasRes == 0) return;
+        if (lastRes != a3Target && t < a3Start + POLL_CAP) {
+            requestQuery(UID_GATEWAY, Z3_X, Z3_Y);
+            return;
+        }
+        if (a3Target == 1) {
+            psiRestoreDelta = t - restoreTick;
+            a3Delta = psiRestoreDelta;
+        } else {
+            psiFlipDelta = t - killTick;
+            a3Delta = psiFlipDelta;
+        }
+        zGat[2] = lastRes;
+        requestQuery(UID_DEPOT, Z3_X, Z3_Y);
+        a3Step = 2;
+    } else if (a3Step == 2) {
+        if (hasRes == 0) return;
+        zDep[2] = lastRes;
+        requestQuery(UID_SUNKEN, Z3_X, Z3_Y);
+        a3Step = 3;
+    } else if (a3Step == 3) {
+        if (hasRes == 0) return;
+        zSun[2] = lastRes;
+        act3ToggleCnt += 1;
+        a3Step = 4;
+    }
+}
+
+// --- F12 추가 점검: 범위 밖 프로브 가드, 168건 연속 질의, 판독마다 DAT 원복 확인 ---
+function enterStress() {
+    abortQuery();
+    stActive = 1;
+    stStage = 0;
+    stWait = 0;
+    stGuardOk = 0;
+    stDoneCount = 0;
+    stPassCount = 0;
+    stFinished = 0;
+}
+
+function stopStress() {
+    stActive = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function requestStressQuery(n) {
+    var z = n % 4;
+    var p = (n / 4) % 3;
+    var uid = probeUidOf(p);
+    var qx = zoneX(z);
+    var qy = zoneY(z);
+    requestQuery(uid, qx, qy);
+}
+
+function tickStress() {
+    if (stStage == 0) {
+        // 범위 밖 프로브 번호는 도우미 오더와 DAT를 건드리지 않아야 한다
+        spawnPylon();
+        var g = 0;
+        if (isAlive(oracle) == 1) {
+            T.issueQuery1x1(oracle, homeX, homeY, 228, Z1_X, Z1_Y);
+            T.issueQuery(oracle, homeX, homeY, 999, Z1_X, Z1_Y);
+            var ord = bread(oracle + 0x4D);
+            g = 1;
+            if (ord == 70) g = 0;
+            if (checkDatIntact() == 0) g = 0;
+        }
+        stGuardOk = g;
+        stWait = 0;
+        stStage = 1;
+    } else if (stStage == 1) {
+        // 새로 세운 파일런이 전력 목록에 오를 때까지 기다린다
+        if (pylonAlive == 0) spawnPylon();
+        stWait += 1;
+        if (stWait >= PSI_WARMUP && pylonReady() == 1 && homeReady == 1) {
+            requestStressQuery(0);
+            stStage = 2;
+        }
+    } else if (stStage == 2) {
+        // 구역 n % 4, 프로브 (n / 4) % 3 을 판독한 프레임에 다음 질의를 건다
+        if (hasRes == 0) return;
+        var n = stDoneCount;
+        var z = n % 4;
+        var p = (n / 4) % 3;
+        var want = expectBit(z, p);
+        if (lastRes == want) stPassCount += 1;
+        stDoneCount += 1;
+        if (stDoneCount < STRESS_TOTAL) {
+            requestStressQuery(stDoneCount);
+        } else {
+            stFinished = 1;
+            stStage = 3;
+        }
+    }
+}
+
+// --- 키 입력 ---
+function pollKeys() {
+    if (keyPressed(0, KEY_J) == 1) {
+        stopStress();
+        startAct1(4);
+        lookAt(CAM_X, CAM_Y);
+    }
+    if (keyPressed(1, KEY_K) == 1) {
+        stopStress();
+        startAct2();
+        lookAt(CAM_X, CAM_Y);
+    }
+    if (keyPressed(2, KEY_L) == 1) {
+        stopStress();
+        startAct3();
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// --- 초기 배치 ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    captureDatBase();
+
+    // P1과 P8 서로 동맹 (공유 시야는 주지 않는다)
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P8, Ally);
+    setcurpl(P8);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    // 패배 방지용 화면 밖 무적 보급고
+    spawnPtr(UID_DEPOT, P1, 176, 160);
+    SetInvincibility(Enable, UID_DEPOT, P1, $L("Location 1"));
+
+    // 도우미: 화면 밖 구석의 무적 P8 옵저버 1기
+    oracle = spawnPtr(UID_OBSERVER, P8, ORACLE_X, ORACLE_Y);
+    SetInvincibility(Enable, UID_OBSERVER, P8, $L("Location 1"));
+
+    // 구역 2: 생성 프레임에 깔린 8x5 크립만 남긴 무적 해처리
+    uHatch = spawnPtr(UID_HATCHERY, P1, HATCH_X, HATCH_Y);
+    SetInvincibility(Enable, UID_HATCHERY, P1, $L("Location 1"));
+    freezeHatchery();
+
+    // 구역 3: 도우미와 같은 주인(P8)의 파일런과, 전원이 꺼지는 모습을 보여 줄 무적 포톤 캐논
+    spawnPylon();
+    spawnPtr(UID_CANNON, P8, CANNON_X, CANNON_Y);
+    SetInvincibility(Enable, UID_CANNON, P8, $L("Location 1"));
+
+    // 구역 4: 판정 타일을 덮는 무적 벙커
+    spawnPtr(UID_BUNKER, P1, BUNKER_X, BUNKER_Y);
+    SetInvincibility(Enable, UID_BUNKER, P1, $L("Location 1"));
+
+    // 관람자(P1) 시야 (P8 맵 리빌러는 두지 않는다)
+    spawnPtr(UID_REVEALER, P1, 864, 1008);
+    spawnPtr(UID_REVEALER, P1, 1120, 1008);
+
+    // 판정 타일 위에 떠 있는 커서 (공중 유닛이라 배치 판정에 끼지 않는다)
+    uCursor = spawnPtr(UID_VESSEL, P1, Z1_X, Z1_Y);
+    SetInvincibility(Enable, UID_VESSEL, P1, $L("Location 1"));
+    holdCursor();
+
+    startAct1(20);
+    lookAt(CAM_X, CAM_Y);
+}
+
+// --- 매 프레임 진행 (main.eps beforeTriggerExec 처음) ---
+function nextTick() {
+    t += 1;
+    tickKeyFlash();
+    RemoveUnit(UID_LARVA, P1);
+    if (t <= 2) freezeHatchery();
+    pollKeys();
+    pollStressKey();
+    if (stActive == 0 && Deaths(P8, AtLeast, 1, 219)) enterStress();
+}
+
+function updateStage() {
+    if (stActive == 1) {
+        tickStress();
+    } else if (actMode == 1) {
+        tickAct1();
+    } else if (actMode == 2) {
+        tickAct2();
+    } else {
+        tickAct3();
+    }
+    hasRes = 0;
+}
+
+// --- 관측값을 P8 사망 수(200..221)에 기록 ---
+function observe() {
+    if (homeReady == 1 && isAlive(oracle) == 1) {
+        var ox = wread(oracle + 0x28);
+        var oy = wread(oracle + 0x2A);
+        var dx = absDiff(ox, homeX);
+        var dy = absDiff(oy, homeY);
+        var d = dx + dy;
+        if (d != 0) movedCount += 1;
+        if (d > movedPx) movedPx = d;
+    }
+    if (Command(P8, AtLeast, 1, UID_DEPOT) || Command(P8, AtLeast, 1, UID_SUNKEN) || Command(P8, AtLeast, 1, UID_GATEWAY)) {
+        builtCount += 1;
+    }
+    // 질의가 걸려 있지 않은 프레임 끝에는 프로브 3종 DAT가 원본이어야 한다
+    if (activeQuery == 0) {
+        if (checkDatIntact() == 0) datFailCount += 1;
+    }
+
+    var c1 = zoneCode(0);
+    var c2 = zoneCode(1);
+    var c3 = zoneCode(2);
+    var c4 = zoneCode(3);
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, actMode, 201);
+    SetDeaths(P8, SetTo, act1Done, 202);
+    SetDeaths(P8, SetTo, c1, 203);
+    SetDeaths(P8, SetTo, c2, 204);
+    SetDeaths(P8, SetTo, c3, 205);
+    SetDeaths(P8, SetTo, c4, 206);
+    SetDeaths(P8, SetTo, act2Before, 207);
+    SetDeaths(P8, SetTo, act2After, 208);
+    SetDeaths(P8, SetTo, psiFlipDelta, 209);
+    SetDeaths(P8, SetTo, act2Done, 210);
+    SetDeaths(P8, SetTo, act3ToggleCnt, 211);
+    SetDeaths(P8, SetTo, pylonAlive, 212);
+    SetDeaths(P8, SetTo, movedCount, 213);
+    SetDeaths(P8, SetTo, builtCount, 214);
+    SetDeaths(P8, SetTo, datFailCount, 215);
+    SetDeaths(P8, SetTo, pendingRetries, 216);
+    SetDeaths(P8, SetTo, stGuardOk, 217);
+    SetDeaths(P8, SetTo, stDoneCount, 218);
+    SetDeaths(P8, SetTo, stPassCount, 220);
+    SetDeaths(P8, SetTo, stFinished, 221);
+}
+
+// --- 3색 안내 HUD ---
+function verdictLabel(v) {
+    if (v == 1) return LBL_OK;
+    if (v == 0) return LBL_NO;
+    return LBL_WAIT;
+}
+
+function powerLabel(v) {
+    if (v == 1) return LBL_POWER_OK;
+    if (v == 0) return LBL_NO_POWER;
+    return LBL_WAIT;
+}
+
+function zoneLabel(z) {
+    if (z == 0) return LBL_OPEN;
+    if (z == 1) return LBL_CREEP;
+    if (z == 2) return LBL_PYLON;
+    return LBL_BUNKER;
+}
+
+function codeLabel(c) {
+    if (c == 0) return LBL_NONE;
+    if (c == 1) return LBL_GATEWAY;
+    if (c == 10) return LBL_SUNKEN;
+    if (c == 11) return LBL_SUN_GATE;
+    if (c == 100) return LBL_DEPOT;
+    if (c == 101) return LBL_DEP_GATE;
+    if (c == 110) return LBL_DEP_SUN;
+    if (c == 111) return LBL_ALL;
+    return LBL_WAIT;
+}
+
+function drawAct1() {
+    if (a1Step == 3) {
+        var c1 = zoneCode(0);
+        var c2 = zoneCode(1);
+        var c3 = zoneCode(2);
+        var c4 = zoneCode(3);
+        var l1 = codeLabel(c1);
+        var l2 = codeLabel(c2);
+        var l3 = codeLabel(c3);
+        var l4 = codeLabel(c4);
+        eprintf("\x03OPEN:\x07{}  \x03CREEP:\x07{}  \x03PYLON:\x07{}  \x03BUNKER:\x07{}   \x04MOVED:\x07{}px  \x04SPAWNED:\x07{}", ptr2s(l1), ptr2s(l2), ptr2s(l3), ptr2s(l4), movedPx, builtCount);
+        return;
+    }
+    var zn = a1Zone + 1;
+    var lz = zoneLabel(a1Zone);
+    var ld = verdictLabel(zDep[a1Zone]);
+    var ls = verdictLabel(zSun[a1Zone]);
+    var lg = verdictLabel(zGat[a1Zone]);
+    eprintf("\x03[Zone {}/4 {}] \x04DEPOT:{}  \x04SUNKEN:{}  \x04GATEWAY:{}   \x04MOVED:\x07{}px  \x04SPAWNED:\x07{}", zn, ptr2s(lz), ptr2s(ld), ptr2s(ls), ptr2s(lg), movedPx, builtCount);
+}
+
+function drawAct2() {
+    var lb = powerLabel(act2Before);
+    var la = powerLabel(act2After);
+    if (act2After != 9) {
+        eprintf("\x03[Kill Pylon] \x04GATEWAY: {} \x04-> {}  \x04(Flip: \x07{}f\x04)   \x04MOVED:\x07{}px  \x04SPAWNED:\x07{}", ptr2s(lb), ptr2s(la), psiFlipDelta, movedPx, builtCount);
+    } else {
+        eprintf("\x03[Kill Pylon] \x04GATEWAY: {} \x04-> {}   \x04MOVED:\x07{}px  \x04SPAWNED:\x07{}", ptr2s(lb), ptr2s(la), movedPx, builtCount);
+    }
+}
+
+function drawAct3() {
+    var lp = LBL_OFF;
+    if (pylonAlive == 1) lp = LBL_ON;
+    var ld = verdictLabel(zDep[2]);
+    var ls = verdictLabel(zSun[2]);
+    var lg = verdictLabel(zGat[2]);
+    if (a3Step == 4) {
+        eprintf("\x03[Pylon {}\x03] \x04DEPOT:{}  \x04SUNKEN:{}  \x04GATEWAY:{} \x04in \x07{}f   \x04MOVED:\x07{}px  \x04SPAWNED:\x07{}", ptr2s(lp), ptr2s(ld), ptr2s(ls), ptr2s(lg), a3Delta, movedPx, builtCount);
+    } else {
+        eprintf("\x03[Pylon {}\x03] \x04DEPOT:{}  \x04SUNKEN:{}  \x04GATEWAY:{}   \x04MOVED:\x07{}px  \x04SPAWNED:\x07{}", ptr2s(lp), ptr2s(ld), ptr2s(ls), ptr2s(lg), movedPx, builtCount);
+    }
+}
+
+function drawKeyHint() {
+    if (keyFlashTick > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] 4-Zone Probe   \x04[K] Kill Pylon (Psi Flip)   [L] Toggle Pylon");
+    } else if (keyFlashTick > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] 4-Zone Probe   \x07[K] Kill Pylon (Psi Flip)   \x04[L] Toggle Pylon");
+    } else if (keyFlashTick > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] 4-Zone Probe   [K] Kill Pylon (Psi Flip)   \x07[L] Toggle Pylon");
+    } else {
+        printAt(10, "\x04[J] 4-Zone Probe   [K] Kill Pylon (Psi Flip)   [L] Toggle Pylon");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (actMode == 1) {
+        drawAct1();
+    } else if (actMode == 2) {
+        drawAct2();
+    } else {
+        drawAct3();
+    }
+    drawKeyHint();
+    setcurpl(cp);
+}

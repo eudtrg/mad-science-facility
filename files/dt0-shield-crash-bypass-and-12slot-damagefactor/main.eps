@@ -1,0 +1,54 @@
+// dt0-shield-crash-bypass-and-12slot-damagefactor: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function applyActMode(req) {
+    if (req == 1) {
+        T.restoreAll();
+        T.setWeaponDamageTypeZero(0);   // Marine Gauss Rifle
+        T.setWeaponDamageTypeZero(46);  // Hydralisk Needle Spines
+        T.setWeaponDamageTypeZero(48);  // Ultralisk Kaiser Blades
+        T.setWeaponDamageTypeZero(33);  // Science Vessel EMP Shockwave
+        T.enableUnitShield(0, 100);     // Terran Marine (100 Shield)
+        T.enableUnitShield(39, 100);    // Zerg Ultralisk (100 Shield)
+        S.spawnAct1();
+    } else if (req == 2) {
+        T.restoreAll();
+        T.setWeaponDamageTypeZero(66);  // Dragoon Phase Disruptor -> dt=0
+        T.setUnitSizeClass(1, 0);       // Lane 1 Ghost:   sz=0 -> idx 0 (disk 0 -> 0.5 HP)
+        T.setUnitSizeClass(2, 4);       // Lane 2 Vulture: sz=4 -> idx 4 (disk 1 untouched)
+        T.setUnitSizeClass(7, 9);       // Lane 3 SCV:     sz=9 -> idx 9 (4x = 1024)
+        T.setDamageFactor(9, 1024);     // 4x burst on blind-spot slot 9; idx 4 & 16..18 untouched
+        S.spawnAct2();
+    } else if (req == 3) {
+        T.restoreAll();
+        S.spawnAct3();
+    }
+}
+
+function onPluginStart() {
+    var diskIdx4 = T.getDamageFactor(4);
+    var guardOk = 1;
+    if (T.setDamageFactor(24, 256) != 0) guardOk = 0;
+    if (T.setDamageFactor(16, 512) != 0) guardOk = 0;
+    if (T.setDamageFactor(9, 5000) != 0) guardOk = 0;
+    if (T.setUnitSizeClass(1, 21) != 0) guardOk = 0;
+    if (T.isSafeDamagePair(3, 9) != 0) guardOk = 0;
+    S.initStage(diskIdx4, guardOk);
+    applyActMode(1);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.pollKeys();
+    var req = S.consumeActReq();
+    if (req != 0) applyActMode(req);
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

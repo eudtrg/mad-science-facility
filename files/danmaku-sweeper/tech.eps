@@ -1,0 +1,167 @@
+// danmaku-sweeper: behavior=9 + damage_factor=2 + launch_spin 1바이트 가산으로
+// 삼각함수 계산 없이 360도 좌우 대칭 관통 탄막을 전개하는 순수 기법 모듈.
+// 호출 순서:
+//   1) 초기 1회:  setupDanmakuFlingy(flId, trailImgId, topSpeed, accel, turnSpeed)
+//                 setupDanmakuWeapon(w, flId, maxRange, splashR, dmg, cooldown)
+//   2) 매 프레임: spin = stepLaunchSpin(w, spin, step) (하이퍼 트리거 환경 권장)
+
+const FLINGY_SPRITE     = 0x6CA318; // flingy.dat[0] 스프라이트 번호 (2B x 209)
+const FLINGY_TOP_SPEED  = 0x6C9EF8; // flingy.dat[1] 최고 속도 (4B x 209, 256 = 1px/f)
+const FLINGY_ACCEL      = 0x6C9C78; // flingy.dat[2] 가속도 (2B x 209)
+const FLINGY_TURN       = 0x6C9E20; // flingy.dat[4] 선회 속도 (1B x 209, >= 1 유지)
+const FLINGY_MOVE_CTRL  = 0x6C9858; // flingy.dat[6] 이동 물리 제어 (1B x 209)
+const SPRITES_IMG       = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517)
+
+const WEAP_FLINGY       = 0x656CA8; // weapons.dat[1] 탄환 flingy (4B x 130)
+const WEAP_TARGET_FLAGS = 0x657998; // weapons.dat[3] 조준 대상 플래그 (2B x 130)
+const WEAP_MAX_RANGE    = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+const WEAP_BEHAVIOR     = 0x656670; // weapons.dat[8] 탄환 행동 방식 (1B x 130)
+const WEAP_EXPLOSION    = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130)
+const WEAP_INNER_SPL    = 0x656888; // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEAP_MID_SPL      = 0x6570C8; // weapons.dat[12] 중간 스플래시 반경 (2B x 130)
+const WEAP_OUTER_SPL    = 0x657780; // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const WEAP_DAMAGE       = 0x656EB0; // weapons.dat[14] 기본 공격력 (2B x 130)
+const WEAP_COOLDOWN     = 0x656FB8; // weapons.dat[16] 재공격 대기 시간 (1B x 130)
+const WEAP_HIT_COUNT    = 0x6564E0; // weapons.dat[17] 동시 발사 수 (1B x 130, 2 = 쌍발 대칭)
+const WEAP_LAUNCH_SPIN  = 0x657888; // weapons.dat[19] 발사각 회전값 (1B x 130)
+
+const DEFAULT_FLINGY     = 174; // 유휴 flingy 슬롯
+const SPRITE_SPINE_TRAIL = 510; // 경로 폭발(sprite 511) + 지면 스플래시 반복 호출 스프라이트
+const SPRITE_TRAIL_FX    = 511; // 자식 지면 폭발 스프라이트
+const IMG_FIRE_TRAIL     = 332; // 발광 폭발 외형 이미지
+const BEH_STRAIGHT_SPIN  = 9;   // 발사 방향 그대로 직선 관통
+const EXP_ENEMY_SPLASH   = 3;   // 경로 전체 적 스플래시
+const STEP_TWIN_FAN      = 7;   // 나비형 탄막 각도 증분
+const STEP_DOUBLE_SPIRAL = 15;  // 360도 이중 나선 각도 증분
+
+// 원복용 DAT 백업
+const savedFl  = EUDArray(209);
+const bkFlSpr  = EUDArray(209);
+const bkFlSpd  = EUDArray(209);
+const bkFlAcc  = EUDArray(209);
+const bkFlTurn = EUDArray(209);
+const bkFlCtrl = EUDArray(209);
+
+var trailSaved  = 0;
+var bkTrailImg  = 0;
+
+const savedWep  = EUDArray(130);
+const bkWepFl   = EUDArray(130);
+const bkWepFlag = EUDArray(130);
+const bkWepRng  = EUDArray(130);
+const bkWepBeh  = EUDArray(130);
+const bkWepExp  = EUDArray(130);
+const bkWepIn   = EUDArray(130);
+const bkWepMid  = EUDArray(130);
+const bkWepOut  = EUDArray(130);
+const bkWepDmg  = EUDArray(130);
+const bkWepCool = EUDArray(130);
+const bkWepHit  = EUDArray(130);
+const bkWepSpin = EUDArray(130);
+
+// 유휴 flingy에 럴커 가시 스프라이트(510), 지면 폭발 외형(sprite 511), 감속 물리값을 설정한다.
+function setupDanmakuFlingy(flId, trailImgId, topSpeed, accel, turnSpeed) {
+    if (flId >= 209 || trailImgId >= 999) return 0;
+    var safeTurn = turnSpeed;
+    if (safeTurn < 1) safeTurn = 1;
+
+    if (savedFl[flId] == 0) {
+        bkFlSpr[flId]  = wread(FLINGY_SPRITE + flId * 2);
+        bkFlSpd[flId]  = dwread(FLINGY_TOP_SPEED + flId * 4);
+        bkFlAcc[flId]  = wread(FLINGY_ACCEL + flId * 2);
+        bkFlTurn[flId] = bread(FLINGY_TURN + flId);
+        bkFlCtrl[flId] = bread(FLINGY_MOVE_CTRL + flId);
+        savedFl[flId]  = 1;
+    }
+    if (trailSaved == 0) {
+        bkTrailImg = wread(SPRITES_IMG + SPRITE_TRAIL_FX * 2);
+        trailSaved = 1;
+    }
+
+    wwrite(FLINGY_SPRITE + flId * 2, SPRITE_SPINE_TRAIL);
+    wwrite(SPRITES_IMG + SPRITE_TRAIL_FX * 2, trailImgId);
+    dwwrite(FLINGY_TOP_SPEED + flId * 4, topSpeed);
+    wwrite(FLINGY_ACCEL + flId * 2, accel);
+    bwrite(FLINGY_TURN + flId, safeTurn);
+    bwrite(FLINGY_MOVE_CTRL + flId, 1);
+    return 1;
+}
+
+// 대상 무기 w(럴커 전용 109 제외)를 좌우 대칭 쌍발 직선 관통 탄막 무기로 설정한다.
+function setupDanmakuWeapon(w, flId, maxRange, splashR, dmg, cooldown) {
+    if (w >= 130 || w == 109 || flId >= 209) return 0;
+    var safeCool = cooldown;
+    if (safeCool < 5) safeCool = 5;
+
+    if (savedWep[w] == 0) {
+        bkWepFl[w]   = dwread(WEAP_FLINGY + w * 4);
+        bkWepFlag[w] = wread(WEAP_TARGET_FLAGS + w * 2);
+        bkWepRng[w]  = dwread(WEAP_MAX_RANGE + w * 4);
+        bkWepBeh[w]  = bread(WEAP_BEHAVIOR + w);
+        bkWepExp[w]  = bread(WEAP_EXPLOSION + w);
+        bkWepIn[w]   = wread(WEAP_INNER_SPL + w * 2);
+        bkWepMid[w]  = wread(WEAP_MID_SPL + w * 2);
+        bkWepOut[w]  = wread(WEAP_OUTER_SPL + w * 2);
+        bkWepDmg[w]  = wread(WEAP_DAMAGE + w * 2);
+        bkWepCool[w] = bread(WEAP_COOLDOWN + w);
+        bkWepHit[w]  = bread(WEAP_HIT_COUNT + w);
+        bkWepSpin[w] = bread(WEAP_LAUNCH_SPIN + w);
+        savedWep[w]  = 1;
+    }
+
+    dwwrite(WEAP_FLINGY + w * 4, flId);
+    wwrite(WEAP_TARGET_FLAGS + w * 2, 3);
+    dwwrite(WEAP_MAX_RANGE + w * 4, maxRange);
+    bwrite(WEAP_BEHAVIOR + w, BEH_STRAIGHT_SPIN);
+    bwrite(WEAP_EXPLOSION + w, EXP_ENEMY_SPLASH);
+    wwrite(WEAP_INNER_SPL + w * 2, splashR);
+    wwrite(WEAP_MID_SPL + w * 2, splashR);
+    wwrite(WEAP_OUTER_SPL + w * 2, splashR);
+    wwrite(WEAP_DAMAGE + w * 2, dmg);
+    bwrite(WEAP_COOLDOWN + w, safeCool);
+    bwrite(WEAP_HIT_COUNT + w, 2);
+    return 1;
+}
+
+// 매 프레임 호출: 발사각 1바이트에 step을 더해 0..127 순환시키고 weapons.dat[19]에 기록
+function stepLaunchSpin(w, curSpin, step) {
+    if (w >= 130) return curSpin;
+    var nextSpin = (curSpin + step) & 127;
+    bwrite(WEAP_LAUNCH_SPIN + w, nextSpin);
+    return nextSpin;
+}
+
+// 수정한 무기 w의 DAT 칸을 원판 값으로 되돌린다.
+function restoreDanmakuWeapon(w) {
+    if (w >= 130 || savedWep[w] == 0) return 0;
+    dwwrite(WEAP_FLINGY + w * 4, bkWepFl[w]);
+    wwrite(WEAP_TARGET_FLAGS + w * 2, bkWepFlag[w]);
+    dwwrite(WEAP_MAX_RANGE + w * 4, bkWepRng[w]);
+    bwrite(WEAP_BEHAVIOR + w, bkWepBeh[w]);
+    bwrite(WEAP_EXPLOSION + w, bkWepExp[w]);
+    wwrite(WEAP_INNER_SPL + w * 2, bkWepIn[w]);
+    wwrite(WEAP_MID_SPL + w * 2, bkWepMid[w]);
+    wwrite(WEAP_OUTER_SPL + w * 2, bkWepOut[w]);
+    wwrite(WEAP_DAMAGE + w * 2, bkWepDmg[w]);
+    bwrite(WEAP_COOLDOWN + w, bkWepCool[w]);
+    bwrite(WEAP_HIT_COUNT + w, bkWepHit[w]);
+    bwrite(WEAP_LAUNCH_SPIN + w, bkWepSpin[w]);
+    savedWep[w] = 0;
+    return 1;
+}
+
+// 수정한 flingy와 지면 폭발 스프라이트(511) 외형을 원판 값으로 되돌린다.
+function restoreDanmakuFlingy(flId) {
+    if (flId >= 209 || savedFl[flId] == 0) return 0;
+    wwrite(FLINGY_SPRITE + flId * 2, bkFlSpr[flId]);
+    dwwrite(FLINGY_TOP_SPEED + flId * 4, bkFlSpd[flId]);
+    wwrite(FLINGY_ACCEL + flId * 2, bkFlAcc[flId]);
+    bwrite(FLINGY_TURN + flId, bkFlTurn[flId]);
+    bwrite(FLINGY_MOVE_CTRL + flId, bkFlCtrl[flId]);
+    savedFl[flId] = 0;
+    if (trailSaved == 1) {
+        wwrite(SPRITES_IMG + SPRITE_TRAIL_FX * 2, bkTrailImg);
+        trailSaved = 0;
+    }
+    return 1;
+}

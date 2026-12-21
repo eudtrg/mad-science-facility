@@ -1,0 +1,40 @@
+// 깃발 초상화 82 라우터 기반 개체별 19종 초상화 자동 분기와 로컬 전환 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const UID_MARINE = 0;
+
+function onPluginStart() {
+    S.initStage();
+
+    // 1. 마린(Unit ID 0) 초상화를 82(UFlag1) 라우터로 1회 지정한다. (파이어뱃은 바닐라 유지)
+    T.enableUnitPortraitRouter(UID_MARINE);
+
+    // 2. 동일 P1 마린 6기에 동기 색 슬롯(0..4, 8)을 부여한다. (슬롯 8은 UFlag9 직결)
+    T.setUnitPortraitSlot(S.m0, 0);
+    T.setUnitPortraitSlot(S.m1, 1);
+    T.setUnitPortraitSlot(S.m2, 2);
+    T.setUnitPortraitSlot(S.m3, 3);
+    T.setUnitPortraitSlot(S.m4, 4);
+    T.setUnitPortraitSlot(S.m5, 8);
+
+    // 3. 로컬 초상화 매핑 표(0x58F442)를 P1(좌)과 P2(우) 클라이언트마다 다르게 설정한다.
+    //    슬롯 0..4: P1 = [다크 아콘, 커세어, 카카루, 라그나사우르, 우르사돈]
+    //               P2 = [커세어, 우라즈, 칼리스, 다크 아콘, 깃발 5]
+    T.setLocalSlotPortraitCode(0, 0, T.CODE_DARCHON,   T.CODE_CORSAIR);
+    T.setLocalSlotPortraitCode(1, 0, T.CODE_CORSAIR,   T.CODE_URAJ);
+    T.setLocalSlotPortraitCode(2, 0, T.CODE_KAKARU,    T.CODE_KHALIS);
+    T.setLocalSlotPortraitCode(3, 0, T.CODE_RAGNASAUR, T.CODE_DARCHON);
+    T.setLocalSlotPortraitCode(4, 0, T.CODE_URSADON,   T.CODE_FLAG);
+}
+
+function beforeTriggerExec() {
+    // 클릭 및 선택 순간 엔진이 CSprite+0x0A와 0x58F442를 직접 조합하므로 매 프레임 폴링 0줄.
+    S.nextTick();
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

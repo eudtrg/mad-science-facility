@@ -1,0 +1,87 @@
+// 프로토스 건물 워프 완료(Order 48 state 3) 1틱 로컬 외형 분기 라이브러리
+// 완료 직전 1틱에만 로컬 분기로 sprites.dat[0]을 교체하고 다음 틱 즉시 원복한다.
+
+const SPRITES_IMAGE_TABLE = 0x666160; // sprites.dat[0] (2B x 517, 999 미만만 네이티브 반영)
+const LOCAL_PLAYER_ID = 0x512684;     // 로컬 플레이어 번호 (0..7)
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x59CCA8 + 1700 * 336;
+const CUNIT_STRIDE = 336;
+
+const ORDER_WARP_IN = 48;
+const MAX_SPRITE_ID = 517;
+const MAX_IMAGE_ID = 999;
+
+// 유효한 생존 CUnit 포인터인지 검사한다.
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 건물이 Order 48 프로토스 워프 진행 중인지 확인한다.
+function isWarpingBuilding(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) != ORDER_WARP_IN) return 0;
+    return 1;
+}
+
+// 워프 완료 직전 1틱(Order 48, state 3, orderSignal bit 0)에 도달했는지 판정한다.
+function isWarpCompletionTick(u) {
+    if (isWarpingBuilding(u) == 0) return 0;
+    if (bread(u + 0x4E) != 3) return 0;
+    if ((bread(u + 0x4F) & 1) == 0) return 0;
+    return 1;
+}
+
+// 건물이 워프를 마치고 완성 상태(CUnit+0xDC bit 0)에 진입했는지 확인한다.
+function isWarpCompleted(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORDER_WARP_IN) return 0;
+    if ((dwread(u + 0xDC) & 1) == 0) return 0;
+    return 1;
+}
+
+// 건물의 CSprite+0x08 스프라이트 번호를 읽는다.
+function getUnitSpriteId(u) {
+    if (isAliveUnit(u) == 0) return 0xFFFF;
+    const spr = dwread(u + 0x0C);
+    if (spr == 0) return 0xFFFF;
+    return wread(spr + 0x08);
+}
+
+// sprites.dat[0][spriteId] 주 이미지 번호를 읽는다.
+function readSpriteImage(spriteId) {
+    if (spriteId >= MAX_SPRITE_ID) return 0xFFFF;
+    return wread(SPRITES_IMAGE_TABLE + spriteId * 2);
+}
+
+// sprites.dat[0][spriteId]에 0..998 범위 이미지 번호를 기록한다.
+function writeSpriteImage(spriteId, imageId) {
+    if (spriteId >= MAX_SPRITE_ID) return 0;
+    if (imageId >= MAX_IMAGE_ID) return 0;
+    wwrite(SPRITES_IMAGE_TABLE + spriteId * 2, imageId);
+    return 1;
+}
+
+// 완료 직전 1틱에 로컬 플레이어(0x512684)에 따라 sprites.dat[0]을 교체한다.
+// 반환값은 전 클라이언트 동기(1=스왑 무장, 0=가드 거부)이며 로컬 값으로 분기하지 않는다.
+function applyLocalWarpSkin(u, spriteId, p1Img, p2Img) {
+    if (isWarpCompletionTick(u) == 0) return 0;
+    if (spriteId >= MAX_SPRITE_ID) return 0;
+    if (p1Img >= MAX_IMAGE_ID || p2Img >= MAX_IMAGE_ID) return 0;
+    const me = dwread_epd(EPD(LOCAL_PLAYER_ID)) & 0xFF;
+    if (me == 0) {
+        wwrite(SPRITES_IMAGE_TABLE + spriteId * 2, p1Img);
+    } else {
+        wwrite(SPRITES_IMAGE_TABLE + spriteId * 2, p2Img);
+    }
+    return 1;
+}
+
+// 워프 완료 다음 틱에 모든 클라이언트에서 sprites.dat[0][spriteId]를 원본으로 복원한다.
+function restoreWarpSkin(spriteId, origImg) {
+    return writeSpriteImage(spriteId, origImg);
+}

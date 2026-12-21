@@ -1,0 +1,164 @@
+// vector-target-cursor: 3막 시연 무대, 동기 클릭 연출, HUD, P8 관측
+import tech as T;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_WORK  = $L("Location 2");
+const LOC_ALL   = $L("Anywhere");
+const NEXT_UNIT = 0x628438;
+const HERO_ROW  = 0; // Terran Marine 버튼셋 행
+
+// 동기 상태 (전 플레이어 동일)
+var t = 0; var hero = 0; var stage = 0; var phase = 0;
+var stopX = 0; var stopY = 0;
+var x1 = 0; var y1 = 0; var x2 = 0; var y2 = 0;
+var shot = 0; var nextShot = 0;
+var s2Stunned = 0; var s2NoLeak = 1;
+var gOrd = 0; var uOrd = 0;
+
+function at(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function halt() {
+    stopX = wread(hero + 0x28);
+    stopY = wread(hero + 0x2A);
+    at(LOC_SPAWN, stopX, stopY, 2);
+    Order("Terran Marine", P1, LOC_ALL, Move, LOC_SPAWN);
+}
+
+function lerp(a, b, k) {
+    if (b >= a) return a + k * (b - a);
+    return a - k * (a - b);
+}
+
+function initStage() {
+    setcurpl(P1); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P2, Enemy); SetAllianceStatus(P1, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P3, Enemy);
+
+    at(LOC_SPAWN, 800, 1040, 8);
+    hero = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", LOC_SPAWN, P1);
+    stopX = 800; stopY = 1040;
+
+    foreach (x : py_range(1040, 1201, 80)) {
+        at(LOC_SPAWN, x, 980, 8);
+        CreateUnit(1, "Zerg Zergling", LOC_SPAWN, P2);
+    }
+
+    at(LOC_SPAWN, 1024, 960, 16);
+    CreateUnit(1, "Map Revealer", LOC_SPAWN, P1);
+    CreateUnit(1, "Map Revealer", LOC_SPAWN, P3);
+    setcurpl(P1); CenterView(LOC_SPAWN);
+    setcurpl(P3); CenterView(LOC_SPAWN);
+}
+
+function nextTick() {
+    t += 1;
+    return t;
+}
+
+// 동기 클릭 감지 및 3막 시연 진행 (반환값: 0=요청 없음, 1=UseTech 열기, 2=Attack 열기, 3=강제 취소)
+function stepStage() {
+    var ord = T.readOrderId(hero);
+    var tx  = T.readOrderTargetX(hero);
+    var ty  = T.readOrderTargetY(hero);
+    var tp  = T.readOrderTargetUnit(hero);
+    var req = 0;
+
+    // [1/3] 2단 벡터 조준(p1 클릭 -> p2 자동 오픈 -> 직선 5발 타격)
+    if (t == 55) { stage = 1; phase = 1; req = T.KIND_TECH; }
+    if (stage == 1 && (phase == 1 || phase == 2) && ord == T.ORD_MOVE && (tx != stopX || ty != stopY)) {
+        halt();
+        if (phase == 1) {
+            x1 = tx; y1 = ty; phase = 2;
+            at(LOC_WORK, x1, y1, 8);
+            CreateUnit(1, "Flag", LOC_WORK, P1);
+            req = T.KIND_TECH; // 2차 조준 자동 열기
+        } else {
+            x2 = tx; y2 = ty; phase = 3; nextShot = t;
+        }
+    }
+    if (stage == 1 && phase == 3 && t == nextShot && shot < 5) {
+        at(LOC_WORK, lerp(x1, x2, shot), lerp(y1, y2, shot), 40);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+        KillUnitAt(All, "Any unit", LOC_WORK, P2);
+        shot += 1;
+        nextShot = t + 8;
+        if (shot == 5) RemoveUnit("Flag", P1);
+    }
+
+    // [2/3] 조준 중 피격 시 s_button[229] 취소 트램펄린으로 커서 강제 닫기
+    if (t == 220) { stage = 2; phase = 1; s2NoLeak = 1; req = T.KIND_TECH; }
+    if (t == 275 && stage == 2) {
+        phase = 2;
+        s2Stunned = 1;
+        at(LOC_WORK, wread(hero + 0x28), wread(hero + 0x2A), 8);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+        dwwrite(hero + 0x08, 30 * 256); // 최대 체력(40) 이내 피격 연출
+        req = T.KIND_CANCEL;
+    }
+    if (stage == 2 && phase == 2 && ord == T.ORD_MOVE && (tx != stopX || ty != stopY)) {
+        s2NoLeak = 0; // 강제 취소 실패 시 좌클릭이 오더로 새는 것을 감지
+        halt();
+    }
+
+    // [3/3] 단일 Attack 커서로 빈 땅(Order 14 순간이동)과 유닛(Order 10 타격) 자동 분기
+    if (t == 325) {
+        stage = 3; phase = 1;
+        at(LOC_WORK, 1264, 960, 8);
+        CreateUnit(1, "Zerg Ultralisk", LOC_WORK, P2);
+        req = T.KIND_ATTACK;
+    }
+    if (stage == 3 && phase == 3 && ord == T.ORD_ATK_MOVE) halt();
+    if (stage == 3 && phase == 1 && ord == T.ORD_ATK_MOVE && tp == 0) {
+        gOrd = 14;
+        at(LOC_SPAWN, wread(hero + 0x28), wread(hero + 0x2A), 4);
+        at(LOC_WORK, tx, ty, 4);
+        MoveUnit(1, "Terran Marine", P1, LOC_SPAWN, LOC_WORK);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+        halt();
+        phase = 2;
+        req = T.KIND_ATTACK; // 유닛 클릭용 2차 Attack 커서 자동 오픈
+    } else if (stage == 3 && phase == 2 && (ord == T.ORD_ATK_UNIT || ord == T.ORD_ATK_UNIT_ALT) && tp != 0) {
+        uOrd = ord;
+        var ux = wread(tp + 0x28);
+        var uy = wread(tp + 0x2A);
+        at(LOC_WORK, ux, uy, 24);
+        CreateUnit(1, "Scanner Sweep", LOC_WORK, P1);
+        KillUnitAt(1, "Zerg Ultralisk", LOC_WORK, P2);
+        halt();
+        phase = 3;
+    }
+
+    return req;
+}
+
+// 상단 1줄 상태 표시 (Select Target과 겹치지 않게 printAt(0) 사용)
+function drawHud() {
+    setcurpl(P1);
+    if (stage <= 1) {
+        printAt(0, "\x03[1/3] \x04Auto 2-Step Vector Cursor  \x07Step: {}/3  \x03Strikes: {}/5", phase, shot);
+        printAt(9, "\x04Click \x07Start Point -> Direction \x04(Zero Hotkeys / Zero Button Clicks)");
+    } else if (stage == 2) {
+        if (s2Stunned == 0) {
+            printAt(0, "\x03[2/3] \x04Trigger Force-Cancel  \x07Targeting Cursor Open -> Incoming Stun...");
+            printAt(9, "\x04Waiting for Stun Trigger (No ESC / No Right-Click)");
+        } else {
+            printAt(0, "\x03[2/3] \x04Trigger Force-Cancel  \x07Stunned -> Cursor Closed Automatically");
+            printAt(9, "\x04Closed via Cancel Card Trampoline (No ESC / No Right-Click)");
+        }
+    } else {
+        printAt(0, "\x03[3/3] \x04Ground vs Unit Auto-Split  \x07Ground Blink: {}  \x03Unit Strike: {}", gOrd, uOrd);
+        printAt(9, "\x04Single Attack Cursor: \x07Empty Ground -> Blink \x04| \x07Enemy Unit -> Strike");
+    }
+}
+
+function publishStatus() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, shot, 201);
+    SetDeaths(P8, SetTo, s2Stunned, 202);
+    SetDeaths(P8, SetTo, s2NoLeak, 203);
+    SetDeaths(P8, SetTo, gOrd, 204);
+    SetDeaths(P8, SetTo, uOrd, 205);
+}

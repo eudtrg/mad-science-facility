@@ -1,0 +1,33 @@
+// flying-carrier-secorder38-airborne-factory:
+// images.dat[3][112]=0 생성 브래킷, unit_req_table 재활용(0xFF05 제거) + Frame 0 units.dat[43] 동기화,
+// CImage VAR 공식 훈련/취소 버튼(CMD 0x21 제거)만으로 비행 캐리어를 0-폴링 공중 범용 공장으로 가동한다.
+// 무대 배치, 순차 3막 연출, 샌드박스, 체험 키, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initUnitReqCacheSync();
+    T.saveOriginals();
+    T.installAirborneFactory();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    var req = S.pendingTechReq();
+    if (req == 1) {
+        T.installAirborneFactory();
+        S.onTechReqApplied();
+    } else if (req == 2) {
+        T.restoreOriginals();
+        S.onTechReqApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

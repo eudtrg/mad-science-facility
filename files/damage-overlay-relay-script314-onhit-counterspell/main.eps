@@ -1,0 +1,54 @@
+// damage-overlay-relay-script314-onhit-counterspell: Pseudocode demo entry point
+// Stage layout, English HUD, [J]/[K]/[L] interactive controls, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function runStartupGuardCheck() {
+    var ok = 1;
+    if (T.isUnitAlive(0) != 0) ok = 0;
+    if (T.isUnitAlive(T.CUNIT_END) != 0) ok = 0;
+    if (T.isUnitAlive(T.CUNIT_BASE + 1) != 0) ok = 0;
+    if (T.isOverlayStageSafe(T.IMG_CANNON, 0) != 0) ok = 0;
+    if (T.isOverlayStageSafe(T.IMG_CANNON, 1000 * 256) != 1) ok = 0;
+    if (T.isOverlayStageSafe(T.IMG_BARRACKS, 900 * 256) != 1) ok = 0;
+    if (T.isOverlayStageSafe(999, 500 * 256) != 0) ok = 0;
+    if (T.setCounterspellWeapon(1, T.WEP_STORM) != 0) ok = 0;
+    if (T.setCounterspellWeapon(T.ORDER_ATTACK_UNIT, 130) != 0) ok = 0;
+    if (T.getOverlayStage(0) != 0) ok = 0;
+    return ok;
+}
+
+function dispatchTechRequests() {
+    while (S.hasTechReq() != 0) {
+        var req = S.takeTechReq();
+        var a   = S.reqArgA();
+        var b   = S.reqArgB();
+        if (req == 1)      T.setCounterspellWeapon(a, b);
+        else if (req == 2) T.clampUnitHpSafe(a);
+        else if (req == 3) T.setCannonRegen(a);
+    }
+}
+
+function onPluginStart() {
+    T.installCounterspellRelay();
+    T.configureFlyingFortress();
+    T.setSafeHostMaxHp(T.UID_CANNON, T.IMG_CANNON, 1000 * 256);
+    T.setSafeHostMaxHp(T.UID_BARRACKS, T.IMG_BARRACKS, 900 * 256);
+    T.setCannonRegen(1);
+    S.initStage(runStartupGuardCheck());
+    S.setupAct1();
+    dispatchTechRequests();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.pollKeys();
+    S.updateStage();
+    dispatchTechRequests();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,8 @@
+[main]
+input: orders9-cc-order-resume-base.scx
+output: orders9-cc-order-resume.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,713 @@
+// overlay-parasite-cc 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+// --- 공용 조각 (box_loc, spawn, alive, camera, key_edge) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (1인 시연/스트레스 main.eps 전용, tech.eps 금지)
+const KEY_STRESS = 0x7B;   // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 시연 설정 상수 ---
+const LANE_START_X = 816;
+const LANE_END_X   = 1248;
+const CAM_X        = 1008;
+const CAM_Y        = 980;
+
+const Y_SCV_VIC = 830;
+const Y_SCV_CTL = 862;
+const Y_VUL_VIC = 920;
+const Y_VUL_CTL = 952;
+const Y_OVI_VIC = 996;
+const Y_OVI_CTL = 1036;
+
+// 9개 오버레이 슬롯 원본 백업 (0..7: 개조 가능 8슬롯, 8: 중형 옵티컬 977 원본 고정 대조용)
+const OVERLAY_IMGS = [976, 978, 380, 381, 382, 371, 372, 373, 977];
+const origIsc  = EUDArray(9);
+const origFull = EUDArray(9);
+
+// --- 공개 시연 상태 ---
+var t = 0;
+var medic  = 0;
+var ves1   = 0;
+var ves2   = 0;
+var scvVic = 0;
+var scvCtl = 0;
+var vulVic = 0;
+var vulCtl = 0;
+var oviVic = 0;
+var oviCtl = 0;
+
+var readyHold    = 0;
+var raceStarted  = 0;
+var scvGoingEast = 1;
+var scvVicEast   = 1;
+var scvCtlLaps   = 0;
+var vulCtlDone   = 0;
+var oviGoingEast = 1;
+var oviLaps      = 0;
+var prevScvDir   = 0;
+var prevScvVicX  = 0;
+var prevScvCtlX  = 0;
+
+// --- 공개 관측 날것 수치 (Deaths P8 200..216) ---
+var obsScvFirstGap  = 0;
+var obsScvDirChg    = 0;
+var obsScvVicDist   = 0;
+var obsScvCtlDist   = 0;
+var obsScvDistGap   = 0;
+var obsVulGap       = 0;
+var obsOviFirstGap  = 0;
+var obsStateMask    = 0;
+var obsVulMaxDrift  = 0;
+var obsVulHp        = 0;
+var obsVulSpd       = 1707;
+var obsOviMaxSpd    = 0;
+
+// --- 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 공개 재생 미실행) ---
+var stressStep    = 0;
+var stepTick      = 0;
+var obsStress1    = 0;
+var obsStress2    = 0;
+var obsStress3    = 0;
+var obsStress4    = 0;
+
+var st1Armed      = 0;
+var stMed         = 0;
+var stVes         = 0;
+var stVul         = 0;
+var stOvi         = 0;
+var st2Phase      = 0;
+var st2Wait       = 0;
+var st2Mask       = 0;
+var stVulStartX   = 0;
+
+var stDra         = 0;
+var st3HitTick    = 0;
+
+var st4DatOk      = 0;
+var st4Vul        = 0;
+var st4Ovi        = 0;
+var st4Phase      = 0;
+var st4Wait       = 0;
+
+function setOrder(u, ord, target, x, y) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    bwrite(u + 0x4F, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function holdPassive(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4D, 23);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x55, 30);
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+}
+
+function setEnergy(u, pts) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0xA2, pts * 256);
+}
+
+function onPluginStart() {
+    // 1) 원본 9개 오버레이 슬롯 백업 (원복 검증 대조용)
+    for (var i = 0; i < 9; i++) {
+        const img = OVERLAY_IMGS[i];
+        origIsc[i]  = dwread(T.IMAGES_ISCRIPT + img * 4);
+        origFull[i] = bread(T.IMAGES_FULL_ISC + img);
+    }
+
+    // 2) 핵심 기법 3종 활성화 (중형 옵티컬 977 제외, 디매는 중형 372만 활성화)
+    T.enableOpticalFlareSpinLock();
+    T.enableIrradiateRoot();
+    T.enableMatrixDashBySize(T.SIZE_MEDIUM);
+
+    // 3) P1 마법 4종 해금 (디매 6, 이레디 7, 리스토레이션 24, 옵티컬 플레어 30)
+    bwrite(0x58CE24 + 6, 1); bwrite(0x58CF44 + 6, 1);
+    bwrite(0x58CE24 + 7, 1); bwrite(0x58CF44 + 7, 1);
+    bwrite(0x58F050 + 0, 1); bwrite(0x58F140 + 0, 1);
+    bwrite(0x58F050 + 6, 1); bwrite(0x58F140 + 6, 1);
+
+    // 4) 시연 무대 보정: P2 SCV(7), 벌처(2) 비무장 (이동 대조 중 아군 공격 차단)
+    bwrite(0x6636B8 + 7, 130);
+    bwrite(0x6636B8 + 2, 130);
+
+    // 5) 전장 시야 확보
+    boxLoc($L("Location 1"), 860, CAM_Y, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1156, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 6) 시전자 3기 좌측 배치 (이동 경로 뒤편 X=744)
+    medic = spawnPtr($L("Location 1"), 34, P1, 744, 846);
+    ves1  = spawnPtr($L("Location 1"), 9,  P1, 744, 936);
+    ves2  = spawnPtr($L("Location 1"), 9,  P1, 744, 1016);
+    setEnergy(medic, 200);
+    setEnergy(ves1, 200);
+    setEnergy(ves2, 200);
+    if (isAlive(medic) == 1) bwrite(medic + 0x21, 64);
+    if (isAlive(ves1) == 1)  bwrite(ves1 + 0x21, 64);
+    if (isAlive(ves2) == 1)  bwrite(ves2 + 0x21, 64);
+    holdUnit(medic);
+    holdUnit(ves1);
+    holdUnit(ves2);
+
+    // 7) 3레인 상/하 동시 대조 배치 (동일 출발선 X=816, 위=피격 / 아래=대조, 동쪽 정렬)
+    scvVic = spawnPtr($L("Location 1"), 7,  P2, LANE_START_X, Y_SCV_VIC);
+    scvCtl = spawnPtr($L("Location 1"), 7,  P2, LANE_START_X, Y_SCV_CTL);
+    vulVic = spawnPtr($L("Location 1"), 2,  P2, LANE_START_X, Y_VUL_VIC);
+    vulCtl = spawnPtr($L("Location 1"), 2,  P2, LANE_START_X, Y_VUL_CTL);
+    oviVic = spawnPtr($L("Location 1"), 42, P1, LANE_START_X, Y_OVI_VIC);
+    oviCtl = spawnPtr($L("Location 1"), 42, P1, LANE_START_X, Y_OVI_CTL);
+
+    if (isAlive(scvVic) == 1) bwrite(scvVic + 0x21, 64);
+    if (isAlive(scvCtl) == 1) bwrite(scvCtl + 0x21, 64);
+    if (isAlive(vulVic) == 1) bwrite(vulVic + 0x21, 64);
+    if (isAlive(vulCtl) == 1) bwrite(vulCtl + 0x21, 64);
+    if (isAlive(oviVic) == 1) bwrite(oviVic + 0x21, 64);
+    if (isAlive(oviCtl) == 1) bwrite(oviCtl + 0x21, 64);
+
+    holdUnit(scvVic); holdUnit(scvCtl);
+    holdUnit(vulVic); holdUnit(vulCtl);
+    holdUnit(oviVic); holdUnit(oviCtl);
+
+    if (isAlive(scvVic) == 1) prevScvDir = bread(scvVic + 0x21);
+
+    // tech.eps 안전 가드 확인 (비보조유닛, flingy 이동 제어, 비공격 5종 화이트리스트)
+    if (
+        T.isSafeParasiteTarget(scvVic) == 1 &&
+        T.isSafeIrradiateRootTarget(vulVic) == 1 &&
+        T.isSafeMatrixDashTarget(oviVic) == 1 &&
+        T.isSafeMatrixDashTarget(vulVic) == 0
+    ) {
+        obsStateMask |= 32;
+    }
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+// --- 공개 시연 진행 (자동 대조형: 종료 후 무대를 RemoveUnit하지 않고 열어 둠) ---
+function tickDemo() {
+    setEnergy(medic, 200);
+    setEnergy(ves1, 200);
+    setEnergy(ves2, 200);
+
+    // t=8: 3개 레인 위쪽 주연 3기에 옵티컬 플레어, 이레디에이트, 디펜시브 매트릭스 일제 시전
+    if (t == 8) {
+        if (isAlive(scvVic) == 1) setOrder(medic, 185, scvVic, wread(scvVic + 0x28), wread(scvVic + 0x2A));
+        if (isAlive(vulVic) == 1) setOrder(ves1,  143, vulVic, wread(vulVic + 0x28), wread(vulVic + 0x2A));
+        if (isAlive(oviVic) == 1) setOrder(ves2,  141, oviVic, wread(oviVic + 0x28), wread(oviVic + 0x2A));
+    }
+
+    // 출발 전까지는 6기 모두 출발선에 고정하고, 3종 적중 + 정지 완료 2프레임 뒤 동시 출발
+    if (raceStarted == 0) {
+        holdUnit(scvVic); holdUnit(scvCtl);
+        holdUnit(vulVic); holdUnit(vulCtl);
+        holdUnit(oviVic); holdUnit(oviCtl);
+
+        var allReady = 0;
+        if (
+            isAlive(scvVic) == 1 && bread(scvVic + 0x123) != 0 &&
+            isAlive(vulVic) == 1 && bread(vulVic + 0x118) != 0 && dwread(vulVic + 0x34) == 0 &&
+            isAlive(oviVic) == 1 && bread(oviVic + 0x114) != 0
+        ) {
+            allReady = 1;
+        }
+        if (allReady == 1) {
+            readyHold += 1;
+        }
+        if (readyHold >= 2 || t >= 54) {
+            raceStarted = 1;
+            if (isAlive(scvVic) == 1) {
+                prevScvDir  = bread(scvVic + 0x21);
+                prevScvVicX = wread(scvVic + 0x28);
+            }
+            if (isAlive(scvCtl) == 1) {
+                prevScvCtlX = wread(scvCtl + 0x28);
+            }
+            setOrder(scvVic, 6, 0, LANE_END_X, Y_SCV_VIC);
+            setOrder(scvCtl, 6, 0, LANE_END_X, Y_SCV_CTL);
+            setOrder(vulVic, 6, 0, LANE_END_X, Y_VUL_VIC);
+            setOrder(vulCtl, 6, 0, LANE_END_X, Y_VUL_CTL);
+            setOrder(oviVic, 6, 0, LANE_END_X, Y_OVI_VIC);
+            setOrder(oviCtl, 6, 0, LANE_END_X, Y_OVI_CTL);
+            holdUnit(medic);
+            holdUnit(ves1);
+            holdUnit(ves2);
+        }
+    } else if (t <= 326) {
+        // 공개 시연 중 시전자 3기 좌측 정지 유지 (종료 후에는 유저 조작 가능하게 해제)
+        if (bread(medic + 0x4D) != 107) holdUnit(medic);
+        if (bread(ves1 + 0x4D) != 107)  holdUnit(ves1);
+        if (bread(ves2 + 0x4D) != 107)  holdUnit(ves2);
+
+        // 레인 1: 회전 속박 방향 변화 + 피격/대조 누적 주행 거리 비교 (P2 대조군 좌우 왕복으로 AI 귀환 차단)
+        if (isAlive(scvVic) == 1) {
+            const curDir = bread(scvVic + 0x21);
+            if (curDir != prevScvDir) {
+                obsScvDirChg += 1;
+                prevScvDir = curDir;
+            }
+            const sx = wread(scvVic + 0x28);
+            if (sx >= prevScvVicX) obsScvVicDist += sx - prevScvVicX;
+            else obsScvVicDist += prevScvVicX - sx;
+            prevScvVicX = sx;
+            if (scvVicEast == 1 && sx >= LANE_END_X - 16) {
+                scvVicEast = 0;
+                setOrder(scvVic, 6, 0, LANE_START_X, Y_SCV_VIC);
+            } else if (scvVicEast == 0 && sx <= LANE_START_X + 16) {
+                scvVicEast = 1;
+                setOrder(scvVic, 6, 0, LANE_END_X, Y_SCV_VIC);
+            } else if (bread(scvVic + 0x4D) != 6) {
+                if (scvVicEast == 1) setOrder(scvVic, 6, 0, LANE_END_X, Y_SCV_VIC);
+                else setOrder(scvVic, 6, 0, LANE_START_X, Y_SCV_VIC);
+            }
+        }
+        if (isAlive(scvCtl) == 1) {
+            const cx = wread(scvCtl + 0x28);
+            if (cx >= prevScvCtlX) obsScvCtlDist += cx - prevScvCtlX;
+            else obsScvCtlDist += prevScvCtlX - cx;
+            prevScvCtlX = cx;
+            if (scvGoingEast == 1 && cx >= LANE_END_X - 16) {
+                if (scvCtlLaps == 0 && isAlive(scvVic) == 1) {
+                    const sx = wread(scvVic + 0x28);
+                    if (cx > sx) obsScvFirstGap = cx - sx;
+                }
+                scvCtlLaps += 1;
+                scvGoingEast = 0;
+                setOrder(scvCtl, 6, 0, LANE_START_X, Y_SCV_CTL);
+            } else if (scvGoingEast == 0 && cx <= LANE_START_X + 16) {
+                scvCtlLaps += 1;
+                scvGoingEast = 1;
+                setOrder(scvCtl, 6, 0, LANE_END_X, Y_SCV_CTL);
+            } else if (bread(scvCtl + 0x4D) != 6) {
+                if (scvGoingEast == 1) setOrder(scvCtl, 6, 0, LANE_END_X, Y_SCV_CTL);
+                else setOrder(scvCtl, 6, 0, LANE_START_X, Y_SCV_CTL);
+            }
+        }
+        if (obsScvCtlDist > obsScvVicDist) obsScvDistGap = obsScvCtlDist - obsScvVicDist;
+        else obsScvDistGap = 0;
+
+        // 레인 2: 피격 벌처 출발선 이탈 최대치 + 대조 벌처 결승선 정차 고정 (P2 AI 귀환 차단)
+        if (isAlive(vulVic) == 1) {
+            const vx = wread(vulVic + 0x28);
+            var drift = 0;
+            if (vx >= LANE_START_X) drift = vx - LANE_START_X;
+            else drift = LANE_START_X - vx;
+            if (drift > obsVulMaxDrift) obsVulMaxDrift = drift;
+            if (bread(vulVic + 0x4D) != 6) setOrder(vulVic, 6, 0, LANE_END_X, Y_VUL_VIC);
+        }
+        if (isAlive(vulCtl) == 1) {
+            if (vulCtlDone == 0 && wread(vulCtl + 0x28) >= LANE_END_X - 16) {
+                vulCtlDone = 1;
+                holdUnit(vulCtl);
+            } else if (vulCtlDone == 1 && bread(vulCtl + 0x4D) != 107) {
+                holdUnit(vulCtl);
+            } else if (vulCtlDone == 0 && bread(vulCtl + 0x4D) != 6) {
+                setOrder(vulCtl, 6, 0, LANE_END_X, Y_VUL_CTL);
+            }
+        }
+
+        // 레인 3: 고속 돌진 오버로드 좌우 자동 왕복 (스캐럽 잔상 및 9.6배 속도 격차 연속 노출)
+        if (isAlive(oviVic) == 1) {
+            const ox = wread(oviVic + 0x28);
+            if (oviGoingEast == 1 && ox >= LANE_END_X - 24) {
+                if (oviLaps == 0 && isAlive(oviCtl) == 1) {
+                    const cx = wread(oviCtl + 0x28);
+                    if (ox > cx) obsOviFirstGap = ox - cx;
+                }
+                oviLaps += 1;
+                oviGoingEast = 0;
+                setOrder(oviVic, 6, 0, LANE_START_X, Y_OVI_VIC);
+            } else if (oviGoingEast == 0 && ox <= LANE_START_X + 24) {
+                oviLaps += 1;
+                oviGoingEast = 1;
+                setOrder(oviVic, 6, 0, LANE_END_X, Y_OVI_VIC);
+            }
+        }
+
+        // 1차 완주 미도달 예외 시에도 t=130 스냅샷 확보
+        if (t == 130 && obsOviFirstGap == 0 && isAlive(oviVic) == 1 && isAlive(oviCtl) == 1) {
+            const ox = wread(oviVic + 0x28);
+            const cx = wread(oviCtl + 0x28);
+            if (ox > cx) obsOviFirstGap = ox - cx;
+        }
+    }
+
+    // 실시간 상태 비트마스크 및 대조 수치 갱신
+    if (isAlive(scvVic) == 1 && bread(scvVic + 0x123) != 0) obsStateMask |= 1;
+    if (isAlive(vulVic) == 1) {
+        if (bread(vulVic + 0x118) != 0) obsStateMask |= 2;
+        const vSpd = dwread(vulVic + 0x34);
+        obsVulSpd = vSpd;
+        if (vSpd == 0) obsStateMask |= 4;
+        obsVulHp = dwread(vulVic + 0x08) / 256;
+    }
+    if (isAlive(oviVic) == 1) {
+        if (bread(oviVic + 0x114) != 0) obsStateMask |= 8;
+        const oSpd = dwread(oviVic + 0x34);
+        if (oSpd > obsOviMaxSpd) obsOviMaxSpd = oSpd;
+        if (oSpd == 2048) obsStateMask |= 16;
+    }
+    if (isAlive(vulVic) == 1 && isAlive(vulCtl) == 1) {
+        const vx = wread(vulVic + 0x28);
+        const cx = wread(vulCtl + 0x28);
+        if (cx > vx) obsVulGap = cx - vx;
+        else obsVulGap = 0;
+    }
+}
+
+// --- 스트레스 검증 (press F12 -> Deaths P8 219 == 1 전용) ---
+function tickStress() {
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    if (stressStep == 0) {
+        stressStep = 1;
+        stepTick = 0;
+    }
+    stepTick += 1;
+
+    // 1) CC/돌진 중 3레인 주연 KillUnit 즉사 -> 32프레임 이상 무크래시 생존
+    if (stressStep == 1) {
+        if (stepTick == 1) {
+            if (
+                isAlive(scvVic) == 1 && bread(scvVic + 0x123) != 0 &&
+                isAlive(vulVic) == 1 && bread(vulVic + 0x118) != 0 &&
+                isAlive(oviVic) == 1 && bread(oviVic + 0x114) != 0
+            ) {
+                st1Armed = 1;
+            }
+            // 오버로드가 확실히 Walking 돌진 중일 때 즉사하도록 반대편 이동 명령 재발행
+            if (isAlive(oviVic) == 1) {
+                if (wread(oviVic + 0x28) > 1000) setOrder(oviVic, 6, 0, LANE_START_X, Y_OVI_VIC);
+                else setOrder(oviVic, 6, 0, LANE_END_X, Y_OVI_VIC);
+            }
+        }
+        if (stepTick == 3) {
+            KillUnit("Terran SCV", P2);
+            KillUnit("Terran Vulture", P2);
+            KillUnit("Zerg Overlord", P1);
+        }
+        if (stepTick == 35) {
+            if (
+                st1Armed == 1 &&
+                T.isParasiteUnitAlive(scvVic) == 0 &&
+                T.isParasiteUnitAlive(vulVic) == 0 &&
+                T.isParasiteUnitAlive(oviVic) == 0
+            ) {
+                obsStress1 = 1;
+            }
+            RemoveUnit("Terran Medic", P1);
+            RemoveUnit("Terran Science Vessel", P1);
+            stressStep = 2;
+            stepTick = 0;
+        }
+        return;
+    }
+
+    // 2) 이레디 벌처 리스토레이션 해제 -> 속도 0 확인 -> restoreUnitTopSpeed(1707) & 이동
+    //    + 디매 오버로드 +0x114=1 조기 만료 -> 속도 2048 확인 -> restoreUnitTopSpeed(213)
+    if (stressStep == 2) {
+        setEnergy(stMed, 200);
+        setEnergy(stVes, 200);
+
+        if (stepTick == 1) {
+            stMed = spawnPtr($L("Location 1"), 34, P1, 760, 920);
+            stVes = spawnPtr($L("Location 1"), 9,  P1, 760, 980);
+            stVul = spawnPtr($L("Location 1"), 2,  P1, 840, 920);
+            stOvi = spawnPtr($L("Location 1"), 42, P1, 840, 1020);
+            setEnergy(stMed, 200);
+            setEnergy(stVes, 200);
+            if (isAlive(stMed) == 1) bwrite(stMed + 0x21, 64);
+            if (isAlive(stVes) == 1) bwrite(stVes + 0x21, 64);
+            holdUnit(stMed);
+            holdUnit(stVes);
+            holdUnit(stVul);
+            holdUnit(stOvi);
+            st2Phase = 0;
+            st2Wait  = 0;
+            st2Mask  = 0;
+        }
+        if (stepTick == 3 && st2Phase == 0) {
+            if (isAlive(stVul) == 1) setOrder(stVes, 143, stVul, wread(stVul + 0x28), wread(stVul + 0x2A));
+            st2Phase = 1;
+        }
+        if (st2Phase == 1) {
+            if (isAlive(stVul) == 1 && bread(stVul + 0x118) > 0 && dwread(stVul + 0x34) == 0) {
+                st2Mask |= 1;
+                setOrder(stMed, 180, stVul, wread(stVul + 0x28), wread(stVul + 0x2A));
+                st2Phase = 2;
+            }
+        } else if (st2Phase == 2) {
+            if (isAlive(stVul) == 1 && bread(stVul + 0x118) == 0) {
+                if (dwread(stVul + 0x34) == 0) st2Mask |= 2;
+                const r1 = T.restoreUnitTopSpeed(stVul);
+                if (r1 == 1 && dwread(stVul + 0x34) == 1707) st2Mask |= 4;
+                stVulStartX = wread(stVul + 0x28);
+                setOrder(stVul, 6, 0, 1180, 920);
+                st2Phase = 3;
+                st2Wait  = 0;
+            }
+        } else if (st2Phase == 3) {
+            st2Wait += 1;
+            if (st2Wait == 1 && isAlive(stOvi) == 1) {
+                setOrder(stVes, 141, stOvi, wread(stOvi + 0x28), wread(stOvi + 0x2A));
+            }
+            if ((st2Mask & 8) == 0 && isAlive(stVul) == 1 && wread(stVul + 0x28) >= stVulStartX + 60) {
+                st2Mask |= 8;
+            }
+            if (isAlive(stOvi) == 1 && bread(stOvi + 0x114) > 0) {
+                setOrder(stOvi, 6, 0, 1220, 1020);
+                st2Phase = 4;
+                st2Wait  = 0;
+            }
+        } else if (st2Phase == 4) {
+            if ((st2Mask & 8) == 0 && isAlive(stVul) == 1 && wread(stVul + 0x28) >= stVulStartX + 60) {
+                st2Mask |= 8;
+            }
+            if (isAlive(stOvi) == 1 && dwread(stOvi + 0x34) == 2048) {
+                bwrite(stOvi + 0x114, 1); // 조기 만료 유도
+                st2Phase = 5;
+                st2Wait  = 0;
+            }
+        } else if (st2Phase == 5) {
+            if ((st2Mask & 8) == 0 && isAlive(stVul) == 1 && wread(stVul + 0x28) >= stVulStartX + 60) {
+                st2Mask |= 8;
+            }
+            if (isAlive(stOvi) == 1 && bread(stOvi + 0x114) == 0) {
+                if (dwread(stOvi + 0x34) == 2048) st2Mask |= 16;
+                const r2 = T.restoreUnitTopSpeed(stOvi);
+                if (r2 == 1 && dwread(stOvi + 0x34) == 213) st2Mask |= 32;
+                st2Phase = 6;
+                st2Wait  = 0;
+            }
+        } else if (st2Phase == 6) {
+            if ((st2Mask & 8) == 0 && isAlive(stVul) == 1 && wread(stVul + 0x28) >= stVulStartX + 60) {
+                st2Mask |= 8;
+            }
+            st2Wait += 1;
+            if ((st2Mask & 8) != 0 || st2Wait >= 30) {
+                if (st2Mask == 63) obsStress2 = 1;
+                stressStep = 3;
+                stepTick = 0;
+            }
+        }
+        return;
+    }
+
+    // 3) 중형 드라군(66) 옵티컬 플레어 실제 시전 -> img 977 원본 유지 무크래시 확인
+    if (stressStep == 3) {
+        setEnergy(stMed, 200);
+        if (stepTick == 1) {
+            const mx = wread(stMed + 0x28);
+            const my = wread(stMed + 0x2A);
+            stDra = spawnPtr($L("Location 1"), 66, P2, mx + 96, my);
+            holdPassive(stDra);
+            st3HitTick = 0;
+        }
+        if (isAlive(stDra) == 1) {
+            holdPassive(stDra);
+        }
+        if (stepTick == 3 && isAlive(stDra) == 1) {
+            setOrder(stMed, 185, stDra, wread(stDra + 0x28), wread(stDra + 0x2A));
+        }
+        if (stepTick >= 4 && st3HitTick == 0 && isAlive(stDra) == 1 && bread(stDra + 0x123) != 0) {
+            st3HitTick = stepTick;
+        }
+        if (st3HitTick > 0 && stepTick >= st3HitTick + 18) {
+            if (
+                isAlive(stDra) == 1 &&
+                dwread(T.IMAGES_ISCRIPT + 977 * 4) == origIsc[8] &&
+                bread(T.IMAGES_FULL_ISC + 977) == origFull[8]
+            ) {
+                obsStress3 = 1;
+            }
+            stressStep = 4;
+            stepTick = 0;
+        }
+        return;
+    }
+
+    // 4) restoreAllOverlayParasites() 원본 복구 일치 + 원복 후 이레디/디매 시전 시 속도 불변
+    if (stressStep == 4) {
+        setEnergy(stVes, 200);
+        if (stepTick == 1) {
+            T.restoreAllOverlayParasites();
+            st4DatOk = 1;
+            for (var i = 0; i < 9; i++) {
+                const img = OVERLAY_IMGS[i];
+                if (dwread(T.IMAGES_ISCRIPT + img * 4) != origIsc[i]) st4DatOk = 0;
+                if (bread(T.IMAGES_FULL_ISC + img) != origFull[i]) st4DatOk = 0;
+            }
+
+            RemoveUnit("Terran Vulture", P1);
+            RemoveUnit("Zerg Overlord", P1);
+            RemoveUnit("Protoss Dragoon", P2);
+
+            const vx = wread(stVes + 0x28);
+            const vy = wread(stVes + 0x2A);
+            st4Vul = spawnPtr($L("Location 1"), 2,  P1, vx + 96, vy - 24);
+            st4Ovi = spawnPtr($L("Location 1"), 42, P1, vx + 96, vy + 48);
+            holdUnit(st4Vul);
+            holdUnit(st4Ovi);
+            st4Phase = 0;
+            st4Wait  = 0;
+        }
+        if (stepTick == 3 && st4Phase == 0 && isAlive(st4Vul) == 1) {
+            setOrder(stVes, 143, st4Vul, wread(st4Vul + 0x28), wread(st4Vul + 0x2A));
+            st4Phase = 1;
+            st4Wait  = 0;
+        } else if (st4Phase == 1) {
+            if (isAlive(st4Vul) == 1 && bread(st4Vul + 0x118) > 0 && isAlive(st4Ovi) == 1) {
+                st4Wait += 1;
+                if (st4Wait >= 2) {
+                    setOrder(stVes, 141, st4Ovi, wread(st4Ovi + 0x28), wread(st4Ovi + 0x2A));
+                    st4Phase = 2;
+                    st4Wait  = 0;
+                }
+            }
+        } else if (st4Phase == 2) {
+            if (isAlive(st4Ovi) == 1 && bread(st4Ovi + 0x114) > 0) {
+                setOrder(st4Vul, 6, 0, 1180, wread(st4Vul + 0x2A));
+                setOrder(st4Ovi, 6, 0, 1180, wread(st4Ovi + 0x2A));
+                st4Phase = 3;
+                st4Wait  = 0;
+            }
+        } else if (st4Phase == 3) {
+            st4Wait += 1;
+            if (st4Wait == 18) {
+                if (
+                    st4DatOk == 1 &&
+                    isAlive(st4Vul) == 1 && bread(st4Vul + 0x118) > 0 && dwread(st4Vul + 0x34) == 1707 &&
+                    isAlive(st4Ovi) == 1 && bread(st4Ovi + 0x114) > 0 && dwread(st4Ovi + 0x34) == 213
+                ) {
+                    obsStress4 = 1;
+                }
+                stressStep = 5;
+            }
+        }
+    }
+}
+
+// 하단 중앙 3색 HUD (실시간 3레인 수치 대조, eprintf 단일 줄 양쪽 여백 확보)
+function drawHud() {
+    var vulSpd = 0;
+    var oviSpd = 0;
+
+    if (isAlive(vulVic) == 1) { vulSpd = dwread(vulVic + 0x34); }
+    if (isAlive(oviVic) == 1) { oviSpd = dwread(oviVic + 0x34); }
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    eprintf(
+        "\x03[Top] \x04Flare \x07{}/{}   \x03[Mid] \x04Irrad Spd:\x07{}   \x03[Bot] \x04D-Matrix Spd:\x07{} \x04(9.6x) Laps:\x07{}",
+        obsScvVicDist, obsScvCtlDist, vulSpd, oviSpd, oviLaps
+    );
+    setcurpl(cp);
+}
+
+// 맵은 날것 관측 수치만 Deaths P8 200..216에 기록, 합격 판정은 테스트 담당
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, obsScvFirstGap, 201);
+    SetDeaths(P8, SetTo, obsScvDirChg, 202);
+    SetDeaths(P8, SetTo, obsVulGap, 203);
+    SetDeaths(P8, SetTo, obsOviFirstGap, 204);
+    SetDeaths(P8, SetTo, obsStress1, 205);
+    SetDeaths(P8, SetTo, obsStress2, 206);
+    SetDeaths(P8, SetTo, obsStress3, 207);
+    SetDeaths(P8, SetTo, obsStress4, 208);
+    SetDeaths(P8, SetTo, obsStateMask, 209);
+    SetDeaths(P8, SetTo, obsVulMaxDrift, 210);
+    SetDeaths(P8, SetTo, obsVulHp, 211);
+    SetDeaths(P8, SetTo, obsVulSpd, 212);
+    SetDeaths(P8, SetTo, obsOviMaxSpd, 213);
+    SetDeaths(P8, SetTo, oviLaps, 214);
+    SetDeaths(P8, SetTo, st2Mask, 215);
+    SetDeaths(P8, SetTo, obsScvDistGap, 216);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+    tickKeyFlash();
+    pollStressKey();
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        tickDemo();
+        drawHud();
+    } else {
+        tickStress();
+    }
+    observe();
+}

@@ -1,0 +1,57 @@
+// observer-techreq-building-mindcontrol: 옵저버 명령 카드 이식과 기술 요구 오정렬 건물 마인드 컨트롤 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const PLAYER_STEALTH = 0;
+const UID_BUNKER     = 125;
+const UID_CC         = 106;
+const UID_SILO       = 108;
+const UID_NYDUS      = 134;
+
+function onPluginStart() {
+    // 1~5. 옵저버 명령 카드 이식, 마인드 컨트롤 기술 해금, 44슬롯 기술 요구 오정렬,
+    //      전역 사이오닉 링크 라이선스 활성화, Spellcaster 비트 부여
+    T.initObserverMindControl(PLAYER_STEALTH);
+
+    // 6. 무대 배치 후 주 옵저버 개체에만 영구 은폐 중 마나 재생 비트(0x800) 부여
+    S.initStage();
+    T.enableCloakedEnergyRegen(S.obsMain);
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 7. 적 건물 생성 및 벙커 탑승 완료 직후 units.dat[22] 건물 비트(0x01) 해제
+    if (S.shouldUnlockBuildings(t) == 1) {
+        T.unlockBuildingMindControl(UID_BUNKER);
+        T.unlockBuildingMindControl(UID_CC);
+        T.unlockBuildingMindControl(UID_SILO);
+        T.unlockBuildingMindControl(UID_NYDUS);
+        S.finishUnlock();
+    }
+
+    // 동기 체험 입력: [J] 라이선스 토글 / [K] 마나 148 재충전 / [L] 적 요새 초기화
+    const cmd = S.pollCommand();
+    if (cmd == 1) {
+        if (T.getPsionicLicense(PLAYER_STEALTH) != 0) {
+            T.setPsionicLicense(PLAYER_STEALTH, 0);
+        } else {
+            T.setPsionicLicense(PLAYER_STEALTH, 1);
+        }
+    } else if (cmd == 2) {
+        S.refillObserverEnergy();
+    } else if (cmd == 3) {
+        T.restoreBuildingFlag(UID_BUNKER);
+        T.restoreBuildingFlag(UID_CC);
+        T.restoreBuildingFlag(UID_SILO);
+        T.restoreBuildingFlag(UID_NYDUS);
+        S.resetFortress();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

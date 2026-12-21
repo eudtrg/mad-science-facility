@@ -1,0 +1,8 @@
+[main]
+input: universal-squad-stimpack-base.scx
+output: universal-squad-stimpack.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,91 @@
+// Alan Schezar hero-bit isolation and Charon Booster(54) projectile FX split (reusable core)
+// Clearing units.dat[22][17] Hero bit (0x40) isolates Charon Booster(54) strictly to
+// bullet sprol(0x0F) -> sprite 505 substitution with zero weapon or seek range side effects.
+
+const UNITS_ADV_FLAGS   = 0x664080; // units.dat[22] Advanced Flags (u32)
+const WEAP_FLINGY       = 0x656CA8; // weapons.dat[1] Graphics / Flingy ID (u32)
+const WEAP_BEHAVIOR     = 0x656670; // weapons.dat[8] Behavior (u8)
+const WEAP_DAMAGE       = 0x656EB0; // weapons.dat[14] Damage Amount (u16)
+const WEAP_COOLDOWN     = 0x656FB8; // weapons.dat[16] Weapon Cooldown (u8)
+const WEAP_MAX_RANGE    = 0x657470; // weapons.dat[5] Max Range (u32)
+const SPRITES_IMAGE_ID  = 0x666160; // sprites.dat[0] Image ID (u16, 4B aligned RW*)
+const BW_UPG_LEVELS     = 0x58F32C; // BW Upgrades Researched[player][15] (u8, +8 = Charon 54)
+
+const UID_ALAN          = 17;       // Alan Schezar (Goliath Hero)
+const WEAP_ALAN_GND     = 9;        // Alan Schezar Turret ground weapon
+const FLINGY_IMPACT_FX  = 167;      // Impact-only sprol 365 projectile (iscript 267)
+const SPR_IMPACT_BASE   = 365;      // Base impact sprite ID (Charon == 0)
+const SPR_CHARON_HIJACK = 505;      // Override sprite ID (Charon != 0)
+const HERO_BIT_MASK     = 0xFFFFFFBF;
+
+// Safe CThingy image whitelist: finite anim 0 end, zero RNG, zero unit/flingy/bullet ops.
+// Blocks unsafe bullet/unit scripts whose Tick 1+ sigorder/domissiledmg would dereference NULL.
+function isSafeThingyImage(imgId) {
+    if (imgId == 318) return 1; // NukeHit (52f, fiery blast + SFX)
+    if (imgId == 391) return 1; // Recall (30f, blue vortex)
+    if (imgId == 544) return 1; // Yamato impact (28f)
+    if (imgId == 556) return 1; // EMP shockwave (7f, dual overlay + SFX)
+    if (imgId == 998) return 1; // Maelstrom impact (18f)
+    if (imgId == 444) return 1; // Scarab plasma burst (10f + SFX)
+    if (imgId == 215) return 1; // Terran large fire blast (28f)
+    return 0;
+}
+
+// Clear Alan Schezar(17) Hero flag so Charon Booster(54) alone gates sprite 505 substitution.
+function isolateAlanCharon() {
+    dwwrite(UNITS_ADV_FLAGS + UID_ALAN * 4, dwread(UNITS_ADV_FLAGS + UID_ALAN * 4) & HERO_BIT_MASK);
+}
+
+// Retarget shared ground weapon W9 to flying impact-only sprol 365 projectile.
+function configureImpactWeapon() {
+    dwwrite(WEAP_FLINGY    + WEAP_ALAN_GND * 4, FLINGY_IMPACT_FX);
+    bwrite(WEAP_BEHAVIOR   + WEAP_ALAN_GND,     1);
+    wwrite(WEAP_DAMAGE     + WEAP_ALAN_GND * 2, 10);
+    bwrite(WEAP_COOLDOWN   + WEAP_ALAN_GND,     24);
+    dwwrite(WEAP_MAX_RANGE + WEAP_ALAN_GND * 4, 224);
+}
+
+// Assign validated CThingy images to Charon=0 (sprite 365) and Charon=1 (sprite 505).
+// Returns 1 on success, 0 if either image fails the safe CThingy whitelist guard.
+function setCharonFx(img0, img1) {
+    if (isSafeThingyImage(img0) == 0) return 0;
+    if (isSafeThingyImage(img1) == 0) return 0;
+    wwrite(SPRITES_IMAGE_ID + SPR_IMPACT_BASE   * 2, img0);
+    wwrite(SPRITES_IMAGE_ID + SPR_CHARON_HIJACK * 2, img1);
+    return 1;
+}
+
+// Set per-player Charon Booster(54) level (0 or 1). Returns 1 on success, 0 on out-of-range player.
+function setCharonLevel(player, level) {
+    if (player >= 12) return 0;
+    const val = (level != 0) ? 1 : 0;
+    bwrite(BW_UPG_LEVELS + player * 15 + 8, val);
+    return 1;
+}
+
+// Read per-player Charon Booster(54) level (0 or 1).
+function getCharonLevel(player) {
+    if (player >= 12) return 0;
+    return bread(BW_UPG_LEVELS + player * 15 + 8);
+}
+
+// Flip a player's Charon Booster(54) bit (0 <-> 1) for mid-flight striped trail morphing.
+function toggleCharon(player) {
+    if (player >= 12) return 0;
+    const addr = BW_UPG_LEVELS + player * 15 + 8;
+    const next = (bread(addr) == 0) ? 1 : 0;
+    bwrite(addr, next);
+    return next;
+}
+
+// Swap Charon Booster(54) states between two players in place.
+function swapCharon(playerA, playerB) {
+    if (playerA >= 12 || playerB >= 12) return 0;
+    const addrA = BW_UPG_LEVELS + playerA * 15 + 8;
+    const addrB = BW_UPG_LEVELS + playerB * 15 + 8;
+    const valA = bread(addrA);
+    const valB = bread(addrB);
+    bwrite(addrA, valB);
+    bwrite(addrB, valA);
+    return 1;
+}

@@ -1,0 +1,84 @@
+// 리더보드 설정 칸 로컬 직접 쓰기 라이브러리 (표준 리더보드 트리거 없이 사용)
+// 엔진이 값을 읽기만 하는 8종 모드만 허용하고, 공유 유닛 집계 캐시를 다시 채우는 Control 4종은 거부한다.
+
+const LB_SHOW_COMPUTERS = 0x58D708; // Game+0xE618 (4B, 1=컴퓨터 포함, 0=사람만)
+const LB_TYPE = 0x58D70C;           // Game+0xE61C (1B, 0=숨김)
+const LB_PARAM = 0x58D70E;          // Game+0xE61E (2B, 자원, 유닛, 점수 종류)
+const LB_GOAL = 0x58D710;           // Game+0xE620 (4B, 목표 모드 기준값)
+const LB_LABEL_STR = 0x58D714;      // Game+0xE624 (4B, 하위 16비트 맵 문자열 번호, 0=기본 제목)
+
+// 순수 읽기 8종
+const LB_HIDE = 0;
+const LB_RESOURCES = 19;
+const LB_KILLS = 20;
+const LB_SCORE = 21;
+const LB_GOAL_RESOURCES = 35;
+const LB_GOAL_KILLS = 36;
+const LB_GOAL_SCORE = 37;
+const LB_GREED = 40;
+
+const RES_ORE = 0;
+const RES_GAS = 1;
+const RES_BOTH = 2;
+const UNIT_ANY = 229;
+const SCORE_TOTAL = 0;
+const SCORE_CUSTOM = 7;
+
+// Control 17, 18, 33, 34는 Bring/Command 조건과 공유하는 집계 캐시를 다시 채우므로 0을 돌려준다.
+function isSafeLeaderboardType(lbType) {
+    if (lbType == LB_HIDE) return 1;
+    if (lbType >= LB_RESOURCES && lbType <= LB_SCORE) return 1;
+    if (lbType >= LB_GOAL_RESOURCES && lbType <= LB_GOAL_SCORE) return 1;
+    if (lbType == LB_GREED) return 1;
+    return 0;
+}
+
+// 표시 대상 범위: 자원 0..2, 유닛 0..232, 점수 0..7
+function isValidLeaderboardParam(lbType, param) {
+    if (lbType == LB_RESOURCES || lbType == LB_GOAL_RESOURCES) {
+        if (param < 3) return 1;
+        return 0;
+    }
+    if (lbType == LB_KILLS || lbType == LB_GOAL_KILLS) {
+        if (param < 233) return 1;
+        return 0;
+    }
+    if (lbType == LB_SCORE || lbType == LB_GOAL_SCORE) {
+        if (param < 8) return 1;
+        return 0;
+    }
+    if (lbType == LB_HIDE || lbType == LB_GREED) return 1;
+    return 0;
+}
+
+// 로컬 분기 안에서만 부른다. 나머지 칸을 먼저 채우고 종류 칸을 마지막에 써서 한 번에 켠다.
+// 로케이션 칸(Game+0xE61D)은 Control at Location 계열만 읽으므로 건드리지 않는다.
+function setLocalLeaderboard(lbType, param, goal, labelStrId, showComputers) {
+    if (isSafeLeaderboardType(lbType) == 0) return 0;
+    if (isValidLeaderboardParam(lbType, param) == 0) return 0;
+    if (labelStrId > 0xFFFF) return 0;
+    if (lbType == LB_HIDE) {
+        bwrite(LB_TYPE, 0);
+        return 1;
+    }
+    var show = 0;
+    if (showComputers != 0) show = 1;
+    dwwrite(LB_SHOW_COMPUTERS, show);
+    wwrite(LB_PARAM, param);
+    dwwrite(LB_GOAL, goal);
+    dwwrite(LB_LABEL_STR, labelStrId);
+    bwrite(LB_TYPE, lbType);
+    return 1;
+}
+
+function hideLocalLeaderboard() {
+    return setLocalLeaderboard(LB_HIDE, 0, 0, 0, 0);
+}
+
+function getLocalLeaderboardType() {
+    return bread(LB_TYPE);
+}
+
+function getLocalLeaderboardParam() {
+    return wread(LB_PARAM);
+}

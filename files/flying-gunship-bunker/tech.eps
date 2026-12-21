@@ -1,0 +1,104 @@
+// 수송선 공중 벙커 건십. 전역 DAT 수정 없이 수송선 탑승 보병에 Order 5와 비행 이동 스냅을 적용한다.
+// 매 프레임 탑승 예정/탑승 중인 보병 포인터 u에 syncGunshipPassenger(u)를 호출하면
+// 탑승 중에는 수송선 좌표를 추적하며 360도 자동 사격하고, 하차 직후 일반 보행 파라미터로 자동 복구된다.
+
+const SNAP_SPEED = 0x10000;
+const SNAP_ACCEL = 0x7FFF;
+const SNAP_TURN  = 127;     // 부호 8비트 최대 선회값 (0 금지)
+const AIM_HOLD_MARGIN = 20; // 선회 1~2틱 허용 편차(px)
+
+// Order 5(Bunker Guard)가 허용하는 테란 보병 9종인지 검사한다.
+function isGunshipShooterType(u) {
+    const uid = wread(u + 0x64);
+    if (uid == 0 || uid == 20) return 1;                             // 마린, 짐 레이너(마린)
+    if (uid == 32 || uid == 10) return 1;                            // 파이어뱃, 구이 몬타그
+    if (uid == 1 || uid == 16 || uid == 99 || uid == 100 || uid == 104) return 1;  // 고스트 계열 5종
+    return 0;
+}
+
+function isUnitAlive(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// 수송선 탑승 직후 Order 5와 비행 이동 스냅 상태를 켠다.
+// InBuilding(0x20)은 켜지 않고 CanMove(0x20000)만 꺼 공중 반발 격자 오염을 막는다.
+function armGunshipPassenger(u) {
+    bwrite(u + 0x4D, 5);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x97, 7);
+    bwrite(u + 0x27, 1);
+    bwrite(u + 0x22, SNAP_TURN);
+    dwwrite(u + 0x34, SNAP_SPEED);
+    dwwrite(u + 0x38, SNAP_SPEED);
+    dwwrite(u + 0x3C, SNAP_SPEED);
+    wwrite(u + 0x48, SNAP_ACCEL);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF);
+}
+
+// 하차 후 원복되지 않는 이동 파라미터를 허용 9종 공통 바닐라 보행값으로 되돌린다.
+function restoreGunshipPassenger(u) {
+    bwrite(u + 0x27, 2);
+    bwrite(u + 0x22, 40);
+    dwwrite(u + 0x34, 1);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    wwrite(u + 0x48, 1);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x20000);
+}
+
+// 매 프레임 호출. 탑승 중 사격 동기화 시 1, 하차 원복 완료 시 2, 미적용 시 0을 반환한다.
+function syncGunshipPassenger(u) {
+    if (isUnitAlive(u) == 0 || isGunshipShooterType(u) == 0) return 0;
+
+    const status = dwread(u + 0xDC);
+    if ((status & 0x60) == 0x40) {
+        const transport = dwread(u + 0x80);
+        if (isUnitAlive(transport) == 0) return 0;
+
+        if (bread(u + 0x4D) != 5 || bread(u + 0x97) != 7 || bread(u + 0x27) != 1) {
+            armGunshipPassenger(u);
+        }
+
+        const ux = wread(u + 0x28);
+        const uy = wread(u + 0x2A);
+        const tx = wread(transport + 0x28);
+        const ty = wread(transport + 0x2A);
+        var dx = tx - ux;
+        if (ux > tx) dx = ux - tx;
+        var dy = ty - uy;
+        if (uy > ty) dy = uy - ty;
+
+        // 표적 획득 후 사격 직전 프레임에는 1~2틱 현위치를 유지해 360도 선회를 완료한다.
+        if (
+            dwread(u + 0x5C) != 0
+            && bread(u + 0x85) == 0
+            && bread(u + 0x55) <= 1
+            && (bread(u + 0x20) & 8) == 0
+            && dx <= AIM_HOLD_MARGIN
+            && dy <= AIM_HOLD_MARGIN
+        ) {
+            wwrite(u + 0x10, ux);
+            wwrite(u + 0x12, uy);
+            wwrite(u + 0x18, ux);
+            wwrite(u + 0x1A, uy);
+        } else {
+            wwrite(u + 0x10, tx);
+            wwrite(u + 0x12, ty);
+            wwrite(u + 0x18, tx);
+            wwrite(u + 0x1A, ty);
+            dwwrite(u + 0x38, SNAP_SPEED);
+            dwwrite(u + 0x3C, SNAP_SPEED);
+        }
+        return 1;
+    }
+
+    if ((status & 0x60) == 0 && bread(u + 0x27) == 1 && dwread(u + 0x34) == SNAP_SPEED) {
+        restoreGunshipPassenger(u);
+        return 2;
+    }
+    return 0;
+}

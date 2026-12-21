@@ -1,0 +1,101 @@
+// transport-handle-boss-console: 비벙커 건물 수송 핸들 Split-Brain (8슬롯 안개 너머 보스 HUD + 1틱 8기 무한 납치 + 무적 관통 소울링크 즉사)
+// 전역 표는 onPluginStart()에서 1회 기록하고, CUnit+0xB0 직접 읽기/쓰기 없이 정식 탑승·핸들 유지·원자 시리얼 보정만 쓴다.
+
+const CONSOLE_UID   = 109; // Terran Supply Depot (비벙커 완성 건물, +0x64 != 0x7D)
+const BUNKER_UID    = 125; // Terran Bunker (수송 상태창 + [U] 버튼셋 원본)
+const ANCHOR_UID    = 156; // Protoss Pylon (비은폐 개방 지형 건물 앵커)
+const DUMMY_UID     = 0;   // Terran Marine (시딩용 임시 탑승 유닛)
+
+const BOSS_ULTRA    = 39;  // Ultralisk (대형 지상 보스, 원판 4칸 -> 1칸)
+const BOSS_REAVER   = 83;  // Reaver (프로토스 중형 보스, 원판 4칸 -> 1칸)
+const BOSS_ARCHON   = 68;  // Archon (실드 보스, 원판 4칸 -> 1칸)
+const BOSS_DARCHON  = 63;  // Dark Archon (실드 보스, 원판 4칸 -> 1칸)
+const BOSS_TANK     = 5;   // Siege Tank (포탑 동반 텔레포트 검증, 마지막 슬롯 배치, 원판 4칸 -> 1칸)
+
+const UNITS_SPACE_REQ  = 0x664410; // units.dat[47] 탑승 필요 공간 1B
+const UNITS_SPACE_PROV = 0x660988; // units.dat[48] 수송 수용량 1B
+const S_BUTTON_BASE    = 0x5187E8; // s_button[uid] 12B {count, ptr, linked}
+const UNIT_INFO_BASE   = 0x5193A0; // 상태창 함수 표[uid] 12B {checkFn, displayFn, linked}
+const CUR_BTNSET       = 0x68C14C; // 현재 명령 카드 강제 갱신
+
+const ORDER_ENTER_TRANS = 92;      // 정식 수송 탑승 오더
+const ORDER_UNLOAD_ALL  = 111;     // 수송 전체 하차 오더 (비벙커 건물에서 0..7 1틱 일괄 텔레포트)
+const ST_IN_TRANSPORT   = 0x00000040;
+const ST_INVINCIBLE     = 0x04000000;
+
+// 1) 콘솔 건물(109)에 수송 공간 8, 수송 상태창, 벙커 버튼셋([U])을 부여하고 대상 보스 5종 탑승 공간을 1로 고정한다.
+//    (원판 4칸 보스 8기는 합계 32칸으로 8칸 수송창 빈 포인터 충돌이 나므로 sum(units.dat[47]) <= 8을 강제한다)
+function initBossConsole() {
+    bwrite(UNITS_SPACE_PROV + CONSOLE_UID, 8);
+    bwrite(UNITS_SPACE_REQ  + BOSS_ULTRA,   1);
+    bwrite(UNITS_SPACE_REQ  + BOSS_REAVER,  1);
+    bwrite(UNITS_SPACE_REQ  + BOSS_ARCHON,  1);
+    bwrite(UNITS_SPACE_REQ  + BOSS_DARCHON, 1);
+    bwrite(UNITS_SPACE_REQ  + BOSS_TANK,    1);
+
+    const uiDst = UNIT_INFO_BASE + CONSOLE_UID * 12;
+    const uiSrc = UNIT_INFO_BASE + BUNKER_UID * 12;
+    dwwrite(uiDst + 0, dwread(uiSrc + 0));
+    dwwrite(uiDst + 4, dwread(uiSrc + 4));
+    dwwrite(uiDst + 8, dwread(uiSrc + 8));
+
+    const btDst = S_BUTTON_BASE + CONSOLE_UID * 12;
+    const btSrc = S_BUTTON_BASE + BUNKER_UID * 12;
+    dwwrite(btDst + 0, dwread(btSrc + 0));
+    dwwrite(btDst + 4, dwread(btSrc + 4));
+    dwwrite(btDst + 8, dwread(btSrc + 8));
+
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 2) 임시 더미 유닛을 콘솔 건물에 정식 탑승 오더(Order 92)로 시딩한다.
+function seedDummyIntoConsole(dummy, console) {
+    if (dummy == 0 || console == 0) return 0;
+    if (wread(console + 0x64) != CONSOLE_UID) return 0;
+    if (bread(dummy + 0x4D) == 0 || dwread(dummy + 0x0C) == 0) return 0;
+    if (bread(console + 0x4D) == 0 || dwread(console + 0x0C) == 0) return 0;
+    dwwrite(dummy + 0x5C, console);
+    bwrite(dummy + 0x4E, 0);
+    bwrite(dummy + 0x4D, ORDER_ENTER_TRANS);
+    return 1;
+}
+
+// 3) 탑승 완료된 더미 유닛에서 탑승 비트(+0xDC & 0x40)만 해제해 RemoveUnit 뒤에도 콘솔 수송 핸들을 보존한다.
+function detachDummyKeepHandle(dummy) {
+    if (dummy == 0) return 0;
+    if (bread(dummy + 0x4D) == 0 || dwread(dummy + 0x0C) == 0) return 0;
+    const st = dwread(dummy + 0xDC);
+    if ((st & ST_IN_TRANSPORT) == 0) return 0;
+    dwwrite(dummy + 0xDC, st & 0xFFFFFFBF);
+    return 1;
+}
+
+// 4) 해제된 슬롯에 생성된 적 보스 V에 같은 틱 안에서 시리얼(-1 mod 32)과 텔레포트 앵커 건물(+0x80)을 기록한다.
+//    (반드시 CreateUnit과 같은 트리거 틱에서 호출해야 멀티/빠른 클릭 시리얼 불일치를 막는다)
+function bindBossToConsoleSlot(boss, anchor, makeInvincible) {
+    if (boss == 0) return 0;
+    if (bread(boss + 0x4D) == 0 || dwread(boss + 0x0C) == 0) return 0;
+    if (anchor != 0) {
+        if (bread(anchor + 0x4D) == 0 || dwread(anchor + 0x0C) == 0) return 0;
+        if ((dwread(anchor + 0xDC) & 0x2) == 0) return 0; // 1틱 일괄 텔레포트용 지상 건물 앵커 강제
+    }
+    const curSerial = bread(boss + 0xA5);
+    bwrite(boss + 0xA5, (curSerial + 31) & 0x1F);
+    dwwrite(boss + 0x80, anchor);
+    if (makeInvincible != 0) {
+        dwwrite(boss + 0xDC, dwread(boss + 0xDC) | ST_INVINCIBLE);
+    }
+    return 1;
+}
+
+// 5) 콘솔 건물에 전체 하차(Order 111)를 직접 발령한다 (스트레스 검증용).
+function triggerConsoleRecall(console) {
+    if (console == 0) return 0;
+    if (wread(console + 0x64) != CONSOLE_UID) return 0;
+    if (bread(console + 0x4D) == 0 || dwread(console + 0x0C) == 0) return 0;
+    bwrite(console + 0x4E, 0);
+    bwrite(console + 0x85, 0);
+    bwrite(console + 0x4D, ORDER_UNLOAD_ALL);
+    return 1;
+}

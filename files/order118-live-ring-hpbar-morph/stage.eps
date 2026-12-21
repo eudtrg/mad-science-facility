@@ -1,0 +1,604 @@
+// order118-live-ring-hpbar-morph: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, getSpriteId, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT   = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const LOCAL_SEL0  = 0x6284B8; // 로컬 선택 배열 12슬롯 (1인 관측 전용, 동기 분기 금지)
+const CSPRITE_MIN = 0x629D98; // CSprite 에뮬레이터 슬롯 시작
+const CSPRITE_MAX = 0x63FD04; // CSprite 에뮬레이터 2500슬롯 상한
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀, 그리드 단축키 및 마린/울트라/배틀 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getSpriteId(u) {
+    if (isAlive(u) == 0) return 0;
+    var sp = dwread(u + 0x0C);
+    if (sp < CSPRITE_MIN || sp > CSPRITE_MAX || (sp & 3) != 0) return 0;
+    return dwread(sp + 0x08) & 0xFFFF;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 좌측 변형 주연 3기 (150px / 110px 특대 선택원 무겹침 + 하단 HUD 여백 확보):
+//   heroMar(812,  905 -> 108, 104)  마린 0 (원판 235, 19px, HP 75%)
+//   heroBc (1000, 901 -> 296, 100)  배틀 12 (원판 225, 73px, HP 80%, MP 60%)
+//   heroUlt(906, 1033 -> 202, 232)  울트라 39 (원판 157, 52px, HP 78%)
+// 우측 바닐라 대조군 3기 (원판 크기 고정, 6기 동시 드래그 선택 대조):
+//   ctrlMar(1160,  909 -> 456, 108) 마린 0 (원판 235, 19px, HP 75%)
+//   ctrlBc (1270,  901 -> 566, 100) 배틀 12 (원판 225, 73px, HP 80%, MP 60%)
+//   ctrlUlt(1216, 1033 -> 512, 232) 울트라 39 (원판 157, 52px, HP 78%)
+const CAM_X      = 1024;
+const CAM_Y      = 992;
+const HERO_MAR_X = 812;
+const HERO_MAR_Y = 905;
+const HERO_BC_X  = 1000;
+const HERO_BC_Y  = 901;
+const HERO_ULT_X = 906;
+const HERO_ULT_Y = 1033;
+const CTRL_MAR_X = 1160;
+const CTRL_MAR_Y = 909;
+const CTRL_BC_X  = 1270;
+const CTRL_BC_Y  = 901;
+const CTRL_ULT_X = 1216;
+const CTRL_ULT_Y = 1033;
+
+const FID_MARINE = 78;
+const FID_ULTRA  = 14;
+const FID_BATTLE = 70;
+const SPR_MARINE = 235;
+const SPR_ULTRA  = 157;
+const SPR_BATTLE = 225;
+
+var t = 0;
+
+// main.eps에서 참조하는 핵심 주연 유닛 포인터
+var heroMar = 0;
+var heroUlt = 0;
+var heroBc  = 0;
+
+// 우측 바닐라 대조군 포인터
+var ctrlMar = 0;
+var ctrlUlt = 0;
+var ctrlBc  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick       = 0;
+var stPhase      = 0;
+var stSub        = 0;
+var stWait       = 0;
+var stGuardMask1 = 0;
+var stGuardMask2 = 0;
+var stSameFidMsk = 0;
+var stLoopCount  = 0;
+var stFlingyOk   = 0;
+var stKillMask   = 0;
+var stDone       = 0;
+
+var stMar        = 0;
+var stTank       = 0;
+var stTurret     = 0;
+var stZerg       = 0;
+var stPylon      = 0;
+var stBufMar     = 0;
+var stPylonFid   = 0;
+var stPylonOrig  = 0;
+
+var stM1         = 0;
+var stM2         = 0;
+
+var stLMar       = 0;
+var stLUlt       = 0;
+var stLBc        = 0;
+var stLPyl       = 0;
+var stLoopIdx    = 0;
+var stCycleSlot  = 0;
+var stLoopWait   = 0;
+
+var stKillU      = 0;
+var stKillU2     = 0;
+var stKillRc     = 0;
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function clearTestUnits() {
+    RemoveUnit(0,   P1);
+    RemoveUnit(5,   P1);
+    RemoveUnit(6,   P1);
+    RemoveUnit(12,  P1);
+    RemoveUnit(37,  P1);
+    RemoveUnit(39,  P1);
+    RemoveUnit(156, P1);
+}
+
+function checkBuffBlocked(u, off) {
+    if (isAlive(u) == 0) return 0;
+    bwrite(u + off, 1);
+    var rc = T.morphRing(u, 497);
+    bwrite(u + off, 0);
+    if (rc == 0 && bread(u + off) == 0) return 1;
+    return 0;
+}
+
+function countLocalSelected() {
+    var cnt = 0;
+    for (var i = 0; i < 12; i++) {
+        if (dwread(LOCAL_SEL0 + i * 4) != 0) cnt += 1;
+    }
+    return cnt;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 좌측 변형 주연 3기
+    heroMar = spawnPtr(0,  P1, HERO_MAR_X, HERO_MAR_Y);
+    heroUlt = spawnPtr(39, P1, HERO_ULT_X, HERO_ULT_Y);
+    heroBc  = spawnPtr(12, P1, HERO_BC_X,  HERO_BC_Y);
+
+    // 우측 바닐라 대조군 3기
+    ctrlMar = spawnPtr(0,  P1, CTRL_MAR_X, CTRL_MAR_Y);
+    ctrlUlt = spawnPtr(39, P1, CTRL_ULT_X, CTRL_ULT_Y);
+    ctrlBc  = spawnPtr(12, P1, CTRL_BC_X,  CTRL_BC_Y);
+
+    // 체력바·에너지바 폭 변화를 선명히 보여 주기 위한 체력/에너지 세팅
+    if (isAlive(heroMar) == 1) { dwwrite(heroMar + 0x08, 30  * 256); holdUnit(heroMar); }
+    if (isAlive(heroUlt) == 1) { dwwrite(heroUlt + 0x08, 310 * 256); holdUnit(heroUlt); }
+    if (isAlive(heroBc)  == 1) {
+        dwwrite(heroBc + 0x08, 400 * 256);
+        wwrite(heroBc + 0xA2, 120 * 256);
+        holdUnit(heroBc);
+    }
+
+    if (isAlive(ctrlMar) == 1) { dwwrite(ctrlMar + 0x08, 30  * 256); holdUnit(ctrlMar); }
+    if (isAlive(ctrlUlt) == 1) { dwwrite(ctrlUlt + 0x08, 310 * 256); holdUnit(ctrlUlt); }
+    if (isAlive(ctrlBc)  == 1) {
+        dwwrite(ctrlBc + 0x08, 400 * 256);
+        wwrite(ctrlBc + 0xA2, 120 * 256);
+        holdUnit(ctrlBc);
+    }
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedGiantRing() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedMiniRing() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedResetRing() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 1: 크래시·누수·고인돌 가드 전수 차단 + 유휴 건물 정상 변형/복원 확인
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            clearTestUnits();
+            heroMar = 0; heroUlt = 0; heroBc = 0;
+            ctrlMar = 0; ctrlUlt = 0; ctrlBc = 0;
+        } else if (stTick == 3) {
+            stMar   = spawnPtr(0,   P1, 860,  960);
+            stTank  = spawnPtr(5,   P1, 940,  960);
+            if (stTank != 0 && wread(stTank + 0x64) == 6) stTank = dwread(stTank + 0x70);
+            if (stTank != 0) stTurret = dwread(stTank + 0x70);
+
+            stZerg = spawnPtr(37, P1, 1020, 960);
+            if (isAlive(stZerg) == 1) {
+                dwwrite(stZerg + 0xDC, (dwread(stZerg + 0xDC) & 0xFFFFDFFF) | 0x1000);
+                bwrite(stZerg + 0x4E, 3);
+                bwrite(stZerg + 0x4F, bread(stZerg + 0x4F) | 4);
+                bwrite(stZerg + 0x85, 0);
+                bwrite(stZerg + 0x4D, 116);
+            }
+
+            stPylon  = spawnPtr(156, P1, 1120, 960);
+            stBufMar = spawnPtr(0,   P1, 860,  1040);
+
+            stPylonFid  = bread(0x6644F8 + 156);
+            stPylonOrig = wread(0x6CA318 + stPylonFid * 2);
+        } else if (stTick == 4 || stTick == 5) {
+            if (isAlive(stZerg) == 1 && bread(stZerg + 0x4D) == 116) {
+                bwrite(stZerg + 0x85, 0);
+            }
+        } else if (stTick == 6) {
+            // bit 0..3: OOB < 130, OOB >= 517, sprites.dat[1]==0 도대드(387), NULL
+            if (stMar != 0 && T.morphRing(stMar, 0) == 0 && T.morphRing(stMar, 129) == 0) {
+                stGuardMask1 |= 1;
+            }
+            if (stMar != 0 && T.morphRing(stMar, 517) == 0 && T.morphRing(stMar, 600) == 0) {
+                stGuardMask1 |= 2;
+            }
+            if (stMar != 0 && T.morphRing(stMar, 387) == 0) {
+                stGuardMask1 |= 4;
+            }
+            if (T.morphRing(0, 497) == 0 && T.resetRing(0) == 0) {
+                stGuardMask1 |= 8;
+            }
+            // bit 4..6: 포탑 보조유닛, 잠복 저글링, 건물+140/194/239/489 차단
+            if (stTurret != 0 && wread(stTurret + 0x64) == 6 && T.morphRing(stTurret, 497) == 0) {
+                stGuardMask1 |= 16;
+            }
+            if (isAlive(stZerg) == 1 && (dwread(stZerg + 0xDC) & 0x10) != 0
+                && T.morphRing(stZerg, 497) == 0) {
+                stGuardMask1 |= 32;
+            }
+            if (isAlive(stPylon) == 1
+                && T.morphRing(stPylon, 140) == 0 && T.morphRing(stPylon, 194) == 0
+                && T.morphRing(stPylon, 239) == 0 && T.morphRing(stPylon, 489) == 0) {
+                stGuardMask1 |= 64;
+            }
+            // bit 7: 활성 버프 8종 전부 차단 확인 (+0x114/+0x116/+0x117/+0x118/+0x119/+0x11A/+0x124/+0x126)
+            var bOk = 1;
+            if (checkBuffBlocked(stBufMar, 0x114) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x116) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x117) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x118) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x119) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x11A) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x124) == 0) bOk = 0;
+            if (checkBuffBlocked(stBufMar, 0x126) == 0) bOk = 0;
+            if (bOk == 1) stGuardMask1 |= 128;
+
+            // 차단 중 마린 원판 불변 + 유휴 파일런 정상 변형 시작
+            if (getSpriteId(stMar) == SPR_MARINE) stGuardMask2 |= 1;
+            if (isAlive(stPylon) == 1 && T.morphRing(stPylon, 497) == 1) stGuardMask2 |= 2;
+        } else if (stTick == 10) {
+            if (getSpriteId(stPylon) == 497
+                && wread(0x6CA318 + stPylonFid * 2) == stPylonOrig) {
+                stGuardMask2 |= 4;
+            }
+            T.resetRing(stPylon);
+        } else if (stTick == 14) {
+            if (getSpriteId(stPylon) == stPylonOrig
+                && wread(0x6CA318 + stPylonFid * 2) == stPylonOrig) {
+                stGuardMask2 |= 8;
+            }
+            stPhase = 1;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 같은 flingy 슬롯(마린 fid 78) 2기 동시 이종 목표 요청 -> 순차 발사 및 원복
+    if (stPhase == 1) {
+        if (stSub == 0) {
+            clearTestUnits();
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stWait == 2) {
+            stM1 = spawnPtr(0, P1, 900,  960);
+            stM2 = spawnPtr(0, P1, 1020, 960);
+        } else if (stWait == 3) {
+            var rc1 = T.morphRing(stM1, 497);
+            var rc2 = T.morphRing(stM2, 159);
+            if (rc1 == 1 && rc2 == 1) stSameFidMsk |= 1;
+        } else if (stWait == 10) {
+            if (getSpriteId(stM1) == 497 && getSpriteId(stM2) == 159) stSameFidMsk |= 2;
+            if (wread(0x6CA318 + FID_MARINE * 2) == SPR_MARINE) stSameFidMsk |= 4;
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: 4유형(마린/울트라/배틀/유휴 파일런) 25회 x 7틱 = 175틱 (150프레임 경계 관통) 왕복
+    if (stPhase == 2) {
+        if (stSub == 0) {
+            clearTestUnits();
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        if (stSub == 1) {
+            stWait += 1;
+            if (stWait == 2) {
+                stLMar = spawnPtr(0,   P1, 840,  960);
+                stLUlt = spawnPtr(39,  P1, 940,  960);
+                stLBc  = spawnPtr(12,  P1, 1040, 960);
+                stLPyl = spawnPtr(156, P1, 1152, 960);
+                stLoopIdx   = 0;
+                stCycleSlot = 0;
+                stLoopWait  = 0;
+                stSub       = 2;
+            }
+            return;
+        }
+        if (stLoopIdx >= 25) {
+            if (isAlive(stLMar) == 1 && isAlive(stLUlt) == 1
+                && isAlive(stLBc) == 1 && isAlive(stLPyl) == 1
+                && wread(0x6CA318 + FID_MARINE * 2) == SPR_MARINE
+                && wread(0x6CA318 + FID_ULTRA  * 2) == SPR_ULTRA
+                && wread(0x6CA318 + FID_BATTLE * 2) == SPR_BATTLE
+                && wread(0x6CA318 + stPylonFid * 2) == stPylonOrig) {
+                stFlingyOk = 1;
+            }
+            stPhase = 3;
+            stSub = 0;
+            stWait = 0;
+            return;
+        }
+
+        var tgt = 497;
+        if (stCycleSlot == 1)      tgt = 159;
+        else if (stCycleSlot == 2) tgt = 252;
+        else if (stCycleSlot == 3) tgt = 193;
+
+        if (stLoopWait == 0) {
+            if (stCycleSlot < 4) {
+                T.morphRing(stLMar, tgt);
+                T.morphRing(stLUlt, tgt);
+                T.morphRing(stLBc,  tgt);
+                T.morphRing(stLPyl, tgt);
+            } else {
+                T.resetRing(stLMar);
+                T.resetRing(stLUlt);
+                T.resetRing(stLBc);
+                T.resetRing(stLPyl);
+            }
+            stLoopWait = 1;
+        } else if (stLoopWait < 5) {
+            stLoopWait += 1;
+        } else if (stLoopWait == 5) {
+            var expM = (stCycleSlot < 4) ? tgt : SPR_MARINE;
+            var expU = (stCycleSlot < 4) ? tgt : SPR_ULTRA;
+            var expB = (stCycleSlot < 4) ? tgt : SPR_BATTLE;
+            var expP = (stCycleSlot < 4) ? tgt : stPylonOrig;
+            if (getSpriteId(stLMar) == expM
+                && getSpriteId(stLUlt) == expU
+                && getSpriteId(stLBc)  == expB
+                && getSpriteId(stLPyl) == expP
+                && wread(0x6CA318 + FID_MARINE * 2) == SPR_MARINE
+                && wread(0x6CA318 + FID_ULTRA  * 2) == SPR_ULTRA
+                && wread(0x6CA318 + FID_BATTLE * 2) == SPR_BATTLE
+                && wread(0x6CA318 + stPylonFid * 2) == stPylonOrig) {
+                stLoopCount += 1;
+            }
+            stLoopWait = 6;
+        } else {
+            stLoopIdx += 1;
+            if (stCycleSlot == 4) stCycleSlot = 0;
+            else stCycleSlot += 1;
+            stLoopWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 4: 중도 KillUnit 즉사 시 무크래시 + flingy.dat 원복 + 대기자 자동 승계 발사
+    if (stPhase == 3) {
+        if (stSub == 0) {
+            clearTestUnits();
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stSub == 1) {
+            // 4-1: morphRing 직후 같은 틱 KillUnit 즉사 -> 다음 틱 pollMorphRings 원복
+            if (stWait == 2) {
+                stKillU = spawnPtr(0, P1, 960, 960);
+            } else if (stWait == 3) {
+                stKillRc = T.morphRing(stKillU, 497);
+                KillUnit(0, P1);
+            } else if (stWait == 9) {
+                if (stKillRc == 1 && isAlive(stKillU) == 0
+                    && wread(0x6CA318 + FID_MARINE * 2) == SPR_MARINE
+                    && T.morphRing(stKillU, 159) == 0) {
+                    stKillMask |= 1;
+                }
+                stSub = 2;
+                stWait = 0;
+            }
+        } else if (stSub == 2) {
+            // 4-2: 같은 fid 2기 동시 요청 중 선행기 즉사 -> 원복 직후 대기자 자동 발사 완료
+            if (stWait == 2) {
+                stKillU  = spawnPtr(0, P1, 860,  960);
+                stKillU2 = spawnPtr(0, P1, 1060, 960);
+            } else if (stWait == 3) {
+                T.morphRing(stKillU,  497);
+                T.morphRing(stKillU2, 159);
+                boxLoc($L("Location 1"), 860, 960, 24);
+                KillUnitAt(1, 0, $L("Location 1"), P1);
+            } else if (stWait == 11) {
+                if (isAlive(stKillU) == 0 && isAlive(stKillU2) == 1
+                    && getSpriteId(stKillU2) == 159
+                    && wread(0x6CA318 + FID_MARINE * 2) == SPR_MARINE) {
+                    stKillMask |= 2;
+                }
+                clearTestUnits();
+                stSub = 3;
+                stWait = 0;
+            }
+        } else if (stSub == 3) {
+            // 4-3: 완료 직후 1틱 뒤(phase 2 도중) KillUnit 즉사 -> 무크래시 및 원복 유지
+            if (stWait == 2) {
+                stKillU = spawnPtr(39, P1, 960, 960);
+            } else if (stWait == 3) {
+                stKillRc = T.morphRing(stKillU, 497);
+            } else if (stWait == 4) {
+                KillUnit(39, P1);
+            } else if (stWait == 11) {
+                if (stKillRc == 1 && isAlive(stKillU) == 0
+                    && wread(0x6CA318 + FID_ULTRA * 2) == SPR_ULTRA) {
+                    stKillMask |= 4;
+                }
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+}
+
+function observe() {
+    var mSpr = getSpriteId(heroMar);
+    var uSpr = getSpriteId(heroUlt);
+    var bSpr = getSpriteId(heroBc);
+
+    var ctrlMask = 0;
+    if (getSpriteId(ctrlMar) == SPR_MARINE) ctrlMask |= 1;
+    if (getSpriteId(ctrlUlt) == SPR_ULTRA)  ctrlMask |= 2;
+    if (getSpriteId(ctrlBc)  == SPR_BATTLE) ctrlMask |= 4;
+
+    var invarMask = 0;
+    if (isAlive(heroMar) == 1 && wread(heroMar + 0x64) == 0)  invarMask |= 1;
+    if (isAlive(heroUlt) == 1 && wread(heroUlt + 0x64) == 39) invarMask |= 2;
+    if (isAlive(heroBc)  == 1 && wread(heroBc  + 0x64) == 12
+        && (dwread(heroBc + 0xDC) & 4) != 0)                  invarMask |= 4;
+    if (wread(0x6CA318 + FID_MARINE * 2) == SPR_MARINE)       invarMask |= 8;
+    if (wread(0x6CA318 + FID_ULTRA  * 2) == SPR_ULTRA)        invarMask |= 16;
+    if (wread(0x6CA318 + FID_BATTLE * 2) == SPR_BATTLE)       invarMask |= 32;
+
+    var selCount = countLocalSelected();
+
+    var guardCnt = 0;
+    if (isAlive(heroMar) == 1) {
+        var oM = bread(heroMar + 0x4D);
+        if (oM == 2 || oM == 3) guardCnt += 1;
+    }
+    if (isAlive(heroUlt) == 1) {
+        var oU = bread(heroUlt + 0x4D);
+        if (oU == 2 || oU == 3) guardCnt += 1;
+    }
+    if (isAlive(heroBc) == 1) {
+        var oB = bread(heroBc + 0x4D);
+        if (oB == 2 || oB == 3) guardCnt += 1;
+    }
+
+    SetDeaths(P8, SetTo, t,            200);
+    SetDeaths(P8, SetTo, mSpr,         201);
+    SetDeaths(P8, SetTo, uSpr,         202);
+    SetDeaths(P8, SetTo, bSpr,         203);
+    SetDeaths(P8, SetTo, ctrlMask,     204);
+    SetDeaths(P8, SetTo, invarMask,    205);
+    SetDeaths(P8, SetTo, selCount,     206);
+    SetDeaths(P8, SetTo, guardCnt,     207);
+    SetDeaths(P8, SetTo, stGuardMask1, 208);
+    SetDeaths(P8, SetTo, stGuardMask2, 209);
+    SetDeaths(P8, SetTo, stSameFidMsk, 210);
+    SetDeaths(P8, SetTo, stLoopCount,  211);
+    SetDeaths(P8, SetTo, stFlingyOk,   212);
+    SetDeaths(P8, SetTo, stKillMask,   213);
+    SetDeaths(P8, SetTo, stTick,       214);
+    SetDeaths(P8, SetTo, stDone,       215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var mSpr = getSpriteId(heroMar);
+        var sel  = countLocalSelected();
+
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (mSpr == 497) {
+            eprintf("\x04Left: \x07Boss Ring (150px / 110px)  \x04|  Right: \x03Vanilla (19 / 52 / 73px)  \x04Sel: {}", sel);
+        } else if (mSpr == 159) {
+            eprintf("\x04Left: \x07Mini Ring (19px All)  \x04|  Right: \x03Vanilla (19 / 52 / 73px)  \x04Sel: {}", sel);
+        } else {
+            eprintf("\x04Left: \x03Vanilla Ring (19 / 52 / 73px)  \x04|  Right: \x03Vanilla  \x04Sel: {}", sel);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Boss Ring 150px\x04   [K] Mini Ring 19px   [L] Reset Ring");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Boss Ring 150px   \x07[K] Mini Ring 19px\x04   [L] Reset Ring");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Boss Ring 150px   [K] Mini Ring 19px   \x07[L] Reset Ring");
+        else                        printAt(10, "\x04[J] Boss Ring 150px   [K] Mini Ring 19px   [L] Reset Ring");
+        setcurpl(cp);
+    }
+    observe();
+}

@@ -1,0 +1,8 @@
+[main]
+input: universal-nuke-designator-base.scx
+output: universal-nuke-designator.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

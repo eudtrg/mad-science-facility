@@ -1,0 +1,697 @@
+// order169-runtime-32layer-elevation: 무대 배치, 다크스웜 생성, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT        = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const UNITS_EDITOR_FLG = 0x661518; // units.dat[53] 에디터 가용 플래그 (다크스웜/인터셉터 임시 스폰용)
+const UNITS_ELEV       = 0x663150; // units.dat[9] 고도 배열 (관측 및 스트레스 원복 확인용)
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀, 그리드 단축키 및 배틀크루저/울트라/탱크 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 좌측: P3 배럭(4층, 832,976 -> 128,175) <-> P12 다크스웜#1(19층, 1008,976 -> 304,175) 위를 P1 배틀크루저가 비행
+// 중앙: P12 다크스웜#1(19층) + P2 고정 배틀크루저(16층, 1064,970 -> 360,169) 교차점에 P1 울트라리스크(1044,978 -> 340,177)
+// 우측: P12 다크스웜#2(19층, 1196,976 -> 492,175) + P2 고정 캐리어(16층, 1176,974 -> 472,173) 교차점에 P1 시즈탱크(1188,978 -> 484,177)
+const CAM_X      = 1024;
+const CAM_Y      = 992;
+
+const REF_RAX_X  = 832;
+const REF_RAX_Y  = 976;
+const SWARM1_X   = 1008;
+const SWARM1_Y   = 976;
+const SWARM2_X   = 1196;
+const SWARM2_Y   = 976;
+const REF_BC_X   = 1064;
+const REF_BC_Y   = 970;
+const REF_CAR_X  = 1176;
+const REF_CAR_Y  = 974;
+
+const HERO_BC_X  = 860;
+const HERO_BC_Y  = 972;
+const HERO_ULT_X = 1044;
+const HERO_ULT_Y = 978;
+const HERO_TNK_X = 1188;
+const HERO_TNK_Y = 978;
+
+var t = 0;
+
+// main.eps에서 참조하는 주연 3기 포인터
+var heroBc    = 0;
+var heroUltra = 0;
+var heroTank  = 0;
+
+// 고정 기준 레이어 대조물 (4층 배럭, 16층 배틀/캐리어, 19층 다크스웜 2기)
+var refRax    = 0;
+var refBc     = 0;
+var refCar    = 0;
+var swarm1    = 0;
+var swarm2    = 0;
+
+// 시연 상태 및 배틀크루저 자동 왕복 제어 (사용자 수동 명령 시 즉시 양보)
+var curMode        = 0;
+var bcAutoGlide    = 1;
+var bcLeg          = 1;
+var bcGoalX        = 0;
+var bcGoalY        = 0;
+var bcInvertStartX = 0;
+var bcInvertMoved  = 0;
+var needGroundHold = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stPhase          = 0;
+var stSubStep        = 0;
+var stWait           = 0;
+var stElevMask       = 0;
+var stGuardMask      = 0;
+var stSweepCount     = 0;
+var stCombatKillMask = 0;
+var stDone           = 0;
+
+var stMar          = 0;
+var stBc           = 0;
+var stTank         = 0;
+var stSub          = 0;
+var stTurretQueued = 0;
+var stLing         = 0;
+var stDeadMar      = 0;
+var stSweepU       = 0;
+var stLayer        = 0;
+var stStep         = 0;
+var stSweepRc      = 0;
+var stAtkMar       = 0;
+var stAtkTgt       = 0;
+var stAtkRc        = 0;
+var stKillU        = 0;
+var stKillRc       = 0;
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function moveUnit(u, tx, ty) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+// 고정 대조 공중 유닛 위치 고정 (16층 기준물, 충돌 제외)
+function pinAirUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    const xy = x + y * 65536;
+    dwwrite(u + 0x10, xy);
+    dwwrite(u + 0x1C, xy);
+    dwwrite(u + 0x2C, x * 256 + 128);
+    dwwrite(u + 0x30, y * 256 + 128);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    dwwrite(u + 0x14C, 0);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFF5BFFFF) | 0x00A00000);
+    bwrite(u + 0x21, 64);
+    bwrite(u + 0x23, 64);
+    bwrite(u + 0x4A, 64);
+    bwrite(u + 0x4B, 64);
+}
+
+// 원판 19층 영구 다크스웜(uid 202) 생성: CreateUnit 경로로 units.dat[9][202]=19 및 수명 0 유지
+function spawnDarkSwarm(x, y) {
+    var origEd = wread(UNITS_EDITOR_FLG + 202 * 2);
+    wwrite(UNITS_EDITOR_FLG + 202 * 2, 0x01CF);
+    const u = spawnPtr(202, P1, x, y);
+    if (u != 0) {
+        if (bread(u + 0x4C) == 0) {
+            boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 16);
+            GiveUnits(1, 202, P1, $L("Location 1"), P12);
+        }
+        dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFFEFFFFF) | 0x00200000);
+    }
+    wwrite(UNITS_EDITOR_FLG + 202 * 2, origEd);
+    return u;
+}
+
+function setAlliesNormal() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally);
+    setcurpl(cp0);
+}
+
+function setP1P2Enemy() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+}
+
+function clearAllUnits() {
+    RemoveUnit(0,   P1);
+    RemoveUnit(5,   P1);
+    RemoveUnit(6,   P1);
+    RemoveUnit(12,  P1);
+    RemoveUnit(37,  P1);
+    RemoveUnit(39,  P1);
+    RemoveUnit(73,  P1);
+    RemoveUnit(12,  P2);
+    RemoveUnit(72,  P2);
+    RemoveUnit(156, P2);
+    RemoveUnit(111, P3);
+    RemoveUnit(202, P1);
+    RemoveUnit(202, P12);
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    setAlliesNormal();
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 1) 기준 레이어 대조물 (4층 배럭 -> 19층 다크스웜 2기 -> 16층 고정 배틀/캐리어)
+    refRax = spawnPtr(111, P3, REF_RAX_X, REF_RAX_Y);
+    if (refRax != 0) {
+        boxLoc($L("Location 1"), REF_RAX_X, REF_RAX_Y, 64);
+        SetInvincibility(Enable, 111, P3, $L("Location 1"));
+    }
+
+    swarm1 = spawnDarkSwarm(SWARM1_X, SWARM1_Y);
+    swarm2 = spawnDarkSwarm(SWARM2_X, SWARM2_Y);
+
+    refBc = spawnPtr(12, P2, REF_BC_X, REF_BC_Y);
+    if (refBc != 0) {
+        boxLoc($L("Location 1"), REF_BC_X, REF_BC_Y, 24);
+        SetInvincibility(Enable, 12, P2, $L("Location 1"));
+        pinAirUnit(refBc, REF_BC_X, REF_BC_Y);
+    }
+
+    refCar = spawnPtr(72, P2, REF_CAR_X, REF_CAR_Y);
+    if (refCar != 0) {
+        boxLoc($L("Location 1"), REF_CAR_X, REF_CAR_Y, 24);
+        SetInvincibility(Enable, 72, P2, $L("Location 1"));
+        pinAirUnit(refCar, REF_CAR_X, REF_CAR_Y);
+    }
+
+    // 2) 플레이어 조작 주연 3기 (P1 적색: 배틀크루저, 울트라리스크, 시즈탱크+포탑)
+    heroBc = spawnPtr(12, P1, HERO_BC_X, HERO_BC_Y);
+    if (heroBc != 0) {
+        bcAutoGlide = 1;
+        bcLeg = 1;
+        moveUnit(heroBc, 964, HERO_BC_Y);
+        bcGoalX = 964;
+        bcGoalY = HERO_BC_Y;
+    }
+
+    heroUltra = spawnPtr(39, P1, HERO_ULT_X, HERO_ULT_Y);
+    holdUnit(heroUltra);
+
+    heroTank = spawnPtr(5, P1, HERO_TNK_X, HERO_TNK_Y);
+    if (heroTank != 0 && wread(heroTank + 0x64) == 6) heroTank = dwread(heroTank + 0x70);
+    holdUnit(heroTank);
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedInvertLayers() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(0, KEY_J) == 1) {
+        curMode = 1;
+        bcAutoGlide = 1;
+        bcLeg = 0;
+        bcGoalX = 0;
+        bcGoalY = 0;
+        bcInvertStartX = (isAlive(heroBc) == 1) ? wread(heroBc + 0x28) : 0;
+        bcInvertMoved = 0;
+        needGroundHold = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedCrossLayers() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(1, KEY_K) == 1) {
+        curMode = 2;
+        bcAutoGlide = 1;
+        bcLeg = 1;
+        bcGoalX = 0;
+        bcGoalY = 0;
+        needGroundHold = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedRestoreVanilla() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (keyPressed(2, KEY_L) == 1) {
+        curMode = 3;
+        bcAutoGlide = 1;
+        bcLeg = 0;
+        bcGoalX = 0;
+        bcGoalY = 0;
+        needGroundHold = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function updateBcGlide() {
+    if (isAlive(heroBc) == 0) return;
+    const ord = bread(heroBc + 0x4D);
+    if (ord == 169) return;
+
+    const bx = wread(heroBc + 0x28);
+    if (curMode == 1 && bcInvertStartX > 0) {
+        const dx = (bx >= bcInvertStartX) ? (bx - bcInvertStartX) : (bcInvertStartX - bx);
+        if (dx >= 24) bcInvertMoved = 1;
+    }
+
+    if (bcAutoGlide == 0) return;
+
+    // 플레이어가 수동 이동/공격/홀드/정찰 명령을 내리면 자동 왕복을 즉시 양보한다.
+    if (ord == 10 || ord == 107 || ord == 152) {
+        bcAutoGlide = 0;
+        return;
+    }
+    if (ord == 6 && bcGoalX != 0 && (wread(heroBc + 0x58) != bcGoalX || wread(heroBc + 0x5A) != bcGoalY)) {
+        bcAutoGlide = 0;
+        return;
+    }
+
+    var wpA = 852;
+    var wpB = 964;
+    if (curMode == 1) {
+        wpA = 824;
+        wpB = 884;
+    } else if (curMode == 2) {
+        wpA = 956;
+        wpB = 992;
+    }
+
+    var tx = (bcLeg == 0) ? wpA : wpB;
+    const dist = (bx >= tx) ? (bx - tx) : (tx - bx);
+
+    if (ord == 2 || ord == 3) {
+        if (dist <= 12) {
+            bcLeg = (bcLeg == 0) ? 1 : 0;
+            tx = (bcLeg == 0) ? wpA : wpB;
+        }
+        moveUnit(heroBc, tx, HERO_BC_Y);
+        bcGoalX = tx;
+        bcGoalY = HERO_BC_Y;
+    } else if (ord == 6 && dist <= 12) {
+        bcLeg = (bcLeg == 0) ? 1 : 0;
+        tx = (bcLeg == 0) ? wpA : wpB;
+        moveUnit(heroBc, tx, HERO_BC_Y);
+        bcGoalX = tx;
+        bcGoalY = HERO_BC_Y;
+    }
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    // 스트레스 0: 엔진 실제 CSprite+0xD 변경 간접 판별(+0x97=0 -> +0x105&1 반전) + 포탑 동반 승강 + 물리 불변
+    if (stPhase == 0) {
+        stWait += 1;
+        if (stWait == 1) {
+            clearAllUnits();
+            heroBc = 0; heroUltra = 0; heroTank = 0;
+            refRax = 0; refBc = 0; refCar = 0; swarm1 = 0; swarm2 = 0;
+        } else if (stWait == 3) {
+            stMar  = spawnPtr(0,  P1, 900,  960);
+            stBc   = spawnPtr(12, P1, 1000, 960);
+            stTank = spawnPtr(5,  P1, 1100, 960);
+            if (stTank != 0 && wread(stTank + 0x64) == 6) stTank = dwread(stTank + 0x70);
+            stSub = (stTank != 0) ? dwread(stTank + 0x70) : 0;
+        } else if (stWait == 5) {
+            T.setUnitElevation(stMar,  24);
+            T.setUnitElevation(stBc,   2);
+            T.setUnitElevation(stTank, 24);
+            if (isAlive(stTank) == 1 && isAlive(stSub) == 1
+                && bread(stTank + 0x4D) == 169 && bread(stSub + 0x4D) == 169
+                && bread(UNITS_ELEV + 5) == 24 && bread(UNITS_ELEV + 6) == 25) {
+                stTurretQueued = 1;
+            }
+        } else if (stWait == 9) {
+            if (stTurretQueued == 1
+                && isAlive(stMar) == 1 && isAlive(stBc) == 1 && isAlive(stTank) == 1 && isAlive(stSub) == 1
+                && bread(stMar + 0x4D) != 169 && bread(stBc + 0x4D) != 169
+                && bread(stTank + 0x4D) != 169 && bread(stSub + 0x4D) == 4
+                && (bread(stTank + 0x4F) & 1) == 0 && (bread(stSub + 0x4F) & 1) == 0
+                && bread(UNITS_ELEV + 0) == 4 && bread(UNITS_ELEV + 12) == 16
+                && bread(UNITS_ELEV + 5) == 4 && bread(UNITS_ELEV + 6) == 4) {
+                stElevMask |= 1;
+            }
+            if ((bread(stMar + 0x105) & 1) == 1
+                && (bread(stBc + 0x105) & 1) == 0
+                && (bread(stTank + 0x105) & 1) == 1) {
+                stElevMask |= 2;
+            }
+            // 더미 3기에만 movementState=0을 주입해 엔진이 실제 CSprite+0xD(<12 vs >=12)를 재판독하게 한다.
+            bwrite(stMar  + 0x97, 0);
+            bwrite(stBc   + 0x97, 0);
+            bwrite(stTank + 0x97, 0);
+        } else if (stWait == 13) {
+            if (isAlive(stMar) == 1 && isAlive(stTank) == 1
+                && (bread(stMar + 0x105) & 1) == 0 && (bread(stTank + 0x105) & 1) == 0) {
+                stElevMask |= 4;
+            }
+            if (isAlive(stBc) == 1 && (bread(stBc + 0x105) & 1) == 1) {
+                stElevMask |= 8;
+            }
+        } else if (stWait == 15) {
+            stPhase = 1;
+            stSubStep = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 1: 크래시 가드 4종 차단 확인 (NULL+포탑 단독, 잠복 저글링, 인터셉터 73, 즉사 마린)
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stSubStep == 0) {
+            if (stWait == 1) {
+                clearAllUnits();
+            } else if (stWait == 3) {
+                stTank = spawnPtr(5, P1, 920, 960);
+                if (stTank != 0 && wread(stTank + 0x64) == 6) stTank = dwread(stTank + 0x70);
+                stSub     = (stTank != 0) ? dwread(stTank + 0x70) : 0;
+                stLing    = spawnPtr(37, P1, 1000, 960);
+                stDeadMar = spawnPtr(0,  P1, 1080, 960);
+            } else if (stWait == 4) {
+                if (T.setUnitElevation(0, 20) == 0 && stSub != 0
+                    && T.setUnitElevation(stSub, 20) == 0 && bread(UNITS_ELEV + 6) == 4) {
+                    stGuardMask |= 1;
+                }
+                KillUnit(0, P1);
+                if (isAlive(stLing) == 1) {
+                    bwrite(stLing + 0x4E, 0);
+                    bwrite(stLing + 0x54, 0);
+                    bwrite(stLing + 0x85, 0);
+                    bwrite(stLing + 0x4D, 116);
+                }
+                var origInterEd = wread(UNITS_EDITOR_FLG + 73 * 2);
+                wwrite(UNITS_EDITOR_FLG + 73 * 2, 0x01CF);
+                const stInter = spawnPtr(73, P1, 1140, 960);
+                wwrite(UNITS_EDITOR_FLG + 73 * 2, origInterEd);
+                if (stInter != 0 && T.setUnitElevation(stInter, 20) == 0 && bread(UNITS_ELEV + 73) == 18) {
+                    stGuardMask |= 4;
+                }
+                RemoveUnit(73, P1);
+                stSubStep = 1;
+                stWait = 0;
+            }
+        } else {
+            if (stWait == 5) {
+                if (isAlive(stDeadMar) == 0 && T.setUnitElevation(stDeadMar, 20) == 0 && bread(UNITS_ELEV + 0) == 4) {
+                    stGuardMask |= 8;
+                }
+            }
+            if ((stGuardMask & 2) == 0 && isAlive(stLing) == 1 && (dwread(stLing + 0xDC) & 0x10) != 0) {
+                if (T.setUnitElevation(stLing, 20) == 0 && bread(stLing + 0x4D) != 169 && bread(UNITS_ELEV + 37) == 4) {
+                    stGuardMask |= 2;
+                }
+            }
+            if (stWait >= 6 && ((stGuardMask & 2) != 0 || stWait >= 36)) {
+                stPhase = 2;
+                stSubStep = 0;
+                stWait = 0;
+            }
+        }
+        return;
+    }
+
+    // 스트레스 2: 0..31 전 32층 순회 (160프레임 진행 -> 150프레임 타이머 재분배 필연 돌파)
+    if (stPhase == 2) {
+        if (stSubStep == 0) {
+            stWait += 1;
+            if (stWait == 1) {
+                clearAllUnits();
+            } else if (stWait == 3) {
+                stSweepU  = spawnPtr(0, P1, 960, 960);
+                stLayer   = 0;
+                stStep    = 0;
+                stSubStep = 1;
+            }
+            return;
+        }
+        if (stLayer >= 32) {
+            stPhase = 3;
+            stSubStep = 0;
+            stWait = 0;
+            return;
+        }
+        if (stStep == 0) {
+            stSweepRc = T.setUnitElevation(stSweepU, stLayer);
+            stStep = 1;
+        } else if (stStep < 4) {
+            stStep += 1;
+        } else {
+            if (stSweepRc == 1 && isAlive(stSweepU) == 1
+                && bread(stSweepU + 0x4D) != 169 && (bread(stSweepU + 0x4F) & 1) == 0
+                && bread(UNITS_ELEV + 0) == 4) {
+                stSweepCount += 1;
+            }
+            stLayer += 1;
+            stStep = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: 공격 중 nobrkcode(+0xDC & 0x2000) 자동 복귀 + 호출 직후 KillUnit 즉사 무크래시 및 DAT 원복
+    if (stPhase == 3) {
+        stWait += 1;
+        if (stSubStep == 0) {
+            if (stWait == 1) {
+                clearAllUnits();
+                setP1P2Enemy();
+            } else if (stWait == 3) {
+                stAtkMar = spawnPtr(0,   P1, 940,  960);
+                stAtkTgt = spawnPtr(156, P2, 1004, 960);
+            } else if (stWait == 4) {
+                attackTarget(stAtkMar, stAtkTgt);
+                stSubStep = 1;
+                stWait = 0;
+            }
+        } else if (stSubStep == 1) {
+            if (isAlive(stAtkTgt) == 1) dwwrite(stAtkTgt + 0x60, 300 * 256);
+            if (isAlive(stAtkMar) == 1) {
+                if ((dwread(stAtkMar + 0xDC) & 0x2000) != 0 || stWait >= 45) {
+                    if ((dwread(stAtkMar + 0xDC) & 0x2000) != 0) stCombatKillMask |= 1;
+                    stAtkRc = T.setUnitElevation(stAtkMar, 22);
+                    stSubStep = 2;
+                    stWait = 0;
+                }
+            }
+        } else if (stSubStep == 2) {
+            if (isAlive(stAtkTgt) == 1) dwwrite(stAtkTgt + 0x60, 300 * 256);
+            if (stWait == 12) {
+                if (stAtkRc == 1 && isAlive(stAtkMar) == 1
+                    && bread(stAtkMar + 0x4D) != 169 && (bread(stAtkMar + 0x4F) & 1) == 0
+                    && bread(UNITS_ELEV + 0) == 4) {
+                    stCombatKillMask |= 2;
+                }
+                clearAllUnits();
+                setAlliesNormal();
+                stSubStep = 3;
+                stWait = 0;
+            }
+        } else if (stSubStep == 3) {
+            if (stWait == 3) {
+                stKillU = spawnPtr(0, P1, 960, 960);
+            } else if (stWait == 4) {
+                stKillRc = T.setUnitElevation(stKillU, 26);
+                KillUnit(0, P1);
+            } else if (stWait == 10) {
+                if (stKillRc == 1 && isAlive(stKillU) == 0
+                    && bread(UNITS_ELEV + 0) == 4 && T.setUnitElevation(stKillU, 10) == 0) {
+                    stCombatKillMask |= 4;
+                }
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    // 고정 16층 기준 공중 대조군 위치 고정
+    pinAirUnit(refBc,  REF_BC_X,  REF_BC_Y);
+    pinAirUnit(refCar, REF_CAR_X, REF_CAR_Y);
+
+    // 주연 배틀크루저의 랜드마크 횡단 비행 유지 (사용자 수동 명령 시 양보)
+    updateBcGlide();
+
+    // Order 169 완료 직후 지상 주연 2기만 홀드 복구 (사용자 수동 이동 명령은 자유 허용)
+    if (needGroundHold == 1) {
+        const uAlive = isAlive(heroUltra);
+        const kAlive = isAlive(heroTank);
+        if (uAlive == 1 && kAlive == 1 && bread(heroUltra + 0x4D) != 169 && bread(heroTank + 0x4D) != 169) {
+            const uOrd = bread(heroUltra + 0x4D);
+            const kOrd = bread(heroTank + 0x4D);
+            if (uOrd == 2 || uOrd == 3) holdUnit(heroUltra);
+            if (kOrd == 2 || kOrd == 3) holdUnit(heroTank);
+            needGroundHold = 0;
+        }
+    }
+}
+
+function observe() {
+    const datRestored = (bread(UNITS_ELEV + 12) == 16 && bread(UNITS_ELEV + 39) == 4
+        && bread(UNITS_ELEV + 5) == 4 && bread(UNITS_ELEV + 6) == 4) ? 1 : 0;
+
+    const bcAlive  = isAlive(heroBc);
+    const ultAlive = isAlive(heroUltra);
+    const tnkAlive = isAlive(heroTank);
+    const tnkSub   = (tnkAlive == 1) ? dwread(heroTank + 0x70) : 0;
+    const subAlive = isAlive(tnkSub);
+
+    const ordersClean = (bcAlive == 1 && ultAlive == 1 && tnkAlive == 1 && subAlive == 1
+        && bread(heroBc + 0x4D) != 169 && (bread(heroBc + 0x4F) & 1) == 0
+        && bread(heroUltra + 0x4D) != 169 && (bread(heroUltra + 0x4F) & 1) == 0
+        && bread(heroTank + 0x4D) != 169 && (bread(heroTank + 0x4F) & 1) == 0
+        && bread(tnkSub + 0x4D) != 169 && (bread(tnkSub + 0x4F) & 1) == 0) ? 1 : 0;
+
+    const physicsClean = (bcAlive == 1 && ultAlive == 1 && tnkAlive == 1
+        && (bread(heroBc + 0x105) & 1) == 0 && bread(heroBc + 0x97) == 7
+        && (dwread(heroBc + 0xDC) & 0x00100004) == 0x00000004
+        && (bread(heroUltra + 0x105) & 1) == 1 && bread(heroUltra + 0x97) != 7
+        && (dwread(heroUltra + 0xDC) & 0x00100004) == 0x00100000
+        && (bread(heroTank + 0x105) & 1) == 1 && bread(heroTank + 0x97) != 7
+        && (dwread(heroTank + 0xDC) & 0x00100004) == 0x00100000) ? 1 : 0;
+
+    var readyMask = 0;
+    if (isAlive(refRax) == 1) readyMask |= 1;
+    if (isAlive(swarm1) == 1) readyMask |= 2;
+    if (isAlive(swarm2) == 1) readyMask |= 4;
+    if (isAlive(refBc)  == 1) readyMask |= 8;
+    if (isAlive(refCar) == 1) readyMask |= 16;
+    if (bcAlive == 1 && ultAlive == 1 && tnkAlive == 1 && subAlive == 1) readyMask |= 32;
+
+    SetDeaths(P8, SetTo, curMode,          200);
+    SetDeaths(P8, SetTo, datRestored,      201);
+    SetDeaths(P8, SetTo, ordersClean,      202);
+    SetDeaths(P8, SetTo, physicsClean,     203);
+    SetDeaths(P8, SetTo, stElevMask,       204);
+    SetDeaths(P8, SetTo, stGuardMask,      205);
+    SetDeaths(P8, SetTo, stSweepCount,     206);
+    SetDeaths(P8, SetTo, stCombatKillMask, 207);
+    SetDeaths(P8, SetTo, t,                208);
+    SetDeaths(P8, SetTo, readyMask,        209);
+    SetDeaths(P8, SetTo, stDone,           210);
+    SetDeaths(P8, SetTo, bcInvertMoved,    211);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (curMode == 1) {
+            eprintf("\x04Layers: \x07Inverted  \x04|  BC \x07L1 (Under)   \x04Ultra \x07L24   \x04Tank \x07L24+25");
+        } else if (curMode == 2) {
+            eprintf("\x04Layers: \x07Cross  \x04|  BC \x07L25 (Over)   \x04Ultra \x07L17   \x04Tank \x07L17+18");
+        } else {
+            eprintf("\x04Layers: \x03Vanilla  \x04|  BC \x03L16   \x04Ultra \x03L4   \x04Tank \x03L4+5   \x04(Swarm L19)");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Invert (L1/L24)\x04   [K] Cross (L25/L17)   [L] Vanilla");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Invert (L1/L24)   \x07[K] Cross (L25/L17)\x04   [L] Vanilla");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Invert (L1/L24)   [K] Cross (L25/L17)   \x07[L] Vanilla");
+        else                        printAt(10, "\x04[J] Invert (L1/L24)   [K] Cross (L25/L17)   [L] Vanilla");
+        setcurpl(cp);
+    }
+    observe();
+}

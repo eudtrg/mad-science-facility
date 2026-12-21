@@ -1,0 +1,8 @@
+[main]
+input: order169-runtime-32layer-elevation-base.scx
+output: order169-runtime-32layer-elevation.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

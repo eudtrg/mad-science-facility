@@ -1,0 +1,147 @@
+// orderqueuecount-unlimited-shift-queue: threshold CUnit+0x84 reset library
+// Unlocks unlimited human Shift-queueing with 0 global DAT writes by resetting
+// CUnit+0x84 (orderQueueCount) to 0 only when it reaches 7, scoped to a small squad.
+
+const CUNIT_BASE            = 0x59CCA8; // CUnit pool start (336B x 1700)
+const CUNIT_END             = 0x6283E8; // CUnit pool end (exclusive)
+const CUNIT_STRIDE          = 336;
+
+const OFF_HP                = 0x08;     // CUnit+0x08 (4B, current HP << 8)
+const OFF_SPRITE            = 0x0C;     // CUnit+0x0C (4B, CSprite pointer)
+const OFF_ORDER             = 0x4D;     // CUnit+0x4D (1B, mainOrderId; 0 = Die)
+const OFF_QUEUE_COUNT       = 0x84;     // CUnit+0x84 (1B, orderQueueCount, RW)
+
+// Reset only when orderQueueCount reaches 7 (keeps 0..6 intact and prevents hitting 8-cap)
+const QUEUE_RESET_THRESHOLD = 7;
+
+// Scope unlimited queueing to a small hero/squad array so the 2,000-slot global
+// order pool stays safely below its 90% (1,800-node) protection watermark.
+const MAX_MANAGED           = 12;
+
+const _managed = EUDArray(MAX_MANAGED);
+var _managedCount = 0;
+var _totalResets  = 0;
+
+function isValidUnitPtr(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    if (bread(u + OFF_ORDER) == 0) return 0;
+    if (dwread(u + OFF_HP) == 0) return 0;
+    if (dwread(u + OFF_SPRITE) == 0) return 0;
+    return 1;
+}
+
+function readQueueCount(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return bread(u + OFF_QUEUE_COUNT);
+}
+
+// Core primitive: resets CUnit+0x84 to 0 only when orderQueueCount >= 7.
+// Avoids redundant writes on idle units and keeps orders.dat[16] highlights untouched.
+function unlockUnitQueueOnce(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + OFF_QUEUE_COUNT) >= QUEUE_RESET_THRESHOLD) {
+        bwrite(u + OFF_QUEUE_COUNT, 0);
+        return 1;
+    }
+    return 0;
+}
+
+// Safe cleanup helper before removing an unmanaged unit that may have reached count 8.
+function clearQueueCount(u) {
+    if (isValidUnitPtr(u) == 0 || dwread(u + OFF_SPRITE) == 0) return 0;
+    if (bread(u + OFF_QUEUE_COUNT) != 0) {
+        bwrite(u + OFF_QUEUE_COUNT, 0);
+    }
+    return 1;
+}
+
+function isManaged(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    for (var i = 0; i < MAX_MANAGED; i++) {
+        if (_managed[i] == u) return 1;
+    }
+    return 0;
+}
+
+// Registers a live hero/squad unit into the 12-slot unlimited-queue registry.
+// Auto-reclaims dead slots, rejects invalid/dead pointers, and enforces MAX_MANAGED.
+function registerUnit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var freeSlot = MAX_MANAGED;
+    for (var i = 0; i < MAX_MANAGED; i++) {
+        const cur = _managed[i];
+        if (cur == u) return 1;
+        if (cur != 0 && isAliveUnit(cur) == 0) {
+            _managed[i] = 0;
+            if (_managedCount > 0) _managedCount -= 1;
+            if (freeSlot == MAX_MANAGED) freeSlot = i;
+        } else if (cur == 0 && freeSlot == MAX_MANAGED) {
+            freeSlot = i;
+        }
+    }
+    if (freeSlot >= MAX_MANAGED) return 0;
+    _managed[freeSlot] = u;
+    _managedCount += 1;
+    return 1;
+}
+
+function unregisterUnit(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    for (var i = 0; i < MAX_MANAGED; i++) {
+        if (_managed[i] == u) {
+            _managed[i] = 0;
+            if (_managedCount > 0) _managedCount -= 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+function clearManagedUnits() {
+    for (var i = 0; i < MAX_MANAGED; i++) {
+        _managed[i] = 0;
+    }
+    _managedCount = 0;
+    return 1;
+}
+
+function getManagedCount() {
+    return _managedCount;
+}
+
+function getTotalResets() {
+    return _totalResets;
+}
+
+function resetTotalResets() {
+    _totalResets = 0;
+    return 1;
+}
+
+// Per-tick updater: prunes dead units and resets CUnit+0x84 >= 7 -> 0 for managed units.
+function tickManagedQueues() {
+    var tickResets = 0;
+    var aliveCount = 0;
+    for (var i = 0; i < MAX_MANAGED; i++) {
+        const u = _managed[i];
+        if (u != 0) {
+            if (isAliveUnit(u) == 0) {
+                _managed[i] = 0;
+            } else {
+                aliveCount += 1;
+                if (unlockUnitQueueOnce(u) == 1) {
+                    tickResets += 1;
+                }
+            }
+        }
+    }
+    _managedCount = aliveCount;
+    _totalResets += tickResets;
+    return tickResets;
+}

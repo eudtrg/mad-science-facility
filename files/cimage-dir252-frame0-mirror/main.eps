@@ -1,0 +1,46 @@
+// 건물 좌우 반전 시연 진입점 (무대 배치, 키 입력, 장면 진행, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 무적 앵커, 경기장 시야, 자원, P1 대 P2 적대 관계를 세운다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // J K L 장면 진행. 이번 프레임에 할 반전 동작 하나와 대상 건물 묶음을 정한다
+    S.stepFrame();
+
+    var req = S.pollAction();
+    var n = S.getBatchCount();
+
+    if (req == S.REQ_SPAWN_SET) {
+        // 본체와 그림자 이미지의 회전 그래픽 표지를 켠 채로 건물을 만들고 같은 트리거에서 끈다
+        for (var i = 0; i < n; i++) {
+            var mImg = S.getMainImage(i);
+            var sImg = S.getShadowImage(i);
+            T.beginTurnsBracket(mImg, sImg);
+            S.spawnBatchUnit(i);
+            T.endTurnsBracket(mImg, sImg);
+        }
+        S.onBatchSpawned();
+    } else if (req == S.REQ_COMMIT_SET) {
+        // 방향 0x00 또는 0xFC를 쓰고 이동 상태 5로 이번 프레임에 본체와 그림자까지 반영한다
+        var dir = S.getTargetDir();
+        for (var j = 0; j < n; j++) {
+            T.commitBuildingMirror(S.getBatchUnit(j), dir);
+        }
+        S.onBatchCommitted();
+    } else if (req == S.REQ_FINISH_SET) {
+        // 다음 프레임 이동 상태를 0으로 돌려 엔진이 정지 건물 상태로 옮기게 한다
+        for (var k = 0; k < n; k++) {
+            T.finishBuildingMirror(S.getBatchUnit(k));
+        }
+        S.onBatchFinished();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,74 @@
+// 컴퓨터 AI 대공 강도표(0x6BB210, u32[228])와 대지 강도표(0x6BB5A0, u32[228])를 런타임 수정·원복한다.
+// 표적 선정 시 공중 AI 공격자는 0x6BB210을, 지상 AI 공격자는 0x6BB5A0을 우선 참조하며
+// 전략 AI의 지역 위협도·방어 병력 소집·퇴각 판단에도 같은 두 표가 쓰인다.
+// 0 대입 시 전략 AI 방어 소집 루프가 무한루프에 빠질 수 있고, 30000 초과는 16비트 지역 위협도 래핑과
+// 32비트 점수 부호 역전을 유발하므로 모든 쓰기를 [1, 30000] 안전 범위로 제한한다.
+
+const AI_AIR_STRENGTH_BASE = 0x6BB210;
+const AI_GROUND_STRENGTH_BASE = 0x6BB5A0;
+const AI_STRENGTH_UNIT_COUNT = 228;
+const AI_STRENGTH_MAX = 30000;
+
+const origSaved = EUDArray(228);
+const origAirStrength = EUDArray(228);
+const origGroundStrength = EUDArray(228);
+
+function isSafeStrength(val) {
+    if (val == 0 || val > AI_STRENGTH_MAX) return 0;
+    return 1;
+}
+
+function backupUnitStrength(uid) {
+    if (uid >= AI_STRENGTH_UNIT_COUNT) return;
+    if (origSaved[uid] != 0) return;
+    origAirStrength[uid] = dwread(AI_AIR_STRENGTH_BASE + uid * 4);
+    origGroundStrength[uid] = dwread(AI_GROUND_STRENGTH_BASE + uid * 4);
+    origSaved[uid] = 1;
+}
+
+// 공중 AI 공격자 기준 표적 우선순위 및 대공 위협도(0x6BB210 + uid * 4)를 설정한다.
+function setAirStrength(uid, val) {
+    if (uid >= AI_STRENGTH_UNIT_COUNT) return 0;
+    if (isSafeStrength(val) == 0) return 0;
+    backupUnitStrength(uid);
+    dwwrite(AI_AIR_STRENGTH_BASE + uid * 4, val);
+    return 1;
+}
+
+// 지상 AI 공격자 기준 표적 우선순위 및 대지 위협도(0x6BB5A0 + uid * 4)를 설정한다.
+function setGroundStrength(uid, val) {
+    if (uid >= AI_STRENGTH_UNIT_COUNT) return 0;
+    if (isSafeStrength(val) == 0) return 0;
+    backupUnitStrength(uid);
+    dwwrite(AI_GROUND_STRENGTH_BASE + uid * 4, val);
+    return 1;
+}
+
+// 대공·대지 강도를 원자적으로 동시 설정한다. 하나라도 범위 밖이면 표를 바꾸지 않고 0을 반환한다.
+function setUnitStrength(uid, airVal, groundVal) {
+    if (uid >= AI_STRENGTH_UNIT_COUNT) return 0;
+    if (isSafeStrength(airVal) == 0 || isSafeStrength(groundVal) == 0) return 0;
+    backupUnitStrength(uid);
+    dwwrite(AI_AIR_STRENGTH_BASE + uid * 4, airVal);
+    dwwrite(AI_GROUND_STRENGTH_BASE + uid * 4, groundVal);
+    return 1;
+}
+
+// 특정 유닛 종류의 대공·대지 강도를 게임 시작 시 백업해 둔 원판 값으로 복원한다.
+function restoreUnitStrength(uid) {
+    if (uid >= AI_STRENGTH_UNIT_COUNT) return 0;
+    if (origSaved[uid] == 0) return 0;
+    dwwrite(AI_AIR_STRENGTH_BASE + uid * 4, origAirStrength[uid]);
+    dwwrite(AI_GROUND_STRENGTH_BASE + uid * 4, origGroundStrength[uid]);
+    return 1;
+}
+
+// 수정한 모든 유닛 종류의 대공·대지 강도를 원판 값으로 일괄 복원한다.
+function restoreAllStrengths() {
+    for (var uid = 0; uid < AI_STRENGTH_UNIT_COUNT; uid++) {
+        if (origSaved[uid] != 0) {
+            dwwrite(AI_AIR_STRENGTH_BASE + uid * 4, origAirStrength[uid]);
+            dwwrite(AI_GROUND_STRENGTH_BASE + uid * 4, origGroundStrength[uid]);
+        }
+    }
+}

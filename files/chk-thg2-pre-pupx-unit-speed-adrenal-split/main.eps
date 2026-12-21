@@ -1,0 +1,31 @@
+// 같은 P1 저글링을 맵 섹션 순서만으로 노발업과 발업+아드레날린으로 가르는 시연 흐름 (무대, HUD는 stage.eps)
+// 빌드할 때 build_thg2_split.py가 THG2 저글링 6기, PUPx 고정, UNIT 저글링 4기를 맵에 넣는다.
+// 맵 코드는 업그레이드나 CUnit 비트를 한 번도 쓰지 않는다. 아래는 읽어서 확인만 한다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 프레임 0: 윗줄(THG2)과 아랫줄(UNIT) 저글링을 x 순서대로 집는다.
+    const found = T.collectPreplacedZerglings(S.thg2Zerg, S.THG2_COUNT, S.unitZerg, S.UNIT_COUNT, S.SPLIT_Y);
+
+    // P1 발업, 아드레날린이 시작 1 최대 1로 잠겼는지 함께 넘기고, 대기 구역과 경기장을 깐다.
+    S.initStage(found, T.isPupxLocked(0));
+}
+
+function beforeTriggerExec() {
+    // [J] 속도 경주, [K] 공속, 버로우, 인스네어, [L] 새 CreateUnit 대조를 진행한다.
+    S.stepFrame();
+
+    // 지금 경기장에 선 두 저글링: 위는 THG2, 아래는 UNIT(3막은 새로 뽑은 저글링)
+    const top = S.activeThg2();
+    const bottom = S.activeUpgraded();
+
+    // 같은 P1인데 위는 비트 0, 아래는 비트 3이고 아래가 더 빠르면 1
+    const pairOk = T.isSplitPair(top, bottom);
+    S.updateSplitMetrics(pairOk, T.getTopSpeed(top), T.getTopSpeed(bottom), T.getUpgradeBitPair(top), T.getUpgradeBitPair(bottom));
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

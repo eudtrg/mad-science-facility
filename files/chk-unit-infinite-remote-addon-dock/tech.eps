@@ -1,0 +1,74 @@
+// CHK UNIT 상호 relation_serial로 맵 로더가 붙여 둔 원격 애드온을 읽는다. 메모리 쓰기는 없다.
+// 링크 준비는 build_remote_addon.py가 한다: 본체와 애드온 레코드가 서로의 serial을 가리키면
+// 로더가 거리, 지형, 소유자를 보지 않고 본체 +0xC0에 애드온을 꽂고 애드온 주인을 본체 주인으로 맞춘다.
+// 런타임 링크는 한 방향이다: 본체 +0xC0 == 애드온, 애드온 +0xC0 == 0.
+
+const FIRST_UNIT = 0x628430; // 활성 유닛 목록 머리, 다음 유닛은 CUnit+0x04
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 맵에 미리 깔린 uid 유닛 가운데 (tx, ty)에서 가로세로 tol 픽셀 안에 있는 첫 유닛, 없으면 0
+function findUnitNear(uid, tx, ty, tol) {
+    var u = dwread(FIRST_UNIT);
+    while (u != 0) {
+        if (wread(u + 0x64) == uid) {
+            const x = wread(u + 0x28);
+            const y = wread(u + 0x2A);
+            if (x + tol >= tx && x <= tx + tol && y + tol >= ty && y <= ty + tol) return u;
+        }
+        u = dwread(u + 0x04);
+    }
+    return 0;
+}
+
+// 본체에 붙은 애드온 (CUnit+0xC0), 없으면 0
+function getDockedAddon(parent) {
+    if (isAlive(parent) == 0) return 0;
+    return dwread(parent + 0xC0);
+}
+
+// 본체가 이 애드온을 붙들고 있고 애드온 쪽 칸은 비어 있으면 1 (거리는 보지 않는다)
+function isRemoteDocked(parent, addon) {
+    if (isAlive(addon) == 0) return 0;
+    if (getDockedAddon(parent) != addon) return 0;
+    if (dwread(addon + 0xC0) != 0) return 0;
+    return 1;
+}
+
+// 소유자 번호 0..11, 죽었거나 없으면 255
+function getUnitOwner(u) {
+    if (isAlive(u) == 0) return 255;
+    return bread(u + 0x4C);
+}
+
+// 핵 사일로 안의 핵탄두 (CUnit+0xD0), 없으면 0
+function getSiloNuke(silo) {
+    if (isAlive(silo) == 0) return 0;
+    return dwread(silo + 0xD0);
+}
+
+// 핵탄두가 들어 있고 장전 완료 플래그(CUnit+0xD4)가 서 있으면 1
+function isSiloArmed(silo) {
+    if (getSiloNuke(silo) == 0) return 0;
+    if (bread(silo + 0xD4) == 0) return 0;
+    return 1;
+}
+
+// 건물이 지금 생산 중인 유닛 (CUnit+0xEC), 없으면 0
+function getTrainingUnit(bldg) {
+    if (isAlive(bldg) == 0) return 0;
+    return dwread(bldg + 0xEC);
+}
+
+// 착지한 건물이면 1 (상태 플래그 CUnit+0xDC bit 1). 로더는 이 비트가 선 건물만 링크한다
+function isGrounded(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x02) == 0) return 0;
+    return 1;
+}

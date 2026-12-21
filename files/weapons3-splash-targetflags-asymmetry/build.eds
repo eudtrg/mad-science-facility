@@ -1,0 +1,8 @@
+[main]
+input: weapons3-splash-targetflags-asymmetry-base.scx
+output: weapons3-splash-targetflags-asymmetry.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

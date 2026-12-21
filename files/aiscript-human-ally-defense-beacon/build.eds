@@ -1,0 +1,8 @@
+[main]
+input: aiscript-human-ally-defense-beacon-base.scx
+output: aiscript-human-ally-defense-beacon.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

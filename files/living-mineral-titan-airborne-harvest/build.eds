@@ -1,0 +1,8 @@
+[main]
+input: living-mineral-titan-airborne-harvest-base.scx
+output: living-mineral-titan-airborne-harvest.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

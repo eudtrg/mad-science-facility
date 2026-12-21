@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-48","table":"orders","index":48,"name":"Building Is Constructed (Protoss)","does":"소환 중인 Protoss 건물. 시간이 다 되면 소환 그림 단계를 차례로 넘기고, 그동안 체력 · 실드를 올림","ends":"마지막 그림 단계가 끝나면 완성되어 기본 오더로 넘어감(units.dat 컴퓨터 · 사람 기본 명령, 구출 가능 · 중립 플레이어는 161 · 162)","runs":"한 번"}

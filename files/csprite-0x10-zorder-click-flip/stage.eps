@@ -1,0 +1,447 @@
+// csprite-0x10-zorder-click-flip: 무대 배치, 키 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (eps_kit: box_loc, spawn, camera, key_edge) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const LOCAL_SEL0 = 0x6284B8; // 로컬 선택 배열 슬롯 0 (1인 HUD 표시 및 관측 전용, 동기 분기 금지)
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준·커스텀(Q=Move, W=Waypoints)·그리드(Q/W/E/R) 단축키와 배틀크루저·캐리어 명령 카드가 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// PAIR_Y=980 -> screen_y=179 (선체 148..222, 그림자 하단 ~245 vs HUD 상단 ~297, 50px+ 여백)
+// 좌측 쌍(체험 A): bcA(896, 980 -> 192, 179), carA(928, 980 -> 224, 179), 겹침점 (184, 180), BC 단독 (160, 175)
+// 우측 쌍(대조 B): bcB(1120, 980 -> 416, 179), carB(1152, 980 -> 448, 179), 겹침점 (408, 180)
+const UID_BC   = 12;   // Terran Battlecruiser (units.dat[9] elevation = 16)
+const UID_CAR  = 72;   // Protoss Carrier      (units.dat[9] elevation = 16)
+const CAM_X    = 1024;
+const CAM_Y    = 992;
+const PAIR_Y   = 980;
+const X_BC_A   = 896;
+const X_CAR_A  = 928;
+const X_BC_B   = 1120;
+const X_CAR_B  = 1152;
+
+var t = 0;
+
+// main.eps에서 참조하는 2쌍 유닛 포인터
+var bcA  = 0;
+var carA = 0;
+var bcB  = 0;
+var carB = 0;
+
+var trashSlot  = 0;
+var resetCount = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick          = 0;
+var stPhase         = 0;
+var stGuardMask     = 0;
+var stReuseCount    = 0;
+var stReuseZeroSeen = 0;
+var stTieMask       = 0;
+
+var sDead   = 0;
+var sRem    = 0;
+var sRound  = 0;
+var sStep   = 0;
+var sLoopA  = 0;
+var sLoopB  = 0;
+var sLoopOk = 0;
+var sTieA   = 0;
+var sTieB   = 0;
+
+// 공중 유닛 정밀 고정 (매 프레임 밀림/이동을 막아 26px 겹침을 유지)
+function pinAirUnit(u, x, y) {
+    if (T.getValidSprite(u) == 0) return;
+    const xy = x + y * 65536;
+    dwwrite(u + 0x10, xy);
+    dwwrite(u + 0x1C, xy);
+    dwwrite(u + 0x2C, x * 256 + 128);
+    dwwrite(u + 0x30, y * 256 + 128);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    dwwrite(u + 0x14C, 0);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) & 0xFF5BFFFF) | 0x00A00000);
+    bwrite(u + 0x21, 64);
+    bwrite(u + 0x23, 64);
+    bwrite(u + 0x4A, 64);
+    bwrite(u + 0x4B, 64);
+}
+
+function nextTrashPos() {
+    const col = trashSlot & 15;
+    const row = trashSlot >> 4;
+    trashSlot += 1;
+    return (64 + col * 48) + (64 + row * 48) * 65536;
+}
+
+// 화면 밖 임시 구역에 스폰해 원소 번호 > 0인 슬롯을 확보 (0 슬롯은 임시 보류 후 일괄 정리)
+function spawnNextNonZero(uid, owner) {
+    for (var i = 0; i < 24; i++) {
+        const pos = nextTrashPos();
+        const sx = pos & 0xFFFF;
+        const sy = pos >> 16;
+        const u = spawnPtr(uid, owner, sx, sy);
+        if (u == 0) return 0;
+        if (T.getSpriteIndex(u) > 0) return u;
+    }
+    return 0;
+}
+
+function placeUnitOnStage(u, uid, owner, tx, ty) {
+    if (T.getValidSprite(u) == 0) return;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), ux, uy, 8);
+    SetInvincibility(Enable, uid, owner, $L("Location 1"));
+    boxLoc($L("Location 2"), tx, ty, 8);
+    MoveUnit(1, uid, owner, $L("Location 1"), $L("Location 2"));
+    pinAirUnit(u, tx, ty);
+}
+
+function clearTrashArea() {
+    setloc($L("Location 1"), 0, 0, 1024, 448);
+    RemoveUnitAt(All, UID_BC,  $L("Location 1"), P1);
+    RemoveUnitAt(All, UID_CAR, $L("Location 1"), P2);
+    trashSlot = 0;
+}
+
+function clearStageUnits() {
+    RemoveUnit(UID_BC,  P1);
+    RemoveUnit(UID_CAR, P2);
+    bcA = 0; carA = 0; bcB = 0; carB = 0;
+}
+
+var _pairBc  = 0;
+var _pairCar = 0;
+
+// 배틀크루저 원소 번호 > 캐리어 원소 번호 > 0인 동고도 쌍을 확보해 무대에 배치
+function spawnOrderedPair(xBc, xCar, y) {
+    var bc  = spawnNextNonZero(UID_BC,  P1);
+    var car = spawnNextNonZero(UID_CAR, P2);
+
+    for (var k = 0; k < 6; k++) {
+        const iBc  = T.getSpriteIndex(bc);
+        const iCar = T.getSpriteIndex(car);
+        if (iBc > iCar && iCar > 0) break;
+
+        const cBc = spawnNextNonZero(UID_BC, P1);
+        if (T.getSpriteIndex(cBc) > iCar && iCar > 0) { bc = cBc; break; }
+        const cCar = spawnNextNonZero(UID_CAR, P2);
+        if (iBc > T.getSpriteIndex(cCar) && T.getSpriteIndex(cCar) > 0) { car = cCar; break; }
+        if (T.getSpriteIndex(cBc) > T.getSpriteIndex(cCar) && T.getSpriteIndex(cCar) > 0) {
+            bc = cBc; car = cCar; break;
+        }
+        bc = cBc; car = cCar;
+    }
+
+    _pairBc  = bc;
+    _pairCar = car;
+    placeUnitOnStage(bc,  UID_BC,  P1, xBc,  y);
+    placeUnitOnStage(car, UID_CAR, P2, xCar, y);
+}
+
+function spawnAllPairs() {
+    trashSlot = 0;
+    spawnOrderedPair(X_BC_A, X_CAR_A, PAIR_Y);
+    bcA = _pairBc; carA = _pairCar;
+
+    spawnOrderedPair(X_BC_B, X_CAR_B, PAIR_Y);
+    bcB = _pairBc; carB = _pairCar;
+
+    clearTrashArea();
+}
+
+function getSelectedCode() {
+    const sel = dwread(LOCAL_SEL0);
+    if (sel == 0) return 0;
+    if (sel == bcA)  return 1;
+    if (sel == carA) return 2;
+    if (sel == bcB)  return 3;
+    if (sel == carB) return 4;
+    return 9;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);
+    setcurpl(cp0);
+
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnAllPairs();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedFlipLeft() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedFlipRight() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function resetPairs() {
+    clearStageUnits();
+    spawnAllPairs();
+    resetCount += 1;
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 1: NULL/사망(KillUnit)/제거(RemoveUnit) 포인터 가드 확인
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            clearStageUnits();
+            sDead = spawnPtr(UID_BC, P1, X_BC_A, PAIR_Y);
+        } else if (stTick == 2) {
+            if (T.demoteZOrder(0) == 0 && T.getSpriteIndex(0) == 0) stGuardMask |= 1;
+            KillUnit(UID_BC, P1);
+        } else if (stTick == 6) {
+            if (T.getValidSprite(sDead) == 0 && T.demoteZOrder(sDead) == 0 && T.getSpriteIndex(sDead) == 0) {
+                stGuardMask |= 2;
+            }
+            sRem = spawnPtr(UID_CAR, P2, X_CAR_A, PAIR_Y);
+        } else if (stTick == 7) {
+            RemoveUnit(UID_CAR, P2);
+        } else if (stTick == 9) {
+            if (T.getValidSprite(sRem) == 0 && T.demoteZOrder(sRem) == 0) stGuardMask |= 4;
+            stPhase = 1;
+            sRound = 0;
+            sStep = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 강등 유닛 10회 연속 제거, 재생성 슬롯 재사용 무크래시 + index=0 잔존 및 폭높이 복원 관측
+    if (stPhase == 1) {
+        if (sRound >= 10) {
+            stPhase = 2;
+            sStep = 0;
+            return;
+        }
+        if (sStep == 0) {
+            sLoopOk = 1;
+            sLoopA = spawnPtr(UID_BC,  P1, X_BC_A,  PAIR_Y);
+            sLoopB = spawnPtr(UID_CAR, P2, X_CAR_A, PAIR_Y);
+            if (T.getValidSprite(sLoopA) == 0 || T.getValidSprite(sLoopB) == 0) sLoopOk = 0;
+            // 반납된 index=0 슬롯 재사용 시 index=0 유지 + width/height(+0x12/+0x13) 자동 복원 확인
+            const spA = T.getValidSprite(sLoopA);
+            if (spA != 0 && T.getSpriteIndex(sLoopA) == 0 && bread(spA + 0x12) > 0 && bread(spA + 0x13) > 0) {
+                stReuseZeroSeen += 1;
+            }
+            const spB = T.getValidSprite(sLoopB);
+            if (spB != 0 && T.getSpriteIndex(sLoopB) == 0 && bread(spB + 0x12) > 0 && bread(spB + 0x13) > 0) {
+                stReuseZeroSeen += 1;
+            }
+            sStep = 1;
+        } else if (sStep == 1) {
+            const okD = T.demoteZOrder(sLoopA);
+            const spA = T.getValidSprite(sLoopA);
+            if (okD != 1 || spA == 0 || dwread(spA + 0x10) != 0) sLoopOk = 0;
+            sStep = 2;
+        } else if (sStep == 2) {
+            // 비강등 캐리어를 먼저 반납하고 강등 배틀크루저(index=0)를 마지막에 반납해 다음 라운드 2번째 슬롯 재사용 유도
+            RemoveUnit(UID_CAR, P2);
+            RemoveUnit(UID_BC,  P1);
+            sStep = 3;
+        } else {
+            if (sLoopOk == 1 && T.getValidSprite(sLoopA) == 0 && T.getValidSprite(sLoopB) == 0) {
+                stReuseCount += 1;
+            }
+            sRound += 1;
+            sStep = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: 겹친 2기 동시 demoteZOrder (index == 0 동률) 무크래시
+    if (stPhase == 2) {
+        sStep += 1;
+        if (sStep == 1) {
+            sTieA = spawnPtr(UID_BC,  P1, X_BC_A,  PAIR_Y);
+            sTieB = spawnPtr(UID_CAR, P2, X_CAR_A, PAIR_Y);
+            pinAirUnit(sTieA, X_BC_A,  PAIR_Y);
+            pinAirUnit(sTieB, X_CAR_A, PAIR_Y);
+        } else if (sStep == 2) {
+            pinAirUnit(sTieA, X_BC_A,  PAIR_Y);
+            pinAirUnit(sTieB, X_CAR_A, PAIR_Y);
+            if (T.demoteZOrder(sTieA) == 1 && T.demoteZOrder(sTieB) == 1) stTieMask |= 1;
+        } else {
+            pinAirUnit(sTieA, X_BC_A,  PAIR_Y);
+            pinAirUnit(sTieB, X_CAR_A, PAIR_Y);
+            if (sStep == 3) {
+                if (T.getSpriteIndex(sTieA) == 0 && T.getSpriteIndex(sTieB) == 0) stTieMask |= 2;
+            }
+            if (sStep == 15) {
+                if (T.getValidSprite(sTieA) != 0 && T.getValidSprite(sTieB) != 0) stTieMask |= 4;
+                stTieMask |= 8;
+                stPhase = 3;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        pinAirUnit(sTieA, X_BC_A,  PAIR_Y);
+        pinAirUnit(sTieB, X_CAR_A, PAIR_Y);
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+    pinAirUnit(bcA,  X_BC_A,  PAIR_Y);
+    pinAirUnit(carA, X_CAR_A, PAIR_Y);
+    pinAirUnit(bcB,  X_BC_B,  PAIR_Y);
+    pinAirUnit(carB, X_CAR_B, PAIR_Y);
+}
+
+function observe() {
+    const iBcA  = T.getSpriteIndex(bcA);
+    const iCarA = T.getSpriteIndex(carA);
+    const iBcB  = T.getSpriteIndex(bcB);
+    const iCarB = T.getSpriteIndex(carB);
+
+    var orderOk = 0;
+    if (iBcA > iCarA && iCarA > 0) orderOk |= 1;
+    if (iBcB > iCarB && iCarB > 0) orderOk |= 2;
+    if (T.getValidSprite(bcA) != 0 && T.getValidSprite(carA) != 0
+        && wread(bcA + 0x28) == X_BC_A && wread(bcA + 0x2A) == PAIR_Y
+        && wread(carA + 0x28) == X_CAR_A && wread(carA + 0x2A) == PAIR_Y) {
+        orderOk |= 4;
+    }
+    if (T.getValidSprite(bcB) != 0 && T.getValidSprite(carB) != 0
+        && wread(bcB + 0x28) == X_BC_B && wread(bcB + 0x2A) == PAIR_Y
+        && wread(carB + 0x28) == X_CAR_B && wread(carB + 0x2A) == PAIR_Y) {
+        orderOk |= 8;
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, getSelectedCode(), 201);
+    SetDeaths(P8, SetTo, iBcA, 202);
+    SetDeaths(P8, SetTo, iCarA, 203);
+    SetDeaths(P8, SetTo, iBcB, 204);
+    SetDeaths(P8, SetTo, iCarB, 205);
+    SetDeaths(P8, SetTo, orderOk, 206);
+    SetDeaths(P8, SetTo, resetCount, 207);
+    SetDeaths(P8, SetTo, stGuardMask, 208);
+    SetDeaths(P8, SetTo, stReuseCount, 209);
+    SetDeaths(P8, SetTo, stTieMask, 210);
+    SetDeaths(P8, SetTo, stReuseZeroSeen, 211);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const leftFlip  = (T.getValidSprite(bcA) != 0 && T.getSpriteIndex(bcA) == 0) ? 1 : 0;
+        const rightFlip = (T.getValidSprite(bcB) != 0 && T.getSpriteIndex(bcB) == 0) ? 1 : 0;
+        const sel = getSelectedCode();
+        const isBc  = (sel == 1 || sel == 3) ? 1 : 0;
+        const isCar = (sel == 2 || sel == 4) ? 1 : 0;
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (leftFlip == 0 && rightFlip == 0) {
+            if (isBc == 1)       eprintf("\x04Left: \x03Battlecruiser Front  \x04|  Selected: \x07Battlecruiser");
+            else if (isCar == 1) eprintf("\x04Left: \x03Battlecruiser Front  \x04|  Selected: \x07Carrier");
+            else                 eprintf("\x04Left: \x03Battlecruiser Front  \x04|  Selected: \x04None");
+        } else if (leftFlip == 1 && rightFlip == 0) {
+            if (isBc == 1)       eprintf("\x04Left: \x07Carrier Front  \x04|  Selected: \x03Battlecruiser");
+            else if (isCar == 1) eprintf("\x04Left: \x07Carrier Front  \x04|  Selected: \x07Carrier");
+            else                 eprintf("\x04Left: \x07Carrier Front  \x04|  Selected: \x04None");
+        } else if (leftFlip == 0 && rightFlip == 1) {
+            if (isBc == 1)       eprintf("\x04Right: \x07Carrier Front  \x04|  Selected: \x03Battlecruiser");
+            else if (isCar == 1) eprintf("\x04Right: \x07Carrier Front  \x04|  Selected: \x07Carrier");
+            else                 eprintf("\x04Right: \x07Carrier Front  \x04|  Selected: \x04None");
+        } else {
+            if (isBc == 1)       eprintf("\x04Both: \x07Carrier Front  \x04|  Selected: \x03Battlecruiser");
+            else if (isCar == 1) eprintf("\x04Both: \x07Carrier Front  \x04|  Selected: \x07Carrier");
+            else                 eprintf("\x04Both: \x07Carrier Front  \x04|  Selected: \x04None");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Flip Left\x04   [K] Flip Right   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Flip Left   \x07[K] Flip Right\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Flip Left   [K] Flip Right   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Flip Left   [K] Flip Right   [L] Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

@@ -1,0 +1,657 @@
+// chk-unit-infinite-remote-addon-dock 시연 무대: 보급, 시야, CHK 건물 바인딩, J K L 장면, 키 입력, 추가 점검, 관측, HUD
+// 원격 링크는 맵 로더가 이미 만들어 두었다. 여기서는 소유권 이관, 이륙, 파괴로 링크를 흔들고 결과를 기록한다.
+// 장면 진행은 소유자, 링크 같은 동기 상태로 판정하고, 키 입력만 1인 체험 전용이다.
+import tech as T;
+
+const VK_ARRAY = 0x596A18; // 로컬 키 상태 (1인 체험 키 감지 전용)
+const L_WORK = $L("Location 1");
+
+const UID_TANK = 5;
+const UID_TANK_SIEGE = 30;
+const UID_NUKE = 14;
+const UID_REVEALER = 101;
+const UID_CC = 106;
+const UID_COMSAT = 107;
+const UID_SILO = 108;
+const UID_DEPOT = 109;
+const UID_FACTORY = 113;
+const UID_STARPORT = 114;
+const UID_CONTROL_TOWER = 115;
+const UID_SCIENCE_FACILITY = 116;
+const UID_COVERT_OPS = 117;
+const UID_PHYSICS_LAB = 118;
+const UID_MACHINE_SHOP = 120;
+
+const ORDER_LIFTOFF = 72;
+const ORDER_NUKE_WAIT = 124;
+const SEC_ORDER_TRAIN = 38;
+const OWNER_NEUTRAL = 11;
+
+const FIND_TOL = 48;
+const FAST_BUILD = 2;       // 시연 길이 맞춤: 생산 중인 유닛의 남은 시간
+const TANK_HP = 38400;      // 시즈 탱크 최대 체력 150 x 256
+
+const CAM_X = 1024;
+const CAM1_Y = 512;
+const CAM2_Y = 1040;
+const CAM3_Y = 1552;
+
+const ACT_LEAD = 24;        // 장면 진입 뒤 첫 동작까지
+const ACT2_GAP = 30;        // CC #1 이관 뒤 CC #2 이관까지
+const ACT3_GAP = 36;        // 이륙 뒤 애드온 파괴까지
+const ARM_WAIT_LIMIT = 240; // 사일로 장전 대기 상한
+const CONFIRM_LIMIT = 48;   // 동작 뒤 결과 확인 상한
+
+// 추가 점검용 대각선 원판 6쌍 (좌상단 본체, 우하단 애드온)과 음성 대조군 4쌍
+const DIAG_PAIRS = 6;
+const NEG_PAIRS = 4;
+const DIAG_CC_COMSAT = 0;
+const DIAG_CC_SILO = 1;
+const DIAG_STARPORT_TOWER = 3;
+const DIAG_SCI_COVERT = 4;
+const DIAG_SCI_PHYSICS = 5;
+const NEG_LIFTED = 3;
+const diagParents = EUDArray(6);
+const diagAddons = EUDArray(6);
+const negParents = EUDArray(4);
+const negAddons = EUDArray(4);
+
+// 시연 건물 (CHK가 깔아 둔 것을 찾아 쓴다)
+var fac1 = 0;
+var shop1 = 0;
+var cc2a = 0;
+var comsat2 = 0;
+var cc2b = 0;
+var silo2 = 0;
+var fac3A = 0;
+var shop3A = 0;
+var fac3B = 0;
+var shop3B = 0;
+var diagSilo = 0;
+
+// 진행
+var t = 0;
+var phase = 0;
+
+// 1막
+var act1Docked = 0;
+var act1DockLive = 0;
+var act1TankCount = 0;
+var act1Trainee = 0;
+
+// 2막
+var act2Step = 0;           // 0 대기, 1 CC #1 이관 전, 2 CC #2 이관 전, 3 사일로 확인, 4 끝
+var act2Timer = 0;
+var act2ComsatHijacked = 0;
+var act2SiloArmedBefore = 0;
+var act2SiloOwnerAfter = 0;
+var act2NukeOwnerAfter = 0;
+var act2NukeReadyAfter = 0;
+var act2Done = 0;
+var act2CcOwner = 0;
+var act2ComsatOwner = 0;
+var act2SiloOwner = 0;
+var act2NukeOwner = 0;
+var act2SiloArmed = 0;
+
+// 3막
+var act3Step = 0;           // 0 대기, 1 이륙 전, 2 파괴 전, 3 파괴 확인, 4 끝
+var act3Timer = 0;
+var act3LiftoffUnlinked = 0;
+var act3KillUnlinked = 0;
+var act3Done = 0;
+
+// 프레임 0 로더 스냅샷
+var diagDockedCount = 0;
+var negDropCount = 0;
+var crossOwnerSynced = 0;
+
+// 추가 점검
+var stressOn = 0;
+var stressStarted = 0;
+var stStep = 0;
+var stTimer = 0;
+var stArmedBefore = 0;
+var stCovertOk = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stressDiagNukeOwner = 0;
+
+// 키 표시
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+const keyPrev = EUDArray(4);
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_WORK, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function placeDepotP1(x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, x, y, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+}
+
+function reveal(x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+}
+
+// (x, y) 둘레 좁은 상자 안의 CC 1기만 넘긴다. 애드온은 거리와 상관없이 엔진이 같이 넘긴다
+function giveCcTo(x, y, toP2) {
+    boxLoc(L_WORK, x, y, 32);
+    if (toP2 == 1) {
+        GiveUnits(1, UID_CC, P1, L_WORK, P2);
+    } else {
+        GiveUnits(1, UID_CC, P2, L_WORK, P1);
+    }
+}
+
+function liftOff(u) {
+    if (T.isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_LIFTOFF);
+}
+
+function bindPair(parents, addons, i, puid, px, py, auid, ax, ay) {
+    const P = EUDArray.cast(parents);
+    const A = EUDArray.cast(addons);
+    P[i] = T.findUnitNear(puid, px, py, FIND_TOL);
+    A[i] = T.findUnitNear(auid, ax, ay, FIND_TOL);
+}
+
+function countDiagDocked() {
+    var n = 0;
+    for (var i = 0; i < DIAG_PAIRS; i++) {
+        if (T.isRemoteDocked(diagParents[i], diagAddons[i]) == 1) n += 1;
+    }
+    return n;
+}
+
+function countNegDropped() {
+    var n = 0;
+    for (var i = 0; i < NEG_PAIRS; i++) {
+        const p = negParents[i];
+        if (T.isAlive(p) == 1 && T.getDockedAddon(p) == 0) n += 1;
+    }
+    return n;
+}
+
+// --- 핵 사일로 장전 (원판 Order 124 + 보조 오더 38, 전역 DAT 무수정) ---
+
+function startSiloArm(s) {
+    if (T.isAlive(s) == 0) return;
+    wwrite(s + 0x98, UID_NUKE);
+    bwrite(s + 0xA4, 0);
+    bwrite(s + 0xE2, 0);
+    bwrite(s + 0xA6, SEC_ORDER_TRAIN);
+    bwrite(s + 0x4D, ORDER_NUKE_WAIT);
+    bwrite(s + 0x4E, 0);
+}
+
+// 사일로가 생산 중인 핵탄두를 받아 든 뒤에만 그 인스턴스의 남은 시간을 줄인다
+function tickSiloArm(s) {
+    if (T.isSiloArmed(s) == 1) return;
+    const nuke = T.getTrainingUnit(s);
+    if (nuke == 0) return;
+    if (wread(nuke + 0x64) != UID_NUKE) return;
+    if (T.getSiloNuke(s) != nuke && bread(s + 0x4E) != 1) return;
+    if (wread(nuke + 0xAC) > FAST_BUILD) wwrite(nuke + 0xAC, FAST_BUILD);
+}
+
+// --- 무대 ---
+
+function initStage() {
+    SetResources(P1, SetTo, 5000, OreAndGas);
+
+    // 화면 밖 무적 보급고: P1 4기, P2 1기 (P2가 빈손이 되지 않게)
+    placeDepotP1(640, 64);
+    placeDepotP1(736, 64);
+    placeDepotP1(640, 128);
+    placeDepotP1(736, 128);
+    boxLoc(L_WORK, 1536, 64, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P2);
+    boxLoc(L_WORK, 1536, 64, 64);
+    SetInvincibility(Enable, UID_DEPOT, P2, L_WORK);
+
+    // 1~3막 양쪽 강변 시야
+    reveal(832, 480);
+    reveal(1216, 480);
+    reveal(832, 976);
+    reveal(1216, 976);
+    reveal(832, 1488);
+    reveal(1216, 1488);
+
+    // P1과 P2 서로 적
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // CHK가 깔아 둔 건물 30기
+    fac1 = T.findUnitNear(UID_FACTORY, 832, 464, FIND_TOL);
+    shop1 = T.findUnitNear(UID_MACHINE_SHOP, 1216, 480, FIND_TOL);
+    cc2a = T.findUnitNear(UID_CC, 832, 912, FIND_TOL);
+    comsat2 = T.findUnitNear(UID_COMSAT, 1216, 928, FIND_TOL);
+    cc2b = T.findUnitNear(UID_CC, 832, 1040, FIND_TOL);
+    silo2 = T.findUnitNear(UID_SILO, 1216, 1056, FIND_TOL);
+    fac3A = T.findUnitNear(UID_FACTORY, 832, 1424, FIND_TOL);
+    shop3A = T.findUnitNear(UID_MACHINE_SHOP, 1216, 1440, FIND_TOL);
+    fac3B = T.findUnitNear(UID_FACTORY, 832, 1552, FIND_TOL);
+    shop3B = T.findUnitNear(UID_MACHINE_SHOP, 1216, 1568, FIND_TOL);
+
+    bindPair(diagParents, diagAddons, 0, UID_CC, 128, 112, UID_COMSAT, 1920, 1920);
+    bindPair(diagParents, diagAddons, 1, UID_CC, 288, 112, UID_SILO, 1824, 1920);
+    bindPair(diagParents, diagAddons, 2, UID_FACTORY, 448, 112, UID_MACHINE_SHOP, 1728, 1920);
+    bindPair(diagParents, diagAddons, 3, UID_STARPORT, 128, 240, UID_CONTROL_TOWER, 1920, 1824);
+    bindPair(diagParents, diagAddons, 4, UID_SCIENCE_FACILITY, 288, 240, UID_COVERT_OPS, 1824, 1824);
+    bindPair(diagParents, diagAddons, 5, UID_SCIENCE_FACILITY, 448, 240, UID_PHYSICS_LAB, 1728, 1824);
+    diagSilo = diagAddons[DIAG_CC_SILO];
+
+    bindPair(negParents, negAddons, 0, UID_FACTORY, 128, 1776, UID_MACHINE_SHOP, 1920, 128);
+    bindPair(negParents, negAddons, 1, UID_FACTORY, 288, 1776, UID_MACHINE_SHOP, 1824, 128);
+    bindPair(negParents, negAddons, 2, UID_FACTORY, 448, 1776, UID_COMSAT, 1728, 128);
+    bindPair(negParents, negAddons, 3, UID_FACTORY, 128, 1904, UID_MACHINE_SHOP, 1632, 128);
+
+    // 2막과 추가 점검에 쓸 원격 사일로 장전
+    startSiloArm(silo2);
+    startSiloArm(diagSilo);
+
+    phase = 1;
+    lookAt(CAM_X, CAM1_Y);
+    keyFlashSlot = 0;
+    keyFlashTimer = 24;
+}
+
+function recordLoaderSnapshot(act1, diag, neg, cross) {
+    act1Docked = act1;
+    act1DockLive = act1;
+    diagDockedCount = diag;
+    negDropCount = neg;
+    crossOwnerSynced = cross;
+}
+
+// --- 장면 J, K, L ---
+
+function startAct1() {
+    phase = 1;
+    lookAt(CAM_X, CAM1_Y);
+}
+
+function toggleAct2Owner() {
+    if (act2CcOwner == 1) {
+        giveCcTo(832, 912, 0);
+        giveCcTo(832, 1040, 0);
+        act2CcOwner = 0;
+    } else {
+        giveCcTo(832, 912, 1);
+        giveCcTo(832, 1040, 1);
+        act2CcOwner = 1;
+    }
+}
+
+function startAct2() {
+    phase = 2;
+    lookAt(CAM_X, CAM2_Y);
+    if (act2Step == 0) {
+        act2Step = 1;
+        act2Timer = 0;
+    } else if (act2Step == 4) {
+        toggleAct2Owner();
+    }
+}
+
+function startAct3() {
+    phase = 3;
+    lookAt(CAM_X, CAM3_Y);
+    if (act3Step == 0) {
+        act3Step = 1;
+        act3Timer = 0;
+    }
+}
+
+function isFinishedTank(u) {
+    if (T.isAlive(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid != UID_TANK && uid != UID_TANK_SIEGE) return 0;
+    if ((dwread(u + 0xDC) & 1) == 0) return 0;
+    return 1;
+}
+
+// 생산 중인 시즈 탱크 1대의 남은 시간을 줄이고, 남은 체력도 그 프레임 수에 나눠 채우게 한다
+function speedTankBuild(u) {
+    if (wread(u + 0xAC) <= FAST_BUILD) return;
+    wwrite(u + 0xAC, FAST_BUILD);
+    const hp = dwread(u + 0x08);
+    if (hp < TANK_HP) wwrite(u + 0xA8, (TANK_HP - hp) / FAST_BUILD);
+}
+
+// 1막: 공허 건너 머신샵 링크와 서쪽 팩토리가 생산 중인 유닛
+function syncAct1(docked, trainee) {
+    act1DockLive = docked;
+    if (act1Trainee != 0 && trainee != act1Trainee) {
+        if (isFinishedTank(act1Trainee) == 1) act1TankCount += 1;
+        act1Trainee = 0;
+    }
+    if (trainee != 0) {
+        if (wread(trainee + 0x64) == UID_TANK) {
+            act1Trainee = trainee;
+            speedTankBuild(trainee);
+        }
+    }
+}
+
+// 2막: 서쪽 CC만 넘기고 동쪽 섬 컴샛, 사일로, 사일로 안 핵탄두의 주인을 본다
+function syncAct2(comsatOwner, siloOwner, nukeOwner, siloArmed) {
+    act2ComsatOwner = comsatOwner;
+    act2SiloOwner = siloOwner;
+    act2NukeOwner = nukeOwner;
+    act2SiloArmed = siloArmed;
+    if (act2Step <= 2) act2SiloArmedBefore = siloArmed;
+    if (act2Step == 0 || act2Step == 4) return;
+
+    act2Timer += 1;
+    if (act2Step == 1) {
+        if (act2Timer < ACT_LEAD) return;
+        giveCcTo(832, 912, 1);
+        act2Step = 2;
+        act2Timer = 0;
+    } else if (act2Step == 2) {
+        if (comsatOwner == 1) act2ComsatHijacked = 1;
+        if (act2Timer < ACT2_GAP) return;
+        if (siloArmed == 0 && act2Timer < ACT2_GAP + ARM_WAIT_LIMIT) return;
+        giveCcTo(832, 1040, 1);
+        act2CcOwner = 1;
+        act2Step = 3;
+        act2Timer = 0;
+    } else if (act2Step == 3) {
+        if (comsatOwner == 1) act2ComsatHijacked = 1;
+        if (siloOwner != 1 && act2Timer < CONFIRM_LIMIT) return;
+        act2SiloOwnerAfter = siloOwner + 1;
+        act2NukeOwnerAfter = nukeOwner + 1;
+        act2NukeReadyAfter = siloArmed;
+        act2Done = 1;
+        act2Step = 4;
+    }
+}
+
+// 3막: 서쪽 팩토리 이륙, 동쪽 섬 머신샵 파괴 뒤 링크
+function syncAct3(liftAddon, liftShopOwner, killAddon, killFacAlive) {
+    if (act3Step == 0 || act3Step == 4) return;
+
+    act3Timer += 1;
+    if (act3Step >= 2) {
+        if (liftAddon == 0 && liftShopOwner == OWNER_NEUTRAL) act3LiftoffUnlinked = 1;
+    }
+    if (act3Step == 1) {
+        if (act3Timer < ACT_LEAD) return;
+        liftOff(fac3A);
+        act3Step = 2;
+        act3Timer = 0;
+    } else if (act3Step == 2) {
+        if (act3Timer < ACT3_GAP) return;
+        boxLoc(L_WORK, 1216, 1568, 48);
+        KillUnitAt(1, UID_MACHINE_SHOP, L_WORK, P1);
+        act3Step = 3;
+        act3Timer = 0;
+    } else if (act3Step == 3) {
+        if (killAddon == 0 && killFacAlive == 1) act3KillUnlinked = 1;
+        if (act3KillUnlinked == 0 && act3Timer < CONFIRM_LIMIT) return;
+        act3Done = 1;
+        act3Step = 4;
+    }
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStress(n) {
+    stStep = n;
+    stTimer = 0;
+}
+
+function tickStress() {
+    stTimer += 1;
+    if (stStep == 0) {
+        // 1: 대각선 6쌍 링크 + CHK P2 컨트롤 타워의 P1 동기화, 2: 대조군 4쌍 무음 탈락 + 이륙 대조군 공중
+        if (countDiagDocked() == DIAG_PAIRS && T.getUnitOwner(diagAddons[DIAG_STARPORT_TOWER]) == 0) stressMask = stressMask | 1;
+        if (countNegDropped() == NEG_PAIRS && T.isGrounded(negParents[NEG_LIFTED]) == 0) stressMask = stressMask | 2;
+        nextStress(1);
+    } else if (stStep == 1) {
+        // 4: 2,545px CC만 P2로, 우하단 컴샛이 따라오고 링크 유지
+        giveCcTo(128, 112, 1);
+        nextStress(2);
+    } else if (stStep == 2) {
+        const comsat = diagAddons[DIAG_CC_COMSAT];
+        if (T.getUnitOwner(comsat) == 1 && T.isRemoteDocked(diagParents[DIAG_CC_COMSAT], comsat) == 1) {
+            stressMask = stressMask | 4;
+            nextStress(3);
+        } else if (stTimer > CONFIRM_LIMIT) {
+            nextStress(3);
+        }
+    } else if (stStep == 3) {
+        // 8: 장전 사일로가 붙은 2,372px CC만 P2로
+        if (T.isSiloArmed(diagSilo) == 0 && stTimer <= ARM_WAIT_LIMIT) return;
+        stArmedBefore = T.isSiloArmed(diagSilo);
+        giveCcTo(288, 112, 1);
+        nextStress(4);
+    } else if (stStep == 4) {
+        const nuke = T.getSiloNuke(diagSilo);
+        if (T.getUnitOwner(diagSilo) == 1 && nuke != 0 && T.isSiloArmed(diagSilo) == 1) {
+            if (stArmedBefore == 1) stressMask = stressMask | 8;
+            stressDiagNukeOwner = T.getUnitOwner(nuke) + 1;
+            nextStress(5);
+        } else if (stTimer > CONFIRM_LIMIT) {
+            nextStress(5);
+        }
+    } else if (stStep == 5) {
+        // 16: 2,392px 스타포트 이륙, 우하단 컨트롤 타워 중립
+        liftOff(diagParents[DIAG_STARPORT_TOWER]);
+        nextStress(6);
+    } else if (stStep == 6) {
+        if (T.getDockedAddon(diagParents[DIAG_STARPORT_TOWER]) == 0 && T.getUnitOwner(diagAddons[DIAG_STARPORT_TOWER]) == OWNER_NEUTRAL) {
+            stressMask = stressMask | 16;
+            nextStress(7);
+        } else if (stTimer > CONFIRM_LIMIT) {
+            nextStress(7);
+        }
+    } else if (stStep == 7) {
+        // 32: 우하단 코버트 옵스 파괴 -> 좌상단 본체 링크 해제, 좌상단 본체 파괴 -> 우하단 피직스 랩 중립
+        boxLoc(L_WORK, 1824, 1824, 48);
+        KillUnitAt(1, UID_COVERT_OPS, L_WORK, P1);
+        nextStress(8);
+    } else if (stStep == 8) {
+        const sci = diagParents[DIAG_SCI_COVERT];
+        if (T.isAlive(sci) == 1 && T.getDockedAddon(sci) == 0) {
+            stCovertOk = 1;
+            nextStress(9);
+        } else if (stTimer > CONFIRM_LIMIT) {
+            nextStress(9);
+        }
+    } else if (stStep == 9) {
+        boxLoc(L_WORK, 448, 240, 48);
+        KillUnitAt(1, UID_SCIENCE_FACILITY, L_WORK, P1);
+        nextStress(10);
+    } else if (stStep == 10) {
+        if (T.getUnitOwner(diagAddons[DIAG_SCI_PHYSICS]) == OWNER_NEUTRAL) {
+            if (stCovertOk == 1) stressMask = stressMask | 32;
+            nextStress(11);
+        } else if (stTimer > CONFIRM_LIMIT) {
+            nextStress(11);
+        }
+    } else if (stStep == 11) {
+        stressDone = 1;
+        nextStress(12);
+    }
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) res = 1;
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+// F12: 추가 점검은 한 번만 돈다. 다시 누르면 결과 화면만 다시 켠다
+function pollStressKey() {
+    if (keyPressed(3, 0x7B) == 0) return;
+    stressOn = 1;
+    SetDeaths(P8, SetTo, 1, 219);
+    if (stressStarted == 1) return;
+    stressStarted = 1;
+    stressMask = 0;
+    stressDone = 0;
+    stressDiagNukeOwner = 0;
+    stCovertOk = 0;
+    nextStress(0);
+}
+
+function pollKeys() {
+    const kJ = keyPressed(0, 0x4A);
+    const kK = keyPressed(1, 0x4B);
+    const kL = keyPressed(2, 0x4C);
+    if (kJ == 1) {
+        stopStress();
+        startAct1();
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        startAct2();
+        flashKey(1);
+    } else if (kL == 1) {
+        stopStress();
+        startAct3();
+        flashKey(2);
+    }
+}
+
+function stepFrame() {
+    t += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollKeys();
+    pollStressKey();
+    tickSiloArm(silo2);
+    tickSiloArm(diagSilo);
+    if (stressStarted == 1 && stressDone == 0) tickStress();
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, act1Docked, 202);
+    SetDeaths(P8, SetTo, act1TankCount, 203);
+    SetDeaths(P8, SetTo, act2ComsatHijacked, 204);
+    SetDeaths(P8, SetTo, act2SiloArmedBefore, 205);
+    SetDeaths(P8, SetTo, act2SiloOwnerAfter, 206);
+    SetDeaths(P8, SetTo, act2NukeOwnerAfter, 207);
+    SetDeaths(P8, SetTo, act2NukeReadyAfter, 208);
+    SetDeaths(P8, SetTo, act2Done, 209);
+    SetDeaths(P8, SetTo, act3LiftoffUnlinked, 210);
+    SetDeaths(P8, SetTo, act3KillUnlinked, 211);
+    SetDeaths(P8, SetTo, act3Done, 212);
+    SetDeaths(P8, SetTo, diagDockedCount, 213);
+    SetDeaths(P8, SetTo, negDropCount, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDiagNukeOwner, 217);
+    SetDeaths(P8, SetTo, crossOwnerSynced, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+// --- HUD (하단 3줄) ---
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Remote Machine Shop] \x04West Factory and East Machine Shop, \x07384px \x04of Space Apart");
+    if (act1DockLive == 0) {
+        printAt(9, "\x04Docked Across Chasm: \x07NO  \x04Siege Tanks: \x07{}", act1TankCount);
+    } else if (act1Trainee != 0) {
+        printAt(9, "\x04Docked Across Chasm: \x07YES  \x04Siege Tanks: \x07{}  \x04Training: \x07Siege Tank", act1TankCount);
+    } else {
+        printAt(9, "\x04Docked Across Chasm: \x07YES  \x04Siege Tanks: \x07{}  \x04Select the West Factory", act1TankCount);
+    }
+}
+
+function drawAct2() {
+    if (act2Done == 0) {
+        printAt(8, "\x03[2/3 Remote Hijack] \x04Only the West Command Centers Go to \x07P2");
+    } else {
+        printAt(8, "\x03[2/3 Remote Hijack] \x04East Island Addons Followed  \x07[K] \x04Swap Owner Again");
+    }
+    if (act2SiloArmed == 1) {
+        printAt(9, "\x04Remote Comsat: \x07P{}  \x04Remote Silo: \x07P{} \x04| Warhead: \x07P{}", act2ComsatOwner + 1, act2SiloOwner + 1, act2NukeOwner + 1);
+    } else {
+        printAt(9, "\x04Remote Comsat: \x07P{}  \x04Remote Silo: \x07P{} \x04| Warhead: \x07Loading", act2ComsatOwner + 1, act2SiloOwner + 1);
+    }
+}
+
+function drawAct3() {
+    printAt(8, "\x03[3/3 Kill-Switch] \x04Lift the West Factory, Destroy the East Machine Shop");
+    if (act3LiftoffUnlinked == 1 && act3KillUnlinked == 1) {
+        printAt(9, "\x04Lift-Off: \x07Detached (Neutral)  \x04Shop Destroyed: \x07Siege Tank Locked");
+    } else if (act3LiftoffUnlinked == 1) {
+        printAt(9, "\x04Lift-Off: \x07Detached (Neutral)  \x04Shop Destroyed: \x07Waiting");
+    } else if (act3KillUnlinked == 1) {
+        printAt(9, "\x04Lift-Off: \x07Waiting  \x04Shop Destroyed: \x07Siege Tank Locked");
+    } else {
+        printAt(9, "\x04Lift-Off: \x07Waiting  \x04Shop Destroyed: \x07Waiting");
+    }
+}
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Remote Tank   \x04[K] Remote Hijack   \x04[L] Kill-Switch");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Remote Tank   \x07[K] Remote Hijack   \x04[L] Kill-Switch");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Remote Tank   \x04[K] Remote Hijack   \x07[L] Kill-Switch");
+    } else {
+        printAt(10, "\x04[J] Remote Tank   [K] Remote Hijack   [L] Kill-Switch");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

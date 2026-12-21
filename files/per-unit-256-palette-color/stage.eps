@@ -1,0 +1,425 @@
+// per-unit-256-palette-color: 무대 스폰, 시야 공유, HUD, P8 관측, 2창 동기 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT     = 0x628438;
+const TECH_SC_AVAIL = 0x58CE24;
+const TECH_SC_RES   = 0x58CF44;
+
+var t = 0;
+
+// 좌측 바닐라 대조군 (P1 기본 빨강 유지)
+var ctrlTank    = 0;
+var ctrlMarine1 = 0;
+var ctrlMarine2 = 0;
+
+// 중앙 커스텀 A (슬롯 8: P1 순백 / P2 시안)
+var slotATank    = 0;
+var slotAMarine1 = 0;
+var slotAMarine2 = 0;
+
+// 우측 커스텀 B (슬롯 9: P1 순흑 / P2 노랑)
+var slotBMedic   = 0;
+var slotBMarine1 = 0;
+var slotBMarine2 = 0;
+
+// 관측 누적 변수
+var slotBMaxY = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1, 2창 동기 미니맵 우클릭으로만 진입)
+var stressTick       = 0;
+var stressGuardMask  = 0;
+var stressSweepCount = 0;
+var stressLifeMask   = 0;
+var stressCyclesDone = 0;
+var stressTankTurret = 0;
+var stressUnit       = 0;
+var stressUid        = 0;
+var stressCycleOk    = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnHostPtr(uid, turretUid, owner, x, y) {
+    const u = spawnPtr(uid, owner, x, y);
+    if (u == 0) return 0;
+    if (wread(u + 0x64) == turretUid) return dwread(u + 0x70);
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function readColorSlot(u) {
+    if (isAlive(u) == 0) return 255;
+    const spr = dwread(u + 0x0C);
+    if (spr == 0) return 255;
+    return bread(spr + 0x0A);
+}
+
+function readTurretColorSlot(u) {
+    if (isAlive(u) == 0) return 255;
+    const sub = dwread(u + 0x70);
+    if (isAlive(sub) == 0) return 255;
+    const subSpr = dwread(sub + 0x0C);
+    if (subSpr == 0) return 255;
+    return bread(subSpr + 0x0A);
+}
+
+function checkUnitAndSlot(u, expectedSlot, checkTurret) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4C) != 0) return 0;
+    if (readColorSlot(u) != expectedSlot) return 0;
+    if (checkTurret == 1 && readTurretColorSlot(u) != expectedSlot) return 0;
+    return 1;
+}
+
+function countSquadsIntact() {
+    var cnt = 0;
+    cnt += checkUnitAndSlot(ctrlTank,     0, 1);
+    cnt += checkUnitAndSlot(ctrlMarine1,  0, 0);
+    cnt += checkUnitAndSlot(ctrlMarine2,  0, 0);
+    cnt += checkUnitAndSlot(slotATank,    T.SLOT_P9, 1);
+    cnt += checkUnitAndSlot(slotAMarine1, T.SLOT_P9, 0);
+    cnt += checkUnitAndSlot(slotAMarine2, T.SLOT_P9, 0);
+    cnt += checkUnitAndSlot(slotBMedic,   T.SLOT_P10, 0);
+    cnt += checkUnitAndSlot(slotBMarine1, T.SLOT_P10, 0);
+    cnt += checkUnitAndSlot(slotBMarine2, T.SLOT_P10, 0);
+    return cnt;
+}
+
+function orderSiege(u) {
+    if (isAlive(u) == 0 || wread(u + 0x64) != 5) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 98);
+}
+
+function orderUnitMove(u, uid, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 12);
+    boxLoc($L("Location 2"), tx, ty, 8);
+    if (uid == 34) Order("Terran Medic",  P1, $L("Location 1"), Move, $L("Location 2"));
+    else           Order("Terran Marine", P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function isSyncCornerMove(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function pollSyncStress() {
+    if (t >= 355 && Deaths(P8, Exactly, 0, 219)) {
+        if (isSyncCornerMove(ctrlMarine1) == 1
+            || isSyncCornerMove(ctrlMarine2) == 1
+            || isSyncCornerMove(slotAMarine1) == 1
+            || isSyncCornerMove(slotAMarine2) == 1
+            || isSyncCornerMove(slotBMedic) == 1
+            || isSyncCornerMove(slotBMarine1) == 1
+            || isSyncCornerMove(slotBMarine2) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    const cp0 = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp0);
+
+    // P1, P2 양창 동일 전장 시야 확보
+    boxLoc($L("Location 1"), 848, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1024, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1200, 944, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // P1 시즈 모드 기술 연구 완료 (변신 시연 및 종료 후 유저 체험 가능)
+    bwrite(TECH_SC_AVAIL + 5, 1);
+    bwrite(TECH_SC_RES   + 5, 1);
+
+    // 좌측 바닐라 대조군 (P1 기본 빨강)
+    ctrlTank    = spawnHostPtr(5, 6, P1, 848, 916);
+    ctrlMarine1 = spawnPtr(0, P1, 820, 964);
+    ctrlMarine2 = spawnPtr(0, P1, 876, 964);
+
+    // 중앙 커스텀 A (슬롯 8 지정 대상)
+    slotATank    = spawnHostPtr(5, 6, P1, 1024, 916);
+    slotAMarine1 = spawnPtr(0, P1, 996, 964);
+    slotAMarine2 = spawnPtr(0, P1, 1052, 964);
+
+    // 우측 커스텀 B (슬롯 9 지정 대상)
+    slotBMedic   = spawnPtr(34, P1, 1200, 916);
+    slotBMarine1 = spawnPtr(0,  P1, 1172, 964);
+    slotBMarine2 = spawnPtr(0,  P1, 1228, 964);
+
+    if (isAlive(slotBMedic) == 1) slotBMaxY = wread(slotBMedic + 0x2A);
+
+    // 양창 동일 중앙 시점 고정 (하단 자막과 유닛 발밑 사이 넉넉한 여백)
+    lookAt($L("Location 1"), 1024, 968);
+}
+
+function nextTick() {
+    pollSyncStress();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function deploySiegeTanks() {
+    orderSiege(ctrlTank);
+    orderSiege(slotATank);
+}
+
+function patrolSquadB(medicY) {
+    orderUnitMove(slotBMedic,   34, 1200, medicY);
+    orderUnitMove(slotBMarine1, 0,  1172, medicY + 48);
+    orderUnitMove(slotBMarine2, 0,  1228, medicY + 48);
+}
+
+function tickStress() {
+    t += 1;
+    stressTick += 1;
+
+    // 1) 무효 인자 가드 검증 (u=0, slot=12, slot=255, reset(0))
+    if (stressTick == 1) {
+        if (isAlive(ctrlMarine1) == 1)  { bwrite(ctrlMarine1 + 0x4D, 2);  bwrite(ctrlMarine1 + 0x4E, 0); }
+        if (isAlive(ctrlMarine2) == 1)  { bwrite(ctrlMarine2 + 0x4D, 2);  bwrite(ctrlMarine2 + 0x4E, 0); }
+        if (isAlive(slotAMarine1) == 1) { bwrite(slotAMarine1 + 0x4D, 2); bwrite(slotAMarine1 + 0x4E, 0); }
+        if (isAlive(slotAMarine2) == 1) { bwrite(slotAMarine2 + 0x4D, 2); bwrite(slotAMarine2 + 0x4E, 0); }
+        if (isAlive(slotBMedic) == 1)   { bwrite(slotBMedic + 0x4D, 2);   bwrite(slotBMedic + 0x4E, 0); }
+        if (isAlive(slotBMarine1) == 1) { bwrite(slotBMarine1 + 0x4D, 2); bwrite(slotBMarine1 + 0x4E, 0); }
+        if (isAlive(slotBMarine2) == 1) { bwrite(slotBMarine2 + 0x4D, 2); bwrite(slotBMarine2 + 0x4E, 0); }
+
+        if (T.setUnitColorSlot(0, T.SLOT_P9) == 0) stressGuardMask |= 1;
+
+        const prevSlot = readColorSlot(slotATank);
+        if (T.setUnitColorSlot(slotATank, 12) == 0 && readColorSlot(slotATank) == prevSlot) {
+            stressGuardMask |= 2;
+        }
+        if (T.setUnitColorSlot(slotATank, 255) == 0 && readColorSlot(slotATank) == prevSlot) {
+            stressGuardMask |= 4;
+        }
+        if (T.setSlotPalette(12, 77) == 0) stressGuardMask |= 8;
+        if (T.resetUnitColorSlot(0) == 0)  stressGuardMask |= 16;
+    }
+
+    // 2) 0..255 전 팔레트 번호 고속 스윕 (16프레임 x 16값 = 256값, 슬롯 8..11 동시 검증 + 양창 로컬 분기)
+    if (stressTick >= 2 && stressTick <= 17) {
+        const base = (stressTick - 2) * 16;
+        for (var i = 0; i < 16; i++) {
+            const v  = base + i;
+            const v2 = 255 - v;
+            const v3 = (v + 85) & 0xFF;
+            const v4 = (v + 170) & 0xFF;
+            T.setSlotPalette(T.SLOT_P9,  v);
+            T.setSlotPalette(T.SLOT_P10, v2);
+            T.setSlotPalette(T.SLOT_P11, v3);
+            T.setSlotPalette(T.SLOT_P12, v4);
+            if (bread(T.COLOR_TABLE + T.SLOT_P9  * 8) == v
+                && bread(T.COLOR_TABLE + T.SLOT_P10 * 8) == v2
+                && bread(T.COLOR_TABLE + T.SLOT_P11 * 8) == v3
+                && bread(T.COLOR_TABLE + T.SLOT_P12 * 8) == v4) {
+                stressSweepCount += 1;
+            }
+        }
+        T.setLocalSlotPalette(T.SLOT_P9,  0, base + 15, 255 - (base + 15));
+        T.setLocalSlotPalette(T.SLOT_P10, 0, 255 - (base + 15), base + 15);
+    }
+
+    // 3) resetUnitColorSlot으로 시즈 모드 탱크(본체+포탑) 원복 검증
+    if (stressTick == 20) {
+        const rc = T.resetUnitColorSlot(slotATank);
+        if (rc == 1 && readColorSlot(slotATank) == 0 && readTurretColorSlot(slotATank) == 0) {
+            stressLifeMask |= 1;
+        }
+    }
+
+    // 4) 슬롯 8..11 재지정 후 커스텀 유닛 일괄 사망(KillUnit) 무크래시 및 사망 포인터 가드 검증
+    if (stressTick == 24) {
+        T.setUnitColorSlot(slotATank,    T.SLOT_P9);
+        T.setUnitColorSlot(slotAMarine1, T.SLOT_P10);
+        T.setUnitColorSlot(slotAMarine2, T.SLOT_P11);
+        T.setUnitColorSlot(slotBMedic,   T.SLOT_P12);
+        T.setUnitColorSlot(slotBMarine1, T.SLOT_P9);
+        T.setUnitColorSlot(slotBMarine2, T.SLOT_P10);
+        if (isAlive(slotATank) == 1) stressTankTurret = dwread(slotATank + 0x70);
+        KillUnit(30, P1);
+        KillUnit(5,  P1);
+        KillUnit(34, P1);
+        KillUnit(0,  P1);
+    }
+
+    if (stressTick == 38) {
+        var turretDead = 1;
+        if (stressTankTurret != 0 && isAlive(stressTankTurret) == 1) turretDead = 0;
+        if (isAlive(slotATank) == 0 && isAlive(slotAMarine1) == 0 && isAlive(slotAMarine2) == 0
+            && isAlive(slotBMedic) == 0 && isAlive(slotBMarine1) == 0 && isAlive(slotBMarine2) == 0
+            && turretDead == 1
+            && T.setUnitColorSlot(slotATank, T.SLOT_P9) == 0
+            && T.setUnitColorSlot(slotBMedic, T.SLOT_P10) == 0) {
+            stressLifeMask |= 2;
+        }
+    }
+
+    // 5) 16회 연속 생성 -> 슬롯 8..11 적용 -> 로컬 팔레트 -> 원복 -> 재적용 -> 처치 루프
+    if (stressTick >= 42 && stressTick <= 72 && (stressTick & 1) == 0) {
+        const cyc  = (stressTick - 42) / 2;
+        const kind = cyc & 3;
+        const slot = T.SLOT_P9 + kind;
+        var hasTurret = 0;
+        if (kind == 0) {
+            stressUnit = spawnHostPtr(5, 6, P1, 1024, 944);
+            stressUid = 5;
+            hasTurret = 1;
+        } else if (kind == 1) {
+            stressUnit = spawnHostPtr(3, 4, P1, 1024, 944);
+            stressUid = 3;
+            hasTurret = 1;
+        } else if (kind == 2) {
+            stressUnit = spawnPtr(0, P1, 1024, 944);
+            stressUid = 0;
+        } else {
+            stressUnit = spawnPtr(34, P1, 1024, 944);
+            stressUid = 34;
+        }
+
+        stressCycleOk = 0;
+        if (stressUnit != 0) {
+            const pA = (cyc * 17) & 0xFF;
+            const pB = 255 - pA;
+            const okSet = T.setUnitColorSlot(stressUnit, slot);
+            T.setLocalSlotPalette(slot, 0, pA, pB);
+            const okApp = checkUnitAndSlot(stressUnit, slot, hasTurret);
+            const okRes = T.resetUnitColorSlot(stressUnit);
+            const okOrg = checkUnitAndSlot(stressUnit, 0, hasTurret);
+            const okRe  = T.setUnitColorSlot(stressUnit, slot);
+            if (okSet == 1 && okApp == 1 && okRes == 1 && okOrg == 1 && okRe == 1) {
+                stressCycleOk = 1;
+            }
+        }
+    }
+    if (stressTick >= 43 && stressTick <= 73 && (stressTick & 1) == 1) {
+        KillUnit(stressUid, P1);
+        if (stressCycleOk == 1) stressCyclesDone += 1;
+    }
+
+    if (stressTick == 86) {
+        T.setLocalSlotPalette(T.SLOT_P9,  0, 255, 128);
+        T.setLocalSlotPalette(T.SLOT_P10, 0, 0,   135);
+        if (stressCyclesDone == 16) stressLifeMask |= 4;
+        const p8 = bread(T.COLOR_TABLE + T.SLOT_P9  * 8);
+        const p9 = bread(T.COLOR_TABLE + T.SLOT_P10 * 8);
+        if (dwread(T.LOCAL_PLAYER) == 0) {
+            if (p8 == 255 && p9 == 0) stressLifeMask |= 8;
+        } else {
+            if (p8 == 128 && p9 == 135) stressLifeMask |= 8;
+        }
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (isAlive(slotBMedic) == 1) {
+        const my = wread(slotBMedic + 0x2A);
+        if (my > slotBMaxY) slotBMaxY = my;
+    }
+}
+
+function observe() {
+    const bodySlot = (isAlive(slotATank) == 1) ? readColorSlot(slotATank) : 0;
+    const turSlot  = (isAlive(slotATank) == 1) ? readTurretColorSlot(slotATank) : 0;
+    const tankUid  = (isAlive(slotATank) == 1) ? wread(slotATank + 0x64) : 0;
+    const p8       = bread(T.COLOR_TABLE + T.SLOT_P9  * 8);
+    const p9       = bread(T.COLOR_TABLE + T.SLOT_P10 * 8);
+
+    SetDeaths(P8, SetTo, t,                   200);
+    SetDeaths(P8, SetTo, bodySlot,            201);
+    SetDeaths(P8, SetTo, turSlot,             202);
+    SetDeaths(P8, SetTo, tankUid,             203);
+    SetDeaths(P8, SetTo, countSquadsIntact(), 204);
+    SetDeaths(P8, SetTo, p8,                  205);
+    SetDeaths(P8, SetTo, p9,                  206);
+    SetDeaths(P8, SetTo, slotBMaxY,           207);
+    SetDeaths(P8, SetTo, stressGuardMask,     208);
+    SetDeaths(P8, SetTo, stressSweepCount,    209);
+    SetDeaths(P8, SetTo, stressLifeMask,      210);
+    SetDeaths(P8, SetTo, stressCyclesDone,    211);
+}
+
+function drawHud() {
+    if (t <= 352 && Deaths(P8, Exactly, 0, 219)) {
+        const p8 = bread(T.COLOR_TABLE + T.SLOT_P9  * 8);
+        const p9 = bread(T.COLOR_TABLE + T.SLOT_P10 * 8);
+        const cp = getcurpl();
+        const lp = getuserplayerid();
+        setcurpl(lp);
+        if (lp == 1) {
+            if (t < 204) {
+                eprintf("\x03[P2 View] \x04Vanilla: Red  |  \x07Center: Cyan (#{})  \x04Right: Gold (#{})", p8, p9);
+            } else if (t < 236) {
+                eprintf("\x03[P2 View] \x04Live Sweep  |  \x07Center: Lime (#{})  \x04Right: Purple (#{})", p8, p9);
+            } else if (t < 268) {
+                eprintf("\x03[P2 View] \x04Live Sweep  |  \x07Center: Purple (#{})  \x04Right: White (#{})", p8, p9);
+            } else if (t < 300) {
+                eprintf("\x03[P2 View] \x04Live Sweep  |  \x07Center: Orange (#{})  \x04Right: Black (#{})", p8, p9);
+            } else {
+                eprintf("\x03[P2 View] \x04Vanilla: Red  |  \x07Center: Cyan (#{})  \x04Right: Gold (#{})", p8, p9);
+            }
+        } else {
+            if (t < 204) {
+                eprintf("\x03[P1 View] \x04Vanilla: Red  |  \x07Center: White (#{})  \x04Right: Black (#{})", p8, p9);
+            } else if (t < 236) {
+                eprintf("\x03[P1 View] \x04Live Sweep  |  \x07Center: Blue (#{})  \x04Right: Orange (#{})", p8, p9);
+            } else if (t < 268) {
+                eprintf("\x03[P1 View] \x04Live Sweep  |  \x07Center: Lime (#{})  \x04Right: Cyan (#{})", p8, p9);
+            } else if (t < 300) {
+                eprintf("\x03[P1 View] \x04Live Sweep  |  \x07Center: Purple (#{})  \x04Right: Gold (#{})", p8, p9);
+            } else {
+                eprintf("\x03[P1 View] \x04Vanilla: Red  |  \x07Center: White (#{})  \x04Right: Black (#{})", p8, p9);
+            }
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

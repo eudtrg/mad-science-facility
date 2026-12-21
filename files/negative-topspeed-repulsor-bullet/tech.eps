@@ -1,0 +1,213 @@
+// negative-topspeed-repulsor-bullet: 음수 최대속도 유도탄 기반 자기척력 탄환 및 벽면 기폭 라이브러리
+// 3대 안전 가드(선회속도 0 나눗셈 및 누적 오버플로 차단, 벽면 기폭 폭발 분류 화이트리스트, 미사일 전용 flingy 격리 및 원복)를 내장한다.
+
+const DAT_UNIT_FLINGY = 0x6644F8;      // units.dat[0] 그래픽 flingy 번호 (1B x 228, 읽기 전용)
+const DAT_WEP_FLINGY = 0x656CA8;       // weapons.dat[1] 탄환 flingy 번호 (4B x 130, 읽기 전용)
+const DAT_WEP_BEHAVIOR = 0x656670;     // weapons.dat[8] 탄환 행동 (1B x 130, 1 = 유도)
+const DAT_WEP_LIFETIME = 0x657040;     // weapons.dat[9] 제거 시간 (1B x 130, 틱)
+const DAT_WEP_EXPLOSION = 0x6566F8;    // weapons.dat[10] 폭발 분류 (1B x 130)
+const DAT_WEP_SPLASH_IN = 0x656888;    // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const DAT_WEP_SPLASH_MED = 0x6570C8;   // weapons.dat[12] 중간 스플래시 반경 (2B x 130)
+const DAT_WEP_SPLASH_OUT = 0x657780;   // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const DAT_WEP_LAUNCH_SPIN = 0x657888;  // weapons.dat[19] 발사 방향 편차 (1B x 130)
+const DAT_WEP_FWD_OFFSET = 0x657910;   // weapons.dat[20] 앞쪽 발사 위치 (1B x 130)
+
+const DAT_FLINGY_TOP_SPEED = 0x6C9EF8; // flingy.dat[1] 최대 속도 (4B x 209, 2의 보수 음수 허용)
+const DAT_FLINGY_TURN = 0x6C9E20;      // flingy.dat[4] 회전 속도 (1B x 209)
+const DAT_FLINGY_CTRL = 0x6C9858;      // flingy.dat[6] 이동 제어 방식 (1B x 209, 1 = flingy.dat 제어)
+
+const WEP_PHASE_DISRUPTOR = 66;        // 드라군 기본 무기 (전용 flingy 159)
+const FLINGY_PHASE_DISRUPTOR = 159;
+
+// 32비트 2의 보수 음수 최대속도 허용 구간 [-8192 .. -256] (부호 없는 비교 기준)
+const TOP_SPEED_MIN_NEG = 0xFFFFE000;  // -8192 (-32 px/tick)
+const TOP_SPEED_MAX_NEG = 0xFFFFFF00;  // -256  (-1 px/tick)
+const TOP_SPEED_DEFAULT = 0xFFFFFA00;  // -1536 (-6 px/tick)
+
+const BEHAVIOR_HOMING = 1;
+const CTRL_FLINGY_DAT = 1;
+
+const EXP_RADIAL_SPLASH = 2;
+const EXP_ENEMY_SPLASH = 3;
+const EXP_NUCLEAR = 5;
+const EXP_EMP = 8;
+const EXP_ENSNARE = 10;
+const EXP_AIR_SPLASH = 24;
+
+// 검증 오류 코드 (0 = 정상 승인)
+const ERR_OK = 0;
+const ERR_BAD_WEAPON = 1;
+const ERR_SHARED_FLINGY = 2;
+const ERR_BAD_TOP_SPEED = 3;
+const ERR_TURN_ZERO = 4;
+const ERR_TURN_LIFE_OVERFLOW = 5;
+const ERR_BAD_EXPLOSION = 6;
+const ERR_BAD_FWD_OFFSET = 7;
+const ERR_BAD_SPLASH = 8;
+
+// 원복용 원판 스냅샷 상태
+var savedActive = 0;
+var savedWepId = 0;
+var savedFlingy = 0;
+var savedTopSpeed = 0;
+var savedTurn = 0;
+var savedCtrl = 0;
+var savedBehavior = 0;
+var savedLifetime = 0;
+var savedExplosion = 0;
+var savedSplashIn = 0;
+var savedSplashMed = 0;
+var savedSplashOut = 0;
+var savedLaunchSpin = 0;
+var savedFwdOffset = 0;
+
+function getWeaponFlingy(wepId) {
+    if (wepId >= 130) return 0;
+    return dwread(DAT_WEP_FLINGY + wepId * 4);
+}
+
+// 가드 3-A: units.dat[0] 어느 유닛도 공유하지 않는 미사일 전용 flingy만 허용한다
+function isMissileOnlyFlingy(fl) {
+    if (fl == 0 || fl >= 209) return 0;
+    for (var uid = 0; uid < 228; uid++) {
+        if (bread(DAT_UNIT_FLINGY + uid) == fl) return 0;
+    }
+    return 1;
+}
+
+// 매 선회마다 내부 회전 속도가 +1 누적되는 미사일 대역 (141..171, 201..206)
+function isMissileAutoIncFlingy(fl) {
+    if (fl >= 141 && fl <= 171) return 1;
+    if (fl >= 201 && fl <= 206) return 1;
+    return 0;
+}
+
+// 가드 3-B: 32비트 2의 보수 음수 최대속도 허용 구간 (-8192 .. -256) 검사
+function isValidNegTopSpeed(topSpeed) {
+    if (topSpeed < TOP_SPEED_MIN_NEG) return 0;
+    if (topSpeed > TOP_SPEED_MAX_NEG) return 0;
+    return 1;
+}
+
+// 가드 2: 벽면 기폭 시 탄 자체 현재 좌표를 참조하는 폭발 분류 화이트리스트만 허용한다
+// (1, 11, 12, 13, 17, 22는 표적 좌표 덮어쓰기로 벽면 기폭 불가, 19/20/23/25+는 크래시)
+function isWallDetonateExplosion(expType) {
+    if (expType == EXP_RADIAL_SPLASH) return 1;
+    if (expType == EXP_ENEMY_SPLASH) return 1;
+    if (expType == EXP_NUCLEAR) return 1;
+    if (expType == EXP_EMP) return 1;
+    if (expType == EXP_ENSNARE) return 1;
+    if (expType == EXP_AIR_SPLASH) return 1;
+    return 0;
+}
+
+function needsSplashRadii(expType) {
+    if (expType == EXP_RADIAL_SPLASH) return 1;
+    if (expType == EXP_ENEMY_SPLASH) return 1;
+    if (expType == EXP_NUCLEAR) return 1;
+    if (expType == EXP_AIR_SPLASH) return 1;
+    return 0;
+}
+
+// 3대 안전 가드 통합 검증 (통과 시 ERR_OK == 0, 위반 시 원인별 비0 코드 반환)
+function validateRepulsor(
+    wepId, topSpeed, turnSpeed, removeAfter, expType,
+    splashIn, splashMed, splashOut, launchSpin, fwdOffset
+) {
+    if (wepId >= 130) return ERR_BAD_WEAPON;
+    const fl = getWeaponFlingy(wepId);
+    if (isMissileOnlyFlingy(fl) == 0) return ERR_SHARED_FLINGY;
+    if (isValidNegTopSpeed(topSpeed) == 0) return ERR_BAD_TOP_SPEED;
+
+    // 가드 1: 회전 속도 0 나눗셈 및 미사일 선회 누적 128 반전/256 래핑 차단
+    if (turnSpeed == 0) return ERR_TURN_ZERO;
+    if (turnSpeed > 127 || removeAfter == 0 || removeAfter > 255) return ERR_TURN_LIFE_OVERFLOW;
+    if (isMissileAutoIncFlingy(fl) == 1 && turnSpeed + removeAfter > 127) {
+        return ERR_TURN_LIFE_OVERFLOW;
+    }
+
+    // 가드 2: 벽면 기폭 폭발 분류 화이트리스트
+    if (isWallDetonateExplosion(expType) == 0) return ERR_BAD_EXPLOSION;
+
+    // 가드 3-C: 발사점 1px 겹침 즉폭 방지 앞쪽 발사 위치 하한 (16px 이상)
+    if (fwdOffset < 16 || fwdOffset > 127) return ERR_BAD_FWD_OFFSET;
+    if (launchSpin > 127) return ERR_BAD_FWD_OFFSET;
+
+    // 스플래시 계열 폭발은 안쪽 <= 중간 <= 바깥 반경(>0)을 필수 검증한다
+    if (needsSplashRadii(expType) == 1) {
+        if (splashOut == 0 || splashOut > 256) return ERR_BAD_SPLASH;
+        if (splashIn > splashMed || splashMed > splashOut) return ERR_BAD_SPLASH;
+    }
+    return ERR_OK;
+}
+
+// 수정했던 전역 DAT 11개 칸을 원판 스냅샷으로 100% 복원한다
+function restoreRepulsor() {
+    if (savedActive == 0) return 0;
+    const fl = savedFlingy;
+    const wid = savedWepId;
+    dwwrite(DAT_FLINGY_TOP_SPEED + fl * 4, savedTopSpeed);
+    bwrite(DAT_FLINGY_TURN + fl, savedTurn);
+    bwrite(DAT_FLINGY_CTRL + fl, savedCtrl);
+    bwrite(DAT_WEP_BEHAVIOR + wid, savedBehavior);
+    bwrite(DAT_WEP_LIFETIME + wid, savedLifetime);
+    bwrite(DAT_WEP_EXPLOSION + wid, savedExplosion);
+    wwrite(DAT_WEP_SPLASH_IN + wid * 2, savedSplashIn);
+    wwrite(DAT_WEP_SPLASH_MED + wid * 2, savedSplashMed);
+    wwrite(DAT_WEP_SPLASH_OUT + wid * 2, savedSplashOut);
+    bwrite(DAT_WEP_LAUNCH_SPIN + wid, savedLaunchSpin);
+    bwrite(DAT_WEP_FWD_OFFSET + wid, savedFwdOffset);
+    savedActive = 0;
+    return 1;
+}
+
+// 자기척력 유도탄을 전역 DAT에 안전하게 활성화한다 (가드 통과 시 ERR_OK == 0 반환)
+// 주의: 표적과 탄의 거리가 32px 미만이며 선회 중인 구간은 50% 속도로 간헐 정지한다.
+function armRepulsor(
+    wepId, topSpeed, turnSpeed, removeAfter, expType,
+    splashIn, splashMed, splashOut, launchSpin, fwdOffset
+) {
+    const err = validateRepulsor(
+        wepId, topSpeed, turnSpeed, removeAfter, expType,
+        splashIn, splashMed, splashOut, launchSpin, fwdOffset
+    );
+    if (err != ERR_OK) return err;
+
+    const fl = getWeaponFlingy(wepId);
+    if (savedActive == 1 && savedWepId != wepId) {
+        restoreRepulsor();
+    }
+    if (savedActive == 0) {
+        savedWepId = wepId;
+        savedFlingy = fl;
+        savedTopSpeed = dwread(DAT_FLINGY_TOP_SPEED + fl * 4);
+        savedTurn = bread(DAT_FLINGY_TURN + fl);
+        savedCtrl = bread(DAT_FLINGY_CTRL + fl);
+        savedBehavior = bread(DAT_WEP_BEHAVIOR + wepId);
+        savedLifetime = bread(DAT_WEP_LIFETIME + wepId);
+        savedExplosion = bread(DAT_WEP_EXPLOSION + wepId);
+        savedSplashIn = wread(DAT_WEP_SPLASH_IN + wepId * 2);
+        savedSplashMed = wread(DAT_WEP_SPLASH_MED + wepId * 2);
+        savedSplashOut = wread(DAT_WEP_SPLASH_OUT + wepId * 2);
+        savedLaunchSpin = bread(DAT_WEP_LAUNCH_SPIN + wepId);
+        savedFwdOffset = bread(DAT_WEP_FWD_OFFSET + wepId);
+        savedActive = 1;
+    }
+
+    dwwrite(DAT_FLINGY_TOP_SPEED + fl * 4, topSpeed);
+    bwrite(DAT_FLINGY_TURN + fl, turnSpeed);
+    bwrite(DAT_FLINGY_CTRL + fl, CTRL_FLINGY_DAT);
+    bwrite(DAT_WEP_BEHAVIOR + wepId, BEHAVIOR_HOMING);
+    bwrite(DAT_WEP_LIFETIME + wepId, removeAfter);
+    bwrite(DAT_WEP_EXPLOSION + wepId, expType);
+    wwrite(DAT_WEP_SPLASH_IN + wepId * 2, splashIn);
+    wwrite(DAT_WEP_SPLASH_MED + wepId * 2, splashMed);
+    wwrite(DAT_WEP_SPLASH_OUT + wepId * 2, splashOut);
+    bwrite(DAT_WEP_LAUNCH_SPIN + wepId, launchSpin);
+    bwrite(DAT_WEP_FWD_OFFSET + wepId, fwdOffset);
+    return ERR_OK;
+}
+
+function isArmed() {
+    return savedActive;
+}

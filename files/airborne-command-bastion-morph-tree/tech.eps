@@ -1,0 +1,296 @@
+// airborne-command-bastion-morph-tree: 감염된 커맨드 센터(130) 제자리 변태 트리 핵심 기법
+// 11개 결합 주소를 onPluginStart()에서 1회 패치해 원판 저그 건물 변태(고치, 진행 막대, 취소 75% 환불)와
+// 테란식 이륙/비행/착륙을 한 계통으로 묶는다.
+//   비행 계통: 130 -> 132(스타포트 외형) -> 133(팩토리 외형) -> 137(사이언스 퍼실리티 외형), 착지 상태에서만 변태
+//   방어 계통: 130 -> 146(성큰 공격) <-> 144(스포어 공격), 크립 없이 제자리 왕복
+
+const HUB_UID    = 130; // Infested Command Center (트리 뿌리, 원판 이착륙 가능)
+const AIR1_UID   = 132; // Lair 슬롯
+const AIR2_UID   = 133; // Hive 슬롯
+const AIR3_UID   = 137; // Greater Spire 슬롯
+const NYDUS_UID  = 134; // Nydus Canal (재배치 구간에서 요구조건 제거)
+const CREEP_UID  = 143; // Creep Colony (재배치 구간 보존)
+const SPORE_UID  = 144; // Spore Colony
+const SUNKEN_UID = 146; // Sunken Colony
+const DRONE_UID  = 41;
+
+const AVAIL_BASE       = 0x57F27C;  // 1) Player Units Available (1B x 228 x 12)
+const UNIT_REQ_BASE    = 0x514178;  // 2) unit_req_table (워드 색인 기준점)
+const REQ_AIR1         = 0x51444E;  //    132 항목 6워드
+const REQ_AIR2         = 0x51445A;  //    133 항목 6워드
+const REQ_AIR3         = 0x514496;  //    137 항목 6워드
+const REQ_SPAN         = 0x5144EA;  //    134 + 143 + 144 + 146 연속 21워드 (42B)
+const REQ_SPORE        = 0x5144EA;  //    재배치 후 144 항목 8워드
+const REQ_SUNKEN       = 0x5144FA;  //    재배치 후 146 항목 8워드
+const REQ_CREEP        = 0x51450A;  //    재배치 후 143 항목 5워드
+const UNITS_REQ_IDX    = 0x660A70;  // 3) units.dat[43] 요구조건 첫 오피코드 워드 색인 (2B)
+const UNITS_CONSTR     = 0x6610B0;  // 4) units.dat[4] 건설 이미지 (4B)
+const IMAGES_ISCRIPT   = 0x66EC48;  // 5) images.dat[7] iscript ID (4B)
+const UNITS_FLINGY     = 0x6644F8;  // 6) units.dat[0] flingy (1B)
+const UNITS_FLAGS      = 0x664080;  // 7) units.dat[22] 특성 플래그 (4B)
+const UNITS_CIDLE      = 0x662EA0;  // 8) units.dat[12] 컴퓨터 대기 오더 (1B)
+const UNITS_HIDLE      = 0x662268;  //    units.dat[13] 사람 대기 오더 (1B)
+const UNITS_RCLICK     = 0x662098;  //    units.dat[28] 우클릭 동작 (1B)
+const UNITS_PLACE_BOX  = 0x662860;  // 9) units.dat[36] 배치 크기 [W, H] (4B)
+const UNITS_COLL_BOX   = 0x6617C8;  //    units.dat[38] 충돌 크기 [L, U, R, D] (8B)
+const S_BUTTON_BASE    = 0x5187E8;  // 10) s_button[uid] (12B: count, BUTTON*, 0xFFFF)
+const CUR_BTNSET       = 0x68C14C;  // 11) 현재 명령 카드 강제 갱신 (2B)
+const UNITS_GROUP      = 0x6637A0;  // units.dat[44] 종족 그룹 (bit0 = Zerg, 취소 시 변태 복원 경로)
+const UNITS_BUILD_TIME = 0x660428;  // units.dat[42] 변태 시간 (선택적 템포)
+
+// 버튼 배열 (각 유닛 원판 배열 칸 재사용, 공유 타워 배열은 손대지 않음)
+const BTN_HUB    = 0x518748;  // 130 원판 7칸 -> 7버튼
+const BTN_AIR1   = 0x516818;  // 132 원판 9칸 앞 5칸
+const BTN_AIR3   = 0x51687C;  // 132 원판 9칸 뒤 4칸 -> 137
+const BTN_AIR2   = 0x5168D0;  // 133 원판 8칸 앞 5칸
+const BTN_SUNKEN = 0x516934;  // 133 원판 8칸 뒤 3칸 -> 146
+const BTN_SPORE  = 0x5169D8;  // 137 원판 3칸 -> 144
+
+const IMG_HUB        = 63;    // 감염된 커맨드 센터 본체 이미지 (terran\control.grp)
+const SCR_CC         = 102;   // 커맨드 센터 iscript (같은 grp, AlmostBuilt/Landing/LiftOff 완비)
+const IMG_MORPH      = 103;   // 저그 건물 변태 고치
+const FLINGY_STARPORT = 110;
+const FLINGY_FACTORY  = 97;
+const FLINGY_SCIFAC   = 107;
+
+const FLAG_FLYING_BLD  = 0x00000020;
+const FLAG_REQ_CREEP   = 0x00020000;
+const FLAG_LARVA_LINE  = 0x80000000;
+const ORDER_NOTHING    = 156;
+const ORDER_NOTHING2   = 23;
+const ORDER_TOWERGUARD = 18;
+const RCLICK_MOVE      = 2;
+const PLACE_4X3        = 128 + 96 * 65536;
+const COLL_HUB_LU      = 58 + 41 * 65536;
+const COLL_HUB_RD      = 58 + 41 * 65536;
+
+// BW 1.16 논리 버튼 함수 ID (s_button 커밋 화이트리스트 통과)
+const FN_COND_LIFTED  = 0x00428420; // 이륙 상태에서만 표시
+const FN_ACT_MOVE     = 0x00424440;
+const FN_ACT_STOP     = 0x004233F0;
+const FN_COND_UNITREQ = 0x00428E60;
+const FN_ACT_MORPH    = 0x00423860; // CMD_BuildingMorph
+const FN_COND_LAND    = 0x004283F0;
+const FN_ACT_LAND     = 0x00423C30;
+const FN_COND_LIFTOFF = 0x004287D0;
+const FN_ACT_LIFTOFF  = 0x00423230;
+const FN_COND_TOWER   = 0x00428ED0;
+const FN_ACT_TOWERATK = 0x004242C0;
+
+const ICON_MOVE = 228;
+const ICON_STOP = 229;
+const ICON_ATK  = 230;
+const ICON_LIFT = 282;
+const ICON_LAND = 283;
+
+function writeButton(addr, pos, icon, condFn, actFn, condVar, actVar, enaStr, disStr) {
+    dwwrite(addr + 0x00, pos + icon * 65536);
+    dwwrite(addr + 0x04, condFn);
+    dwwrite(addr + 0x08, actFn);
+    dwwrite(addr + 0x0C, condVar + actVar * 65536);
+    dwwrite(addr + 0x10, enaStr + disStr * 65536);
+}
+
+function writeMorphButton(addr, pos, target, enaStr, disStr) {
+    writeButton(addr, pos, target, FN_COND_UNITREQ, FN_ACT_MORPH, target, target, enaStr, disStr);
+}
+
+// 이착륙 계통 5버튼: 이동, 정지, (변태), 착륙, 이륙
+function writeFlyerCard(addr, selfUid, morphTarget, enaStr, disStr) {
+    var p = addr;
+    writeButton(p, 1, ICON_MOVE, FN_COND_LIFTED, FN_ACT_MOVE, 0, 0, 664, 0); p += 20;
+    writeButton(p, 2, ICON_STOP, FN_COND_LIFTED, FN_ACT_STOP, 0, 0, 665, 0); p += 20;
+    if (morphTarget != 0) {
+        writeMorphButton(p, 7, morphTarget, enaStr, disStr); p += 20;
+    }
+    writeButton(p, 9, ICON_LAND, FN_COND_LAND, FN_ACT_LAND, 0, selfUid, 670, 0); p += 20;
+    writeButton(p, 9, ICON_LIFT, FN_COND_LIFTOFF, FN_ACT_LIFTOFF, 0, 0, 671, 0);
+}
+
+// 성채 계통 3버튼: 정지, 공격, 맞변태
+function writeTowerCard(addr, morphTarget, enaStr, disStr) {
+    writeButton(addr + 0,  2, ICON_STOP, FN_COND_TOWER, FN_ACT_STOP,     0, 0, 665, 0);
+    writeButton(addr + 20, 3, ICON_ATK,  FN_COND_TOWER, FN_ACT_TOWERATK, 0, 0, 666, 0);
+    writeMorphButton(addr + 40, 7, morphTarget, enaStr, disStr);
+}
+
+function commitButtonSet(uid, count, addr) {
+    const row = S_BUTTON_BASE + uid * 12;
+    dwwrite(row + 0, count);
+    dwwrite(row + 4, addr);
+    dwwrite(row + 8, 0xFFFF);
+}
+
+function writeReq6(addr, selfUid, source) {
+    wwrite(addr + 0,  selfUid);
+    wwrite(addr + 2,  0xFF02);   // CurrentUnitIs
+    wwrite(addr + 4,  source);
+    wwrite(addr + 6,  0xFF05);   // 착지 상태
+    wwrite(addr + 8,  0xFF07);   // 다른 작업 없음
+    wwrite(addr + 10, 0xFFFF);
+}
+
+function writeReqToggle(addr, selfUid, other) {
+    wwrite(addr + 0,  selfUid);
+    wwrite(addr + 2,  0xFF02);
+    wwrite(addr + 4,  HUB_UID);
+    wwrite(addr + 6,  0xFF01);   // Or
+    wwrite(addr + 8,  0xFF02);
+    wwrite(addr + 10, other);
+    wwrite(addr + 12, 0xFF05);
+    wwrite(addr + 14, 0xFFFF);
+}
+
+function reqIndexOf(entryAddr) {
+    return (entryAddr - UNIT_REQ_BASE) / 2 + 1;
+}
+
+// 원판 배치(134, 143, 144, 146) 또는 이미 재배치된 상태인지 확인한다. 둘 다 아니면 0.
+function checkReqLayout() {
+    if (wread(REQ_AIR1) != AIR1_UID || wread(REQ_AIR2) != AIR2_UID || wread(REQ_AIR3) != AIR3_UID) return 0;
+    if (wread(REQ_SPAN) == NYDUS_UID && wread(0x5144F6) == CREEP_UID
+        && wread(0x514500) == SPORE_UID && wread(0x51450A) == SUNKEN_UID && wread(0x514512) == 0xFFFF) return 1;
+    if (wread(REQ_SPORE) == SPORE_UID && wread(REQ_SUNKEN) == SUNKEN_UID
+        && wread(REQ_CREEP) == CREEP_UID && wread(0x514512) == 0xFFFF) return 2;
+    return 0;
+}
+
+// 11개 결합 주소를 1회 초기화한다. (트리 유닛 132/133/137/144/146이 맵에 0기인 상태에서 호출)
+function initMorphTree(player) {
+    if (player >= 8) return 0;
+    const layout = checkReqLayout();
+    if (layout == 0) return 0;
+
+    // 1) 플레이어 가용성
+    bwrite(AVAIL_BASE + player * 228 + AIR1_UID,   1);
+    bwrite(AVAIL_BASE + player * 228 + AIR2_UID,   1);
+    bwrite(AVAIL_BASE + player * 228 + AIR3_UID,   1);
+    bwrite(AVAIL_BASE + player * 228 + SPORE_UID,  1);
+    bwrite(AVAIL_BASE + player * 228 + SUNKEN_UID, 1);
+    if (layout == 2) return 1;
+
+    // 2) unit_req_table: 제자리 6워드 3개 + 21워드 구간 재배치 (134 제거, 143 보존)
+    writeReq6(REQ_AIR1, AIR1_UID, HUB_UID);
+    writeReq6(REQ_AIR2, AIR2_UID, AIR1_UID);
+    writeReq6(REQ_AIR3, AIR3_UID, AIR2_UID);
+    writeReqToggle(REQ_SPORE,  SPORE_UID,  SUNKEN_UID);
+    writeReqToggle(REQ_SUNKEN, SUNKEN_UID, SPORE_UID);
+    wwrite(REQ_CREEP + 0, CREEP_UID);
+    wwrite(REQ_CREEP + 2, 0xFF02);
+    wwrite(REQ_CREEP + 4, DRONE_UID);
+    wwrite(REQ_CREEP + 6, 0xFF11);
+    wwrite(REQ_CREEP + 8, 0xFFFF);
+
+    // 3) units.dat[43]: 원판 DAT에 미리 계산된 색인을 새 배치에 맞춘다 (134는 0 = 요구조건 없음)
+    wwrite(UNITS_REQ_IDX + AIR1_UID * 2,   reqIndexOf(REQ_AIR1));
+    wwrite(UNITS_REQ_IDX + AIR2_UID * 2,   reqIndexOf(REQ_AIR2));
+    wwrite(UNITS_REQ_IDX + AIR3_UID * 2,   reqIndexOf(REQ_AIR3));
+    wwrite(UNITS_REQ_IDX + SPORE_UID * 2,  reqIndexOf(REQ_SPORE));
+    wwrite(UNITS_REQ_IDX + SUNKEN_UID * 2, reqIndexOf(REQ_SUNKEN));
+    wwrite(UNITS_REQ_IDX + CREEP_UID * 2,  reqIndexOf(REQ_CREEP));
+    wwrite(UNITS_REQ_IDX + NYDUS_UID * 2,  0);
+
+    // 4) 뿌리 130의 건설 이미지를 저그 변태 고치로
+    dwwrite(UNITS_CONSTR + HUB_UID * 4, IMG_MORPH);
+
+    // 5) 130 본체 이미지 iscript를 같은 grp의 커맨드 센터 스크립트로 (취소 복원 시 빈 애니메이션 방지)
+    dwwrite(IMAGES_ISCRIPT + IMG_HUB * 4, SCR_CC);
+
+    // 6) 비행 계통 외형과 비행 물리
+    bwrite(UNITS_FLINGY + AIR1_UID, FLINGY_STARPORT);
+    bwrite(UNITS_FLINGY + AIR2_UID, FLINGY_FACTORY);
+    bwrite(UNITS_FLINGY + AIR3_UID, FLINGY_SCIFAC);
+
+    // 7) 특성 플래그 (units.dat[44] Zerg 비트는 그대로 둬서 취소가 변태 복원 경로를 탄다)
+    var f = 0;
+    f = dwread(UNITS_FLAGS + AIR1_UID * 4);
+    dwwrite(UNITS_FLAGS + AIR1_UID * 4, (f | FLAG_FLYING_BLD) & ~(FLAG_LARVA_LINE | FLAG_REQ_CREEP));
+    f = dwread(UNITS_FLAGS + AIR2_UID * 4);
+    dwwrite(UNITS_FLAGS + AIR2_UID * 4, (f | FLAG_FLYING_BLD) & ~(FLAG_LARVA_LINE | FLAG_REQ_CREEP));
+    f = dwread(UNITS_FLAGS + AIR3_UID * 4);
+    dwwrite(UNITS_FLAGS + AIR3_UID * 4, (f | FLAG_FLYING_BLD) & ~FLAG_REQ_CREEP);
+    f = dwread(UNITS_FLAGS + SPORE_UID * 4);
+    dwwrite(UNITS_FLAGS + SPORE_UID * 4, f & ~FLAG_REQ_CREEP);
+    f = dwread(UNITS_FLAGS + SUNKEN_UID * 4);
+    dwwrite(UNITS_FLAGS + SUNKEN_UID * 4, f & ~FLAG_REQ_CREEP);
+
+    // 8) 대기 오더와 우클릭 동작 (원판 대기 오더는 라바/크립 초기화를 돈다)
+    bwrite(UNITS_CIDLE + AIR1_UID, ORDER_NOTHING);
+    bwrite(UNITS_HIDLE + AIR1_UID, ORDER_NOTHING2);
+    bwrite(UNITS_CIDLE + AIR2_UID, ORDER_NOTHING);
+    bwrite(UNITS_HIDLE + AIR2_UID, ORDER_NOTHING2);
+    bwrite(UNITS_CIDLE + SPORE_UID,  ORDER_TOWERGUARD);
+    bwrite(UNITS_HIDLE + SPORE_UID,  ORDER_TOWERGUARD);
+    bwrite(UNITS_CIDLE + SUNKEN_UID, ORDER_TOWERGUARD);
+    bwrite(UNITS_HIDLE + SUNKEN_UID, ORDER_TOWERGUARD);
+    bwrite(UNITS_RCLICK + AIR1_UID, RCLICK_MOVE);
+    bwrite(UNITS_RCLICK + AIR2_UID, RCLICK_MOVE);
+    bwrite(UNITS_RCLICK + AIR3_UID, RCLICK_MOVE);
+
+    // 9) 2x2 계열(137, 144, 146)을 130과 같은 4x3 배치/충돌로 맞춰 변태 때 타일 점유를 일치시킨다
+    dwwrite(UNITS_PLACE_BOX + AIR3_UID * 4,   PLACE_4X3);
+    dwwrite(UNITS_PLACE_BOX + SPORE_UID * 4,  PLACE_4X3);
+    dwwrite(UNITS_PLACE_BOX + SUNKEN_UID * 4, PLACE_4X3);
+    dwwrite(UNITS_COLL_BOX + AIR3_UID * 8,       COLL_HUB_LU);
+    dwwrite(UNITS_COLL_BOX + AIR3_UID * 8 + 4,   COLL_HUB_RD);
+    dwwrite(UNITS_COLL_BOX + SPORE_UID * 8,      COLL_HUB_LU);
+    dwwrite(UNITS_COLL_BOX + SPORE_UID * 8 + 4,  COLL_HUB_RD);
+    dwwrite(UNITS_COLL_BOX + SUNKEN_UID * 8,     COLL_HUB_LU);
+    dwwrite(UNITS_COLL_BOX + SUNKEN_UID * 8 + 4, COLL_HUB_RD);
+
+    // 10) 버튼 배열을 먼저 쓰고 s_button 행을 연결한다
+    writeButton(BTN_HUB + 0,   1, ICON_MOVE, FN_COND_LIFTED, FN_ACT_MOVE, 0, 0, 664, 0);
+    writeButton(BTN_HUB + 20,  2, ICON_STOP, FN_COND_LIFTED, FN_ACT_STOP, 0, 0, 665, 0);
+    writeMorphButton(BTN_HUB + 40, 4, SUNKEN_UID, 628, 758);
+    writeMorphButton(BTN_HUB + 60, 7, AIR1_UID,   624, 746);
+    writeMorphButton(BTN_HUB + 80, 8, SPORE_UID,  627, 757);
+    writeButton(BTN_HUB + 100, 9, ICON_LAND, FN_COND_LAND, FN_ACT_LAND, 0, HUB_UID, 670, 0);
+    writeButton(BTN_HUB + 120, 9, ICON_LIFT, FN_COND_LIFTOFF, FN_ACT_LIFTOFF, 0, 0, 671, 0);
+    writeFlyerCard(BTN_AIR1, AIR1_UID, AIR2_UID, 625, 747);
+    writeFlyerCard(BTN_AIR2, AIR2_UID, AIR3_UID, 626, 751);
+    writeFlyerCard(BTN_AIR3, AIR3_UID, 0, 0, 0);
+    writeTowerCard(BTN_SPORE,  SUNKEN_UID, 628, 758);
+    writeTowerCard(BTN_SUNKEN, SPORE_UID,  627, 757);
+    commitButtonSet(HUB_UID,    7, BTN_HUB);
+    commitButtonSet(AIR1_UID,   5, BTN_AIR1);
+    commitButtonSet(AIR2_UID,   5, BTN_AIR2);
+    commitButtonSet(AIR3_UID,   4, BTN_AIR3);
+    commitButtonSet(SPORE_UID,  3, BTN_SPORE);
+    commitButtonSet(SUNKEN_UID, 3, BTN_SUNKEN);
+
+    // 11) 명령 카드 즉시 재구성
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 선택적 시연 템포: 트리 5단계 변태 시간(프레임)
+function setMorphBuildTimes(frames) {
+    if (frames == 0 || frames > 6000) return 0;
+    wwrite(UNITS_BUILD_TIME + AIR1_UID * 2,   frames);
+    wwrite(UNITS_BUILD_TIME + AIR2_UID * 2,   frames);
+    wwrite(UNITS_BUILD_TIME + AIR3_UID * 2,   frames);
+    wwrite(UNITS_BUILD_TIME + SPORE_UID * 2,  frames);
+    wwrite(UNITS_BUILD_TIME + SUNKEN_UID * 2, frames);
+    return 1;
+}
+
+function isTreeUid(uid) {
+    if (uid == HUB_UID || uid == AIR1_UID || uid == AIR2_UID || uid == AIR3_UID) return 1;
+    if (uid == SPORE_UID || uid == SUNKEN_UID) return 1;
+    return 0;
+}
+
+// 착지 완공 상태의 트리 유닛에 Order 43(건물 변태)을 직접 발령한다. 비용과 요구조건은 엔진이 다시 검사한다.
+function orderBuildingMorph(u, target) {
+    if (u == 0 || isTreeUid(target) == 0 || target == HUB_UID) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    if (isTreeUid(wread(u + 0x64)) == 0) return 0;
+    const st = dwread(u + 0xDC);
+    if ((st & 0x01) == 0 || (st & 0x04) != 0) return 0;
+    const slot = bread(u + 0xA4);
+    if (slot >= 5) return 0;
+    wwrite(u + 0x98 + slot * 2, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 43);
+    return 1;
+}

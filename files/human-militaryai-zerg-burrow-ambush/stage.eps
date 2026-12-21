@@ -1,0 +1,1470 @@
+// human-militaryai-zerg-burrow-ambush: 무대 배치, 3막 연출, 샌드박스, 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+const LOC_AMBUSH_CENTER = $L("locAmbushCenter");
+const LOC_AMBUSH_EAST = $L("locAmbushEast");
+
+const NEXT_UNIT = 0x628438;
+const FIRST_ACTIVE = 0x628430;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK = 0x51CE98;
+const VK_ARRAY = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+
+const DAT_UNIT_FLAGS = 0x664080;
+const DAT_UNIT_DIMS = 0x662860;
+const DAT_UNIT_GROUP = 0x6637A0;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_VULTURE = 2;
+const UID_ZERGLING = 37;
+const UID_HYDRALISK = 38;
+const UID_DRONE = 41;
+const UID_DEFILER = 46;
+const UID_INFESTED_TERRAN = 50;
+const UID_DT = 61;
+const UID_ZEALOT = 65;
+const UID_REVEALER = 101;
+const UID_LURKER = 103;
+const UID_DEPOT = 109;
+const UID_ZERG_BEACON = 197;
+
+const ORDER_NOTHING = 23;
+
+// 64x64 평지 Badlands 9x8 타일 리전 격자 (가로 288px, 세로 256px)
+// Col 3 Row 3: x=864..1151 중심 1008, y=768..1023 중심 896 (중앙 매복 길목)
+// Col 4 Row 3: x=1152..1439 중심 1296, y=768..1023 중심 896 (동쪽 새 길목)
+// Col 3 Row 5: x=864..1151 중심 1008, y=1280..1535 중심 1408 (추가 점검 격리 구역)
+// Col 4 Row 5: x=1152..1439 중심 1296, y=1280..1535 중심 1408 (추가 점검 동쪽 이전 구역)
+const CENTER_X = 1008;
+const CENTER_Y = 896;
+const EAST_X = 1296;
+const EAST_Y = 896;
+const TEST_W_X = 1008;
+const TEST_W_Y = 1408;
+const TEST_E_X = 1296;
+const TEST_E_Y = 1408;
+
+const CAM12_X = 1008;
+const CAM12_Y = 896;
+const CAM3_X = 1152;
+const CAM3_Y = 896;
+
+const _keyPrev = EUDArray(4);
+const squadPtr = EUDArray(8);
+const squadUid = EUDArray(8);
+
+// ---- 전역 무대 상태 ----
+var t = 0;
+var act = 0;         // 0 준비, 1..3 막, 4 샌드박스
+var actT = 0;
+var replay = 0;
+var isMulti = 0;
+var stressT = 0;
+var syncRng = 0;
+var squadCount = 0;
+
+// ---- main.eps 기법 요청 슬롯 ----
+var reqBindBegin = 0;
+var reqBindOrigUid = 0;
+var reqBindLocMode = 0; // 0 = locAmbushCenter, 1 = locAmbushEast, 2 = custom (reqBindX, reqBindY)
+var reqBindX = CENTER_X;
+var reqBindY = CENTER_Y;
+var reqBindFinish = 0;
+var reqBindFinishUid = 0;
+
+var reqUnbUnit = 0;
+var reqUnbSrcX = CENTER_X;
+var reqUnbSrcY = CENTER_Y;
+var reqUnbDstX = CENTER_X + 48;
+var reqUnbDstY = CENTER_Y;
+
+// ---- 불변식 감시 (units.dat 0B, PB3F 4B 원복, 순수 인간 슬롯) ----
+var datFastBase = 0;
+var datFullBase = 0;
+var datTouched = 0;
+var pb3fBroken = 0;
+var regCleanOk = 1;
+
+// ---- 주연 매복 분대 포인터 ----
+var zLurk1 = 0;
+var zLurk2 = 0;
+var zLing1 = 0;
+var zLing2 = 0;
+var zHydra1 = 0;
+var zHydra2 = 0;
+var zInfest = 0;
+var ctrlLing = 0;
+
+// ---- 막 1 상태 ----
+var a1Step = 0;
+var a1RegIdx = 0;
+var a1WaitT = 0;
+var a1HoldT = 0;
+var a1ClearedT = 0;
+var a1EndHold = 0;
+var a1LurkerUnburrowed = 0;
+var a1NonLurkerEmerged = 0;
+var a1InfestSawSap = 0;
+var a1CtrlFailed = 0;
+
+var act1BurrowedCount = 0;
+var act1SapTriggered = 0;
+var act1ReburrowCount = 0;
+var act1LurkerKeptBurrow = 0;
+var act1UnregControlIdle = 0;
+
+// ---- 막 2 상태 ----
+var a2Step = 0;
+var a2WaitT = 0;
+var a2HoldT = 0;
+var a2FleeVult = 0;
+var a2FleeEmerged = 0;
+var act2SecondAmbush = 0;
+var act2FleeReburrowOk = 0;
+
+// ---- 막 3 상태 ----
+var a3Step = 0;
+var a3WaitT = 0;
+var a3HoldT = 0;
+var a3PrepIdx = 0;
+var act3LurkerRelocated = 0;
+var allActsComplete = 0;
+
+// ---- [F12] 추가 점검 상태 ----
+var stressMask = 0;
+var stressDone = 0;
+var stressActs = 0;
+var zeroTickControlOk = 0;
+var h2Probe256Behavior = 0; // 1 = 48f 잠복 유지, 2 = 256px에서 Order 11->14->118 잠복 해제 관측
+
+var stPhase = 0;
+var stWaitT = 0;
+var stBit0Ok = 0;
+var stBit1Ok = 0;
+var stBit2Ok = 0;
+var stBit3Ok = 0;
+var stGuardBaseOk = 0;
+var stCtrl0 = 0;
+var stInf1 = 0;
+var stInf1SawSap = 0;
+var stBurrowGuardOk = 0;
+var stH1SapOk = 0;
+var stInf2 = 0;
+var stLing2 = 0;
+var stH1FleeEmerged = 0;
+var stH1FleeOk = 0;
+var stLurk = 0;
+var stProbeMar = 0;
+var stH2FarFail = 0;
+var stH2FarOk = 0;
+var stH2ProbeUnburrowed = 0;
+var stH2RangeFail = 0;
+var stH2RangeHit = 0;
+var stH2RangeOk = 0;
+var stH2RelocOk = 0;
+var stD0 = 0;
+var stD1 = 0;
+var stD2 = 0;
+var stD3 = 0;
+var stDeathIdx = 0;
+
+// ---- 공용 유틸 ----
+function clampCoord(v, lo, hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnBldgPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 64);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | T.ST_INVINCIBLE);
+}
+
+function spawnNeutralBeacon(x, y) {
+    var b = spawnBldgPtr(UID_ZERG_BEACON, P1, x, y);
+    if (b != 0) {
+        makeInvincible(b);
+        boxLoc(LOC_SRC, x, y, 48);
+        GiveUnits(1, UID_ZERG_BEACON, P1, LOC_SRC, P12);
+    }
+    return b;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function requestBind(u, origUid, mode, tx, ty) {
+    reqBindBegin = u;
+    reqBindOrigUid = origUid;
+    reqBindLocMode = mode;
+    reqBindX = tx;
+    reqBindY = ty;
+}
+
+function requestUnburrow(u, dx, dy) {
+    if (T.isAliveUnit(u) == 0) return;
+    reqUnbUnit = u;
+    reqUnbSrcX = wread(u + 0x28);
+    reqUnbSrcY = wread(u + 0x2A);
+    reqUnbDstX = clampCoord(reqUnbSrcX + dx, 64, 1984);
+    reqUnbDstY = clampCoord(reqUnbSrcY + dy, 64, 1984);
+}
+
+function countEnemiesP3() {
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) {
+            if (bread(u + 0x4C) == P3) {
+                var uid = wread(u + 0x64);
+                if (uid == UID_MARINE || uid == UID_ZEALOT || uid == UID_VULTURE) {
+                    cnt += 1;
+                }
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+function countBurrowedNonLurkers() {
+    var cnt = 0;
+    if (T.isBurrowedUnit(zLing1) == 1 && bread(zLing1 + 0x4D) == T.ORDER_BURROWED) cnt += 1;
+    if (T.isBurrowedUnit(zLing2) == 1 && bread(zLing2 + 0x4D) == T.ORDER_BURROWED) cnt += 1;
+    if (T.isBurrowedUnit(zHydra1) == 1 && bread(zHydra1 + 0x4D) == T.ORDER_BURROWED) cnt += 1;
+    if (T.isBurrowedUnit(zHydra2) == 1 && bread(zHydra2 + 0x4D) == T.ORDER_BURROWED) cnt += 1;
+    return cnt;
+}
+
+function countBurrowedNonLurkersInCenter() {
+    var cnt = 0;
+    if (T.isBurrowedUnit(zLing1) == 1 && bread(zLing1 + 0x4D) == T.ORDER_BURROWED && wread(zLing1 + 0x28) <= 1160) cnt += 1;
+    if (T.isBurrowedUnit(zLing2) == 1 && bread(zLing2 + 0x4D) == T.ORDER_BURROWED && wread(zLing2 + 0x28) <= 1160) cnt += 1;
+    if (T.isBurrowedUnit(zHydra1) == 1 && bread(zHydra1 + 0x4D) == T.ORDER_BURROWED && wread(zHydra1 + 0x28) <= 1160) cnt += 1;
+    if (T.isBurrowedUnit(zHydra2) == 1 && bread(zHydra2 + 0x4D) == T.ORDER_BURROWED && wread(zHydra2 + 0x28) <= 1160) cnt += 1;
+    return cnt;
+}
+
+function anyNonLurkerUnburrowed() {
+    if (T.isAliveUnit(zLing1) == 1 && (T.isBurrowedUnit(zLing1) == 0 || bread(zLing1 + 0x4D) == T.ORDER_UNBURROW)) return 1;
+    if (T.isAliveUnit(zLing2) == 1 && (T.isBurrowedUnit(zLing2) == 0 || bread(zLing2 + 0x4D) == T.ORDER_UNBURROW)) return 1;
+    if (T.isAliveUnit(zHydra1) == 1 && (T.isBurrowedUnit(zHydra1) == 0 || bread(zHydra1 + 0x4D) == T.ORDER_UNBURROW)) return 1;
+    if (T.isAliveUnit(zHydra2) == 1 && (T.isBurrowedUnit(zHydra2) == 0 || bread(zHydra2 + 0x4D) == T.ORDER_UNBURROW)) return 1;
+    return 0;
+}
+
+function healSquad() {
+    if (T.isAliveUnit(zLurk1) == 1) dwwrite(zLurk1 + 0x08, 125 * 256);
+    if (T.isAliveUnit(zLurk2) == 1) dwwrite(zLurk2 + 0x08, 125 * 256);
+    if (T.isAliveUnit(zLing1) == 1) dwwrite(zLing1 + 0x08, 35 * 256);
+    if (T.isAliveUnit(zLing2) == 1) dwwrite(zLing2 + 0x08, 35 * 256);
+    if (T.isAliveUnit(zHydra1) == 1) dwwrite(zHydra1 + 0x08, 80 * 256);
+    if (T.isAliveUnit(zHydra2) == 1) dwwrite(zHydra2 + 0x08, 80 * 256);
+}
+
+// ---- units.dat 0B 무변조 체크섬 ----
+function datSumFast() {
+    var s = 0;
+    s += dwread(DAT_UNIT_FLAGS + UID_ZERGLING * 4) + dwread(DAT_UNIT_FLAGS + UID_HYDRALISK * 4);
+    s += dwread(DAT_UNIT_FLAGS + UID_INFESTED_TERRAN * 4) + dwread(DAT_UNIT_FLAGS + UID_LURKER * 4);
+    s += dwread(DAT_UNIT_FLAGS + UID_DT * 4);
+    s += dwread(DAT_UNIT_DIMS + UID_ZERGLING * 4) + dwread(DAT_UNIT_DIMS + UID_LURKER * 4);
+    s += bread(DAT_UNIT_GROUP + UID_INFESTED_TERRAN) * 19 + bread(DAT_UNIT_GROUP + UID_LURKER) * 31;
+    return s;
+}
+
+function datSumFull() {
+    var s = 0;
+    for (var i = 0; i < 228; i++) {
+        s += dwread(DAT_UNIT_FLAGS + i * 4);
+        s += dwread(DAT_UNIT_DIMS + i * 4);
+        s += bread(DAT_UNIT_GROUP + i) * (i + 1);
+    }
+    return s;
+}
+
+function checkDatClean() {
+    if (t <= 1) return 1;
+    if (datTouched == 1) return 0;
+    if (datSumFast() != datFastBase) return 0;
+    return 1;
+}
+
+function checkInvariants() {
+    if (T.isReady() == 0) return 0;
+    if (pb3fBroken == 1) return 0;
+    if (T.isPb3fRestored() == 0) return 0;
+    if (T.isHumanSlot(P1) == 0) return 0;
+    if (checkDatClean() == 0) return 0;
+    return 1;
+}
+
+// ---- 무대 정리 ----
+function clearCombatUnits() {
+    RemoveUnit(UID_ZERGLING, P1);
+    RemoveUnit(UID_HYDRALISK, P1);
+    RemoveUnit(UID_INFESTED_TERRAN, P1);
+    RemoveUnit(UID_LURKER, P1);
+    RemoveUnit(UID_DRONE, P1);
+    RemoveUnit(UID_DEFILER, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_DT, P1);
+    RemoveUnit(UID_MARINE, P3);
+    RemoveUnit(UID_ZEALOT, P3);
+    RemoveUnit(UID_VULTURE, P3);
+
+    zLurk1 = 0;
+    zLurk2 = 0;
+    zLing1 = 0;
+    zLing2 = 0;
+    zHydra1 = 0;
+    zHydra2 = 0;
+    zInfest = 0;
+    ctrlLing = 0;
+    squadCount = 0;
+    for (var i = 0; i < 8; i++) {
+        squadPtr[i] = 0;
+        squadUid[i] = 0;
+    }
+    reqBindBegin = 0;
+    reqBindOrigUid = 0;
+    reqBindFinish = 0;
+    reqBindFinishUid = 0;
+    reqUnbUnit = 0;
+    a2FleeVult = 0;
+}
+
+function spawnAmbushSquadAtCenter() {
+    zLurk1 = spawnPtr(UID_LURKER, P1, 992, 856);
+    zLurk2 = spawnPtr(UID_LURKER, P1, 1024, 888);
+    zLing1 = spawnPtr(UID_ZERGLING, P1, 952, 808);
+    zLing2 = spawnPtr(UID_ZERGLING, P1, 952, 848);
+    zHydra1 = spawnPtr(UID_HYDRALISK, P1, 1056, 808);
+    zHydra2 = spawnPtr(UID_HYDRALISK, P1, 1056, 848);
+    zInfest = spawnPtr(UID_INFESTED_TERRAN, P1, 976, 956);
+
+    squadPtr[0] = zLurk1;  squadUid[0] = UID_LURKER;
+    squadPtr[1] = zLurk2;  squadUid[1] = UID_LURKER;
+    squadPtr[2] = zLing1;  squadUid[2] = UID_ZERGLING;
+    squadPtr[3] = zLing2;  squadUid[3] = UID_ZERGLING;
+    squadPtr[4] = zHydra1; squadUid[4] = UID_HYDRALISK;
+    squadPtr[5] = zHydra2; squadUid[5] = UID_HYDRALISK;
+    squadPtr[6] = zInfest; squadUid[6] = UID_INFESTED_TERRAN;
+    squadCount = 7;
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    lookAt(CAM3_X, CAM3_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    reqUnbUnit = 0;
+    if (n == 1) {
+        clearCombatUnits();
+        a1Step = 0;
+        a1RegIdx = 0;
+        a1WaitT = 0;
+        a1HoldT = 0;
+        a1ClearedT = 0;
+        a1EndHold = 0;
+        a1LurkerUnburrowed = 0;
+        a1NonLurkerEmerged = 0;
+        a1InfestSawSap = 0;
+        a1CtrlFailed = 0;
+        if (replay == 1) {
+            act1BurrowedCount = 0;
+            act1SapTriggered = 0;
+            act1ReburrowCount = 0;
+            act1LurkerKeptBurrow = 0;
+            act1UnregControlIdle = 0;
+        }
+        lookAt(CAM12_X, CAM12_Y);
+    } else if (n == 2) {
+        RemoveUnit(UID_MARINE, P3);
+        RemoveUnit(UID_ZEALOT, P3);
+        RemoveUnit(UID_VULTURE, P3);
+        a2FleeVult = 0;
+        a2FleeEmerged = 0;
+        a2Step = 0;
+        a2WaitT = 0;
+        a2HoldT = 0;
+        if (replay == 1) {
+            act2SecondAmbush = 0;
+            act2FleeReburrowOk = 0;
+        }
+        lookAt(CAM12_X, CAM12_Y);
+    } else if (n == 3) {
+        RemoveUnit(UID_MARINE, P3);
+        RemoveUnit(UID_ZEALOT, P3);
+        RemoveUnit(UID_VULTURE, P3);
+        a2FleeVult = 0;
+        a3Step = 0;
+        a3WaitT = 0;
+        a3HoldT = 0;
+        a3PrepIdx = 0;
+        if (replay == 1) {
+            act3LurkerRelocated = 0;
+        }
+        lookAt(CAM3_X, CAM3_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(0x57EEE8 + 36) == 2) isMulti = 1;
+
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    // 화면 밖 북서쪽 승패 방지 무적 앵커
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P1, 176, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P2, 272, 160));
+    makeInvincible(spawnBldgPtr(UID_DEPOT, P3, 368, 160));
+
+    // 시야 리빌러 배치 (중앙 길목, 동쪽 길목, 진입/도주 경로, 추가 점검 구역)
+    spawnPtr(UID_REVEALER, P1, 720, 896);
+    spawnPtr(UID_REVEALER, P1, CENTER_X, CENTER_Y);
+    spawnPtr(UID_REVEALER, P1, EAST_X, EAST_Y);
+    spawnPtr(UID_REVEALER, P1, 1584, 896);
+    spawnPtr(UID_REVEALER, P1, TEST_W_X, TEST_W_Y);
+    spawnPtr(UID_REVEALER, P1, TEST_E_X, TEST_E_Y);
+
+    spawnPtr(UID_REVEALER, P2, 720, 896);
+    spawnPtr(UID_REVEALER, P2, CENTER_X, CENTER_Y);
+    spawnPtr(UID_REVEALER, P2, EAST_X, EAST_Y);
+    spawnPtr(UID_REVEALER, P2, 1584, 896);
+    spawnPtr(UID_REVEALER, P2, TEST_W_X, TEST_W_Y);
+    spawnPtr(UID_REVEALER, P2, TEST_E_X, TEST_E_Y);
+
+    // 중앙 길목 및 동쪽 새 길목 시각 표식 비컨 (P12 중립 무적, 매복 잠복 좌표와 이격 배치)
+    spawnNeutralBeacon(CENTER_X + 96, CENTER_Y);
+    spawnNeutralBeacon(EAST_X, EAST_Y + 64);
+
+    datFastBase = datSumFast();
+    datFullBase = datSumFull();
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM12_X, CAM12_Y);
+}
+
+// ---- 막 0: 시작 ----
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1: 자동 잠복 -> 1파 기습(감테 Order 134 자폭 + 럴커 잠복 지원) -> 자동 재잠복 ----
+function runAct1() {
+    if (a1Step == 0) {
+        spawnAmbushSquadAtCenter();
+        ctrlLing = spawnPtr(UID_ZERGLING, P1, 1184, 760);
+        a1RegIdx = 0;
+        a1Step = 1;
+    } else if (a1Step == 1) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            if (a1RegIdx < squadCount) {
+                var u = squadPtr[a1RegIdx];
+                var uid = squadUid[a1RegIdx];
+                requestBind(u, uid, 2, wread(u + 0x28), wread(u + 0x2A));
+                a1RegIdx += 1;
+            } else {
+                a1WaitT = 0;
+                a1HoldT = 0;
+                a1Step = 2;
+            }
+        }
+    } else if (a1Step == 2) {
+        a1WaitT += 1;
+        var bCnt = 0;
+        for (var i = 0; i < squadCount; i++) {
+            if (T.isBurrowedUnit(squadPtr[i]) == 1) bCnt += 1;
+        }
+        if (bCnt > act1BurrowedCount) act1BurrowedCount = bCnt;
+        if (T.isAliveUnit(ctrlLing) == 1 && T.isBurrowedUnit(ctrlLing) == 1) a1CtrlFailed = 1;
+
+        if (bCnt >= 7 || (a1WaitT >= 130 && bCnt >= 6 && T.isBurrowedUnit(zLurk1) == 1 && T.isBurrowedUnit(zLurk2) == 1)) {
+            a1HoldT += 1;
+            if (a1HoldT >= 12) a1Step = 3;
+        } else if (a1WaitT >= 160) {
+            a1Step = 3;
+        }
+    } else if (a1Step == 3) {
+        // 북측 차선: 마린 4기 (양 럴커 사거리 192px 안, 저글링/히드라 감지 반경 안 — 매복 분대 생존 보장)
+        spawnPtr(UID_MARINE, P3, 932, 840);
+        spawnPtr(UID_MARINE, P3, 916, 816);
+        spawnPtr(UID_MARINE, P3, 916, 840);
+        spawnPtr(UID_MARINE, P3, 916, 864);
+        // 남측 차선: 질럿 1 + 마린 1 (감염된 테란 50 전용 자폭 표적, 양 럴커 108px 이내 & 북측 아군 108px+ 안전 이격)
+        spawnPtr(UID_ZEALOT, P3, 960, 952);
+        spawnPtr(UID_MARINE, P3, 952, 956);
+
+        boxLoc(LOC_SRC, 924, 840, 64);
+        boxLoc(LOC_DST, 1008, 840, 48);
+        Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+
+        boxLoc(LOC_SRC, 956, 954, 32);
+        boxLoc(LOC_DST, 976, 956, 24);
+        Order(UID_ZEALOT, P3, LOC_SRC, Attack, LOC_DST);
+        Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+
+        a1WaitT = 0;
+        a1ClearedT = 0;
+        a1Step = 4;
+    } else if (a1Step == 4) {
+        a1WaitT += 1;
+        if (T.isAliveUnit(zLurk1) == 1 && T.isBurrowedUnit(zLurk1) == 0) a1LurkerUnburrowed = 1;
+        if (T.isAliveUnit(zLurk2) == 1 && T.isBurrowedUnit(zLurk2) == 0) a1LurkerUnburrowed = 1;
+        if (anyNonLurkerUnburrowed() == 1) a1NonLurkerEmerged = 1;
+        if (T.isAliveUnit(ctrlLing) == 1 && T.isBurrowedUnit(ctrlLing) == 1) a1CtrlFailed = 1;
+
+        if (T.isAliveUnit(zInfest) == 1) {
+            if (bread(zInfest + 0x4D) == T.ORDER_SAP_UNIT) {
+                a1InfestSawSap = 1;
+            }
+        } else if (a1InfestSawSap == 1) {
+            act1SapTriggered = 1;
+        }
+
+        var rem = countEnemiesP3();
+        if (rem > 0 && (a1WaitT % 28) == 0 && a1WaitT < 120) {
+            boxLoc(LOC_DST, CENTER_X, CENTER_Y, 64);
+            Order(UID_ZEALOT, P3, $L("Anywhere"), Attack, LOC_DST);
+            Order(UID_MARINE, P3, $L("Anywhere"), Attack, LOC_DST);
+        }
+        if (rem > 0 && a1WaitT >= 136) {
+            RemoveUnit(UID_ZEALOT, P3);
+            RemoveUnit(UID_MARINE, P3);
+        }
+
+        if (rem == 0) {
+            var rb = countBurrowedNonLurkers();
+            if (a1NonLurkerEmerged == 1 && rb > act1ReburrowCount) {
+                act1ReburrowCount = rb;
+            }
+            if (a1LurkerUnburrowed == 0 && T.isBurrowedUnit(zLurk1) == 1 && T.isBurrowedUnit(zLurk2) == 1) {
+                act1LurkerKeptBurrow = 1;
+            }
+            if (a1CtrlFailed == 0 && T.isAliveUnit(ctrlLing) == 1 && T.isBurrowedUnit(ctrlLing) == 0) {
+                act1UnregControlIdle = 1;
+            }
+            a1ClearedT += 1;
+            if (act1ReburrowCount >= 3 || (act1ReburrowCount >= 2 && a1ClearedT >= 48)) {
+                a1EndHold += 1;
+                if (isMulti != 0 && replay == 0 && a1EndHold >= 18) startAct(2);
+            } else if (isMulti != 0 && replay == 0 && a1ClearedT >= 84) {
+                startAct(2);
+            }
+        }
+        if (isMulti != 0 && replay == 0 && actT >= 400) startAct(2);
+    }
+}
+
+// ---- 막 2: 적 2파 무한 재매복 + 도주 적 추격 중단 및 원구역 자동 재잠복 ----
+function runAct2() {
+    if (a2Step == 0) {
+        // [K] 단독 재생 시 분대가 없거나 2기 미만이면 중앙 분대를 먼저 재구축
+        var aliveNL = 0;
+        if (T.isAliveUnit(zLing1) == 1) aliveNL += 1;
+        if (T.isAliveUnit(zLing2) == 1) aliveNL += 1;
+        if (T.isAliveUnit(zHydra1) == 1) aliveNL += 1;
+        if (T.isAliveUnit(zHydra2) == 1) aliveNL += 1;
+        if (aliveNL < 2) {
+            clearCombatUnits();
+            spawnAmbushSquadAtCenter();
+            a1RegIdx = 0;
+            a2Step = 10;
+            return;
+        }
+        healSquad();
+        // 적 2파: 마린 3기 투입 (양 럴커 사거리 192px 안)
+        spawnPtr(UID_MARINE, P3, 912, 832);
+        spawnPtr(UID_MARINE, P3, 912, 864);
+        spawnPtr(UID_MARINE, P3, 912, 896);
+        boxLoc(LOC_SRC, 912, 864, 64);
+        boxLoc(LOC_DST, 1008, 864, 48);
+        Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+        a2WaitT = 0;
+        a2Step = 1;
+    } else if (a2Step == 10) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            if (a1RegIdx < squadCount) {
+                var u2 = squadPtr[a1RegIdx];
+                requestBind(u2, squadUid[a1RegIdx], 2, wread(u2 + 0x28), wread(u2 + 0x2A));
+                a1RegIdx += 1;
+            } else {
+                a2WaitT = 0;
+                a2Step = 11;
+            }
+        }
+    } else if (a2Step == 11) {
+        a2WaitT += 1;
+        if (countBurrowedNonLurkers() >= 3 || a2WaitT >= 64) {
+            a2Step = 0;
+        }
+    } else if (a2Step == 1) {
+        a2WaitT += 1;
+        if (anyNonLurkerUnburrowed() == 1) act2SecondAmbush = 1;
+
+        var rem2 = countEnemiesP3();
+        if (rem2 > 0 && a2WaitT >= 96) {
+            RemoveUnit(UID_MARINE, P3);
+        }
+        if (rem2 == 0 && act2SecondAmbush == 1 && countBurrowedNonLurkers() >= 2) {
+            a2WaitT = 0;
+            a2Step = 2;
+        } else if (a2WaitT >= 116) {
+            RemoveUnit(UID_MARINE, P3);
+            a2WaitT = 0;
+            a2Step = 2;
+        }
+    } else if (a2Step == 2) {
+        // 도주 적 대조: 비무적 고체력 P3 벌처 투입 (표적 허용 유지)
+        healSquad();
+        a2FleeVult = spawnPtr(UID_VULTURE, P3, 1024, 856);
+        if (a2FleeVult != 0) {
+            dwwrite(a2FleeVult + 0x08, 400 * 256);
+            boxLoc(LOC_SRC, 1024, 856, 32);
+            boxLoc(LOC_DST, 1008, 856, 24);
+            Order(UID_VULTURE, P3, LOC_SRC, Move, LOC_DST);
+        }
+        a2FleeEmerged = 0;
+        a2WaitT = 0;
+        a2Step = 3;
+    } else if (a2Step == 3) {
+        a2WaitT += 1;
+        if (T.isAliveUnit(a2FleeVult) == 1) dwwrite(a2FleeVult + 0x08, 400 * 256);
+        if (anyNonLurkerUnburrowed() == 1) a2FleeEmerged = 1;
+        if (a2FleeEmerged == 1 || a2WaitT >= 72) {
+            // 비럴커가 잠복 해제하자마자 벌처가 동쪽 외곽으로 고속 도주
+            if (T.isAliveUnit(a2FleeVult) == 1) {
+                boxLoc(LOC_SRC, wread(a2FleeVult + 0x28), wread(a2FleeVult + 0x2A), 40);
+                boxLoc(LOC_DST, 1584, 856, 32);
+                Order(UID_VULTURE, P3, LOC_SRC, Move, LOC_DST);
+            }
+            a2WaitT = 0;
+            a2Step = 4;
+        }
+    } else if (a2Step == 4) {
+        a2WaitT += 1;
+        if (T.isAliveUnit(a2FleeVult) == 1) {
+            dwwrite(a2FleeVult + 0x08, 400 * 256);
+            var vx = wread(a2FleeVult + 0x28);
+            if (vx >= 1408 || a2WaitT >= 36) {
+                // 적이 구역 밖으로 이탈(소멸) -> 추격 중단 후 원위치 자동 복귀 및 재잠복 개시
+                RemoveUnit(UID_VULTURE, P3);
+                a2FleeVult = 0;
+                a2WaitT = 0;
+                a2HoldT = 0;
+                a2Step = 5;
+            }
+        } else {
+            a2WaitT = 0;
+            a2HoldT = 0;
+            a2Step = 5;
+        }
+    } else if (a2Step == 5) {
+        a2WaitT += 1;
+        if (countBurrowedNonLurkersInCenter() >= 2) {
+            act2FleeReburrowOk = 1;
+            a2HoldT += 1;
+            if (isMulti != 0 && replay == 0 && a2HoldT >= 16) startAct(3);
+        } else if (a2WaitT >= 120) {
+            if (countBurrowedNonLurkers() >= 1) act2FleeReburrowOk = 1;
+            if (isMulti != 0 && replay == 0) startAct(3);
+        }
+        if (isMulti != 0 && replay == 0 && actT >= 290) startAct(3);
+    }
+}
+
+// ---- 막 3: 럴커 부대 동쪽 새 길목(locAmbushEast) 안전 재배치 (비잠복 해제 -> 26 24 재결속 -> 이동 -> 자동 재잠복) ----
+function runAct3() {
+    if (a3Step == 0) {
+        healSquad();
+        // [L] 단독 재생 시 럴커가 없거나 이미 동쪽이면 중앙에 새로 배치해 잠복부터 재연출
+        var needPrep = 0;
+        if (T.isAliveUnit(zLurk1) == 0 || T.isAliveUnit(zLurk2) == 0) needPrep = 1;
+        else if (wread(zLurk1 + 0x28) >= 1152 || wread(zLurk2 + 0x28) >= 1152) needPrep = 1;
+        if (needPrep == 1) {
+            RemoveUnit(UID_LURKER, P1);
+            zLurk1 = spawnPtr(UID_LURKER, P1, 1008, 840);
+            zLurk2 = spawnPtr(UID_LURKER, P1, 1008, 904);
+            squadPtr[0] = zLurk1; squadUid[0] = UID_LURKER;
+            squadPtr[1] = zLurk2; squadUid[1] = UID_LURKER;
+            a3PrepIdx = 0;
+            a3Step = 10;
+            return;
+        }
+        a3Step = 1;
+        a3WaitT = 0;
+    } else if (a3Step == 10) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            if (a3PrepIdx == 0) {
+                requestBind(zLurk1, UID_LURKER, 0, CENTER_X, CENTER_Y);
+                a3PrepIdx = 1;
+            } else if (a3PrepIdx == 1) {
+                requestBind(zLurk2, UID_LURKER, 0, CENTER_X, CENTER_Y);
+                a3PrepIdx = 2;
+            } else {
+                a3WaitT = 0;
+                a3Step = 11;
+            }
+        }
+    } else if (a3Step == 11) {
+        a3WaitT += 1;
+        if ((T.isBurrowedUnit(zLurk1) == 1 && T.isBurrowedUnit(zLurk2) == 1) || a3WaitT >= 60) {
+            a3Step = 1;
+            a3WaitT = 0;
+        }
+    } else if (a3Step == 1) {
+        // 럴커 1: 기잠복 상태면 표준 이동 명령(-16px 서쪽)으로 먼저 안전하게 잠복 해제
+        if (T.isBurrowedUnit(zLurk1) == 1) {
+            requestUnburrow(zLurk1, -16, 0);
+            a3WaitT = 0;
+            a3Step = 2;
+        } else if (T.isGroundUnburrowed(zLurk1) == 1) {
+            if (bread(zLurk1 + 0x4D) == 6) bwrite(zLurk1 + 0x4D, 2);
+            requestBind(zLurk1, UID_LURKER, 2, EAST_X, EAST_Y - 28);
+            a3Step = 3;
+        } else {
+            a3WaitT += 1;
+            if (a3WaitT >= 32) a3Step = 4;
+        }
+    } else if (a3Step == 2) {
+        a3WaitT += 1;
+        if (T.isGroundUnburrowed(zLurk1) == 1) {
+            if (bread(zLurk1 + 0x4D) == 6) bwrite(zLurk1 + 0x4D, 2);
+            requestBind(zLurk1, UID_LURKER, 2, EAST_X, EAST_Y - 28);
+            a3Step = 3;
+        } else if (a3WaitT >= 48) {
+            a3Step = 4;
+        }
+    } else if (a3Step == 3) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            a3WaitT = 0;
+            a3Step = 4;
+        }
+    } else if (a3Step == 4) {
+        // 럴커 2: 동일하게 잠복 해제 -> 비잠복 확인 -> Order 6 정리 -> 동쪽 locAmbushEast 재결속
+        if (T.isBurrowedUnit(zLurk2) == 1) {
+            requestUnburrow(zLurk2, -16, 0);
+            a3WaitT = 0;
+            a3Step = 5;
+        } else if (T.isGroundUnburrowed(zLurk2) == 1) {
+            if (bread(zLurk2 + 0x4D) == 6) bwrite(zLurk2 + 0x4D, 2);
+            requestBind(zLurk2, UID_LURKER, 2, EAST_X, EAST_Y + 28);
+            a3Step = 6;
+        } else {
+            a3WaitT += 1;
+            if (a3WaitT >= 32) a3Step = 7;
+        }
+    } else if (a3Step == 5) {
+        a3WaitT += 1;
+        if (T.isGroundUnburrowed(zLurk2) == 1) {
+            if (bread(zLurk2 + 0x4D) == 6) bwrite(zLurk2 + 0x4D, 2);
+            requestBind(zLurk2, UID_LURKER, 2, EAST_X, EAST_Y + 28);
+            a3Step = 6;
+        } else if (a3WaitT >= 48) {
+            a3Step = 7;
+        }
+    } else if (a3Step == 6) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            a3WaitT = 0;
+            a3HoldT = 0;
+            a3Step = 7;
+        }
+    } else if (a3Step == 7) {
+        a3WaitT += 1;
+        var relCnt = 0;
+        if (T.isBurrowedUnit(zLurk1) == 1 && wread(zLurk1 + 0x28) >= 1152) relCnt += 1;
+        if (T.isBurrowedUnit(zLurk2) == 1 && wread(zLurk2 + 0x28) >= 1152) relCnt += 1;
+        if (relCnt > act3LurkerRelocated) act3LurkerRelocated = relCnt;
+
+        if (relCnt >= 2) {
+            a3HoldT += 1;
+            if (a3HoldT >= 22) {
+                allActsComplete = 1;
+                if (isMulti != 0 && replay == 0) enterSandbox();
+                else a3Step = 8;
+            }
+        } else if (isMulti != 0 && replay == 0 && actT >= 300) {
+            allActsComplete = 1;
+            enterSandbox();
+        }
+    }
+}
+
+function pollReplayKeys() {
+    if (isMulti == 1) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) {
+        replay = 1;
+        startAct(1);
+    } else if (keyPressed(1, KEY_K) == 1) {
+        replay = 1;
+        startAct(2);
+    } else if (keyPressed(2, KEY_L) == 1) {
+        replay = 1;
+        startAct(3);
+    }
+}
+
+// ---- [F12] 내부 파괴 및 대조 검증 (1인 전용, Deaths P8 219 >= 1) ----
+function actsPassed() {
+    if (act1BurrowedCount < 6 || act1SapTriggered != 1) return 0;
+    if (act1ReburrowCount < 2 || act1LurkerKeptBurrow != 1 || act1UnregControlIdle != 1) return 0;
+    if (act2SecondAmbush != 1 || act2FleeReburrowOk != 1) return 0;
+    if (act3LurkerRelocated < 2) return 0;
+    return 1;
+}
+
+function finalizeStress() {
+    var m = 0;
+    if (stBit0Ok == 1) m = m | 1;
+    if (stBit1Ok == 1) m = m | 2;
+    if (stBit2Ok == 1) m = m | 4;
+    if (stBit3Ok == 1 && checkInvariants() == 1 && datSumFull() == datFullBase) m = m | 8;
+    stressMask = m;
+    if (m == 15) stressDone = 1;
+    else stressDone = 2;
+}
+
+function tickStress() {
+    if (stressT == 0 || stressDone != 0) return;
+
+    // Bit 0: 3막 완주, 불변식, P9..P12 거부, 드론(41)/디파일러(46)/마린(0)/실제 DT(61) 차단 + 0틱 스왑 음성 대조
+    if (stPhase == 0) {
+        stressActs = actsPassed();
+        clearCombatUnits();
+        lookAt(TEST_W_X, TEST_W_Y);
+
+        var gOk = 1;
+        if (checkInvariants() != 1) gOk = 0;
+        if (datSumFull() != datFullBase) gOk = 0;
+        if (regCleanOk != 1) gOk = 0;
+        if (T.unlockBurrowTech(8) != 0) gOk = 0;
+        if (T.launchMoveDtAt(8, LOC_DST) != 0) gOk = 0;
+
+        boxLoc(LOC_DST, TEST_W_X, TEST_W_Y, 64);
+
+        var tmpDrone = spawnPtr(UID_DRONE, P1, TEST_W_X - 32, TEST_W_Y);
+        if (tmpDrone == 0 || T.beginBindAmbushUnit(tmpDrone, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_DRONE, P1);
+
+        var tmpDef = spawnPtr(UID_DEFILER, P1, TEST_W_X - 32, TEST_W_Y);
+        if (tmpDef == 0 || T.beginBindAmbushUnit(tmpDef, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_DEFILER, P1);
+
+        var tmpMar = spawnPtr(UID_MARINE, P1, TEST_W_X - 32, TEST_W_Y);
+        if (tmpMar == 0 || T.beginBindAmbushUnit(tmpMar, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_MARINE, P1);
+
+        var tmpDt = spawnPtr(UID_DT, P1, TEST_W_X - 32, TEST_W_Y);
+        var tmpLing = spawnPtr(UID_ZERGLING, P1, TEST_W_X + 32, TEST_W_Y);
+        if (tmpDt == 0 || tmpLing == 0 || T.beginBindAmbushUnit(tmpLing, LOC_DST) != 0) gOk = 0;
+        RemoveUnit(UID_DT, P1);
+        RemoveUnit(UID_ZERGLING, P1);
+
+        stGuardBaseOk = gOk;
+
+        // 0틱 스왑 대조군: 같은 틱에 0x3D -> 26 24 -> 즉시 37 원복 시 다음 프레임 AI 단계에서 0기 잠복 확인
+        boxLoc(LOC_DST, TEST_W_X, TEST_W_Y, 64);
+        stCtrl0 = spawnPtr(UID_ZERGLING, P1, TEST_W_X, TEST_W_Y);
+        if (stCtrl0 != 0) {
+            wwrite(stCtrl0 + 0x64, UID_DT);
+            T.launchMoveDtAt(P1, LOC_DST);
+            wwrite(stCtrl0 + 0x64, UID_ZERGLING);
+        }
+        stWaitT = 0;
+        stPhase = 1;
+        return;
+    }
+    if (stPhase == 1) {
+        stWaitT += 1;
+        if (stWaitT >= 48) {
+            if (T.isAliveUnit(stCtrl0) == 1 && T.isBurrowedUnit(stCtrl0) == 0) {
+                zeroTickControlOk = 1;
+            }
+            RemoveUnit(UID_ZERGLING, P1);
+            stCtrl0 = 0;
+            if (stGuardBaseOk == 1 && stressActs == 1 && zeroTickControlOk == 1) {
+                stBit0Ok = 1;
+            }
+            // Bit 1 (H1) 준비: 감염된 테란(50) 자동 잠복 -> 기잠복 스왑 차단 -> 적 224px 진입 -> Order 134 자폭
+            stInf1 = spawnPtr(UID_INFESTED_TERRAN, P1, TEST_W_X, TEST_W_Y);
+            stInf1SawSap = 0;
+            stBurrowGuardOk = 0;
+            stH1SapOk = 0;
+            requestBind(stInf1, UID_INFESTED_TERRAN, 2, TEST_W_X, TEST_W_Y);
+            stWaitT = 0;
+            stPhase = 10;
+        }
+        return;
+    }
+
+    // Bit 1 (H1): 감테 자동 잠복 + 기잠복 스왑 금지 가드 + 224px 적 진입 Order 134 자폭 + 도주 재잠복
+    if (stPhase == 10) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            stWaitT += 1;
+            if (T.isBurrowedUnit(stInf1) == 1 && bread(stInf1 + 0x4D) == T.ORDER_BURROWED) {
+                // 기잠복 개체 0x3D 스왑 금지 가드 실증
+                boxLoc(LOC_DST, TEST_E_X, TEST_E_Y, 64);
+                if (T.beginBindAmbushUnit(stInf1, LOC_DST) == 0) {
+                    stBurrowGuardOk = 1;
+                }
+                // 적 마린을 정확히 224px 동쪽(TEST_W_X + 224)에 배치해 감테 64px 동쪽까지 진입
+                var m1 = spawnPtr(UID_MARINE, P3, TEST_W_X + 224, TEST_W_Y);
+                if (m1 != 0) {
+                    dwwrite(m1 + 0x08, 80 * 256);
+                    boxLoc(LOC_SRC, TEST_W_X + 224, TEST_W_Y, 32);
+                    boxLoc(LOC_DST, TEST_W_X + 64, TEST_W_Y, 16);
+                    Order(UID_MARINE, P3, LOC_SRC, Move, LOC_DST);
+                }
+                stWaitT = 0;
+                stPhase = 11;
+            } else if (stWaitT >= 130) {
+                RemoveUnit(UID_INFESTED_TERRAN, P1);
+                stPhase = 12;
+                stWaitT = 0;
+            }
+        }
+        return;
+    }
+    if (stPhase == 11) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stInf1) == 1) {
+            if (bread(stInf1 + 0x4D) == T.ORDER_SAP_UNIT) stInf1SawSap = 1;
+        } else if (stInf1SawSap == 1) {
+            stH1SapOk = 1;
+            RemoveUnit(UID_MARINE, P3);
+            stPhase = 12;
+            stWaitT = 0;
+            return;
+        }
+        if (stWaitT >= 160) {
+            RemoveUnit(UID_MARINE, P3);
+            RemoveUnit(UID_INFESTED_TERRAN, P1);
+            stPhase = 12;
+            stWaitT = 0;
+        }
+        return;
+    }
+    if (stPhase == 12) {
+        stWaitT += 1;
+        if (stWaitT < 6) return;
+        // 별도 감테(50) + 저글링(37): 이전 자폭 탄체(60px 방사) 소멸 후 배치 -> 언버로우 직후 적 도주(이탈) -> 자동 재잠복 검증
+        stInf2 = spawnPtr(UID_INFESTED_TERRAN, P1, TEST_W_X + 20, TEST_W_Y);
+        stLing2 = spawnPtr(UID_ZERGLING, P1, TEST_W_X - 24, TEST_W_Y);
+        requestBind(stInf2, UID_INFESTED_TERRAN, 2, TEST_W_X, TEST_W_Y);
+        stWaitT = 0;
+        stPhase = 13;
+        return;
+    }
+    if (stPhase == 13) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            requestBind(stLing2, UID_ZERGLING, 2, TEST_W_X, TEST_W_Y);
+            stWaitT = 0;
+            stPhase = 14;
+        }
+        return;
+    }
+    if (stPhase == 14) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            stWaitT += 1;
+            if (T.isBurrowedUnit(stInf2) == 1 && bread(stInf2 + 0x4D) == T.ORDER_BURROWED &&
+                T.isBurrowedUnit(stLing2) == 1 && bread(stLing2 + 0x4D) == T.ORDER_BURROWED) {
+                var v2 = spawnPtr(UID_VULTURE, P3, TEST_W_X + 56, TEST_W_Y);
+                if (v2 != 0) {
+                    dwwrite(v2 + 0x08, 400 * 256);
+                    bwrite(v2 + 0x4D, ORDER_NOTHING);
+                }
+                stH1FleeEmerged = 0;
+                stWaitT = 0;
+                stPhase = 15;
+            } else if (stWaitT >= 130) {
+                stPhase = 16;
+            }
+        }
+        return;
+    }
+    if (stPhase == 15) {
+        stWaitT += 1;
+        var infOrd = (T.isAliveUnit(stInf2) == 1) ? bread(stInf2 + 0x4D) : 0;
+        var lingOrd = (T.isAliveUnit(stLing2) == 1) ? bread(stLing2 + 0x4D) : 0;
+        if (stH1FleeEmerged == 0 && (infOrd == T.ORDER_UNBURROW || lingOrd == T.ORDER_UNBURROW ||
+            (T.isAliveUnit(stInf2) == 1 && T.isBurrowedUnit(stInf2) == 0) ||
+            (T.isAliveUnit(stLing2) == 1 && T.isBurrowedUnit(stLing2) == 0))) {
+            // 언버로우 개시 즉시 적 벌처가 동쪽 외곽(+360px)으로 고속 도주 시작
+            stH1FleeEmerged = 1;
+            stWaitT = 0;
+            boxLoc(LOC_SRC, TEST_W_X + 56, TEST_W_Y, 96);
+            boxLoc(LOC_DST, TEST_W_X + 360, TEST_W_Y, 32);
+            Order(UID_VULTURE, P3, LOC_SRC, Move, LOC_DST);
+        }
+        if (stH1FleeEmerged == 1 && stWaitT >= 26 && infOrd != T.ORDER_UNBURROW && lingOrd != T.ORDER_UNBURROW) {
+            // 벌처가 160px+ 이탈하고 양쪽 모두 언버로우 완료(Order 10/134 진입) 후 제거 -> 오더 156 자동 복귀 및 재잠복
+            RemoveUnit(UID_VULTURE, P3);
+            stWaitT = 0;
+            stPhase = 16;
+        } else if (stWaitT >= 110) {
+            RemoveUnit(UID_VULTURE, P3);
+            stWaitT = 0;
+            stPhase = 16;
+        }
+        return;
+    }
+    if (stPhase == 16) {
+        stWaitT += 1;
+        if (stH1FleeEmerged == 1 && stWaitT >= 24 &&
+            T.isBurrowedUnit(stInf2) == 1 && bread(stInf2 + 0x4D) == T.ORDER_BURROWED &&
+            T.isBurrowedUnit(stLing2) == 1 && bread(stLing2 + 0x4D) == T.ORDER_BURROWED) {
+            stH1FleeOk = 1;
+            if (stH1SapOk == 1 && stBurrowGuardOk == 1 && stH1FleeOk == 1) stBit1Ok = 1;
+            RemoveUnit(UID_INFESTED_TERRAN, P1);
+            RemoveUnit(UID_ZERGLING, P1);
+            stPhase = 20;
+            stWaitT = 0;
+            return;
+        }
+        if (stWaitT >= 132) {
+            RemoveUnit(UID_INFESTED_TERRAN, P1);
+            RemoveUnit(UID_ZERGLING, P1);
+            stPhase = 20;
+            stWaitT = 0;
+        }
+        return;
+    }
+
+    // Bit 2 (H2): 럴커 경계 거리 잠복 유지(9타일 288px + 8타일 256px 실측 프로브 + 5타일 160px 잠복 사격) + 동쪽 재결속
+    if (stPhase == 20) {
+        stLurk = spawnPtr(UID_LURKER, P1, TEST_W_X, TEST_W_Y);
+        stH2FarFail = 0;
+        stH2FarOk = 0;
+        stH2ProbeUnburrowed = 0;
+        stH2RangeFail = 0;
+        stH2RangeHit = 0;
+        stH2RangeOk = 0;
+        stH2RelocOk = 0;
+        requestBind(stLurk, UID_LURKER, 2, TEST_W_X, TEST_W_Y);
+        stWaitT = 0;
+        stPhase = 21;
+        return;
+    }
+    if (stPhase == 21) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            stWaitT += 1;
+            if (T.isBurrowedUnit(stLurk) == 1 && bread(stLurk + 0x4D) == T.ORDER_COMPUTER_AI) {
+                // 2a: 럴커 실좌표 기준 +296px(경계 271px > 256px 시야 컷오프, 320px 탐색 사각 안) 정지 적 배치
+                var lx0 = wread(stLurk + 0x28);
+                var ly0 = wread(stLurk + 0x2A);
+                stProbeMar = spawnPtr(UID_MARINE, P3, lx0 + 296, ly0);
+                if (stProbeMar != 0) {
+                    dwwrite(stProbeMar + 0x08, 200 * 256);
+                    bwrite(stProbeMar + 0x4D, ORDER_NOTHING);
+                }
+                stWaitT = 0;
+                stPhase = 22;
+            } else if (stWaitT >= 110) {
+                stPhase = 30;
+            }
+        }
+        return;
+    }
+    if (stPhase == 22) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stProbeMar) == 1) bwrite(stProbeMar + 0x4D, ORDER_NOTHING);
+        if (T.isBurrowedUnit(stLurk) == 0) stH2FarFail = 1;
+        if (stWaitT >= 48) {
+            if (stH2FarFail == 0 && T.isBurrowedUnit(stLurk) == 1) stH2FarOk = 1;
+            RemoveUnit(UID_MARINE, P3);
+            stProbeMar = 0;
+            // 2b: 5타일(160px 중심, 무기 사거리 192px 안) 잠복 유지 사격 검증
+            var lx = wread(stLurk + 0x28);
+            var ly = wread(stLurk + 0x2A);
+            stProbeMar = spawnPtr(UID_MARINE, P3, lx + 160, ly);
+            if (stProbeMar != 0) {
+                dwwrite(stProbeMar + 0x08, 80 * 256);
+                bwrite(stProbeMar + 0x4D, ORDER_NOTHING);
+            }
+            stWaitT = 0;
+            stPhase = 23;
+        }
+        return;
+    }
+    if (stPhase == 23) {
+        stWaitT += 1;
+        if (T.isBurrowedUnit(stLurk) == 0) stH2RangeFail = 1;
+        if (T.isAliveUnit(stLurk) == 1 && bread(stLurk + 0x4D) == T.ORDER_ATTACK_FIXED_RANGE) stH2RangeHit = 1;
+        if (T.isAliveUnit(stProbeMar) == 0 || dwread(stProbeMar + 0x08) < 80 * 256) stH2RangeHit = 1;
+        if (T.isAliveUnit(stProbeMar) == 1) bwrite(stProbeMar + 0x4D, ORDER_NOTHING);
+
+        if ((stH2RangeHit == 1 && stWaitT >= 32) || stWaitT >= 64) {
+            if (stH2RangeFail == 0 && stH2RangeHit == 1 && T.isBurrowedUnit(stLurk) == 1) {
+                stH2RangeOk = 1;
+            }
+            RemoveUnit(UID_MARINE, P3);
+            stProbeMar = 0;
+            // 2c: 8타일(256px 중심, 사거리 192px 밖 및 시야 256px 안) 실기 동작 프로브 -> P8 212 기록
+            var lx2 = wread(stLurk + 0x28);
+            var ly2 = wread(stLurk + 0x2A);
+            stProbeMar = spawnPtr(UID_MARINE, P3, lx2 + 256, ly2);
+            if (stProbeMar != 0) {
+                dwwrite(stProbeMar + 0x08, 200 * 256);
+                bwrite(stProbeMar + 0x4D, ORDER_NOTHING);
+            }
+            stWaitT = 0;
+            stPhase = 24;
+        }
+        return;
+    }
+    if (stPhase == 24) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stProbeMar) == 1) bwrite(stProbeMar + 0x4D, ORDER_NOTHING);
+        if (T.isAliveUnit(stLurk) == 1) {
+            if (T.isBurrowedUnit(stLurk) == 0 || bread(stLurk + 0x4D) == T.ORDER_UNBURROW) {
+                stH2ProbeUnburrowed = 1;
+            }
+        }
+        if (stWaitT >= 64 || stH2ProbeUnburrowed == 1) {
+            if (stH2ProbeUnburrowed == 1) h2Probe256Behavior = 2;
+            else h2Probe256Behavior = 1;
+            RemoveUnit(UID_MARINE, P3);
+            stProbeMar = 0;
+            // 2d: 격리 동쪽(TEST_E_X, TEST_E_Y) 안전 재결속 (잠복 중이면 해제 후 비잠복 확인 -> 26 24)
+            if (T.isBurrowedUnit(stLurk) == 1 && bread(stLurk + 0x4D) != T.ORDER_UNBURROW) {
+                requestUnburrow(stLurk, -16, 0);
+            }
+            stWaitT = 0;
+            stPhase = 26;
+        }
+        return;
+    }
+    if (stPhase == 26) {
+        stWaitT += 1;
+        if (T.isGroundUnburrowed(stLurk) == 1) {
+            if (bread(stLurk + 0x4D) == 6) bwrite(stLurk + 0x4D, 2);
+            requestBind(stLurk, UID_LURKER, 2, TEST_E_X, TEST_E_Y);
+            stPhase = 27;
+        } else if (stWaitT >= 64) {
+            stPhase = 30;
+        }
+        return;
+    }
+    if (stPhase == 27) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            stWaitT = 0;
+            stPhase = 28;
+        }
+        return;
+    }
+    if (stPhase == 28) {
+        stWaitT += 1;
+        if (T.isBurrowedUnit(stLurk) == 1 && wread(stLurk + 0x28) >= 1152) {
+            stH2RelocOk = 1;
+            if (stH2FarOk == 1 && stH2RangeOk == 1 && stH2RelocOk == 1) stBit2Ok = 1;
+            RemoveUnit(UID_LURKER, P1);
+            stLurk = 0;
+            stPhase = 30;
+            stWaitT = 0;
+            return;
+        }
+        if (stWaitT >= 150) {
+            RemoveUnit(UID_LURKER, P1);
+            stLurk = 0;
+            stPhase = 30;
+            stWaitT = 0;
+        }
+        return;
+    }
+
+    // Bit 3: MilitaryAI(4) 부착 저그 4종 잠복 중 KillUnit/RemoveUnit/전투 피격 전멸 시 0% 크래시 및 최종 불변식
+    if (stPhase == 30) {
+        stD0 = spawnPtr(UID_ZERGLING, P1, TEST_W_X - 24, TEST_W_Y);
+        stD1 = spawnPtr(UID_HYDRALISK, P1, TEST_W_X, TEST_W_Y);
+        stD2 = spawnPtr(UID_INFESTED_TERRAN, P1, TEST_W_X + 24, TEST_W_Y);
+        stD3 = spawnPtr(UID_LURKER, P1, TEST_W_X, TEST_W_Y + 32);
+        stDeathIdx = 0;
+        stPhase = 31;
+        return;
+    }
+    if (stPhase == 31) {
+        if (reqBindBegin == 0 && reqBindFinish == 0) {
+            if (stDeathIdx == 0) {
+                requestBind(stD0, UID_ZERGLING, 2, TEST_W_X, TEST_W_Y);
+                stDeathIdx = 1;
+            } else if (stDeathIdx == 1) {
+                requestBind(stD1, UID_HYDRALISK, 2, TEST_W_X, TEST_W_Y);
+                stDeathIdx = 2;
+            } else if (stDeathIdx == 2) {
+                requestBind(stD2, UID_INFESTED_TERRAN, 2, TEST_W_X, TEST_W_Y);
+                stDeathIdx = 3;
+            } else if (stDeathIdx == 3) {
+                requestBind(stD3, UID_LURKER, 2, TEST_W_X, TEST_W_Y);
+                stDeathIdx = 4;
+            } else {
+                stWaitT = 0;
+                stPhase = 32;
+            }
+        }
+        return;
+    }
+    if (stPhase == 32) {
+        stWaitT += 1;
+        var b4 = 0;
+        if (T.isBurrowedUnit(stD0) == 1) b4 += 1;
+        if (T.isBurrowedUnit(stD1) == 1) b4 += 1;
+        if (T.isBurrowedUnit(stD2) == 1) b4 += 1;
+        if (T.isBurrowedUnit(stD3) == 1) b4 += 1;
+        if (b4 == 4 || stWaitT >= 64) {
+            // 2기 잠복 KillUnit, 1기 잠복 RemoveUnit, 1기(히드라) 실전 피격 격추
+            if (T.isAliveUnit(stD0) == 1) {
+                boxLoc(LOC_SRC, wread(stD0 + 0x28), wread(stD0 + 0x2A), 24);
+                KillUnitAt(1, UID_ZERGLING, LOC_SRC, P1);
+            }
+            if (T.isAliveUnit(stD3) == 1) {
+                boxLoc(LOC_SRC, wread(stD3 + 0x28), wread(stD3 + 0x2A), 24);
+                KillUnitAt(1, UID_LURKER, LOC_SRC, P1);
+            }
+            if (T.isAliveUnit(stD2) == 1) {
+                boxLoc(LOC_SRC, wread(stD2 + 0x28), wread(stD2 + 0x2A), 24);
+                RemoveUnitAt(1, UID_INFESTED_TERRAN, LOC_SRC, P1);
+            }
+            if (T.isAliveUnit(stD1) == 1) {
+                dwwrite(stD1 + 0x08, 8 * 256);
+                var hx = wread(stD1 + 0x28);
+                var hy = wread(stD1 + 0x2A);
+                spawnPtr(UID_MARINE, P3, hx + 48, hy - 16);
+                spawnPtr(UID_MARINE, P3, hx + 48, hy + 16);
+                spawnPtr(UID_MARINE, P3, hx + 48, hy);
+                boxLoc(LOC_SRC, hx + 48, hy, 48);
+                boxLoc(LOC_DST, hx, hy, 32);
+                Order(UID_MARINE, P3, LOC_SRC, Attack, LOC_DST);
+            }
+            stWaitT = 0;
+            stPhase = 33;
+        }
+        return;
+    }
+    if (stPhase == 33) {
+        stWaitT += 1;
+        if (T.isAliveUnit(stD1) == 0) {
+            RemoveUnit(UID_MARINE, P3);
+            stWaitT = 0;
+            stPhase = 34;
+        } else if (stWaitT >= 80) {
+            boxLoc(LOC_SRC, wread(stD1 + 0x28), wread(stD1 + 0x2A), 24);
+            KillUnitAt(1, UID_HYDRALISK, LOC_SRC, P1);
+            RemoveUnit(UID_MARINE, P3);
+            stWaitT = 0;
+            stPhase = 34;
+        } else if ((stWaitT % 16) == 0) {
+            boxLoc(LOC_DST, wread(stD1 + 0x28), wread(stD1 + 0x2A), 32);
+            Order(UID_MARINE, P3, $L("Anywhere"), Attack, LOC_DST);
+        }
+        return;
+    }
+    if (stPhase == 34) {
+        stWaitT += 1;
+        if (stWaitT >= 20) {
+            if (T.isAliveUnit(stD0) == 0 && T.isAliveUnit(stD1) == 0 &&
+                T.isAliveUnit(stD2) == 0 && T.isAliveUnit(stD3) == 0) {
+                stBit3Ok = 1;
+            }
+            finalizeStress();
+            stPhase = 40;
+        }
+        return;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingBindFinish() { return reqBindFinish; }
+function pendingBindFinishUid() { return reqBindFinishUid; }
+function onBindFinished() {
+    var u = reqBindFinish;
+    var uid = reqBindFinishUid;
+    reqBindFinish = 0;
+    reqBindFinishUid = 0;
+    if (T.isAliveUnit(u) == 1) {
+        if (wread(u + 0x64) != uid || dwread(u + 0x60) != 0) {
+            regCleanOk = 0;
+        }
+    }
+}
+
+function pendingBindBegin() { return reqBindBegin; }
+function bindTargetLocation() {
+    if (reqBindLocMode == 0) return LOC_AMBUSH_CENTER;
+    if (reqBindLocMode == 1) return LOC_AMBUSH_EAST;
+    boxLoc(LOC_DST, reqBindX, reqBindY, 64);
+    return LOC_DST;
+}
+function onBindBegun(ok) {
+    var u = reqBindBegin;
+    var uid = reqBindOrigUid;
+    reqBindBegin = 0;
+    reqBindOrigUid = 0;
+    if (ok == 1 && u != 0) {
+        reqBindFinish = u;
+        reqBindFinishUid = uid;
+    }
+}
+
+function pendingSafeUnburrow() { return reqUnbUnit; }
+function unburrowSrcLoc() {
+    boxLoc(LOC_SRC, reqUnbSrcX, reqUnbSrcY, 24);
+    return LOC_SRC;
+}
+function unburrowDstLoc() {
+    boxLoc(LOC_DST, reqUnbDstX, reqUnbDstY, 16);
+    return LOC_DST;
+}
+function onSafeUnburrowDone(ok) {
+    reqUnbUnit = 0;
+}
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        stressT += 1;
+        return 0;
+    }
+    actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (t > 1 && datSumFast() != datFastBase) datTouched = 1;
+    if (T.isReady() == 1 && T.isPb3fRestored() == 0) pb3fBroken = 1;
+
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1BurrowedCount, 202);
+    SetDeaths(P8, SetTo, act1SapTriggered, 203);
+    SetDeaths(P8, SetTo, act1ReburrowCount, 204);
+    SetDeaths(P8, SetTo, act1LurkerKeptBurrow, 205);
+    SetDeaths(P8, SetTo, act2SecondAmbush, 206);
+    SetDeaths(P8, SetTo, act2FleeReburrowOk, 207);
+    SetDeaths(P8, SetTo, act3LurkerRelocated, 208);
+    SetDeaths(P8, SetTo, act1UnregControlIdle, 209);
+    SetDeaths(P8, SetTo, checkInvariants(), 210);
+    SetDeaths(P8, SetTo, zeroTickControlOk, 211);
+    SetDeaths(P8, SetTo, h2Probe256Behavior, 212);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        printAt(8, "\x03[Check] \x04Guards, 0-tick control, H1 sap/flee, H2 lurker, death safety  \x07Mask: {}", stressMask);
+        printAt(9, "\x04Verifying pure human Zerg burrow ambush contracts");
+        printAt(10, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(8, "\x03[Setup] \x04Preparing human Zerg burrow ambush squad");
+        printAt(9, "\x04Pure human slot with zero move or burrow triggers");
+        printAt(10, "\x07[J] Ambush & Sap   \x04[K] Wave 2 & Flee   [L] Shift Lurkers East");
+    } else if (act == 1) {
+        printAt(8, "\x03[Act 1/3] \x04Auto Burrow & Wave 1 Ambush  \x07Burrowed:{}  Sap:{}  Reburrow:{}", act1BurrowedCount, act1SapTriggered, act1ReburrowCount);
+        printAt(9, "\x04Zerglings, Hydras, and Infested Terran erupt while Lurkers strike underground");
+        printAt(10, "\x07[J] Ambush & Sap   \x04[K] Wave 2 & Flee   [L] Shift Lurkers East");
+    } else if (act == 2) {
+        printAt(8, "\x03[Act 2/3] \x04Repeatable Ambush & Flee Return  \x07Wave2:{}  FleeReburrow:{}", act2SecondAmbush, act2FleeReburrowOk);
+        printAt(9, "\x04Squad re-ambushes Wave 2, breaks off fleeing scout, and re-burrows at center");
+        printAt(10, "\x04[J] Ambush & Sap   \x07[K] Wave 2 & Flee   \x04[L] Shift Lurkers East");
+    } else if (act == 3) {
+        printAt(8, "\x03[Act 3/3] \x04Lurker East Choke Relocation  \x07EastBurrowed:{}", act3LurkerRelocated);
+        printAt(9, "\x04Lurkers unburrow safely, march east to the new choke, and re-burrow on arrival");
+        printAt(10, "\x04[J] Ambush & Sap   [K] Wave 2 & Flee   \x07[L] Shift Lurkers East");
+    } else {
+        printAt(8, "\x03[Sandbox] \x04All 3 acts complete  \x07Press J, K, or L to replay");
+        printAt(9, "\x04Center squad holds the west beacon while Lurkers guard the east choke");
+        printAt(10, "\x07[J] Ambush & Sap   [K] Wave 2 & Flee   [L] Shift Lurkers East");
+    }
+    setcurpl(cp);
+}

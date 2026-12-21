@@ -1,0 +1,8 @@
+[main]
+input: aiscript-human-fog-piercing-hunt-base.scx
+output: aiscript-human-fog-piercing-hunt.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

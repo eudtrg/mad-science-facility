@@ -1,0 +1,138 @@
+// hallucination-bullet-spell-bypass-and-invincible-purge: Pure core technique module
+// 1) Hallucination bullet 14-spell explosion bypass (exp=18 Acid Spores blocked vs exp=7/8/12/13/22 etc.)
+// 2) Invincible-piercing hallucination purge (exp=8 EMP) & melee kamikaze self-purge (exp=22 Maelstrom)
+
+const WEP_FLINGY       = 0x656CA8; // weapons.dat[1]  projectile flingy (4B x 130, != 0 required)
+const WEP_EXPLOSION    = 0x6566F8; // weapons.dat[10] explosion type (1B x 130)
+const WEP_INNER_SPLASH = 0x656888; // weapons.dat[11] inner splash radius (2B x 130)
+
+const CUNIT_BASE       = 0x59CCA8;  const CUNIT_END        = 0x6283E8;
+const USED_UNIT_COUNT  = 0x6283F0; // active CUnit slot count (4B read-only)
+const FLAG_INVINCIBLE  = 0x04000000; // CUnit+0xDC bit 26
+const FLAG_HALLUC      = 0x40000000; // CUnit+0xDC bit 30
+
+const WEP_COUNT        = 130;      const WEP_EMP_ID       = 33;
+const EMP_MAX_RADIUS   = 8192;     const MAX_ACTIVE_UNITS = 1650;
+
+const EXP_BROODLING = 7;  const EXP_EMP = 8;  const EXP_STASIS = 12;
+const EXP_DARK_SWARM = 13;  const EXP_DWEB = 17;
+const EXP_ACID_SPORES = 18;  const EXP_MAELSTROM = 22;
+
+const bakExpSaved = EUDArray(130);  const bakExpVal = EUDArray(130);
+var bakEmpSaved = 0;  var bakEmpRadius = 64;
+
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function countActiveUnits() { return dwread(USED_UNIT_COUNT); }
+
+// HARD GUARD: reject unimplemented explosion IDs (19, 20, 23, >= 25) that crash on impact
+function isSafeExplosionType(exp) {
+    if (exp >= 25 || exp == 19 || exp == 20 || exp == 23) return 0;
+    return 1;
+}
+
+// 14 spell explosion types that skip the hallucination bullet flag check
+function isHallucBypassExplosion(exp) {
+    if (exp == 4 || exp == 6 || exp == 7 || exp == 8 || exp == 9) return 1;
+    if (exp == 10 || exp == 11 || exp == 12 || exp == 13 || exp == 14) return 1;
+    if (exp == 16 || exp == 17 || exp == 21 || exp == 22) return 1;
+    return 0;
+}
+
+function isSpawnerExplosion(exp) {
+    if (exp == EXP_BROODLING || exp == EXP_DARK_SWARM || exp == EXP_DWEB) return 1;
+    return 0;
+}
+
+// Require a bullet-spawning weapon (weapons.dat[1] != 0); rejects 0-bullet melee slots (e.g. W64)
+function hasBulletPath(wid) {
+    if (wid >= WEP_COUNT || dwread(WEP_FLINGY + wid * 4) == 0) return 0;
+    return 1;
+}
+
+// Safely patch weapons.dat[10][wid] with crash whitelist, bullet-path, and unit-pool guards
+function setWeaponExplosion(wid, exp) {
+    if (hasBulletPath(wid) == 0 || isSafeExplosionType(exp) == 0) return 0;
+    if (isSpawnerExplosion(exp) != 0 && countActiveUnits() >= MAX_ACTIVE_UNITS) return 0;
+    if (bakExpSaved[wid] == 0) {
+        bakExpVal[wid] = bread(WEP_EXPLOSION + wid);
+        bakExpSaved[wid] = 1;
+    }
+    bwrite(WEP_EXPLOSION + wid, exp);
+    return 1;
+}
+
+// Runtime pool guard: restore spawner weapon if active CUnit count reaches 1650
+function guardSpawnerWeapon(wid) {
+    if (wid >= WEP_COUNT) return 0;
+    if (isSpawnerExplosion(bread(WEP_EXPLOSION + wid)) != 0 && countActiveUnits() >= MAX_ACTIVE_UNITS) {
+        if (bakExpSaved[wid] != 0) {
+            bwrite(WEP_EXPLOSION + wid, bakExpVal[wid]);
+            bakExpSaved[wid] = 0;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+// Configure global EMP splash radius (weapons.dat[11][33]) with <= 8192 signed-box clamp
+function setEmpRadius(radius) {
+    var r = radius;
+    if (r > EMP_MAX_RADIUS) r = EMP_MAX_RADIUS;
+    if (bakEmpSaved == 0) {
+        bakEmpRadius = wread(WEP_INNER_SPLASH + WEP_EMP_ID * 2);
+        bakEmpSaved = 1;
+    }
+    wwrite(WEP_INNER_SPLASH + WEP_EMP_ID * 2, r);
+    return 1;
+}
+
+function setHallucination(u, enable) {
+    if (isUnitAlive(u) == 0) return 0;
+    const fl = dwread(u + 0xDC);
+    if (enable != 0) dwwrite(u + 0xDC, fl | FLAG_HALLUC);
+    else dwwrite(u + 0xDC, fl & (0xFFFFFFFF - FLAG_HALLUC));
+    return 1;
+}
+
+function setInvincible(u, enable) {
+    if (isUnitAlive(u) == 0) return 0;
+    const fl = dwread(u + 0xDC);
+    if (enable != 0) dwwrite(u + 0xDC, fl | FLAG_INVINCIBLE);
+    else dwwrite(u + 0xDC, fl & (0xFFFFFFFF - FLAG_INVINCIBLE));
+    return 1;
+}
+
+function isHallucination(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & FLAG_HALLUC) != 0) ? 1 : 0;
+}
+
+function isInvincible(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & FLAG_INVINCIBLE) != 0) ? 1 : 0;
+}
+
+function restoreWeapon(wid) {
+    if (wid >= WEP_COUNT || bakExpSaved[wid] == 0) return 0;
+    bwrite(WEP_EXPLOSION + wid, bakExpVal[wid]);
+    bakExpSaved[wid] = 0;
+    return 1;
+}
+
+function restoreAll() {
+    for (var w = 0; w < WEP_COUNT; w++) {
+        if (bakExpSaved[w] != 0) {
+            bwrite(WEP_EXPLOSION + w, bakExpVal[w]);
+            bakExpSaved[w] = 0;
+        }
+    }
+    if (bakEmpSaved != 0) {
+        wwrite(WEP_INNER_SPLASH + WEP_EMP_ID * 2, bakEmpRadius);
+        bakEmpSaved = 0;
+    }
+}

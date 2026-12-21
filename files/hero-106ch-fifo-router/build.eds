@@ -1,0 +1,8 @@
+[main]
+input: hero-106ch-fifo-router-base.scx
+output: hero-106ch-fifo-router.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,305 @@
+// silo-order37-direct-owner-conduit:
+// 전역 DAT 수정과 GiveUnits와 로케이션 없이 무적 핵 사일로(108)와 더미 팩토리(113) 한 쌍에
+// 보조 명령 37을 1프레임 투입해 선택과 부대지정과 팀색 분리와 점수 무오염을 유지하며
+// 소유권을 직접 이전하고, 5종 안전 가드로 동틱 사망 크래시와 상태 오염을 차단한다.
+
+const ORDER_DIE         = 0;
+const ORDER_NOTHING2    = 23;
+const ORDER_BUILD_ADDON = 37;
+
+const UID_SILO          = 108;
+const UID_FACTORY       = 113;
+const UID_CARRIER       = 72;
+const UID_WARBRINGER    = 81;
+const UID_GANTRITHOR    = 82;
+const UID_REAVER        = 83;
+
+const CUNIT_BASE         = 0x59CCA8;
+const CUNIT_END          = 0x6283E8;
+const CUNIT_STRIDE       = 336;
+const DAT_SPECIAL_FLAGS  = 0x664080; // units.dat[22] 특성 플래그 (읽기 전용)
+const DAT_SPACE_PROVIDED = 0x660988; // units.dat[48] 수송 공간 (읽기 전용)
+
+const ST_COMPLETED        = 0x00000001;
+const ST_GROUNDED_BLDG    = 0x00000002;
+const ST_IN_BUILDING      = 0x00000020;
+const ST_IN_TRANSPORT     = 0x00000040;
+const ST_INVINCIBLE       = 0x04000000;
+const ST_CLEAR_INVINCIBLE = 0xFBFFFFFF;
+
+const TECH_NONE    = 0x2C;
+const UPGRADE_NONE = 0x3D;
+
+const MAX_CONDUITS = 4;
+const MAX_QUEUE    = 16;
+
+// 관로 슬롯별 사일로·팩토리 등록과 T..T+1 무적 가드 상태
+const condOwner        = EUDArray(MAX_CONDUITS);
+const condSilo         = EUDArray(MAX_CONDUITS);
+const condFactory      = EUDArray(MAX_CONDUITS);
+const condActiveTarget = EUDArray(MAX_CONDUITS);
+const condOrigInv      = EUDArray(MAX_CONDUITS);
+const condBusy         = EUDArray(MAX_CONDUITS);
+
+// 동일 관로 동시 다건 요청용 대기열
+const qTarget = EUDArray(MAX_QUEUE);
+const qDst    = EUDArray(MAX_QUEUE);
+var   qCount  = 0;
+
+var totalArmed     = 0;
+var totalCompleted = 0;
+var totalBlocked   = 0;
+var conduitsInited = 0;
+
+function ensureInit() {
+    if (conduitsInited != 0) return;
+    for (var i = 0; i < MAX_CONDUITS; i++) {
+        condOwner[i] = 0xFF;
+        condSilo[i] = 0;
+        condFactory[i] = 0;
+        condActiveTarget[i] = 0;
+        condOrigInv[i] = 0;
+        condBusy[i] = 0;
+    }
+    conduitsInited = 1;
+}
+
+function isValidUnitPtr(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORDER_DIE) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isConduitPart(u) {
+    ensureInit();
+    for (var i = 0; i < MAX_CONDUITS; i++) {
+        if (condSilo[i] == u || condFactory[i] == u) return 1;
+    }
+    return 0;
+}
+
+function findConduitSlot(dstPlayer) {
+    ensureInit();
+    for (var i = 0; i < MAX_CONDUITS; i++) {
+        if (condOwner[i] == dstPlayer && condSilo[i] != 0 && condFactory[i] != 0) {
+            return i;
+        }
+    }
+    return MAX_CONDUITS;
+}
+
+// 목적지 플레이어용 무적 핵 사일로(108)와 더미 팩토리(113) 한 쌍을 관로로 등록
+function registerConduit(slot, dstPlayer, silo, dummyFactory) {
+    ensureInit();
+    if (slot >= MAX_CONDUITS || dstPlayer >= 12) return 0;
+    if (isAliveUnit(silo) == 0 || isAliveUnit(dummyFactory) == 0) return 0;
+    if (wread(silo + 0x64) != UID_SILO) return 0;
+    if (wread(dummyFactory + 0x64) != UID_FACTORY) return 0;
+    if (bread(silo + 0x4C) != dstPlayer || bread(dummyFactory + 0x4C) != dstPlayer) return 0;
+    if ((dwread(silo + 0xDC) & (ST_COMPLETED | ST_GROUNDED_BLDG)) != (ST_COMPLETED | ST_GROUNDED_BLDG)) return 0;
+    if ((dwread(dummyFactory + 0xDC) & ST_COMPLETED) == 0) return 0;
+
+    // 사일로 기본 주 명령(124)이 보조 명령 37보다 먼저 +0xEC를 +0xD0으로 덮어쓰는 간섭을 차단
+    bwrite(silo + 0x4D, ORDER_NOTHING2);
+    bwrite(silo + 0x4E, 0);
+    dwwrite(silo + 0xD0, 0);
+    dwwrite(silo + 0xC0, 0);
+    dwwrite(silo + 0xEC, 0);
+
+    condOwner[slot] = dstPlayer;
+    condSilo[slot] = silo;
+    condFactory[slot] = dummyFactory;
+    condActiveTarget[slot] = 0;
+    condOrigInv[slot] = 0;
+    condBusy[slot] = 0;
+    return 1;
+}
+
+// 가드 2: 금지 블랙리스트 4종 차단 (연구·업글 중 건물, 생산 중 건물, 수송선·벙커, 탑재 캐리어·리버)
+function canTransferViaSiloConduit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (isConduitPart(u) != 0) return 0;
+
+    var uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+
+    var fl = dwread(u + 0xDC);
+    if ((fl & ST_COMPLETED) == 0) return 0;
+    if ((fl & (ST_IN_BUILDING | ST_IN_TRANSPORT)) != 0) return 0;
+
+    // 수송선·벙커는 수송 슬롯 칸에 접근하지 않고 수송 공간 테이블로 안전 차단
+    if (bread(DAT_SPACE_PROVIDED + uid) != 0) return 0;
+
+    // 건물: 연구(+0xC8), 업그레이드(+0xC9), 생산 진행(+0xEC) 중 거부
+    if ((dwread(DAT_SPECIAL_FLAGS + uid * 4) & 1) != 0) {
+        if (bread(u + 0xC8) != TECH_NONE) return 0;
+        if (bread(u + 0xC9) != UPGRADE_NONE) return 0;
+        if (dwread(u + 0xEC) != 0) return 0;
+    }
+
+    // 캐리어·리버: 격납 또는 출격 자식이 1기라도 있으면 거부 (빈 캐리어·리버만 허용)
+    if (uid == UID_CARRIER || uid == UID_GANTRITHOR || uid == UID_WARBRINGER || uid == UID_REAVER) {
+        if (bread(u + 0xC8) != 0 || bread(u + 0xC9) != 0) return 0;
+    }
+    return 1;
+}
+
+// 프레임 T: 무적 가드 강제 + 더미 팩토리 +0xAC=1 + 사일로 보조 명령 37 장전
+function armConduitSlot(slot, target) {
+    var silo = condSilo[slot];
+    var fac = condFactory[slot];
+    var dst = condOwner[slot];
+    if (isAliveUnit(silo) == 0 || isAliveUnit(fac) == 0) return 0;
+    if (canTransferViaSiloConduit(target) == 0) return 0;
+    if (bread(target + 0x4C) == dst) return 0;
+
+    if (bread(silo + 0x4D) != ORDER_NOTHING2) {
+        bwrite(silo + 0x4D, ORDER_NOTHING2);
+        bwrite(silo + 0x4E, 0);
+    }
+
+    // 가드 1: T..T+1 동틱 전투 사망에 의한 사일로 +0xD0 댕글링 크래시 차단
+    var origFl = dwread(target + 0xDC);
+    var origInv = ((origFl & ST_INVINCIBLE) != 0) ? 1 : 0;
+    dwwrite(target + 0xDC, origFl | ST_INVINCIBLE);
+
+    // 가드 5: 더미 팩토리 남은 건설 시간 1 -> 완공 통계 이중 가산 경로 생략
+    wwrite(fac + 0xAC, 1);
+    dwwrite(silo + 0xD0, target);
+    dwwrite(silo + 0xEC, fac);
+    bwrite(silo + 0xA6, ORDER_BUILD_ADDON);
+
+    condActiveTarget[slot] = target;
+    condOrigInv[slot] = origInv;
+    condBusy[slot] = 1;
+    totalArmed += 1;
+    return 1;
+}
+
+// 직통 관로로 대상 유닛 소유권 이전 요청 (관로 사용 중이면 대기열에 순차 적재)
+function transferViaSiloConduit(target, dstPlayer) {
+    ensureInit();
+    if (canTransferViaSiloConduit(target) == 0) {
+        totalBlocked += 1;
+        return 0;
+    }
+    var slot = findConduitSlot(dstPlayer);
+    if (slot >= MAX_CONDUITS) {
+        totalBlocked += 1;
+        return 0;
+    }
+    if (bread(target + 0x4C) == dstPlayer) return 0;
+
+    if (condBusy[slot] == 0) {
+        return armConduitSlot(slot, target);
+    }
+
+    // 동일 대상 중복 예약 방지
+    for (var i = 0; i < qCount; i++) {
+        if (qTarget[i] == target && qDst[i] == dstPlayer) return 1;
+    }
+    if (qCount >= MAX_QUEUE) {
+        totalBlocked += 1;
+        return 0;
+    }
+    qTarget[qCount] = target;
+    qDst[qCount] = dstPlayer;
+    qCount += 1;
+    return 1;
+}
+
+// 프레임 T+1 최선두: 사일로 포인터(+0xD0/+0xC0/+0xEC) 정리 및 대상 무적 비트 원복
+function cleanupSiloConduits() {
+    ensureInit();
+    var cleaned = 0;
+    for (var i = 0; i < MAX_CONDUITS; i++) {
+        if (condBusy[i] != 0) {
+            var silo = condSilo[i];
+            var tgt = condActiveTarget[i];
+            var origInv = condOrigInv[i];
+
+            if (isAliveUnit(silo) == 1) {
+                dwwrite(silo + 0xD0, 0);
+                dwwrite(silo + 0xC0, 0);
+                dwwrite(silo + 0xEC, 0);
+            }
+            if (origInv == 0 && isValidUnitPtr(tgt) == 1 && dwread(tgt + 0x0C) != 0) {
+                dwwrite(tgt + 0xDC, dwread(tgt + 0xDC) & ST_CLEAR_INVINCIBLE);
+            }
+            if (isAliveUnit(tgt) == 1 && bread(tgt + 0x4C) == condOwner[i]) {
+                totalCompleted += 1;
+            }
+            condActiveTarget[i] = 0;
+            condOrigInv[i] = 0;
+            condBusy[i] = 0;
+            cleaned += 1;
+        }
+    }
+    return cleaned;
+}
+
+// 대기열에 남은 이전 요청을 비어 있는 목적지 관로에 순차 장전
+function flushQueuedTransfers() {
+    ensureInit();
+    var writeIdx = 0;
+    var cnt = qCount;
+    for (var i = 0; i < cnt; i++) {
+        var tgt = qTarget[i];
+        var dst = qDst[i];
+        qTarget[i] = 0;
+        qDst[i] = 0;
+
+        var slot = findConduitSlot(dst);
+        if (slot < MAX_CONDUITS && condBusy[slot] == 0) {
+            armConduitSlot(slot, tgt);
+        } else if (slot < MAX_CONDUITS && isAliveUnit(tgt) == 1) {
+            qTarget[writeIdx] = tgt;
+            qDst[writeIdx] = dst;
+            writeIdx += 1;
+        }
+    }
+    qCount = writeIdx;
+}
+
+function clearPendingQueue() {
+    ensureInit();
+    for (var i = 0; i < MAX_QUEUE; i++) {
+        qTarget[i] = 0;
+        qDst[i] = 0;
+    }
+    qCount = 0;
+}
+
+function isAnyConduitBusy() {
+    ensureInit();
+    if (qCount > 0) return 1;
+    for (var i = 0; i < MAX_CONDUITS; i++) {
+        if (condBusy[i] != 0) return 1;
+    }
+    return 0;
+}
+
+function getConduitSilo(dstPlayer) {
+    var slot = findConduitSlot(dstPlayer);
+    if (slot >= MAX_CONDUITS) return 0;
+    return condSilo[slot];
+}
+
+function getConduitFactory(dstPlayer) {
+    var slot = findConduitSlot(dstPlayer);
+    if (slot >= MAX_CONDUITS) return 0;
+    return condFactory[slot];
+}
+
+function getTotalArmed()     { return totalArmed; }
+function getTotalCompleted() { return totalCompleted; }
+function getTotalBlocked()   { return totalBlocked; }

@@ -1,0 +1,36 @@
+// order32-zeroloc-warpgate-unit-factory:
+// 전역 DAT 0B, 로케이션 0개, CreateUnit 0회로 셔틀 반경 70px 안에
+// 프로토스 21종을 3틱 Order 32 -> 29(st=3) -> 48(st=1) 차원 워프인으로 현장 소환한다.
+// 무대 배치, 3막 연출, 샌드박스, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // T+1 시전자 유휴 회수 및 숨김 해제(Order 29 st=3)와 T+2 승격 검증 및 워프 점화(Order 48 st=1)
+    T.stepWarpGates();
+
+    S.updateStage();
+
+    // 새 워프인 요청이 있으면 시전자 U에 Order 32 투입 (전역 DAT 0B, 로케이션 0개)
+    var caster = S.pendingWarpCaster();
+    if (caster != 0) {
+        var uid = S.pendingWarpUid();
+        var tx = S.pendingWarpX();
+        var ty = S.pendingWarpY();
+        var clamp = S.pendingWarpClamp();
+        var ok = T.beginWarpUnit(caster, uid, tx, ty, clamp);
+        S.onWarpQueued(ok);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

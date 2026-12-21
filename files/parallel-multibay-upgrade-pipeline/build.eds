@@ -1,0 +1,8 @@
+[main]
+input: parallel-multibay-upgrade-pipeline-base.scx
+output: parallel-multibay-upgrade-pipeline.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

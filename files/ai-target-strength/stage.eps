@@ -1,0 +1,612 @@
+// ai-target-strength: 2레인 대조 무대, [J]/[K]/[L] 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT    = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const AIR_STR_BASE = 0x6BB210; // AI 대공 강도표 (공중 공격자 1차 참조)
+const GND_STR_BASE = 0x6BB5A0; // AI 대지 강도표 (지상 공격자 1차 참조)
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀, 그리드 단축키 및 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnTank(owner, x, y) {
+    var u = spawnPtr(5, owner, x, y);
+    if (u != 0 && wread(u + 0x64) == 6) u = dwread(u + 0x70);
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 2레인 대칭 무대 구도 (640x480 기준 CenterView(1024, 1016) -> screen_x = x - 704, screen_y = y - 825) ---
+// 상단 지상 레인 (Y=904): 중앙 P2 무적 히드라리스크 3기(38) vs 좌측 P1 SCV(7, X=896) / 우측 P1 시즈탱크(5, X=1152)
+// 하단 공중 레인 (Y=1088, 상단과 184px 분리): 중앙 P2 무적 스카웃 3기(70) vs 좌측 P1 오버로드(42, X=880) / 우측 P1 배틀크루저(12, X=1168)
+const CAM_X     = 1024;
+const CAM_Y     = 1016;
+const TOP_Y     = 904;
+const BOT_Y     = 1088;
+const LEFT_GND  = 896;
+const RIGHT_GND = 1152;
+const LEFT_AIR  = 880;
+const RIGHT_AIR = 1168;
+
+const HP_SCV    = 60 * 256;
+const HP_TANK   = 150 * 256;
+const HP_OVL    = 200 * 256;
+const HP_BATTLE = 500 * 256;
+
+var t            = 0;
+var mode         = 0; // 0=초기 원판, 1=[J] 약체 도발, 2=[K] 강체 집중, 3=[L] 원판 복원
+var modeTick     = 0;
+var modeLeftDmg  = 0;
+var modeRightDmg = 0;
+
+// 시연 액터 포인터
+const hydra = EUDArray(3);
+const scout = EUDArray(3);
+var leftScv   = 0;
+var rightTank = 0;
+var leftOvl   = 0;
+var rightBc   = 0;
+
+// 게임 시작 시 원판 강도표 스냅샷 (원복 정합성 관측 전용)
+var origAirScv  = 0;
+var origGndScv  = 0;
+var origAirTank = 0;
+var origGndTank = 0;
+var origAirOvl  = 0;
+var origGndOvl  = 0;
+var origAirBc   = 0;
+var origGndBc   = 0;
+var origAirZea  = 0;
+var origGndZea  = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick       = 0;
+var stPhase      = 0;
+var stSub        = 0;
+var stWait       = 0;
+var stGuardMask  = 0;
+var stFlipIdx    = 0;
+var stFlipOk     = 0;
+var stCombatMask = 0;
+
+var stHydra0  = 0;
+var stHydra1  = 0;
+var stScout0  = 0;
+var stScout1  = 0;
+var stLowScv  = 0;
+var stLowTank = 0;
+var stScv     = 0;
+var stTank    = 0;
+var stOvl     = 0;
+var stBc      = 0;
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+// 강제 표적 지정 없이 현재 표적 고착(+0x5C/+0x7C)만 비워 컴퓨터 GuardAI가 강도표로 새 표적을 고르게 한다.
+function rescanAttacker(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    dwwrite(u + 0x7C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, 160);
+}
+
+function refillAllTargetHp() {
+    if (isAlive(leftScv)   == 1) dwwrite(leftScv   + 0x08, HP_SCV);
+    if (isAlive(rightTank) == 1) dwwrite(rightTank + 0x08, HP_TANK);
+    if (isAlive(leftOvl)   == 1) dwwrite(leftOvl   + 0x08, HP_OVL);
+    if (isAlive(rightBc)   == 1) dwwrite(rightBc   + 0x08, HP_BATTLE);
+}
+
+function clearCombatUnits() {
+    RemoveUnit(5,  P1);
+    RemoveUnit(7,  P1);
+    RemoveUnit(12, P1);
+    RemoveUnit(42, P1);
+    RemoveUnit(38, P2);
+    RemoveUnit(70, P2);
+}
+
+function checkRestoreExact() {
+    if (dwread(AIR_STR_BASE + 7  * 4) != origAirScv)  return 0;
+    if (dwread(GND_STR_BASE + 7  * 4) != origGndScv)  return 0;
+    if (dwread(AIR_STR_BASE + 5  * 4) != origAirTank) return 0;
+    if (dwread(GND_STR_BASE + 5  * 4) != origGndTank) return 0;
+    if (dwread(AIR_STR_BASE + 42 * 4) != origAirOvl)  return 0;
+    if (dwread(GND_STR_BASE + 42 * 4) != origGndOvl)  return 0;
+    if (dwread(AIR_STR_BASE + 12 * 4) != origAirBc)   return 0;
+    if (dwread(GND_STR_BASE + 12 * 4) != origGndBc)   return 0;
+    return 1;
+}
+
+function spawnInvincibleAi(uid, x, y) {
+    const u = spawnPtr(uid, P2, x, y);
+    boxLoc($L("Location 1"), x, y, 16);
+    SetInvincibility(Enable, uid, P2, $L("Location 1"));
+    return u;
+}
+
+function refreshAiScan(newMode) {
+    mode = newMode;
+    modeTick = 0;
+    modeLeftDmg = 0;
+    modeRightDmg = 0;
+    refillAllTargetHp();
+    for (var i = 0; i < 3; i++) {
+        rescanAttacker(hydra[i]);
+        rescanAttacker(scout[i]);
+    }
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 게임 시작 시 엔진이 초기화한 원판 강도표 값 스냅샷
+    origAirScv  = dwread(AIR_STR_BASE + 7  * 4);
+    origGndScv  = dwread(GND_STR_BASE + 7  * 4);
+    origAirTank = dwread(AIR_STR_BASE + 5  * 4);
+    origGndTank = dwread(GND_STR_BASE + 5  * 4);
+    origAirOvl  = dwread(AIR_STR_BASE + 42 * 4);
+    origGndOvl  = dwread(GND_STR_BASE + 42 * 4);
+    origAirBc   = dwread(AIR_STR_BASE + 12 * 4);
+    origGndBc   = dwread(GND_STR_BASE + 12 * 4);
+    origAirZea  = dwread(AIR_STR_BASE + 65 * 4);
+    origGndZea  = dwread(GND_STR_BASE + 65 * 4);
+
+    // P1(시청자)과 P2(AI 공격자) 양쪽 전장 시야 확보
+    boxLoc($L("Location 1"), 896,  992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1024, 992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1152, 992, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // 상단 지상 레인: 좌측 SCV(약체) vs 우측 시즈탱크(강체), 중앙 P2 히드라리스크 3기
+    leftScv   = spawnPtr(7, P1, LEFT_GND,  TOP_Y);
+    rightTank = spawnTank(P1,   RIGHT_GND, TOP_Y);
+    holdUnit(leftScv);
+    holdUnit(rightTank);
+
+    hydra[0] = spawnInvincibleAi(38, CAM_X, TOP_Y - 30);
+    hydra[1] = spawnInvincibleAi(38, CAM_X, TOP_Y);
+    hydra[2] = spawnInvincibleAi(38, CAM_X, TOP_Y + 30);
+
+    // 하단 공중 레인: 좌측 오버로드(약체) vs 우측 배틀크루저(강체), 중앙 P2 스카웃 3기
+    leftOvl = spawnPtr(42, P1, LEFT_AIR,  BOT_Y);
+    rightBc = spawnPtr(12, P1, RIGHT_AIR, BOT_Y);
+    holdUnit(leftOvl);
+    holdUnit(rightBc);
+
+    scout[0] = spawnInvincibleAi(70, CAM_X, BOT_Y - 36);
+    scout[1] = spawnInvincibleAi(70, CAM_X, BOT_Y);
+    scout[2] = spawnInvincibleAi(70, CAM_X, BOT_Y + 36);
+
+    refreshAiScan(0);
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedTauntWeak() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedFocusStrong() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedRestoreVanilla() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 1: OOB / 0 쓰기(무한루프 프리징) / 30000 초과(래핑·부호역전) / setUnitStrength 원자성 / 경계 [1, 30000] 및 단일 원복
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            clearCombatUnits();
+            leftScv = 0;
+            rightTank = 0;
+            leftOvl = 0;
+            rightBc = 0;
+            for (var i = 0; i < 3; i++) {
+                hydra[i] = 0;
+                scout[i] = 0;
+            }
+        } else if (stTick == 3) {
+            // Bit 1: OOB 인덱스(>=228) 차단
+            if (T.setAirStrength(228, 100) == 0 && T.setGroundStrength(228, 100) == 0
+                && T.setUnitStrength(228, 100, 100) == 0 && T.restoreUnitStrength(228) == 0) {
+                stGuardMask |= 1;
+            }
+
+            // Bit 2: 0 쓰기 차단 및 기존 표 미변경
+            var prevA38 = dwread(AIR_STR_BASE + 38 * 4);
+            var prevG38 = dwread(GND_STR_BASE + 38 * 4);
+            if (T.setAirStrength(38, 0) == 0 && T.setGroundStrength(38, 0) == 0
+                && dwread(AIR_STR_BASE + 38 * 4) == prevA38 && dwread(GND_STR_BASE + 38 * 4) == prevG38) {
+                stGuardMask |= 2;
+            }
+
+            // Bit 4: 상한 30000 초과(30001/50000/65536/부호역전/음수) 차단 및 기존 표 미변경
+            var prevA43 = dwread(AIR_STR_BASE + 43 * 4);
+            var prevG65 = dwread(GND_STR_BASE + 65 * 4);
+            if (T.setAirStrength(43, 30001) == 0 && T.setGroundStrength(65, 50000) == 0
+                && T.setGroundStrength(65, 65536) == 0 && T.setGroundStrength(65, 0x01000000) == 0
+                && T.setGroundStrength(65, 0x7FFFFFFF) == 0 && T.setGroundStrength(65, 0xFFFFFFFF) == 0
+                && dwread(AIR_STR_BASE + 43 * 4) == prevA43 && dwread(GND_STR_BASE + 65 * 4) == prevG65) {
+                stGuardMask |= 4;
+            }
+
+            // Bit 8: setUnitStrength 부분 실패 시 양쪽 표 모두 미변경(원자성)
+            var prevA65 = dwread(AIR_STR_BASE + 65 * 4);
+            var prevG65b = dwread(GND_STR_BASE + 65 * 4);
+            if (T.setUnitStrength(65, 100, 0) == 0 && T.setUnitStrength(65, 30001, 100) == 0
+                && dwread(AIR_STR_BASE + 65 * 4) == prevA65 && dwread(GND_STR_BASE + 65 * 4) == prevG65b) {
+                stGuardMask |= 8;
+            }
+
+            // Bit 16: 안전 경계 [1, 30000] 정상 기록
+            if (T.setUnitStrength(65, 1, 30000) == 1
+                && dwread(AIR_STR_BASE + 65 * 4) == 1 && dwread(GND_STR_BASE + 65 * 4) == 30000) {
+                stGuardMask |= 16;
+            }
+
+            // Bit 32: restoreUnitStrength 개별 원복 확인
+            if (T.restoreUnitStrength(65) == 1
+                && dwread(AIR_STR_BASE + 65 * 4) == origAirZea && dwread(GND_STR_BASE + 65 * 4) == origGndZea) {
+                stGuardMask |= 32;
+            }
+        } else if (stTick == 5) {
+            stPhase = 1;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: HP = 1 빈사 표적에 대한 최대 강도(30000) 점수 계산 무크래시 및 정상 타게팅 확인
+    if (stPhase == 1) {
+        if (stSub == 0) {
+            stHydra0  = spawnInvincibleAi(38, CAM_X, TOP_Y - 16);
+            stHydra1  = spawnInvincibleAi(38, CAM_X, TOP_Y + 16);
+            stLowScv  = spawnPtr(7, P1, LEFT_GND,  TOP_Y);
+            stLowTank = spawnTank(P1,   RIGHT_GND, TOP_Y);
+            holdUnit(stLowScv);
+            holdUnit(stLowTank);
+            if (isAlive(stLowScv) == 1) dwwrite(stLowScv + 0x08, 256); // HP = 1
+
+            T.setGroundStrength(7, 30000);
+            T.setGroundStrength(5, 1);
+            rescanAttacker(stHydra0);
+            rescanAttacker(stHydra1);
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stWait >= 2) {
+            var lockedLow = 0;
+            if (isAlive(stLowScv) == 0) lockedLow = 1;
+            else if (isAlive(stHydra0) == 1 && dwread(stHydra0 + 0x5C) == stLowScv) lockedLow = 1;
+            else if (isAlive(stHydra1) == 1 && dwread(stHydra1 + 0x5C) == stLowScv) lockedLow = 1;
+
+            if (lockedLow == 1 && isAlive(stLowTank) == 1) {
+                stCombatMask |= 1;
+                stPhase = 2;
+                stSub = 0;
+                stWait = 0;
+                return;
+            }
+        }
+        if (stWait >= 36) {
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: RunAIScript 병행 + 1 <-> 30000 고속 전환 20회 + 교전 중 표적 즉사 반복
+    if (stPhase == 2) {
+        if (stSub == 0) {
+            KillUnit(5, P1);
+            KillUnit(7, P1);
+            const cpAi = getcurpl();
+            setcurpl(P2);
+            RunAIScript("Zerg Custom Level");
+            setcurpl(cpAi);
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        if (stSub == 1) {
+            stWait += 1;
+            if (stWait == 2) {
+                stScout0 = spawnInvincibleAi(70, CAM_X, BOT_Y - 18);
+                stScout1 = spawnInvincibleAi(70, CAM_X, BOT_Y + 18);
+                stScv    = spawnPtr(7,  P1, LEFT_GND,  TOP_Y);
+                stTank   = spawnTank(P1,    RIGHT_GND, TOP_Y);
+                stOvl    = spawnPtr(42, P1, LEFT_AIR,  BOT_Y);
+                stBc     = spawnPtr(12, P1, RIGHT_AIR, BOT_Y);
+                holdUnit(stScv);
+                holdUnit(stTank);
+                holdUnit(stOvl);
+                holdUnit(stBc);
+                stFlipIdx = 0;
+                stFlipOk = 0;
+                stSub = 2;
+                stWait = 0;
+            }
+            return;
+        }
+        if (stSub == 2) {
+            if (stFlipIdx >= 20) {
+                if (stFlipOk == 20) stCombatMask |= 2;
+                stPhase = 3;
+                stSub = 0;
+                stWait = 0;
+                return;
+            }
+            if (stWait == 0) {
+                if ((stFlipIdx & 1) == 0) {
+                    T.setUnitStrength(7,  1,     30000);
+                    T.setUnitStrength(5,  1,     1);
+                    T.setUnitStrength(42, 30000, 1);
+                    T.setUnitStrength(12, 1,     1);
+                } else {
+                    T.setUnitStrength(7,  1,     1);
+                    T.setUnitStrength(5,  1,     30000);
+                    T.setUnitStrength(42, 1,     1);
+                    T.setUnitStrength(12, 30000, 1);
+                }
+                rescanAttacker(stHydra0);
+                rescanAttacker(stHydra1);
+                rescanAttacker(stScout0);
+                rescanAttacker(stScout1);
+                if (stFlipIdx == 5 || stFlipIdx == 10 || stFlipIdx == 15) {
+                    KillUnit(7,  P1);
+                    KillUnit(42, P1);
+                }
+                stWait = 1;
+            } else {
+                var ok = 0;
+                if ((stFlipIdx & 1) == 0) {
+                    if (dwread(GND_STR_BASE + 7 * 4) == 30000 && dwread(GND_STR_BASE + 5 * 4) == 1
+                        && dwread(AIR_STR_BASE + 42 * 4) == 30000 && dwread(AIR_STR_BASE + 12 * 4) == 1) {
+                        ok = 1;
+                    }
+                } else {
+                    if (dwread(GND_STR_BASE + 7 * 4) == 1 && dwread(GND_STR_BASE + 5 * 4) == 30000
+                        && dwread(AIR_STR_BASE + 42 * 4) == 1 && dwread(AIR_STR_BASE + 12 * 4) == 30000) {
+                        ok = 1;
+                    }
+                }
+                if (ok == 1) stFlipOk += 1;
+                if (stFlipIdx == 5 || stFlipIdx == 10 || stFlipIdx == 15) {
+                    stScv = spawnPtr(7,  P1, LEFT_GND, TOP_Y);
+                    stOvl = spawnPtr(42, P1, LEFT_AIR, BOT_Y);
+                    holdUnit(stScv);
+                    holdUnit(stOvl);
+                }
+                stFlipIdx += 1;
+                stWait = 0;
+            }
+            return;
+        }
+    }
+
+    // 스트레스 4: 전 표적 즉사 후 전략 AI 무프리징 생존 + restoreAllStrengths() 완전 원복 확인
+    if (stPhase == 3) {
+        if (stSub == 0) {
+            KillUnit(5,  P1);
+            KillUnit(7,  P1);
+            KillUnit(12, P1);
+            KillUnit(42, P1);
+            stSub = 1;
+            stWait = 0;
+            return;
+        }
+        stWait += 1;
+        if (stWait == 16) {
+            stCombatMask |= 4;
+            T.restoreAllStrengths();
+            if (checkRestoreExact() == 1
+                && dwread(AIR_STR_BASE + 65 * 4) == origAirZea
+                && dwread(GND_STR_BASE + 65 * 4) == origGndZea) {
+                stCombatMask |= 8;
+            }
+            stCombatMask |= 16;
+            stPhase = 4;
+        }
+    }
+}
+
+function trackTarget(u, maxRaw, isLeft) {
+    if (isAlive(u) == 0) return;
+    if (bread(u + 0x4D) != 107) holdUnit(u);
+    const cur = dwread(u + 0x08);
+    if (cur < maxRaw) {
+        if (modeTick >= 24) {
+            const lost = (maxRaw - cur) / 256;
+            if (lost > 0) {
+                if (isLeft == 1) modeLeftDmg += lost;
+                else             modeRightDmg += lost;
+            }
+        }
+        dwwrite(u + 0x08, maxRaw);
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+    modeTick += 1;
+
+    // 4개 표적 위치 고정 + 체력 보전 (원판 점수 공식 왜곡 및 사망 방지) + 피격량 기록
+    trackTarget(leftScv,   HP_SCV,    1);
+    trackTarget(rightTank, HP_TANK,   0);
+    trackTarget(leftOvl,   HP_OVL,    1);
+    trackTarget(rightBc,   HP_BATTLE, 0);
+
+    // 전환 직후 대기 상태로 남은 경비 AI가 있으면 다음 틱 즉시 재탐색을 깨운다.
+    if (modeTick == 6) {
+        for (var i = 0; i < 3; i++) {
+            if (isAlive(hydra[i]) == 1 && dwread(hydra[i] + 0x5C) == 0) rescanAttacker(hydra[i]);
+            if (isAlive(scout[i]) == 1 && dwread(scout[i] + 0x5C) == 0) rescanAttacker(scout[i]);
+        }
+    }
+}
+
+function countGroundTargets(targetPtr) {
+    var cnt = 0;
+    if (targetPtr == 0) return 0;
+    for (var i = 0; i < 3; i++) {
+        if (isAlive(hydra[i]) == 1 && dwread(hydra[i] + 0x5C) == targetPtr) cnt += 1;
+    }
+    return cnt;
+}
+
+function countAirTargets(targetPtr) {
+    var cnt = 0;
+    if (targetPtr == 0) return 0;
+    for (var i = 0; i < 3; i++) {
+        if (isAlive(scout[i]) == 1 && dwread(scout[i] + 0x5C) == targetPtr) cnt += 1;
+    }
+    return cnt;
+}
+
+function observe() {
+    const gndLeft  = countGroundTargets(leftScv);
+    const gndRight = countGroundTargets(rightTank);
+    const airLeft  = countAirTargets(leftOvl);
+    const airRight = countAirTargets(rightBc);
+
+    SetDeaths(P8, SetTo, t,                                 200);
+    SetDeaths(P8, SetTo, mode,                              201);
+    SetDeaths(P8, SetTo, dwread(GND_STR_BASE + 7  * 4),     202);
+    SetDeaths(P8, SetTo, dwread(GND_STR_BASE + 5  * 4),     203);
+    SetDeaths(P8, SetTo, dwread(AIR_STR_BASE + 42 * 4),     204);
+    SetDeaths(P8, SetTo, dwread(AIR_STR_BASE + 12 * 4),     205);
+    SetDeaths(P8, SetTo, gndLeft,                           206);
+    SetDeaths(P8, SetTo, gndRight,                          207);
+    SetDeaths(P8, SetTo, airLeft,                           208);
+    SetDeaths(P8, SetTo, airRight,                          209);
+    SetDeaths(P8, SetTo, modeLeftDmg,                       210);
+    SetDeaths(P8, SetTo, modeRightDmg,                      211);
+    SetDeaths(P8, SetTo, checkRestoreExact(),               212);
+    SetDeaths(P8, SetTo, stGuardMask,                       213);
+    SetDeaths(P8, SetTo, stFlipOk,                          214);
+    SetDeaths(P8, SetTo, stCombatMask,                      215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const gndLeft  = countGroundTargets(leftScv);
+        const gndRight = countGroundTargets(rightTank);
+        const airLeft  = countAirTargets(leftOvl);
+        const airRight = countAirTargets(rightBc);
+
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (mode == 1) {
+            eprintf("\x07Taunt Weak   \x04Ground AI -> \x07Left SCV ({}/3)  \x04|  Air AI -> \x07Left Overlord ({}/3)", gndLeft, airLeft);
+        } else if (mode == 2) {
+            eprintf("\x07Focus Strong   \x04Ground AI -> \x07Right Tank ({}/3)  \x04|  Air AI -> \x07Right Battle ({}/3)", gndRight, airRight);
+        } else if (mode == 3) {
+            eprintf("\x03Vanilla Restored   \x04Ground AI -> Right Tank ({}/3)  |  Air AI -> Right Battle ({}/3)", gndRight, airRight);
+        } else {
+            eprintf("\x03Vanilla AI   \x04Ground AI -> Right Tank ({}/3)  |  Air AI -> Right Battle ({}/3)", gndRight, airRight);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Taunt Weak (Left)\x04   [K] Focus Strong (Right)   [L] Restore Vanilla");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Taunt Weak (Left)   \x07[K] Focus Strong (Right)\x04   [L] Restore Vanilla");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Taunt Weak (Left)   [K] Focus Strong (Right)   \x07[L] Restore Vanilla");
+        else                        printAt(10, "\x04[J] Taunt Weak (Left)   [K] Focus Strong (Right)   [L] Restore Vanilla");
+        setcurpl(cp);
+    }
+    observe();
+}

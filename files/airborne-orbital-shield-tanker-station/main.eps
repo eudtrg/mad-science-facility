@@ -1,0 +1,46 @@
+// airborne-orbital-shield-tanker-station: 공중 궤도 실드 급유기와 타종족 함대 실드 충전 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 실드 배터리(172) 생성 전 비행체/플래그/고도/우클릭 4종 결합 설정 적용
+    T.enableAirborneTanker(T.FLINGY_SCIFAC);
+
+    // 2) 테란 배틀크루저(12), 이륙 스타포트(114), 저그 뮤탈리스크(43)에 타종족 실드 충전 허용
+    //    대조군 테란 레이스(8)는 원판 유지
+    T.enableCrossRaceShieldTarget(S.UID_BC);
+    T.enableCrossRaceShieldTarget(S.UID_STARPORT);
+    T.enableCrossRaceShieldTarget(S.UID_MUTA);
+
+    // 3) 우주 협곡 무대와 남/북 진영 배치 초기화
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // [J] 함대 실드 10으로 방전 및 급유기 에너지 200 보충 (반복 체험용)
+    if (S.pressedDrain() == 1) {
+        S.drainFleetAndRefillTanker();
+    }
+
+    // [K] 타종족 함대가 공중 급유기를 직접 추적(Order 49 -> Order 66)해 역방향 실드 충전 개시
+    if (S.pressedReverseFollow() == 1) {
+        const tanker = S.getTanker();
+        T.issueFollowRecharge(S.getBc(), tanker);
+        T.issueFollowRecharge(S.getStarport(), tanker);
+        T.issueFollowRecharge(S.getMuta(), tanker);
+    }
+
+    // [L] 급유기와 함대 위치 및 실드 초기화
+    if (S.pressedReset() == 1) {
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

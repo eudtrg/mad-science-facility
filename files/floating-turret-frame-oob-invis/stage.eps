@@ -1,0 +1,1446 @@
+// floating-turret-frame-oob-invis 시연 무대: 3막 배치, 주행 경로, 적 표적, 키 입력, 추가 점검, HUD
+// 범위 밖 프레임 브래킷 생성은 main.eps가 tech.eps로 실행하고, 여기서는 요청을 내고 생성 결과와 DAT 원복을 확인한다.
+// 장면 분기는 동기 상태 변수로만 움직이고, 키 입력은 1인 체험용이다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438;     // 다음 생성이 쓸 CUnit 칸 (생성된 본체 포인터 확인용 읽기)
+const USED_UNITS = 0x6283F0;    // 사용 중인 CUnit 칸 수
+const VK_ARRAY = 0x596A18;      // 로컬 키 상태 (1인 체험 키 감지 전용)
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;        // F12
+
+const UID_MARINE = 0;
+const UID_GOLIATH = 3;
+const UID_TANK = 5;
+const UID_SIEGE = 30;
+const UID_ZERGLING = 37;
+const UID_OVERLORD = 42;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+
+const IMG_TANK = 250;
+const SPR_GOLIATH = 232;
+const SPR_MARINE = 235;
+const SPR_SIEGE = 242;
+
+// 원판 값 (브래킷 뒤 원복 확인용)
+const ISC_TANK = 90;
+const ISC_ONE_FRAME = 115;
+const SPR_GOLIATH_IMG = 234;
+const SPR_MARINE_IMG = 239;
+const SPR_SIEGE_IMG = 253;
+
+const ORDER_MOVE = 6;
+const ORDER_HOLD = 107;
+
+// 카메라 (화면 좌표 = 월드 좌표 - (704, 800))
+const CAM_X = 1024;
+const CAM_Y = 992;
+
+const L_WORK = $L("Location 1");
+const L_LEFT = $L("Location 2");
+const L_RIGHT = $L("Location 3");
+const L_DEST = $L("Location 4");
+
+// 공통 출발 줄과 북쪽 주행
+const ARENA_Y = 992;
+const NORTH_DY = 80;        // 북쪽 목표 = 출발 y - 80
+const NORTH_HIT_DY = 56;    // 출발 y - 56(936) 이하에 닿으면 북쪽 주행 확인
+
+// 1막: 바닐라 탱크, 유령 탱크 사각 경로, 유령 시즈 포탑
+const A1_VAN_X = 736;
+const A1_GHOST_X = 944;
+const A1_SIEGE_X = 1232;
+const SQ_SIDE_X = 64;           // 사각 경로 가로 (944 -> 1008)
+const SQ_ENEMY_DY = 128;        // 적 A = (1008, 864)
+const SG_ENEMY_DX = 64;         // 적 B = 시즈 + (64, -96) = (1296, 896)
+const SG_ENEMY_DY = 96;
+const SIEGE_READY = 62;         // 시즈 포탑 포신 전개 54프레임 + 여유
+const A1_LING_HP = 12;          // 탱크 모드 1발(폭발형 소형 15)
+const A1_SIEGE_LING_HP = 50;    // 시즈 모드 2발(폭발형 소형 35)
+
+// 2막: 바닐라 골리앗, 유령 골리앗
+const A2_VAN_X = 800;
+const A2_GHOST_X = 1072;
+const GL_ENEMY_DX = 96;         // 지상 (1168, 896), 공중 (1168, 960)
+const GL_LING_DY = 96;
+const GL_LORD_DY = 32;
+const GL_ATK_DX = 32;           // 공격 이동 (1104, 928)
+const GL_ATK_DY = 64;
+const A2_LING_HP = 20;
+const A2_LORD_HP = 32;
+
+// 3막: 바닐라 마린, 229프레임 마린, 유령 탱크와 골리앗
+const A3_VAN_X = 832;
+const A3_GHOST_X = 976;
+const A3_TANK_X = 1120;
+const A3_GOL_X = 1232;
+const A3_SIDE_Y = 960;
+const A3_KEEP_TANK_X = 1072;
+const A3_KEEP_GOL_X = 1184;
+const A3_DIST_GOAL = 48;
+const A3_KILL_WAIT = 28;
+const A3_KEEP_WAIT = 18;
+
+// 추가 점검 5단계 처치 배치
+const ST5_TANK_X = 880;
+
+const SETTLE_TICKS = 3;     // 지운 유닛이 자리를 비울 때까지
+const MOVE_DELAY = 2;       // 생성 뒤 첫 이동 명령까지
+const LEG_LIMIT = 90;       // 한 구간 주행 상한
+const NEAR_R = 8;           // 도착 판정 반경
+
+const ST_SETTLE = 8;
+const ST_LIMIT = 900;
+const ST_SIEGE_LIMIT = 400;
+const ST_GOL_LIMIT = 400;
+const ST_MARINE_LIMIT = 200;
+const ST_DEATH_LIMIT = 40;
+const ST_MOVE_LIMIT = 60;
+
+// 생성할 유닛 종류
+const KIND_TANK = 1;
+const KIND_SIEGE = 2;
+const KIND_GOLIATH = 3;
+const KIND_MARINE = 4;
+
+const ENEMY_LING = 1;
+const ENEMY_LORD = 2;
+
+// 브래킷 결과를 받을 자리
+const TAG_A1_TANK = 1;
+const TAG_A1_SIEGE = 2;
+const TAG_A2_GOL = 3;
+const TAG_A3_MARINE = 4;
+const TAG_A3_TANK = 5;
+const TAG_A3_GOL = 6;
+const TAG_A3_KEEP_TANK = 7;
+const TAG_A3_KEEP_GOL = 8;
+
+var t = 0;
+var phase = 0;
+var subStep = 0;
+var subTimer = 0;
+var datRestoreOk = 1;
+
+// main.eps가 같은 프레임에 실행할 브래킷 요청 (최대 4건)
+const reqKind = EUDArray(4);
+const reqX = EUDArray(4);
+const reqY = EUDArray(4);
+const reqTag = EUDArray(4);
+var reqCount = 0;
+var reqHead = 0;
+var curKind = 0;
+var curX = 0;
+var curY = 0;
+var curTag = 0;
+var curPtr = 0;
+
+// 1막
+var a1Vanilla = 0;
+var a1Ghost = 0;
+var a1Siege = 0;
+var a1SpawnTick = 0;
+var act1Ready = 0;
+var act1GhostDist = 0;
+var act1NorthOk = 0;
+var act1TankKillOk = 0;
+var act1SiegeKillOk = 0;
+
+// 2막
+var a2Vanilla = 0;
+var a2Ghost = 0;
+var a2SpawnTick = 0;
+var act2Ready = 0;
+var act2GoliathDist = 0;
+var act2GndKillOk = 0;
+var act2AirKillOk = 0;
+
+// 3막
+var a3Vanilla = 0;
+var a3Marine = 0;
+var a3Tank = 0;
+var a3Gol = 0;
+var a3KeepTank = 0;
+var a3KeepGol = 0;
+var a3SpawnTick = 0;
+var a3DistTick = 0;
+var a3CleanTick = 0;
+var act3Ready = 0;
+var act3NoCloak = 0;
+var act3MarineDist = 0;
+var act3KillStarted = 0;
+var act3KillTick = 0;
+var act3UsedBefore = 0;
+var act3CleanDeathOk = 0;
+var act3DeathGap = 0;
+
+// 키 표시
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stWait = 0;
+var stOk = 0;
+var stBaseUsed = 0;
+var stA = 0;
+var stB = 0;
+var stC = 0;
+var stD = 0;
+var stTick = 0;
+var stTankBit = 0;
+var stSiegeBit = 0;
+var stressMask = 0;
+var stressDone = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// 스프라이트까지 반납되어 칸이 비었으면 1
+function isGone(u) {
+    if (u == 0) return 1;
+    if (dwread(u + 0x0C) == 0) return 1;
+    return 0;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function isNear(u, x, y, r) {
+    if (isAlive(u) == 0) return 0;
+    if (absDiff(wread(u + 0x28), x) > r) return 0;
+    if (absDiff(wread(u + 0x2A), y) > r) return 0;
+    return 1;
+}
+
+// 본체에 붙은 포탑 보조유닛 (본체가 없으면 0)
+function turretOf(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x70);
+}
+
+// 포탑 무기 쿨다운이 돌고 있으면 1 (off: 0x55 지상, 0x56 공중)
+function turretCooling(tu, off) {
+    if (isAlive(tu) == 0) return 0;
+    if (bread(tu + off) > 0) return 1;
+    return 0;
+}
+
+// --- 종류별 표 ---
+
+// 브래킷을 거는 이미지 (포탑 보유 탱크/시즈/골리앗은 .lol 170f 안전 이미지 250, 마린은 1프레임 이미지 290)
+function bracketImgOf(kind) {
+    if (kind == KIND_TANK || kind == KIND_SIEGE || kind == KIND_GOLIATH) return IMG_TANK;
+    if (kind == KIND_MARINE) return T.IMG_ONE_FRAME;
+    return T.IMAGE_COUNT;
+}
+
+// 탱크 51프레임, 시즈 모드 6프레임, 범용 1프레임 이미지 290 모두 원판 안전 스크립트 76(playfram 119)만 쓴다
+function scriptOf(kind) {
+    return T.SCRIPT_OOB_119;
+}
+
+// 개체별 엔진 물리 이동 값 (0이면 이동 방식을 바꾸지 않는다)
+function speedOf(kind) {
+    if (kind == KIND_TANK) return 1024;
+    if (kind == KIND_GOLIATH) return 1170;
+    if (kind == KIND_MARINE) return 1024;
+    return 0;
+}
+
+function accelOf(kind) {
+    if (kind == KIND_MARINE) return 100;
+    return 80;
+}
+
+function turnOf(kind) {
+    if (kind == KIND_TANK) return 27;
+    if (kind == KIND_GOLIATH) return 30;
+    return 40;
+}
+
+function vanillaIscript(img) {
+    if (img == IMG_TANK) return ISC_TANK;
+    if (img == T.IMG_ONE_FRAME) return ISC_ONE_FRAME;
+    return 0xFFFFFFFF;
+}
+
+// 바꾼 칸이 원판 값으로 돌아와 있으면 1 (골리앗, 시즈 모드, 마린 스프라이트 주 이미지도 함께 본다)
+function restoredOk(img) {
+    if (img >= T.IMAGE_COUNT) return 0;
+    if (T.datIscript[img] != vanillaIscript(img)) return 0;
+    if (bread(T.IMAGES_FULL_ISCRIPT + img) != 1) return 0;
+    if (wread(T.SPRITES_IMAGE + SPR_GOLIATH * 2) != SPR_GOLIATH_IMG) return 0;
+    if (wread(T.SPRITES_IMAGE + SPR_SIEGE * 2) != SPR_SIEGE_IMG) return 0;
+    if (wread(T.SPRITES_IMAGE + SPR_MARINE * 2) != SPR_MARINE_IMG) return 0;
+    return 1;
+}
+
+// --- 생성, 명령, 처치 ---
+
+// P1 유닛 1기를 (x, y)에 만들고 그 CUnit 주소를 돌려준다 (실패하면 0)
+function spawnKind(kind, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    var before = dwread(NEXT_UNIT);
+    if (kind == KIND_TANK) {
+        CreateUnit(1, UID_TANK, L_WORK, P1);
+    } else if (kind == KIND_SIEGE) {
+        CreateUnit(1, UID_SIEGE, L_WORK, P1);
+    } else if (kind == KIND_GOLIATH) {
+        CreateUnit(1, UID_GOLIATH, L_WORK, P1);
+    } else if (kind == KIND_MARINE) {
+        CreateUnit(1, UID_MARINE, L_WORK, P1);
+    }
+    if (before == 0 || dwread(NEXT_UNIT) == before) return 0;
+    if (dwread(before + 0x0C) == 0) return 0;
+    return before;
+}
+
+// 제자리 지키기 (도망과 추격을 막는다)
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORDER_HOLD);
+}
+
+// P2 적 표적 1기: 체력을 맞추고 제자리 지키기로 세운다
+function spawnEnemy(kind, x, y, hp) {
+    boxLoc(L_WORK, x, y, 8);
+    var before = dwread(NEXT_UNIT);
+    if (kind == ENEMY_LORD) {
+        CreateUnit(1, UID_OVERLORD, L_WORK, P2);
+    } else {
+        CreateUnit(1, UID_ZERGLING, L_WORK, P2);
+    }
+    if (before == 0 || dwread(NEXT_UNIT) == before) return 0;
+    if (dwread(before + 0x0C) == 0) return 0;
+    dwwrite(before + 0x08, hp * 256);
+    holdUnit(before);
+    return before;
+}
+
+// 유닛 u 1기만 (x, y)로 이동(attack 0) 또는 공격 이동(attack 1)
+function orderUnit(u, kind, x, y, attack) {
+    if (isAlive(u) == 0) return;
+    boxLoc(L_LEFT, wread(u + 0x28), wread(u + 0x2A), 16);
+    setloc(L_DEST, x, y, x, y);
+    if (kind == KIND_TANK) {
+        if (attack == 1) {
+            Order(UID_TANK, P1, L_LEFT, Attack, L_DEST);
+        } else {
+            Order(UID_TANK, P1, L_LEFT, Move, L_DEST);
+        }
+    } else if (kind == KIND_GOLIATH) {
+        if (attack == 1) {
+            Order(UID_GOLIATH, P1, L_LEFT, Attack, L_DEST);
+        } else {
+            Order(UID_GOLIATH, P1, L_LEFT, Move, L_DEST);
+        }
+    } else if (kind == KIND_MARINE) {
+        Order(UID_MARINE, P1, L_LEFT, Move, L_DEST);
+    }
+}
+
+// 유닛 u 1기만 처치한다 (사망 애니메이션 경로)
+function killUnitOf(u, kind) {
+    if (isAlive(u) == 0) return;
+    boxLoc(L_RIGHT, wread(u + 0x28), wread(u + 0x2A), 24);
+    if (kind == KIND_TANK) {
+        KillUnitAt(1, UID_TANK, L_RIGHT, P1);
+    } else if (kind == KIND_SIEGE) {
+        KillUnitAt(1, UID_SIEGE, L_RIGHT, P1);
+    } else if (kind == KIND_GOLIATH) {
+        KillUnitAt(1, UID_GOLIATH, L_RIGHT, P1);
+    } else if (kind == KIND_MARINE) {
+        KillUnitAt(1, UID_MARINE, L_RIGHT, P1);
+    }
+}
+
+// 추가 점검용: main.eps와 같은 순서로 브래킷, 생성, 원복, 물리 이동을 한 번에 실행한다
+function spawnGhost(kind, x, y) {
+    var opened = 0;
+    if (kind == KIND_MARINE) {
+        opened = T.beginUniversalOobBracket(SPR_MARINE);
+    } else if (kind == KIND_GOLIATH) {
+        opened = T.beginSubunitOobBracket(SPR_GOLIATH);
+    } else if (kind == KIND_SIEGE) {
+        opened = T.beginSubunitOobBracket(SPR_SIEGE);
+    } else {
+        opened = T.beginOobBracket(bracketImgOf(kind), scriptOf(kind));
+    }
+    if (opened == 0) return 0;
+    var u = spawnKind(kind, x, y);
+    T.endOobBracket();
+    if (restoredOk(bracketImgOf(kind)) == 0) datRestoreOk = 0;
+    if (u != 0 && speedOf(kind) > 0) {
+        T.enableFlingyPhysics(u, speedOf(kind), accelOf(kind), turnOf(kind));
+    }
+    return u;
+}
+
+// --- main.eps와 주고받는 브래킷 요청 ---
+
+function queueBracket(kind, x, y, tag) {
+    if (reqCount >= 4) return;
+    reqKind[reqCount] = kind;
+    reqX[reqCount] = x;
+    reqY[reqCount] = y;
+    reqTag[reqCount] = tag;
+    reqCount += 1;
+}
+
+function pollBracketRequest() {
+    if (reqHead >= reqCount) {
+        reqHead = 0;
+        reqCount = 0;
+        return 0;
+    }
+    curKind = reqKind[reqHead];
+    curX = reqX[reqHead];
+    curY = reqY[reqHead];
+    curTag = reqTag[reqHead];
+    curPtr = 0;
+    reqHead += 1;
+    return 1;
+}
+
+// 1 = 비보조유닛 120f+(290), 2 = 보조유닛 포탑 기체(250, .lol 170f 안전), 0 = 직접 이미지 브래킷
+function getReqMode() {
+    if (curKind == KIND_MARINE) return 1;
+    if (curKind == KIND_GOLIATH || curKind == KIND_SIEGE) return 2;
+    return 0;
+}
+
+function getReqSpr() {
+    if (curKind == KIND_MARINE) return SPR_MARINE;
+    if (curKind == KIND_GOLIATH) return SPR_GOLIATH;
+    if (curKind == KIND_SIEGE) return SPR_SIEGE;
+    return T.SPRITE_COUNT;
+}
+
+function getReqImg() {
+    return bracketImgOf(curKind);
+}
+
+function getReqScript() {
+    return scriptOf(curKind);
+}
+
+function getReqSpeed() {
+    return speedOf(curKind);
+}
+
+function getReqAccel() {
+    return accelOf(curKind);
+}
+
+function getReqTurn() {
+    return turnOf(curKind);
+}
+
+// 브래킷 안에서 부른다: 바뀐 DAT로 유닛 1기만 만든다
+function createBracketUnit() {
+    curPtr = spawnKind(curKind, curX, curY);
+    return curPtr;
+}
+
+// 브래킷 직후: 원복을 확인하고 만든 유닛을 장면 자리에 넣는다
+function onBracketDone() {
+    if (restoredOk(bracketImgOf(curKind)) == 0) datRestoreOk = 0;
+    if (curTag == TAG_A1_TANK) {
+        a1Ghost = curPtr;
+    } else if (curTag == TAG_A1_SIEGE) {
+        a1Siege = curPtr;
+    } else if (curTag == TAG_A2_GOL) {
+        a2Ghost = curPtr;
+    } else if (curTag == TAG_A3_MARINE) {
+        a3Marine = curPtr;
+    } else if (curTag == TAG_A3_TANK) {
+        a3Tank = curPtr;
+    } else if (curTag == TAG_A3_GOL) {
+        a3Gol = curPtr;
+    } else if (curTag == TAG_A3_KEEP_TANK) {
+        a3KeepTank = curPtr;
+    } else if (curTag == TAG_A3_KEEP_GOL) {
+        a3KeepGol = curPtr;
+    }
+}
+
+// --- 주행 거리 (0 = 유령 탱크, 1 = 유령 골리앗, 2 = 투명 마린, 매 프레임 가로세로 이동 합 누적) ---
+
+const trkU = EUDArray(3);
+const trkX = EUDArray(3);
+const trkY = EUDArray(3);
+const trkDist = EUDArray(3);
+
+function trackReset(i, u) {
+    trkU[i] = u;
+    trkDist[i] = 0;
+    trkX[i] = 0;
+    trkY[i] = 0;
+    if (isAlive(u) == 1) {
+        trkX[i] = wread(u + 0x28);
+        trkY[i] = wread(u + 0x2A);
+    }
+}
+
+function trackStep(i) {
+    var u = trkU[i];
+    if (isAlive(u) == 0) return;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    trkDist[i] = trkDist[i] + absDiff(x, trkX[i]) + absDiff(y, trkY[i]);
+    trkX[i] = x;
+    trkY[i] = y;
+}
+
+// --- 바닐라 대조군: 북쪽에 닿으면 제자리 지키기로 세워 적을 쫓아가지 않게 한다 ---
+
+var vnU = 0;
+var vnY0 = 0;
+var vnTick = 0;
+var vnOn = 0;
+var vnHeld = 0;
+
+function vnStart(u, kind, x0, y0) {
+    vnU = u;
+    vnY0 = y0;
+    vnTick = t;
+    vnHeld = 0;
+    vnOn = 1;
+    orderUnit(u, kind, x0, y0 - NORTH_DY, 0);
+}
+
+function vnStep() {
+    if (vnOn == 0) return;
+    if (vnHeld == 1) return;
+    if (isAlive(vnU) == 0) return;
+    if (t - vnTick < 8) return;
+    if (bread(vnU + 0x4D) != ORDER_MOVE || wread(vnU + 0x2A) + 76 <= vnY0) {
+        holdUnit(vnU);
+        vnHeld = 1;
+    }
+}
+
+// --- 유령 탱크: 북 -> 동(공격 이동) -> 남 -> 서 사각 주행, 북쪽에 닿으면 적 A를 세운다 ---
+
+var sqTank = 0;
+var sqTurret = 0;
+var sqX0 = 0;
+var sqY0 = 0;
+var sqLeg = 0;
+var sqLegTick = 0;
+var sqEnemy = 0;
+var sqEnemyDead = 0;
+var sqFired = 0;
+var sqNorthOk = 0;
+var sqKillOk = 0;
+
+function sqStart(u, x0, y0) {
+    sqTank = u;
+    sqTurret = turretOf(u);
+    sqX0 = x0;
+    sqY0 = y0;
+    sqEnemy = 0;
+    sqEnemyDead = 0;
+    sqFired = 0;
+    sqNorthOk = 0;
+    sqKillOk = 0;
+    trackReset(0, u);
+    orderUnit(u, KIND_TANK, x0, y0 - NORTH_DY, 0);
+    sqLeg = 1;
+    sqLegTick = t;
+}
+
+function sqNextLeg(x, y, attack) {
+    orderUnit(sqTank, KIND_TANK, x, y, attack);
+    sqLeg += 1;
+    sqLegTick = t;
+}
+
+function sqStep() {
+    if (sqLeg == 0) return;
+    trackStep(0);
+    if (turretCooling(sqTurret, 0x55) == 1) sqFired = 1;
+    if (sqEnemy != 0 && sqEnemyDead == 0) {
+        if (isAlive(sqEnemy) == 0) sqEnemyDead = 1;
+    }
+    if (sqEnemyDead == 1 && sqFired == 1) {
+        if (isAlive(sqTank) == 1 && isAlive(sqTurret) == 1) sqKillOk = 1;
+    }
+    if (isAlive(sqTank) == 0) return;
+    var ex = sqX0 + SQ_SIDE_X;
+    var ny = sqY0 - NORTH_DY;
+    var legAge = t - sqLegTick;
+    if (sqLeg == 1) {
+        if (wread(sqTank + 0x2A) + NORTH_HIT_DY <= sqY0) {
+            sqNorthOk = 1;
+            sqEnemy = spawnEnemy(ENEMY_LING, ex, sqY0 - SQ_ENEMY_DY, A1_LING_HP);
+            sqNextLeg(ex, ny, 1);
+        } else if (legAge >= LEG_LIMIT) {
+            sqNextLeg(ex, ny, 1);
+        }
+    } else if (sqLeg == 2) {
+        if (sqEnemyDead == 1 && isNear(sqTank, ex, ny, NEAR_R) == 1) {
+            sqNextLeg(ex, sqY0, 0);
+        } else if (legAge >= LEG_LIMIT * 2) {
+            sqNextLeg(ex, sqY0, 0);
+        }
+    } else if (sqLeg == 3) {
+        if (isNear(sqTank, ex, sqY0, NEAR_R) == 1 || legAge >= LEG_LIMIT) {
+            sqNextLeg(sqX0, sqY0, 0);
+        }
+    } else if (sqLeg == 4) {
+        if (isNear(sqTank, sqX0, sqY0, NEAR_R) == 1 || legAge >= LEG_LIMIT) {
+            holdUnit(sqTank);
+            sqLeg = 5;
+        }
+    }
+}
+
+// --- 유령 시즈 포탑: 포신 전개가 끝나고 탱크가 남쪽으로 돌면 적 B를 세운다 ---
+
+var sgSiege = 0;
+var sgTurret = 0;
+var sgX0 = 0;
+var sgY0 = 0;
+var sgTick = 0;
+var sgOn = 0;
+var sgEnemy = 0;
+var sgEnemyDead = 0;
+var sgFired = 0;
+var sgKillOk = 0;
+
+function sgStart(u, x0, y0, spawnTick) {
+    sgSiege = u;
+    sgTurret = turretOf(u);
+    sgX0 = x0;
+    sgY0 = y0;
+    sgTick = spawnTick;
+    sgEnemy = 0;
+    sgEnemyDead = 0;
+    sgFired = 0;
+    sgKillOk = 0;
+    sgOn = 1;
+}
+
+function sgStep() {
+    if (sgOn == 0) return;
+    if (sgEnemy != 0) {
+        if (turretCooling(sgTurret, 0x55) == 1) sgFired = 1;
+        if (sgEnemyDead == 0) {
+            if (isAlive(sgEnemy) == 0) sgEnemyDead = 1;
+        }
+    }
+    if (sgEnemyDead == 1 && sgFired == 1) {
+        if (isAlive(sgSiege) == 1 && isAlive(sgTurret) == 1) sgKillOk = 1;
+    }
+    if (sgEnemy == 0 && sqLeg >= 3 && t >= sgTick + SIEGE_READY) {
+        if (isAlive(sgSiege) == 1) {
+            sgEnemy = spawnEnemy(ENEMY_LING, sgX0 + SG_ENEMY_DX, sgY0 - SG_ENEMY_DY, A1_SIEGE_LING_HP);
+        }
+    }
+}
+
+// --- 유령 골리앗: 북쪽에 닿으면 지상 저글링과 공중 오버로드를 함께 세우고 공격 이동 ---
+
+var glU = 0;
+var glTurret = 0;
+var glX0 = 0;
+var glY0 = 0;
+var glOn = 0;
+var glNorth = 0;
+var glLing = 0;
+var glLord = 0;
+var glLingDead = 0;
+var glLordDead = 0;
+var glGndFired = 0;
+var glAirFired = 0;
+var glGndOk = 0;
+var glAirOk = 0;
+
+function glStart(u, x0, y0) {
+    glU = u;
+    glTurret = turretOf(u);
+    glX0 = x0;
+    glY0 = y0;
+    glNorth = 0;
+    glLing = 0;
+    glLord = 0;
+    glLingDead = 0;
+    glLordDead = 0;
+    glGndFired = 0;
+    glAirFired = 0;
+    glGndOk = 0;
+    glAirOk = 0;
+    glOn = 1;
+    trackReset(1, u);
+    orderUnit(u, KIND_GOLIATH, x0, y0 - NORTH_DY, 0);
+}
+
+function glStep() {
+    if (glOn == 0) return;
+    trackStep(1);
+    if (turretCooling(glTurret, 0x55) == 1) glGndFired = 1;
+    if (turretCooling(glTurret, 0x56) == 1) glAirFired = 1;
+    if (glLing != 0 && glLingDead == 0) {
+        if (isAlive(glLing) == 0) glLingDead = 1;
+    }
+    if (glLord != 0 && glLordDead == 0) {
+        if (isAlive(glLord) == 0) glLordDead = 1;
+    }
+    var bodyOk = 0;
+    if (isAlive(glU) == 1 && isAlive(glTurret) == 1) bodyOk = 1;
+    if (glLingDead == 1 && glGndFired == 1 && bodyOk == 1) glGndOk = 1;
+    if (glLordDead == 1 && glAirFired == 1 && bodyOk == 1) glAirOk = 1;
+    if (glNorth == 0 && bodyOk == 1) {
+        if (wread(glU + 0x2A) + NORTH_HIT_DY <= glY0) {
+            glNorth = 1;
+            glLing = spawnEnemy(ENEMY_LING, glX0 + GL_ENEMY_DX, glY0 - GL_LING_DY, A2_LING_HP);
+            glLord = spawnEnemy(ENEMY_LORD, glX0 + GL_ENEMY_DX, glY0 - GL_LORD_DY, A2_LORD_HP);
+            orderUnit(glU, KIND_GOLIATH, glX0 + GL_ATK_DX, glY0 - GL_ATK_DY, 1);
+        }
+    }
+}
+
+// --- 투명 마린: 북쪽 주행과 클로킹 비트 감시 ---
+
+var mrU = 0;
+var mrOn = 0;
+var mrCloakSeen = 0;
+var mrNoCloak = 0;
+
+// 클로킹 비트(유닛 상태 0x300)가 한 번도 켜지지 않았으면 mrNoCloak = 1
+function mrCheckCloak() {
+    if (isAlive(mrU) == 0) return;
+    if ((dwread(mrU + 0xDC) & 0x300) != 0) mrCloakSeen = 1;
+    if (mrCloakSeen == 0) {
+        mrNoCloak = 1;
+    } else {
+        mrNoCloak = 0;
+    }
+}
+
+function mrBind(u) {
+    mrU = u;
+    mrCloakSeen = 0;
+    mrNoCloak = 0;
+    mrCheckCloak();
+}
+
+function mrStart(x0, y0) {
+    trackReset(2, mrU);
+    orderUnit(mrU, KIND_MARINE, x0, y0 - NORTH_DY, 0);
+    mrOn = 1;
+}
+
+function mrStep() {
+    if (mrOn == 0) return;
+    trackStep(2);
+    mrCheckCloak();
+}
+
+function resetDrivers() {
+    vnOn = 0;
+    vnU = 0;
+    sqLeg = 0;
+    sqTank = 0;
+    sqTurret = 0;
+    sqEnemy = 0;
+    sqEnemyDead = 0;
+    sqFired = 0;
+    sqNorthOk = 0;
+    sqKillOk = 0;
+    sgOn = 0;
+    sgSiege = 0;
+    sgTurret = 0;
+    sgEnemy = 0;
+    sgEnemyDead = 0;
+    sgFired = 0;
+    sgKillOk = 0;
+    glOn = 0;
+    glU = 0;
+    glTurret = 0;
+    glNorth = 0;
+    glLing = 0;
+    glLord = 0;
+    glGndOk = 0;
+    glAirOk = 0;
+    mrOn = 0;
+    mrU = 0;
+    mrCloakSeen = 0;
+    mrNoCloak = 0;
+    trkU[0] = 0;
+    trkU[1] = 0;
+    trkU[2] = 0;
+    trkDist[0] = 0;
+    trkDist[1] = 0;
+    trkDist[2] = 0;
+}
+
+// --- 장면 공통 ---
+
+// 경기장 유닛만 지운다 (화면 밖 앵커와 시야는 남긴다). 본체를 지우면 포탑도 함께 지워진다
+function clearArena() {
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_SIEGE, P1);
+    RemoveUnit(UID_GOLIATH, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_ZERGLING, P2);
+    RemoveUnit(UID_OVERLORD, P2);
+    reqCount = 0;
+    reqHead = 0;
+    resetDrivers();
+}
+
+function beginAct(n) {
+    clearArena();
+    phase = n;
+    subStep = 0;
+    subTimer = 0;
+    centerCam();
+}
+
+// --- 1막: 바닐라 탱크 대 유령 탱크 사각 주행과 격파, 유령 시즈 포탑 격파 ---
+
+function startAct1() {
+    beginAct(1);
+    a1Vanilla = 0;
+    a1Ghost = 0;
+    a1Siege = 0;
+    a1SpawnTick = 0;
+    act1Ready = 0;
+    act1GhostDist = 0;
+    act1NorthOk = 0;
+    act1TankKillOk = 0;
+    act1SiegeKillOk = 0;
+}
+
+function tickAct1() {
+    if (subStep == 0) {
+        subTimer += 1;
+        if (subTimer < SETTLE_TICKS) return;
+        // 왼쪽 대조군은 브래킷 없이 만든다
+        a1Vanilla = spawnKind(KIND_TANK, A1_VAN_X, ARENA_Y);
+        // 유령 탱크와 유령 시즈 포탑은 같은 프레임 main.eps 브래킷에서 만든다
+        queueBracket(KIND_TANK, A1_GHOST_X, ARENA_Y, TAG_A1_TANK);
+        queueBracket(KIND_SIEGE, A1_SIEGE_X, ARENA_Y, TAG_A1_SIEGE);
+        a1SpawnTick = t;
+        subStep = 1;
+        return;
+    }
+    if (subStep == 1) {
+        if (a1Vanilla != 0 && turretOf(a1Ghost) != 0 && turretOf(a1Siege) != 0) act1Ready = 1;
+        subStep = 2;
+    } else if (subStep == 2) {
+        if (t - a1SpawnTick >= MOVE_DELAY) {
+            vnStart(a1Vanilla, KIND_TANK, A1_VAN_X, ARENA_Y);
+            sqStart(a1Ghost, A1_GHOST_X, ARENA_Y);
+            sgStart(a1Siege, A1_SIEGE_X, ARENA_Y, a1SpawnTick);
+            subStep = 3;
+        }
+    } else if (subStep == 3) {
+        vnStep();
+        sqStep();
+        sgStep();
+    }
+    act1GhostDist = trkDist[0];
+    act1NorthOk = sqNorthOk;
+    act1TankKillOk = sqKillOk;
+    act1SiegeKillOk = sgKillOk;
+}
+
+// --- 2막: 바닐라 골리앗 대 유령 골리앗 북쪽 주행과 지상, 공중 동시 격파 ---
+
+function startAct2() {
+    beginAct(2);
+    a2Vanilla = 0;
+    a2Ghost = 0;
+    a2SpawnTick = 0;
+    act2Ready = 0;
+    act2GoliathDist = 0;
+    act2GndKillOk = 0;
+    act2AirKillOk = 0;
+}
+
+function tickAct2() {
+    if (subStep == 0) {
+        subTimer += 1;
+        if (subTimer < SETTLE_TICKS) return;
+        a2Vanilla = spawnKind(KIND_GOLIATH, A2_VAN_X, ARENA_Y);
+        queueBracket(KIND_GOLIATH, A2_GHOST_X, ARENA_Y, TAG_A2_GOL);
+        a2SpawnTick = t;
+        subStep = 1;
+        return;
+    }
+    if (subStep == 1) {
+        if (a2Vanilla != 0 && turretOf(a2Ghost) != 0) act2Ready = 1;
+        subStep = 2;
+    } else if (subStep == 2) {
+        if (t - a2SpawnTick >= MOVE_DELAY) {
+            vnStart(a2Vanilla, KIND_GOLIATH, A2_VAN_X, ARENA_Y);
+            glStart(a2Ghost, A2_GHOST_X, ARENA_Y);
+            subStep = 3;
+        }
+    } else if (subStep == 3) {
+        vnStep();
+        glStep();
+    }
+    act2GoliathDist = trkDist[1];
+    act2GndKillOk = glGndOk;
+    act2AirKillOk = glAirOk;
+}
+
+// --- 3막: 229프레임 마린 투명 주행, 세 기체 처치 뒤 깨끗한 소멸, 체험용 유령 포탑 잔류 ---
+
+function startAct3() {
+    beginAct(3);
+    a3Vanilla = 0;
+    a3Marine = 0;
+    a3Tank = 0;
+    a3Gol = 0;
+    a3KeepTank = 0;
+    a3KeepGol = 0;
+    a3SpawnTick = 0;
+    a3DistTick = 0;
+    a3CleanTick = 0;
+    act3Ready = 0;
+    act3NoCloak = 0;
+    act3MarineDist = 0;
+    act3KillStarted = 0;
+    act3KillTick = 0;
+    act3UsedBefore = 0;
+    act3CleanDeathOk = 0;
+    act3DeathGap = 0;
+}
+
+function tickAct3() {
+    if (subStep == 0) {
+        subTimer += 1;
+        if (subTimer < SETTLE_TICKS) return;
+        a3Vanilla = spawnKind(KIND_MARINE, A3_VAN_X, ARENA_Y);
+        queueBracket(KIND_MARINE, A3_GHOST_X, ARENA_Y, TAG_A3_MARINE);
+        queueBracket(KIND_TANK, A3_TANK_X, A3_SIDE_Y, TAG_A3_TANK);
+        queueBracket(KIND_GOLIATH, A3_GOL_X, A3_SIDE_Y, TAG_A3_GOL);
+        a3SpawnTick = t;
+        subStep = 1;
+        return;
+    }
+    if (subStep == 1) {
+        if (a3Vanilla != 0 && a3Marine != 0 && a3Tank != 0 && a3Gol != 0) {
+            mrBind(a3Marine);
+            act3NoCloak = mrNoCloak;
+            act3Ready = 1;
+        }
+        subStep = 2;
+    } else if (subStep == 2) {
+        if (t - a3SpawnTick >= MOVE_DELAY) {
+            vnStart(a3Vanilla, KIND_MARINE, A3_VAN_X, ARENA_Y);
+            mrStart(A3_GHOST_X, ARENA_Y);
+            subStep = 3;
+        }
+    } else if (subStep == 3) {
+        vnStep();
+        mrStep();
+        act3NoCloak = mrNoCloak;
+        act3MarineDist = trkDist[2];
+        if (a3DistTick == 0 && act3MarineDist >= A3_DIST_GOAL) a3DistTick = t;
+        if (a3DistTick != 0 && t - a3DistTick >= A3_KILL_WAIT) {
+            // 처치 직전 칸 수를 적고 투명 마린, 유령 탱크, 유령 골리앗을 한 프레임에 처치한다
+            act3UsedBefore = dwread(USED_UNITS);
+            killUnitOf(a3Marine, KIND_MARINE);
+            killUnitOf(a3Tank, KIND_TANK);
+            killUnitOf(a3Gol, KIND_GOLIATH);
+            act3KillStarted = 1;
+            act3KillTick = t;
+            subStep = 4;
+        }
+    } else if (subStep == 4) {
+        // 탱크 2칸, 골리앗 2칸, 마린 1칸이 모두 돌아왔는지
+        if (isGone(a3Marine) == 1 && isGone(a3Tank) == 1 && isGone(a3Gol) == 1 && dwread(USED_UNITS) + 5 == act3UsedBefore) {
+            act3DeathGap = t - act3KillTick;
+            act3CleanDeathOk = 1;
+            a3CleanTick = t;
+            subStep = 5;
+        }
+    } else if (subStep == 5) {
+        if (t - a3CleanTick >= A3_KEEP_WAIT) {
+            // 유저가 직접 움직여 볼 유령 탱크와 유령 골리앗을 남긴다
+            queueBracket(KIND_TANK, A3_KEEP_TANK_X, A3_SIDE_Y, TAG_A3_KEEP_TANK);
+            queueBracket(KIND_GOLIATH, A3_KEEP_GOL_X, A3_SIDE_Y, TAG_A3_KEEP_GOL);
+            subStep = 6;
+        }
+    }
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStressStage(n) {
+    stStage = n;
+    stStep = 0;
+    stWait = 0;
+    stTimer = 0;
+}
+
+// 단계 결과 비트를 올리고 경기장을 비운 뒤 다음 단계로 (다음 단계는 칸 수가 기준으로 돌아올 때까지 기다린다)
+function finishStressStage(bit, n) {
+    if (bit != 0) stressMask = stressMask | bit;
+    clearArena();
+    nextStressStage(n);
+}
+
+// 비트 0 (마스크 1): 브래킷 안 값, 0틱 원복, 원복 직후 일반 탱크와 마린 비오염, 범위와 재진입 가드
+function stressRestore() {
+    if (stStep == 0) {
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        var ok = 1;
+        if (T.beginOobBracket(IMG_TANK, T.SCRIPT_OOB_119) != 1) ok = 0;
+        if (T.datIscript[IMG_TANK] != T.SCRIPT_OOB_119) ok = 0;
+        if (bread(T.IMAGES_FULL_ISCRIPT + IMG_TANK) != 0) ok = 0;
+        stA = spawnKind(KIND_TANK, 976, ARENA_Y);
+        if (T.endOobBracket() != 1) ok = 0;
+        if (restoredOk(IMG_TANK) == 0) {
+            ok = 0;
+            datRestoreOk = 0;
+        }
+        stB = spawnKind(KIND_TANK, 1120, ARENA_Y);
+        if (T.beginUniversalOobBracket(SPR_MARINE) != 1) ok = 0;
+        if (wread(T.SPRITES_IMAGE + SPR_MARINE * 2) != T.IMG_ONE_FRAME) ok = 0;
+        if (T.datIscript[T.IMG_ONE_FRAME] != T.SCRIPT_OOB_119) ok = 0;
+        if (bread(T.IMAGES_FULL_ISCRIPT + T.IMG_ONE_FRAME) != 0) ok = 0;
+        stC = spawnKind(KIND_MARINE, 1232, ARENA_Y);
+        if (T.endOobBracket() != 1) ok = 0;
+        if (restoredOk(T.IMG_ONE_FRAME) == 0) {
+            ok = 0;
+            datRestoreOk = 0;
+        }
+        stD = spawnKind(KIND_MARINE, 832, ARENA_Y);
+        // 범위 밖, 재진입, 빈 상태 끝내기는 거절되고 표는 그대로여야 한다
+        if (T.beginOobBracket(IMG_TANK, T.ISCRIPT_LIMIT) != 0) ok = 0;
+        if (T.beginOobBracket(T.IMAGE_COUNT, T.SCRIPT_OOB_119) != 0) ok = 0;
+        if (T.beginUniversalOobBracket(T.SPRITE_COUNT) != 0) ok = 0;
+        if (T.beginOobBracket(IMG_TANK, T.SCRIPT_OOB_119) != 1) ok = 0;
+        if (T.beginSubunitOobBracket(SPR_SIEGE) != 0) ok = 0;
+        if (T.beginUniversalOobBracket(SPR_MARINE) != 0) ok = 0;
+        if (T.endOobBracket() != 1) ok = 0;
+        if (T.endOobBracket() != 0) ok = 0;
+        if (T.beginSubunitOobBracket(T.SPRITE_COUNT) != 0) ok = 0;
+        if (restoredOk(IMG_TANK) == 0 || restoredOk(T.IMG_ONE_FRAME) == 0) {
+            ok = 0;
+            datRestoreOk = 0;
+        }
+        // 빈 포인터와 선회값 0은 거절한다
+        if (T.enableFlingyPhysics(0, 1024, 80, 27) != 0) ok = 0;
+        if (T.enableFlingyPhysics(stB, 1024, 80, 0) != 0) ok = 0;
+        if (stA == 0 || stB == 0 || stC == 0 || stD == 0) ok = 0;
+        if (dwread(USED_UNITS) != stBaseUsed + 6) ok = 0;
+        stOk = ok;
+        // 원복 직후 만든 일반 탱크와 마린은 원판 걷기 애니메이션으로 움직여야 한다
+        trackReset(0, stB);
+        trackReset(2, stD);
+        orderUnit(stB, KIND_TANK, 1120, ARENA_Y - NORTH_DY, 0);
+        orderUnit(stD, KIND_MARINE, 832, ARENA_Y - NORTH_DY, 0);
+        stWait = 0;
+        stStep = 1;
+    } else if (stStep == 1) {
+        stWait += 1;
+        trackStep(0);
+        trackStep(2);
+        if (trkDist[0] >= 16 && trkDist[2] >= 16) {
+            // 일반 탱크는 이동 방식이 원판(iscript 이동 2) 그대로여야 한다
+            if (isAlive(stB) == 1) {
+                if (bread(stB + 0x27) != 2) stOk = 0;
+            } else {
+                stOk = 0;
+            }
+            if (isAlive(stA) == 0 || isAlive(stC) == 0) stOk = 0;
+            if (stOk == 1) {
+                finishStressStage(1, 2);
+            } else {
+                finishStressStage(0, 2);
+            }
+        } else if (stWait > ST_MOVE_LIMIT) {
+            finishStressStage(0, 2);
+        }
+    }
+}
+
+// 비트 1 (마스크 2) 유령 탱크 4방향 주행과 격파, 비트 2 (마스크 4) 유령 시즈 포탑 격파
+function stressTankSiege() {
+    if (stStep == 0) {
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        stA = spawnGhost(KIND_TANK, A1_GHOST_X, ARENA_Y);
+        stB = spawnGhost(KIND_SIEGE, A1_SIEGE_X, ARENA_Y);
+        stTick = t;
+        stTankBit = 0;
+        stSiegeBit = 0;
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (t - stTick < MOVE_DELAY) return;
+        sqStart(stA, A1_GHOST_X, ARENA_Y);
+        sgStart(stB, A1_SIEGE_X, ARENA_Y, stTick);
+        stStep = 2;
+    } else if (stStep == 2) {
+        sqStep();
+        sgStep();
+        if (sqLeg == 5 && sqNorthOk == 1 && sqKillOk == 1 && trkDist[0] >= 80) {
+            if (isAlive(sqTurret) == 1) stTankBit = 2;
+        }
+        if (sgKillOk == 1) stSiegeBit = 4;
+        if (sqLeg == 5) {
+            if (sgKillOk == 1 || t - stTick > ST_SIEGE_LIMIT) finishStressStage(stTankBit | stSiegeBit, 3);
+        }
+    }
+}
+
+// 비트 3 (마스크 8): 유령 골리앗 북쪽 주행과 지상, 공중 동시 격파
+function stressGoliath() {
+    if (stStep == 0) {
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        stA = spawnGhost(KIND_GOLIATH, A2_GHOST_X, ARENA_Y);
+        stTick = t;
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (t - stTick < MOVE_DELAY) return;
+        glStart(stA, A2_GHOST_X, ARENA_Y);
+        stStep = 2;
+    } else if (stStep == 2) {
+        glStep();
+        if (glNorth == 1 && trkDist[1] >= 48 && glGndOk == 1 && glAirOk == 1) {
+            if (isAlive(glTurret) == 1) {
+                finishStressStage(8, 4);
+                return;
+            }
+        }
+        if (t - stTick > ST_GOL_LIMIT) finishStressStage(0, 4);
+    }
+}
+
+// 비트 4 (마스크 16): 229프레임 마린 클로킹 비트 0과 북쪽 주행
+function stressMarine() {
+    if (stStep == 0) {
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        stA = spawnGhost(KIND_MARINE, A3_GHOST_X, ARENA_Y);
+        mrBind(stA);
+        stTick = t;
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (t - stTick < MOVE_DELAY) return;
+        mrStart(A3_GHOST_X, ARENA_Y);
+        stStep = 2;
+    } else if (stStep == 2) {
+        mrStep();
+        if (mrNoCloak == 1 && trkDist[2] >= 48) {
+            if (isAlive(stA) == 1) {
+                finishStressStage(16, 5);
+                return;
+            }
+        }
+        if (t - stTick > ST_MARINE_LIMIT) finishStressStage(0, 5);
+    }
+}
+
+// 비트 5 (마스크 32): 유령 탱크, 시즈, 골리앗, 마린 7칸을 한 프레임에 처치하고 40프레임 안에 칸 수 복귀
+function stressCleanDeath() {
+    if (stStep == 0) {
+        if (dwread(USED_UNITS) != stBaseUsed) return;
+        stA = spawnGhost(KIND_TANK, ST5_TANK_X, ARENA_Y);
+        stB = spawnGhost(KIND_SIEGE, A1_SIEGE_X, ARENA_Y);
+        stC = spawnGhost(KIND_GOLIATH, A2_GHOST_X, ARENA_Y);
+        stD = spawnGhost(KIND_MARINE, A3_GHOST_X, ARENA_Y);
+        stOk = 1;
+        if (stA == 0 || stB == 0 || stC == 0 || stD == 0) stOk = 0;
+        if (dwread(USED_UNITS) != stBaseUsed + 7) stOk = 0;
+        stTick = t;
+        stStep = 1;
+    } else if (stStep == 1) {
+        if (t - stTick < 4) return;
+        killUnitOf(stA, KIND_TANK);
+        killUnitOf(stB, KIND_SIEGE);
+        killUnitOf(stC, KIND_GOLIATH);
+        killUnitOf(stD, KIND_MARINE);
+        stTick = t;
+        stStep = 2;
+    } else if (stStep == 2) {
+        if (isGone(stA) == 1 && isGone(stB) == 1 && isGone(stC) == 1 && isGone(stD) == 1 && dwread(USED_UNITS) == stBaseUsed) {
+            if (stOk == 1) stressMask = stressMask | 32;
+            nextStressStage(6);
+        } else if (t - stTick > ST_DEATH_LIMIT) {
+            clearArena();
+            nextStressStage(6);
+        }
+    }
+}
+
+function tickStress() {
+    stTimer += 1;
+    if (stStage == 0) {
+        stWait += 1;
+        if (stWait < ST_SETTLE) return;
+        stBaseUsed = dwread(USED_UNITS);
+        nextStressStage(1);
+        return;
+    }
+    if (stStage == 1) {
+        stressRestore();
+    } else if (stStage == 2) {
+        stressTankSiege();
+    } else if (stStage == 3) {
+        stressGoliath();
+    } else if (stStage == 4) {
+        stressMarine();
+    } else if (stStage == 5) {
+        stressCleanDeath();
+    } else if (stStage == 6) {
+        stressDone = 1;
+        nextStressStage(7);
+        return;
+    }
+    if (stStage >= 1 && stStage <= 5 && stTimer > ST_LIMIT) {
+        // 한 단계가 끝나지 않으면 경기장을 비우고 그 비트 없이 다음 단계로 넘어간다
+        clearArena();
+        nextStressStage(stStage + 1);
+    }
+}
+
+// --- 키 입력 ---
+
+// 누른 순간 1프레임만 1 (slot 0..7)
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stressOn = 1;
+        phase = 0;
+        clearArena();
+        nextStressStage(0);
+        stOk = 0;
+        stBaseUsed = 0;
+        stA = 0;
+        stB = 0;
+        stC = 0;
+        stD = 0;
+        stTankBit = 0;
+        stSiegeBit = 0;
+        stressMask = 0;
+        stressDone = 0;
+    }
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, KEY_J);
+    var kK = keyPressed(1, KEY_K);
+    var kL = keyPressed(2, KEY_L);
+    if (kJ == 1) {
+        stopStress();
+        startAct1();
+    } else if (kK == 1) {
+        stopStress();
+        startAct2();
+    } else if (kL == 1) {
+        stopStress();
+        startAct3();
+    }
+}
+
+// --- 무대 ---
+
+function initStage() {
+    // 패배 방지용 화면 밖 무적 앵커 (경기장에서 쓰지 않는 종류라 장면 정리에 지워지지 않는다)
+    boxLoc(L_WORK, 448, 384, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 448, 384, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    boxLoc(L_WORK, 576, 384, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    boxLoc(L_WORK, 576, 384, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // base.scx에 미리 놓인 경기장 유닛(P12 비콘, P1 마린)을 지운다
+    RemoveUnit("(any unit)", P12);
+    RemoveUnit(UID_MARINE, P1);
+
+    // 경기장 시야
+    boxLoc(L_WORK, 1024, 1104, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+
+    // P1과 P2 서로 적
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    startAct1();
+    keyFlashSlot = 0;
+    keyFlashTick = 18;
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, datRestoreOk, 202);
+    SetDeaths(P8, SetTo, act1Ready, 203);
+    SetDeaths(P8, SetTo, act1GhostDist, 204);
+    SetDeaths(P8, SetTo, act1NorthOk, 205);
+    SetDeaths(P8, SetTo, act1TankKillOk, 206);
+    SetDeaths(P8, SetTo, act1SiegeKillOk, 207);
+    SetDeaths(P8, SetTo, act2Ready, 208);
+    SetDeaths(P8, SetTo, act2GoliathDist, 209);
+    SetDeaths(P8, SetTo, act2GndKillOk, 210);
+    SetDeaths(P8, SetTo, act2AirKillOk, 211);
+    SetDeaths(P8, SetTo, act3Ready, 212);
+    SetDeaths(P8, SetTo, act3NoCloak, 213);
+    SetDeaths(P8, SetTo, act3MarineDist, 214);
+    SetDeaths(P8, SetTo, act3CleanDeathOk, 215);
+    SetDeaths(P8, SetTo, act3DeathGap, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    SetDeaths(P8, SetTo, stressMask, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+function stepFrame() {
+    t += 1;
+    tickKeyFlash();
+    pollKeys();
+    pollStressKey();
+    if (stressOn == 1) {
+        tickStress();
+    } else if (phase == 1) {
+        tickAct1();
+    } else if (phase == 2) {
+        tickAct2();
+    } else if (phase == 3) {
+        tickAct3();
+    }
+}
+
+// --- HUD ---
+
+function drawKeyHint() {
+    if (keyFlashTick > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Ghost Tank & Siege   \x04[K] Ghost Goliath   [L] All-Unit Invis");
+    } else if (keyFlashTick > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Ghost Tank & Siege   \x07[K] Ghost Goliath   \x04[L] All-Unit Invis");
+    } else if (keyFlashTick > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Ghost Tank & Siege   [K] Ghost Goliath   \x07[L] All-Unit Invis");
+    } else {
+        printAt(10, "\x04[J] Ghost Tank & Siege   [K] Ghost Goliath   [L] All-Unit Invis");
+    }
+}
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Ghost Tank & Siege] \x04Left:\x07Vanilla  \x04Mid:\x07Ghost Tank  \x04Right:\x07Ghost Siege");
+    if (act1Ready == 0) {
+        printAt(9, "\x04Spawning");
+    } else if (act1SiegeKillOk == 1) {
+        printAt(9, "\x04Hull:\x07Gone  \x04Cloak:\x07Off  \x04Travel:\x07{}px  \x04Tank Kill:\x07OK  \x04Siege Kill:\x07OK", act1GhostDist);
+    } else if (act1TankKillOk == 1) {
+        printAt(9, "\x04Hull:\x07Gone  \x04Cloak:\x07Off  \x04Travel:\x07{}px  \x04Tank Kill:\x07OK  \x04Siege Kill:\x07WAIT", act1GhostDist);
+    } else if (act1NorthOk == 1) {
+        printAt(9, "\x04Hull:\x07Gone  \x04Cloak:\x07Off  \x04Travel:\x07{}px  \x04North:\x07OK  \x04Tank Kill:\x07WAIT", act1GhostDist);
+    } else {
+        printAt(9, "\x04Hull:\x07Gone  \x04Cloak:\x07Off  \x04Travel:\x07{}px  \x04North:\x07WAIT", act1GhostDist);
+    }
+}
+
+function drawAct2() {
+    printAt(8, "\x03[2/3 Ghost Goliath] \x04Left:\x07Vanilla  \x04Right:\x07Ghost Goliath, no hull, no shadow");
+    if (act2Ready == 0) {
+        printAt(9, "\x04Spawning");
+    } else if (act2GndKillOk == 1 && act2AirKillOk == 1) {
+        printAt(9, "\x04Travel:\x07{}px  \x04Ground Kill:\x07OK  \x04Air Kill:\x07OK", act2GoliathDist);
+    } else if (act2GndKillOk == 1) {
+        printAt(9, "\x04Travel:\x07{}px  \x04Ground Kill:\x07OK  \x04Air Kill:\x07WAIT", act2GoliathDist);
+    } else if (act2AirKillOk == 1) {
+        printAt(9, "\x04Travel:\x07{}px  \x04Ground Kill:\x07WAIT  \x04Air Kill:\x07OK", act2GoliathDist);
+    } else {
+        printAt(9, "\x04Travel:\x07{}px  \x04Ground Kill:\x07WAIT  \x04Air Kill:\x07WAIT", act2GoliathDist);
+    }
+}
+
+function drawAct3() {
+    printAt(8, "\x03[3/3 All-Unit Invis] \x04Left:\x07Vanilla Marine  \x04Mid:\x07Marine 229f  \x04Right:\x07Ghost Tank, Goliath");
+    if (act3Ready == 0) {
+        printAt(9, "\x04Spawning");
+    } else if (act3CleanDeathOk == 1) {
+        printAt(9, "\x04Clean Death:\x07{} frames  \x04Field:\x07Ghost Tank, Goliath left for you", act3DeathGap);
+    } else if (act3KillStarted == 1) {
+        printAt(9, "\x04Killed:\x07waiting for removal");
+    } else {
+        printAt(9, "\x04Cloak:\x07Off  \x04Marine Travel:\x07{}px", act3MarineDist);
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

@@ -1,0 +1,921 @@
+// AI 역할 반전 시연 무대: 기지 배치, 대조 장면, 키 입력, HUD, P8 관측, F12 자가 시험
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const ALLIANCE_MAT = 0x58D634;
+const P2_TYPE = 0x57EF0C;
+const P2_RACE = 0x57EF0D;
+const P3_TYPE = 0x57EF30;
+const UNIT_BLD_TIME = 0x660428;
+const UNIT_SUP_PROV = 0x6646C8;
+
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_HT = 67;
+
+const CC_X = 832;
+const CC_Y = 976;
+const POST1_X = 1136;
+const POST1_Y = 928;
+const POST2_X = 1136;
+const POST2_Y = 1008;
+
+// 원본 DAT 보존
+var origBcAi = 0;
+var origBcFlags = 0;
+var origBcTime = 0;
+var origScvAi = 0;
+var origScvFlags = 0;
+var origScvTime = 0;
+var origCcSup = 0;
+
+// 공통 상태
+var t = 0;
+var baseReady = 0;
+var sceneId = 1;
+var sceneTick = 0;
+var resetCount = 0;
+
+var ccUnit = 0;
+const wScv = EUDArray(5);
+
+// 키 입력 에지 및 강조 타이머
+var prevJ = 0;
+var prevK = 0;
+var prevL = 0;
+var prevF12 = 0;
+var flashKey = 0;
+var flashTimer = 0;
+
+// 장면 1 상태 (대조군 vs 정방향 반전 공중 추격 수리)
+var s1Sub = 1;
+var bcCtrl = 0;
+var bcBoss = 0;
+var pendingAttachBoss = 0;
+var bossAttached = 0;
+var bossAttachTick = 0;
+var bossFlightStarted = 0;
+var bossStartX = 0;
+
+var ctrlChecked = 0;
+var ctrlHpNow = 0;
+var ctrlRepNow = 0;
+var ctrlRepPeak = 0;
+var bossRepNow = 0;
+var bossRepPeak = 0;
+var bossHpNow = 0;
+var bossHpPeak = 0;
+var bossFullDone = 0;
+var bossFlightPx = 0;
+
+// 장면 2 상태 (역방향 반전 GuardAI SCV 비채굴·귀환·자동 재훈련)
+var s2Sub = 1;
+var gScv1 = 0;
+var gScv2 = 0;
+var newScv = 0;
+var pendingAttachGuards = 0;
+var guardsAttached = 0;
+var pendingKillGuard1 = 0;
+var guard1Killed = 0;
+var watchingRetrain = 0;
+
+var post1X = 0;
+var post1Y = 0;
+var wMineNow = 0;
+var wMinePeak = 0;
+var gMineSeen = 0;
+var lureMinX = 9999;
+var lureDispPx = 0;
+var retSaw163 = 0;
+var retDone = 0;
+var retDoneTick = 0;
+var trainStarted = 0;
+var trainDone = 0;
+var rebuiltSaw163 = 0;
+var rebuiltArrived = 0;
+
+// 화면 밖 안전 회수 큐 (GuardAI 재훈련 누수 차단)
+const retireScvList = EUDArray(4);
+var retireScvCnt = 0;
+var retireScvTimer = 0;
+var retireBcUnit = 0;
+var retireBcTimer = 0;
+
+// F12 자가 시험 상태
+var stressPhase = 0;
+var stPhaseTick = 0;
+var stressMask = 0;
+var stressCycles = 0;
+var stressDone = 0;
+var stGuardOk = 0;
+var stCycleSub = 0;
+var stBc = 0;
+var stG1 = 0;
+var stG2 = 0;
+var stG3 = 0;
+var stMarine = 0;
+var stNoRetrain = 1;
+var stHitSeen = 0;
+
+// ---------- 보조 함수 ----------
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(pl, uid, x, y, r) {
+    setLocBox($L("Location 1"), x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), pl);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function setMutualAlly(a, b, val) {
+    bwrite(ALLIANCE_MAT + a * 12 + b, val);
+    bwrite(ALLIANCE_MAT + b * 12 + a, val);
+}
+
+function isMiningOrder(ord) {
+    if (ord >= 81 && ord <= 85) return 1;
+    return 0;
+}
+
+function isWorkerScv(u) {
+    for (var i = 0; i < 5; i++) {
+        if (wScv[i] == u) return 1;
+    }
+    return 0;
+}
+
+function spawnMineral(x, y) {
+    // 자원 유닛은 P1로 생성하면 엔진이 자동으로 P12 중립으로 소유권을 넘긴다
+    setLocBox($L("Location 1"), x, y, 16);
+    CreateUnitWithProperties(1, "Mineral Field (Type 1)", $L("Location 1"), P1, UnitProperty(resource=1500));
+}
+
+function moveUnitTo(u, uid, pl, dx, dy) {
+    if (T.isAliveUnit(u) == 0) return;
+    setLocBox($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 12);
+    setLocBox($L("Location 2"), dx, dy, 12);
+    MoveUnit(1, uid, pl, $L("Location 1"), $L("Location 2"));
+}
+
+function queueRetireGuardScv(u) {
+    if (T.isAliveUnit(u) == 0 || bread(u + 0x4C) != 1) return;
+    if (retireScvCnt >= 4) return;
+    const slot = retireScvCnt;
+    retireScvList[slot] = u;
+    retireScvCnt += 1;
+    moveUnitTo(u, T.UID_SCV, P2, 192 + slot * 32, 192);
+    bwrite(u + 0x4D, 107);
+    bwrite(u + 0x4E, 0);
+    T.markHallucinationUnlink(u);
+    retireScvTimer = 12;
+}
+
+function queueRetireCtrlBc(u) {
+    if (T.isAliveUnit(u) == 0 || bread(u + 0x4C) != 1) return;
+    moveUnitTo(u, T.UID_BC, P2, 192, 128);
+    bwrite(u + 0x4D, 107);
+    bwrite(u + 0x4E, 0);
+    T.markHallucinationUnlink(u);
+    retireBcUnit = u;
+    retireBcTimer = 12;
+}
+
+function tickRetireQueues() {
+    if (retireBcTimer > 0) {
+        retireBcTimer -= 1;
+        if (retireBcTimer == 0 && retireBcUnit != 0) {
+            if (T.isAliveUnit(retireBcUnit) == 1 && bread(retireBcUnit + 0x4C) == 1) {
+                setLocBox($L("Location 1"), wread(retireBcUnit + 0x28), wread(retireBcUnit + 0x2A), 32);
+                RemoveUnitAt(1, T.UID_BC, $L("Location 1"), P2);
+            }
+            retireBcUnit = 0;
+        }
+    }
+    if (retireScvTimer > 0) {
+        retireScvTimer -= 1;
+        if (retireScvTimer == 0 && retireScvCnt > 0) {
+            for (var i = 0; i < retireScvCnt; i++) {
+                const ru = retireScvList[i];
+                if (T.isAliveUnit(ru) == 1) {
+                    T.removeGuardWorkerUnit(ru, T.UID_SCV, P2, $L("Location 1"));
+                }
+                retireScvList[i] = 0;
+            }
+            retireScvCnt = 0;
+        }
+    }
+}
+
+function resetWorkerSquad() {
+    for (var i = 0; i < 5; i++) {
+        const wu = wScv[i];
+        if (T.isAliveUnit(wu) == 1) {
+            moveUnitTo(wu, T.UID_SCV, P2, 904, 912 + i * 32);
+            dwwrite(wu + 0x5C, 0);
+            bwrite(wu + 0x4E, 0);
+            bwrite(wu + 0x4D, 156);
+            bwrite(wu + 0x54, 0);
+        }
+    }
+}
+
+function clearSceneEntities() {
+    RemoveUnit(UID_HT, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit("Mineral Field (Type 1)", P12);
+    RemoveUnit(T.UID_BC, P3);
+    RemoveUnit(T.UID_SCV, P3);
+
+    setMutualAlly(0, 1, 1);
+    wwrite(UNIT_BLD_TIME + T.UID_BC * 2, origBcTime);
+    wwrite(UNIT_BLD_TIME + T.UID_SCV * 2, origScvTime);
+    T.restoreRetrainMask(T.UID_SCV);
+
+    if (bcBoss != 0 && T.isAliveUnit(bcBoss) == 1) {
+        T.removeTownBuildingUnit(bcBoss, T.UID_BC, P2, $L("Location 1"));
+    }
+    bcBoss = 0;
+
+    if (bcCtrl != 0 && T.isAliveUnit(bcCtrl) == 1) {
+        queueRetireCtrlBc(bcCtrl);
+    }
+    bcCtrl = 0;
+
+    if (gScv1 != 0 && T.isAliveUnit(gScv1) == 1) queueRetireGuardScv(gScv1);
+    if (gScv2 != 0 && T.isAliveUnit(gScv2) == 1) queueRetireGuardScv(gScv2);
+    if (newScv != 0 && newScv != gScv1 && T.isAliveUnit(newScv) == 1) queueRetireGuardScv(newScv);
+    gScv1 = 0;
+    gScv2 = 0;
+    newScv = 0;
+
+    pendingAttachBoss = 0;
+    bossAttached = 0;
+    bossAttachTick = 0;
+    bossFlightStarted = 0;
+    pendingAttachGuards = 0;
+    guardsAttached = 0;
+    pendingKillGuard1 = 0;
+    guard1Killed = 0;
+    watchingRetrain = 0;
+}
+
+// ---------- 초기 배치 및 장면 전환 ----------
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    origBcAi = bread(T.UNIT_AI_FLAGS + T.UID_BC);
+    origBcFlags = dwread(T.UNIT_SA_FLAGS + T.UID_BC * 4);
+    origBcTime = wread(UNIT_BLD_TIME + T.UID_BC * 2);
+    origScvAi = bread(T.UNIT_AI_FLAGS + T.UID_SCV);
+    origScvFlags = dwread(T.UNIT_SA_FLAGS + T.UID_SCV * 4);
+    origScvTime = wread(UNIT_BLD_TIME + T.UID_SCV * 2);
+    origCcSup = bread(UNIT_SUP_PROV + T.UID_CC);
+
+    // P2 = Terran Computer, P3 = Human 기증자(CUnit+0x134 == 0 유지)
+    bwrite(P2_TYPE, 1);
+    bwrite(P2_RACE, 1);
+    bwrite(P3_TYPE, 2);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+    bwrite(UNIT_SUP_PROV + T.UID_CC, 100);
+
+    setMutualAlly(0, 1, 1);
+    setMutualAlly(0, 2, 1);
+    setMutualAlly(1, 2, 1);
+
+    // 전장 전체 P1 시야
+    setLocBox($L("Location 1"), 780, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setLocBox($L("Location 1"), 1008, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    setLocBox($L("Location 1"), 1236, 960, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    setLocBox($L("Location 1"), 1008, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function spawnBase() {
+    ccUnit = spawnPtr(P2, T.UID_CC, CC_X, CC_Y, 16);
+    for (var i = 0; i < 5; i++) {
+        wScv[i] = spawnPtr(P2, T.UID_SCV, 904, 912 + i * 32, 8);
+    }
+}
+
+function startScene(sc) {
+    if (baseReady == 0) return;
+    clearSceneEntities();
+    SetResources(P2, SetTo, 5000, OreAndGas);
+
+    sceneId = sc;
+    sceneTick = 0;
+
+    if (sc == 1) {
+        s1Sub = 1;
+        ctrlHpNow = 0;
+        ctrlRepNow = 0;
+        bossRepNow = 0;
+        bossHpNow = 0;
+        resetWorkerSquad();
+    } else {
+        s2Sub = 1;
+        wMineNow = 0;
+        lureMinX = 9999;
+        lureDispPx = 0;
+        retSaw163 = 0;
+        retDone = 0;
+        retDoneTick = 0;
+        trainStarted = 0;
+        trainDone = 0;
+        rebuiltSaw163 = 0;
+        rebuiltArrived = 0;
+
+        // 좌측 본진 미네랄 5덩이 (WorkerAI 채굴 대조) + 우측 초소 옆 미네랄 2덩이 (GuardAI 비채굴 대조)
+        spawnMineral(744, 880);
+        spawnMineral(744, 928);
+        spawnMineral(744, 976);
+        spawnMineral(744, 1024);
+        spawnMineral(744, 1072);
+        spawnMineral(1200, 912);
+        spawnMineral(1200, 1024);
+
+        for (var i = 0; i < 5; i++) {
+            const wu = wScv[i];
+            if (T.isAliveUnit(wu) == 1) {
+                dwwrite(wu + 0x5C, 0);
+                bwrite(wu + 0x4E, 0);
+                bwrite(wu + 0x4D, 156);
+                bwrite(wu + 0x54, 0);
+            }
+        }
+
+        // Human P3 기증 SCV 2기 생성 -> 다음 틱 main.eps에서 GuardAI 편입
+        gScv1 = spawnPtr(P3, T.UID_SCV, POST1_X, POST1_Y, 8);
+        gScv2 = spawnPtr(P3, T.UID_SCV, POST2_X, POST2_Y, 8);
+        pendingAttachGuards = 1;
+    }
+}
+
+function resetStage() {
+    if (baseReady == 0) return;
+    resetCount += 1;
+    startScene(1);
+}
+
+// ---------- main.eps 의사코드 인터페이스 ----------
+
+function nextTick() {
+    t += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return t;
+}
+
+function pressedAirRepairScene() {
+    if (baseReady == 0 || Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_J);
+    var hit = 0;
+    if (down != 0 && prevJ == 0) {
+        hit = 1;
+        flashKey = 1;
+        flashTimer = 18;
+    }
+    prevJ = down;
+    return hit;
+}
+
+function pressedGuardScvScene() {
+    if (baseReady == 0 || Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_K);
+    var hit = 0;
+    if (down != 0 && prevK == 0) {
+        hit = 1;
+        flashKey = 2;
+        flashTimer = 18;
+    }
+    prevK = down;
+    return hit;
+}
+
+function pressedReset() {
+    if (baseReady == 0 || Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_L);
+    var hit = 0;
+    if (down != 0 && prevL == 0) {
+        hit = 1;
+        flashKey = 3;
+        flashTimer = 18;
+    }
+    prevL = down;
+    return hit;
+}
+
+function pollStressKey() {
+    const down = bread(VK_ARRAY + KEY_STRESS);
+    if (down != 0 && prevF12 == 0) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            clearSceneEntities();
+            stressPhase = 0;
+            stPhaseTick = 0;
+            stressMask = 0;
+            stressCycles = 0;
+            stressDone = 0;
+            stGuardOk = 0;
+            stCycleSub = 0;
+            stBc = 0;
+            stG1 = 0;
+            stG2 = 0;
+            stG3 = 0;
+            stMarine = 0;
+            stNoRetrain = 1;
+            stHitSeen = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    prevF12 = down;
+}
+
+function readyAttachBoss() {
+    if (pendingAttachBoss == 1 && bcBoss != 0) {
+        pendingAttachBoss = 0;
+        bossAttached = 1;
+        bossAttachTick = sceneTick;
+        return 1;
+    }
+    return 0;
+}
+
+function getBossBc() {
+    return bcBoss;
+}
+
+function getActiveBossBc() {
+    if (sceneId == 1 && bossAttached == 1 && T.isAliveUnit(bcBoss) == 1) return bcBoss;
+    return 0;
+}
+
+function readyAttachGuards() {
+    if (pendingAttachGuards == 1 && gScv1 != 0 && gScv2 != 0) {
+        pendingAttachGuards = 0;
+        guardsAttached = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function getGuard1() { return gScv1; }
+function getGuard2() { return gScv2; }
+function getCommandCenter() { return ccUnit; }
+
+function readyKillGuard1() {
+    if (pendingKillGuard1 == 1 && gScv1 != 0) {
+        pendingKillGuard1 = 0;
+        guard1Killed = 1;
+        watchingRetrain = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function isWatchingRetrain() {
+    if (sceneId == 2 && watchingRetrain == 1) return 1;
+    return 0;
+}
+
+function onRetrainEvent(ev, unitPtr) {
+    if (ev == 1) {
+        trainStarted = 1;
+        newScv = unitPtr;
+    } else if (ev == 2) {
+        trainDone = 1;
+        watchingRetrain = 0;
+        wwrite(UNIT_BLD_TIME + T.UID_SCV * 2, origScvTime);
+    }
+}
+
+// ---------- 장면 1·2 틱 갱신 ----------
+
+function updateScene1() {
+    if (retireScvTimer > 0) return;
+    sceneTick += 1;
+
+    // 1A 대조군: 일반 GiveUnits 비행 배틀크루저(HP 40%) -> SCV 수리 0/5
+    if (sceneTick == 1) {
+        s1Sub = 1;
+        bcCtrl = spawnPtr(P3, T.UID_BC, 992, 944, 16);
+        if (bcCtrl != 0) {
+            dwwrite(bcCtrl + 0x08, 200 * 256);
+            setLocBox($L("Location 1"), 992, 944, 24);
+            GiveUnits(1, T.UID_BC, P3, $L("Location 1"), P2);
+        }
+    }
+    if (sceneTick == 3 && T.isAliveUnit(bcCtrl) == 1) {
+        setLocBox($L("Location 2"), 1168, 944, 16);
+        Order(T.UID_BC, P2, $L("Anywhere"), Move, $L("Location 2"));
+    }
+    if (sceneTick == 26 && T.isAliveUnit(bcCtrl) == 1) {
+        setLocBox($L("Location 2"), 1168, 1016, 16);
+        Order(T.UID_BC, P2, $L("Anywhere"), Move, $L("Location 2"));
+    }
+    if (sceneTick == 36) {
+        ctrlChecked = 1;
+        if (bcCtrl != 0) {
+            queueRetireCtrlBc(bcCtrl);
+            bcCtrl = 0;
+        }
+    }
+
+    // 1B 정방향 반전: BuildingAI 편입 비행 배틀크루저 -> 유휴 WorkerAI SCV 5/5 전원 추격 용접
+    if (sceneTick == 38) {
+        s1Sub = 2;
+        wwrite(UNIT_BLD_TIME + T.UID_BC * 2, 120);
+        SetResources(P2, SetTo, 5000, OreAndGas);
+        bcBoss = spawnPtr(P3, T.UID_BC, 960, 960, 16);
+        if (bcBoss != 0) {
+            dwwrite(bcBoss + 0x08, 200 * 256);
+            pendingAttachBoss = 1;
+        }
+    }
+
+    if (bossAttached == 1 && bossFlightStarted == 0 && sceneTick >= bossAttachTick + 1 && T.isAliveUnit(bcBoss) == 1) {
+        bossFlightStarted = 1;
+        bossStartX = wread(bcBoss + 0x28);
+        T.flyAirDirect(bcBoss, 1120, 952, 180);
+    }
+    if (sceneTick == 96 && T.isAliveUnit(bcBoss) == 1) {
+        T.flyAirDirect(bcBoss, 1104, 1024, 180);
+    }
+    if (sceneTick == 140 && T.isAliveUnit(bcBoss) == 1) {
+        T.flyAirDirect(bcBoss, 1000, 1008, 180);
+    }
+    if (sceneTick == 190 && T.isAliveUnit(bcBoss) == 1) {
+        T.flyAirDirect(bcBoss, 1120, 956, 180);
+    }
+
+    // 수리 계측
+    ctrlRepNow = 0;
+    bossRepNow = 0;
+    for (var i = 0; i < 5; i++) {
+        const wu = wScv[i];
+        if (T.isAliveUnit(wu) == 1) {
+            const ord = bread(wu + 0x4D);
+            const tgt = dwread(wu + 0x5C);
+            if (bcCtrl != 0 && ord == 34 && tgt == bcCtrl) ctrlRepNow += 1;
+            if (bcBoss != 0 && ord == 34 && tgt == bcBoss) bossRepNow += 1;
+        }
+    }
+    if (ctrlRepNow > ctrlRepPeak) ctrlRepPeak = ctrlRepNow;
+    if (bossRepNow > bossRepPeak) bossRepPeak = bossRepNow;
+
+    if (T.isAliveUnit(bcCtrl) == 1) {
+        ctrlHpNow = dwread(bcCtrl + 0x08) / 256;
+    } else {
+        ctrlHpNow = 0;
+    }
+
+    if (T.isAliveUnit(bcBoss) == 1) {
+        bossHpNow = dwread(bcBoss + 0x08) / 256;
+        if (bossHpNow > bossHpPeak) bossHpPeak = bossHpNow;
+        if (bossHpNow >= 500) bossFullDone = 1;
+        if (bossFlightStarted == 1) {
+            const dx = absDiff(wread(bcBoss + 0x28), bossStartX);
+            if (dx > bossFlightPx) bossFlightPx = dx;
+        }
+    }
+}
+
+function updateScene2() {
+    sceneTick += 1;
+
+    if (guardsAttached == 1 && post1X == 0 && T.isAliveUnit(gScv1) == 1) {
+        post1X = wread(gScv1 + 0x28);
+        post1Y = wread(gScv1 + 0x2A);
+        lureMinX = post1X;
+    }
+
+    // 2B: 무장 없는 P1 하이 템플러로 GuardAI SCV 2기 유인 후 제거 -> Order 163 원 초소 귀환
+    if (sceneTick == 16) {
+        s2Sub = 2;
+        setMutualAlly(0, 1, 0);
+        const ht = spawnPtr(P1, UID_HT, 1088, 952, 12);
+        if (ht != 0) dwwrite(ht + 0x08, 500 * 256);
+        setLocBox($L("Location 2"), 984, 952, 16);
+        Order(UID_HT, P1, $L("Anywhere"), Move, $L("Location 2"));
+    }
+    if (sceneTick == 64) {
+        RemoveUnit(UID_HT, P1);
+        setMutualAlly(0, 1, 1);
+    }
+
+    // 2C: 초소 귀환 확인 직후 GuardAI SCV 1기 안전 처치 -> CC 자동 재훈련 -> 새 SCV 원 초소 복귀
+    if (guard1Killed == 0 && pendingKillGuard1 == 0 && guardsAttached == 1) {
+        if ((retDone == 1 && sceneTick >= retDoneTick + 4) || sceneTick == 200) {
+            s2Sub = 3;
+            wwrite(UNIT_BLD_TIME + T.UID_SCV * 2, 20);
+            pendingKillGuard1 = 1;
+        }
+    }
+    if (guard1Killed == 1 && gScv1 != 0 && T.isAliveUnit(gScv1) == 0) {
+        gScv1 = 0;
+    }
+
+    // 채굴·귀환·재훈련 계측
+    wMineNow = 0;
+    for (var i = 0; i < 5; i++) {
+        const wu = wScv[i];
+        if (T.isAliveUnit(wu) == 1) {
+            if (isMiningOrder(bread(wu + 0x4D)) == 1) wMineNow += 1;
+        }
+    }
+    if (wMineNow > wMinePeak) wMinePeak = wMineNow;
+
+    if (T.isAliveUnit(gScv1) == 1 && guardsAttached == 1) {
+        const ord1 = bread(gScv1 + 0x4D);
+        if (isMiningOrder(ord1) == 1) gMineSeen += 1;
+        const gx1 = wread(gScv1 + 0x28);
+        const gy1 = wread(gScv1 + 0x2A);
+        if (sceneTick >= 16 && sceneTick <= 70 && gx1 < lureMinX) {
+            lureMinX = gx1;
+            if (post1X > lureMinX) lureDispPx = post1X - lureMinX;
+        }
+        if (sceneTick >= 60 && ord1 == 163) retSaw163 = 1;
+        if (sceneTick >= 68 && lureDispPx >= 40 && retDone == 0 && absDiff(gx1, post1X) <= 24 && absDiff(gy1, post1Y) <= 24) {
+            retDone = 1;
+            retDoneTick = sceneTick;
+        }
+    }
+    if (T.isAliveUnit(gScv2) == 1 && guardsAttached == 1) {
+        if (isMiningOrder(bread(gScv2 + 0x4D)) == 1) gMineSeen += 1;
+    }
+    if (newScv != 0 && trainDone == 1 && T.isAliveUnit(newScv) == 1) {
+        const nord = bread(newScv + 0x4D);
+        if (isMiningOrder(nord) == 1) gMineSeen += 1;
+        if (nord == 163) rebuiltSaw163 = 1;
+        const nx = wread(newScv + 0x28);
+        const ny = wread(newScv + 0x2A);
+        if (rebuiltArrived == 0 && absDiff(nx, post1X) <= 32 && absDiff(ny, post1Y) <= 32) {
+            rebuiltArrived = 1;
+        }
+    }
+}
+
+// ---------- F12 내부 자가 시험 ----------
+
+function stressPhase0() {
+    if (retireScvTimer > 0 || retireBcTimer > 0) return;
+    stPhaseTick += 1;
+
+    // 잘못된 인자·건물 GuardAI 금지·컴퓨터 기증자 차단 가드 5종 검증
+    if (stPhaseTick == 1) {
+        var g = 0;
+        if (T.attachAsTownBuilding(0, T.UID_BC, P3, P2, $L("Location 1")) == 0) g += 1;
+        if (T.attachAsTownBuilding(ccUnit, 228, P3, P2, $L("Location 1")) == 0) g += 1;
+        if (T.attachAsTownBuilding(wScv[0], T.UID_SCV, P2, P2, $L("Location 1")) == 0) g += 1;
+        if (T.attachAsGuardUnit(ccUnit, T.UID_CC, P3, P2, $L("Location 1")) == 0) g += 1;
+        if (T.removeTownBuildingUnit(0, T.UID_BC, P2, $L("Location 1")) == 0) g += 1;
+        if (g == 5) stGuardOk = 1;
+        stCycleSub = 0;
+        return;
+    }
+
+    // 3회 연속 BuildingAI 편입 -> DAT 원복 확인 -> Building 비트 ON 안전 언링크 제거
+    if (stressCycles < 3) {
+        if (stCycleSub == 0) {
+            stBc = spawnPtr(P3, T.UID_BC, 1024, 960, 16);
+            if (stBc != 0 && T.attachAsTownBuilding(stBc, T.UID_BC, P3, P2, $L("Location 1")) == 1) {
+                if (bread(T.UNIT_AI_FLAGS + T.UID_BC) == origBcAi && dwread(T.UNIT_SA_FLAGS + T.UID_BC * 4) == origBcFlags) {
+                    stCycleSub = 1;
+                }
+            }
+        } else {
+            if (T.removeTownBuildingUnit(stBc, T.UID_BC, P2, $L("Location 1")) == 1) {
+                if (dwread(T.UNIT_SA_FLAGS + T.UID_BC * 4) == origBcFlags) {
+                    stressCycles += 1;
+                }
+            }
+            stBc = 0;
+            stCycleSub = 0;
+        }
+        return;
+    }
+
+    if (stGuardOk == 1 && stressCycles == 3) stressMask |= 1;
+    stressPhase = 1;
+    stPhaseTick = 0;
+}
+
+function stressPhase1() {
+    stPhaseTick += 1;
+    if (stPhaseTick == 1) {
+        stG1 = spawnPtr(P3, T.UID_SCV, 1104, 928, 8);
+        stG2 = spawnPtr(P3, T.UID_SCV, 1104, 992, 8);
+        T.attachAsGuardUnit(stG1, T.UID_SCV, P3, P2, $L("Location 1"));
+        T.attachAsGuardUnit(stG2, T.UID_SCV, P3, P2, $L("Location 1"));
+        stNoRetrain = 1;
+    } else if (stPhaseTick == 4) {
+        moveUnitTo(stG1, T.UID_SCV, P2, 192, 192);
+        moveUnitTo(stG2, T.UID_SCV, P2, 224, 192);
+        bwrite(stG1 + 0x4D, 107);
+        bwrite(stG2 + 0x4D, 107);
+        T.markHallucinationUnlink(stG1);
+        T.markHallucinationUnlink(stG2);
+    } else if (stPhaseTick == 16) {
+        T.removeGuardWorkerUnit(stG1, T.UID_SCV, P2, $L("Location 1"));
+        T.removeGuardWorkerUnit(stG2, T.UID_SCV, P2, $L("Location 1"));
+        stG1 = 0;
+        stG2 = 0;
+    } else if (stPhaseTick >= 17 && stPhaseTick <= 36) {
+        if (T.isAliveUnit(ccUnit) == 1 && dwread(ccUnit + 0xEC) != 0) stNoRetrain = 0;
+    } else if (stPhaseTick == 37) {
+        if (stNoRetrain == 1 && bread(T.UNIT_AI_FLAGS + T.UID_SCV) == origScvAi) {
+            stressMask |= 2;
+        }
+        stressPhase = 2;
+        stPhaseTick = 0;
+    }
+}
+
+function stressPhase2() {
+    stPhaseTick += 1;
+    // GuardAI SCV 실전 피격 안전성 확인 (건물 비트 0 -> 피격 시 마을 역참조 미진입)
+    if (stPhaseTick == 1) {
+        stG3 = spawnPtr(P3, T.UID_SCV, 1088, 960, 8);
+        if (stG3 != 0) {
+            dwwrite(stG3 + 0x08, 200 * 256);
+            T.attachAsGuardUnit(stG3, T.UID_SCV, P3, P2, $L("Location 1"));
+        }
+        stHitSeen = 0;
+    } else if (stPhaseTick == 2) {
+        setMutualAlly(0, 1, 0);
+        stMarine = spawnPtr(P1, UID_MARINE, 1136, 960, 8);
+        if (stMarine != 0 && stG3 != 0) {
+            dwwrite(stMarine + 0xDC, dwread(stMarine + 0xDC) | 0x04000000);
+            dwwrite(stMarine + 0x5C, stG3);
+            bwrite(stMarine + 0x4E, 0);
+            bwrite(stMarine + 0x4D, 10);
+        }
+    } else if (stPhaseTick >= 3 && stPhaseTick <= 26) {
+        if (T.isAliveUnit(stG3) == 1) {
+            const hp3 = dwread(stG3 + 0x08);
+            if (hp3 < 200 * 256) stHitSeen = 1;
+            if (hp3 < 120 * 256) dwwrite(stG3 + 0x08, 180 * 256);
+        }
+    } else if (stPhaseTick == 27) {
+        RemoveUnit(UID_MARINE, P1);
+        stMarine = 0;
+        setMutualAlly(0, 1, 1);
+        if (T.isAliveUnit(stG3) == 1) {
+            moveUnitTo(stG3, T.UID_SCV, P2, 192, 192);
+            bwrite(stG3 + 0x4D, 107);
+            T.markHallucinationUnlink(stG3);
+        }
+    } else if (stPhaseTick == 39) {
+        if (T.isAliveUnit(stG3) == 1) {
+            T.removeGuardWorkerUnit(stG3, T.UID_SCV, P2, $L("Location 1"));
+        }
+        stG3 = 0;
+        if (stHitSeen == 1) stressMask |= 4;
+        stressPhase = 3;
+        stPhaseTick = 0;
+    }
+}
+
+function stressPhase3() {
+    stPhaseTick += 1;
+    if (stPhaseTick != 1) return;
+
+    wwrite(UNIT_BLD_TIME + T.UID_BC * 2, origBcTime);
+    wwrite(UNIT_BLD_TIME + T.UID_SCV * 2, origScvTime);
+    bwrite(UNIT_SUP_PROV + T.UID_CC, origCcSup);
+    T.restoreRetrainMask(T.UID_SCV);
+
+    var ok = 1;
+    if (bread(T.UNIT_AI_FLAGS + T.UID_BC) != origBcAi) ok = 0;
+    if (dwread(T.UNIT_SA_FLAGS + T.UID_BC * 4) != origBcFlags) ok = 0;
+    if (wread(UNIT_BLD_TIME + T.UID_BC * 2) != origBcTime) ok = 0;
+    if (bread(T.UNIT_AI_FLAGS + T.UID_SCV) != origScvAi) ok = 0;
+    if (dwread(T.UNIT_SA_FLAGS + T.UID_SCV * 4) != origScvFlags) ok = 0;
+    if (wread(UNIT_BLD_TIME + T.UID_SCV * 2) != origScvTime) ok = 0;
+    if (bread(UNIT_SUP_PROV + T.UID_CC) != origCcSup) ok = 0;
+    if (T.isAliveUnit(ccUnit) == 0) ok = 0;
+    for (var i = 0; i < 5; i++) {
+        if (T.isAliveUnit(wScv[i]) == 0) ok = 0;
+    }
+
+    if (ok == 1) stressMask |= 8;
+    if (stressMask == 15) stressDone = 1;
+    stressPhase = 4;
+}
+
+function tickStress() {
+    tickRetireQueues();
+    if (stressPhase == 0) stressPhase0();
+    else if (stressPhase == 1) stressPhase1();
+    else if (stressPhase == 2) stressPhase2();
+    else if (stressPhase == 3) stressPhase3();
+}
+
+// ---------- 매 프레임 갱신 · 관측 · HUD ----------
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    tickRetireQueues();
+
+    if (baseReady == 0) {
+        if (t >= 8 && T.isAliveUnit(ccUnit) == 1) {
+            baseReady = 1;
+            sceneId = 1;
+            sceneTick = 0;
+        }
+        return;
+    }
+
+    if (sceneId == 1) updateScene1();
+    else if (sceneId == 2) updateScene2();
+}
+
+function observe() {
+    const retMask = retSaw163 + retDone * 2;
+    const trainMask = trainStarted + trainDone * 2;
+    const rebuiltMask = rebuiltSaw163 + rebuiltArrived * 2;
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, baseReady, 201);
+    SetDeaths(P8, SetTo, sceneId, 202);
+    SetDeaths(P8, SetTo, ctrlChecked, 203);
+    SetDeaths(P8, SetTo, ctrlRepPeak, 204);
+    SetDeaths(P8, SetTo, bossRepPeak, 205);
+    SetDeaths(P8, SetTo, bossHpPeak, 206);
+    SetDeaths(P8, SetTo, bossFullDone, 207);
+    SetDeaths(P8, SetTo, bossFlightPx, 208);
+    SetDeaths(P8, SetTo, wMinePeak, 209);
+    SetDeaths(P8, SetTo, gMineSeen, 210);
+    SetDeaths(P8, SetTo, lureDispPx, 211);
+    SetDeaths(P8, SetTo, retMask, 212);
+    SetDeaths(P8, SetTo, trainMask, 213);
+    SetDeaths(P8, SetTo, rebuiltMask, 214);
+    SetDeaths(P8, SetTo, resetCount, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressCycles, 217);
+    SetDeaths(P8, SetTo, stressDone, 218);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (sceneId == 1) {
+        if (s1Sub == 1) {
+            eprintf("\x03[Control Air BC]   \x04HP:\x07{}/500   \x04SCV Repair:\x07{}/5   \x04Peak:\x07{}/5", ctrlHpNow, ctrlRepNow, ctrlRepPeak);
+        } else {
+            eprintf("\x03[Inverted Air BC]   \x04HP:\x07{}/500   \x04SCV Repair:\x07{}/5   \x04Peak:\x07{}/5   \x04Ctrl:\x07{}/5", bossHpNow, bossRepNow, bossRepPeak, ctrlRepPeak);
+        }
+    } else {
+        if (s2Sub <= 2) {
+            eprintf("\x03[Guard SCV Sentry]   \x04Worker Mine:\x07{}/5   \x04Guard Mine:\x07{}   \x04Lure:\x07{}px", wMineNow, gMineSeen, lureDispPx);
+        } else {
+            const trHud = trainStarted + trainDone;
+            eprintf("\x03[Guard SCV Retrain]   \x04Worker Mine:\x07{}/5   \x04Guard Mine:\x07{}   \x04Retrain:\x07{}/2   \x04Post:\x07{}/1", wMineNow, gMineSeen, trHud, rebuiltArrived);
+        }
+    }
+
+    var hl = sceneId;
+    if (flashTimer > 0) {
+        hl = flashKey;
+        flashTimer -= 1;
+    }
+    if (hl == 3) {
+        printAt(10, "\x04[J] Air Repair   [K] Guard SCV   \x07[L] Reset");
+    } else if (hl == 2) {
+        printAt(10, "\x04[J] Air Repair   \x07[K] Guard SCV   \x04[L] Reset");
+    } else {
+        printAt(10, "\x07[J] Air Repair   \x04[K] Guard SCV   [L] Reset");
+    }
+    setcurpl(cp);
+}

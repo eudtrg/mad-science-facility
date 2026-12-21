@@ -1,0 +1,8 @@
+[main]
+input: khala-templar-hero-warp-base.scx
+output: khala-templar-hero-warp.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

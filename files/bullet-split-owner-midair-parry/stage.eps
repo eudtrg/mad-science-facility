@@ -1,0 +1,1172 @@
+// bullet-split-owner-midair-parry 시연 무대: 장면 J K L 배치, 발사 관측, 이관 요청, 키 입력, 추가 점검, HUD
+// 이관은 main.eps가 tech.eps로 실행하고, 여기서는 이관 시점을 고르고 결과를 동기 CUnit 칸과 점수 표로만 잰다.
+// 탄 구조체는 읽지 않는다. 발사는 무기 쿨다운(+0x55 지상, +0x56 공중)이 올라간 프레임이나 퀸 에너지(+0xA2)가
+// 줄어든 프레임, 명중은 HP(+0x08)와 생존으로 본다. 장면 분기는 동기 상태 변수로만 움직인다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438;     // 다음 CreateUnit이 쓸 CUnit 칸
+const VK_ARRAY = 0x596A18;      // 로컬 키 상태 (1인 체험 키 감지 전용)
+
+// 시연 준비용 플레이어 기술, 업그레이드 표 (1B, tech.eps는 쓰지 않는다)
+const TECH_SC_AVAIL = 0x58CE24; // 12 x 24
+const TECH_SC_DONE = 0x58CF44;  // 12 x 24
+const TECH_BW_AVAIL = 0x58F050; // 12 x 20
+const TECH_BW_DONE = 0x58F140;  // 12 x 20
+const UPG_SC_LEVEL = 0x58D2B0;  // 12 x 46
+const TECH_SPAWN_BROOD = 13;
+const TECH_MIND_CONTROL = 3;    // 기술 27 (확장 표에서 27 - 24)
+const UPG_ZERG_FLYER_ATK = 12;
+
+// 원판 무기 표 (이 기법이 무기 표를 바꾸지 않는지 확인할 때만 읽는다)
+const WEP_FLINGY = 0x656CA8;    // weapons.dat[1]  (4B)
+const WEP_MAX_RNG = 0x657470;   // weapons.dat[5]  (4B)
+const WEP_BEHAVIOR = 0x656670;  // weapons.dat[8]  (1B)
+const WEP_EXPLOSION = 0x6566F8; // weapons.dat[10] (1B)
+const WEP_DAMAGE = 0x656EB0;    // weapons.dat[14] (2B)
+const WEP_COOLDOWN = 0x656FB8;  // weapons.dat[16] (1B)
+const FLINGY_TOPSPD = 0x6C9EF8; // flingy.dat[1]   (4B)
+const W_GLAVE = 48;
+const W_BROOD = 57;
+const W_SPINES = 109;
+
+const UID_MARINE = 0;
+const UID_SCV = 7;
+const UID_DROPSHIP = 11;
+const UID_BROODLING = 40;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_PYLON = 156;
+const UID_P_BEACON = 196;
+
+const ORD_GUARD = 3;
+const ORD_ATTACK_UNIT = 10;
+const ORD_ATTACK_FIXED = 11;
+const ORD_HOLD = 107;
+const ORD_BURROW = 116;
+
+const CAM_X = 992;
+const CAM_Y = 1024;
+const STAGE_Y = 944;            // 화면 위쪽 1/3 높이라 하단 HUD 3줄과 겹치지 않는다
+// 1막, 점검 2단계와 5단계
+const MUTA_X = 888;
+const HIT1_X = 1024;            // 1타 드랍십 (뮤탈리스크와 변거리 91px)
+const P1_SIDE_Y = 992;          // 드랍십 아래 48px P1 SCV (역반사 P2 SCV보다 가깝다)
+const BOUNCE_X = 1088;          // 드랍십에서 68px 떨어진 P2 SCV 두 기
+const BOUNCE_A_Y = 920;
+const BOUNCE_B_Y = 968;
+const DA_X = 824;               // 다크 아콘 기본 방향(32, 북동)으로 뮤탈리스크 정면 (거리 91px)
+const DA_Y = 1008;
+// 2막
+const QUEEN_X = 832;
+const MARINE_X = 1088;          // 퀸에서 256px, 마린 사거리 밖
+// 3막
+const LURKER_X = 856;
+const P2_SIDE_X = 944;
+const P1_HIT_X = 988;
+const P1_ALLY_Y = 968;          // 가시 줄에서 24px 아래, 스플래시 20px 안
+const P3_X = 1036;
+const OBS_Y = 864;
+// 점검 1단계 가드 확인 자리
+const GUARD_Y = 1104;
+
+const L_WORK = $L("Location 1");
+const L_GIVE = $L("Location 2");
+
+// main.eps가 받는 이관 요청
+const REQ_NONE = 0;
+const REQ_GIVE_P1 = 1;
+const REQ_MIND_CONTROL = 2;
+
+// 장면 종류 (1..3은 막 번호와 같다)
+const SC_NONE = 0;
+const SC_BOUNCE = 1;            // 1막: Give Units 공중 패링
+const SC_BROOD = 2;             // 2막: 브루들링 탈취
+const SC_SPINES = 3;            // 3막: 적 스플래시 피아 역전과 킬 귀속 분열
+const SC_BOUNCE_MC = 4;         // 점검 2단계: Mind Control 공중 패링
+const SC_SHOOTER_DIE = 5;       // 점검 5단계: 비행 중 발사자 사망
+
+const FIRST_FLUSH = 8;
+const FLUSH = 24;               // 장면 전환 때 남은 탄이 다 터질 때까지 기다린다
+const STRESS_FLUSH = 16;
+const HOLD = 10;                // 배치 직후 첫 발까지 묶어 두는 쿨다운
+const GIVE_DELAY = 3;           // 쿨다운 상승 뒤 1프레임 탄 생성, 2프레임 출발, 첫 피해는 약 11프레임
+const BROOD_GIVE_DELAY = 6;     // 에너지 차감 3프레임 뒤 시전, 그 3프레임 뒤 (착탄 약 18프레임)
+const CAST_WAIT = 10;
+const BOUNCE_SETTLE = 12;
+const BOUNCE_LIMIT = 60;
+const BROOD_SETTLE = 10;
+const BROOD_LIMIT = 48;
+const SPINES_JUDGE = 22;        // 가시 212px 비행은 약 14프레임에 끝난다
+const DIE_JUDGE = 40;
+const BURROW_RETRY = 48;
+const SUPPRESS_CD = 160;
+const LURKER_SUPPRESS_CD = 120;
+const SCENE_TIMEOUT = 300;
+const STRESS_LIMIT = 360;
+
+// 진행
+var t = 0;
+var stageReady = 0;
+var started = 0;
+var phase = 0;
+var flushTimer = 0;
+
+// 이관 요청
+var pendingReq = 0;
+var curReq = 0;
+var reqUnit = 0;
+var reqUid = 0;
+var mcCaster = 0;
+var reqWait = 0;
+var reqRefused = 0;
+
+// 현재 장면
+var scene = 0;
+var sceneLive = 0;
+var sceneDone = 0;
+var sceneTick = 0;
+var sceneStep = 0;
+var shooter = 0;
+var target = 0;
+var caster = 0;
+var dropship = 0;
+var p1Side = 0;
+var p2ScvA = 0;
+var p2ScvB = 0;
+var p2Side = 0;
+var p1Ally = 0;
+var p3Enemy = 0;
+var dropStart = 0;
+var sideStart = 0;
+var aStart = 0;
+var bStart = 0;
+var p2SideStart = 0;
+var prevCd = 0;
+var prevEnergy = 0;
+var fireTick = 0;
+var actionAsked = 0;
+var transferred = 0;
+var giveTick = 0;
+var mcIssued = 0;
+var castIssued = 0;
+var castAt = 0;
+var shooterKilled = 0;
+var allHitTick = 0;
+var targetDeadTick = 0;
+var p1TargetDead = 0;
+var p1AllyDead = 0;
+var p3Dead = 0;
+var baseP1Score = 0;
+var baseP2Score = 0;
+
+// 장면 결과
+var resHit1Dmg = 0;
+var resBounceHits = 0;
+var resAllyDmg = 0;
+var resNoBounce = 0;
+var resShooterGone = 0;
+var resTargetDead = 0;
+var resP1Brood = 0;
+var resP2Brood = 0;
+var resP2Dmg = 0;
+var resP1Kills = 0;
+var resP3Dead = 0;
+var resP2ScoreDelta = 0;
+var resP1ScoreDelta = 0;
+var resLurkerKills = 0;
+var resKillSplitOk = 0;
+
+// 1막
+var act1Done = 0;
+var act1Hit1Dmg = 0;
+var act1BounceP2Hits = 0;
+var act1P1AllyDmg = 0;
+
+// 2막
+var act2Done = 0;
+var act2P1Broodlings = 0;
+var act2P2Broodlings = 0;
+
+// 3막
+var act3Done = 0;
+var act3P2BystanderDmg = 0;
+var act3P1AllyKills = 0;
+var act3KillSplitOk = 0;
+
+// 키 표시
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stTimer = 0;
+var stWait = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stMidairDeathDmg = 0;
+var stMidairDeathNoBounce = 0;
+var stDatZeroOk = 0;
+var flyerAtkSaved = 0;
+var flyerAtkOrig = 0;
+
+// 시작 때 읽은 글레이브 웜, 브루들링, 가시 무기와 탄 속도 원판 값
+const vanFlingy = EUDArray(3);
+const vanRange = EUDArray(3);
+const vanBehavior = EUDArray(3);
+const vanExplosion = EUDArray(3);
+const vanDamage = EUDArray(3);
+const vanCooldown = EUDArray(3);
+const vanTopSpeed = EUDArray(3);
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function centerCam() {
+    boxLoc(L_WORK, CAM_X, CAM_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function hpOf(u) {
+    if (u == 0) return 0;
+    return dwread(u + 0x08);
+}
+
+// 화면 표시용 소유자 번호 (P1 = 1)
+function ownerNo(u) {
+    if (isAlive(u) == 0) return 0;
+    return bread(u + 0x4C) + 1;
+}
+
+// (x, y)에 owner(1..3) 유닛 1기를 만들고 그 CUnit 주소를 돌려준다. 실패하면 0
+function spawnAt(owner, uid, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    if (owner == 1) {
+        if (uid == UID_DROPSHIP) CreateUnit(1, UID_DROPSHIP, L_WORK, P1);
+        else if (uid == UID_SCV) CreateUnit(1, UID_SCV, L_WORK, P1);
+        else if (uid == UID_MARINE) CreateUnit(1, UID_MARINE, L_WORK, P1);
+        else if (uid == UID_OBSERVER) CreateUnit(1, UID_OBSERVER, L_WORK, P1);
+        else if (uid == T.UID_DARK_ARCHON) CreateUnit(1, T.UID_DARK_ARCHON, L_WORK, P1);
+    } else if (owner == 2) {
+        if (uid == T.UID_MUTALISK) CreateUnit(1, T.UID_MUTALISK, L_WORK, P2);
+        else if (uid == T.UID_QUEEN) CreateUnit(1, T.UID_QUEEN, L_WORK, P2);
+        else if (uid == T.UID_LURKER) CreateUnit(1, T.UID_LURKER, L_WORK, P2);
+        else if (uid == UID_SCV) CreateUnit(1, UID_SCV, L_WORK, P2);
+    } else if (owner == 3) {
+        if (uid == UID_SCV) CreateUnit(1, UID_SCV, L_WORK, P3);
+    }
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// SCV 1기의 HP를 실제 좌표 기준으로 최대 HP의 pct%로 맞춘다 (60 HP의 25% = 15, 1% = 1 미만)
+function setScvHp(owner, u, pct) {
+    if (isAlive(u) == 0) return;
+    boxLoc(L_WORK, wread(u + 0x28), wread(u + 0x2A), 2);
+    if (owner == 1) ModifyUnitHitPoints(1, UID_SCV, P1, L_WORK, pct);
+    else if (owner == 2) ModifyUnitHitPoints(1, UID_SCV, P2, L_WORK, pct);
+    else if (owner == 3) ModifyUnitHitPoints(1, UID_SCV, P3, L_WORK, pct);
+}
+
+// 패드 표지 Protoss Beacon을 P1로 만든 뒤 무적을 걸고 그 1기만 P12에게 넘긴다 (유닛을 세운 뒤에 깐다)
+function spawnPadBeacon(x, y) {
+    if (stressOn == 1) return;
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, UID_P_BEACON, L_WORK, P1);
+    boxLoc(L_WORK, x, y, 24);
+    SetInvincibility(Enable, UID_P_BEACON, P1, L_WORK);
+    GiveUnits(1, UID_P_BEACON, P1, L_WORK, P12);
+}
+
+function holdPosition(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x58, dwread(u + 0x28));
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, ORD_HOLD);
+}
+
+function stopUnit(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_GUARD);
+}
+
+function burrowUnit(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x58, dwread(u + 0x28));
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_BURROW);
+}
+
+function attackTarget(sh, tgt, ord) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return 0;
+    dwwrite(sh + 0x58, dwread(tgt + 0x28));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, ord);
+    return 1;
+}
+
+// 공격 오더를 바로 넣고 쿨다운으로 첫 발만 HOLD 프레임 늦춘다
+function armShooter(tgt, ord) {
+    fireTick = 0;
+    if (attackTarget(shooter, tgt, ord) == 0) return 0;
+    bwrite(shooter + 0x55, HOLD);
+    bwrite(shooter + 0x56, HOLD);
+    prevCd = HOLD;
+    return 1;
+}
+
+// 퀸에게 Spawn Broodlings 오더를 넣는다
+function castBroodling(q, tgt) {
+    if (isAlive(q) == 0 || isAlive(tgt) == 0) return 0;
+    dwwrite(q + 0x58, dwread(tgt + 0x28));
+    dwwrite(q + 0x5C, tgt);
+    bwrite(q + 0x4E, 0);
+    bwrite(q + 0x85, 0);
+    bwrite(q + 0x4D, T.ORD_BROODLING);
+    return 1;
+}
+
+// 쿨다운이 올라간 첫 프레임을 발사로 센다
+function watchFire(off) {
+    if (isAlive(shooter) == 0) return;
+    var cd = bread(shooter + off);
+    if (fireTick == 0 && cd > prevCd) fireTick = t;
+    prevCd = cd;
+}
+
+// 시작 HP(1/256 단위)에서 잃은 HP를 정수로 돌려준다
+function hpLost(u, start) {
+    if (u == 0 || start == 0) return 0;
+    if (isAlive(u) == 0) return start / 256;
+    var cur = dwread(u + 0x08);
+    if (cur >= start) return 0;
+    return (start - cur + 255) / 256;
+}
+
+function isHit(u, start) {
+    if (u == 0) return 0;
+    if (isAlive(u) == 0) return 1;
+    if (dwread(u + 0x08) < start) return 1;
+    return 0;
+}
+
+function countBroodlings(owner) {
+    var n = 0;
+    if (owner == 1) {
+        if (Command(P1, AtLeast, 1, UID_BROODLING)) n = 1;
+        if (Command(P1, AtLeast, 2, UID_BROODLING)) n = 2;
+        if (Command(P1, AtLeast, 3, UID_BROODLING)) n = 3;
+    } else {
+        if (Command(P2, AtLeast, 1, UID_BROODLING)) n = 1;
+        if (Command(P2, AtLeast, 2, UID_BROODLING)) n = 2;
+        if (Command(P2, AtLeast, 3, UID_BROODLING)) n = 3;
+    }
+    return n;
+}
+
+function weaponAt(i) {
+    if (i == 0) return W_GLAVE;
+    if (i == 1) return W_BROOD;
+    return W_SPINES;
+}
+
+function snapshotDat() {
+    for (var i = 0; i < 3; i++) {
+        var w = weaponAt(i);
+        vanFlingy[i] = dwread(WEP_FLINGY + w * 4);
+        vanRange[i] = dwread(WEP_MAX_RNG + w * 4);
+        vanBehavior[i] = bread(WEP_BEHAVIOR + w);
+        vanExplosion[i] = bread(WEP_EXPLOSION + w);
+        vanDamage[i] = wread(WEP_DAMAGE + w * 2);
+        vanCooldown[i] = bread(WEP_COOLDOWN + w);
+        vanTopSpeed[i] = dwread(FLINGY_TOPSPD + vanFlingy[i] * 4);
+    }
+}
+
+// 세 무기와 탄 속도가 시작 때 값 그대로면 1
+function isDatUntouched() {
+    var ok = 1;
+    for (var i = 0; i < 3; i++) {
+        var w = weaponAt(i);
+        if (dwread(WEP_FLINGY + w * 4) != vanFlingy[i]) ok = 0;
+        if (dwread(WEP_MAX_RNG + w * 4) != vanRange[i]) ok = 0;
+        if (bread(WEP_BEHAVIOR + w) != vanBehavior[i]) ok = 0;
+        if (bread(WEP_EXPLOSION + w) != vanExplosion[i]) ok = 0;
+        if (wread(WEP_DAMAGE + w * 2) != vanDamage[i]) ok = 0;
+        if (bread(WEP_COOLDOWN + w) != vanCooldown[i]) ok = 0;
+        if (dwread(FLINGY_TOPSPD + vanFlingy[i] * 4) != vanTopSpeed[i]) ok = 0;
+    }
+    return ok;
+}
+
+// 퀸 Spawn Broodlings(P1, P2)와 다크 아콘 Mind Control(P1)을 연구 완료로 둔다
+function enableDemoTech() {
+    bwrite(TECH_SC_AVAIL + 0 * 24 + TECH_SPAWN_BROOD, 1);
+    bwrite(TECH_SC_DONE + 0 * 24 + TECH_SPAWN_BROOD, 1);
+    bwrite(TECH_SC_AVAIL + 1 * 24 + TECH_SPAWN_BROOD, 1);
+    bwrite(TECH_SC_DONE + 1 * 24 + TECH_SPAWN_BROOD, 1);
+    bwrite(TECH_BW_AVAIL + 0 * 20 + TECH_MIND_CONTROL, 1);
+    bwrite(TECH_BW_DONE + 0 * 20 + TECH_MIND_CONTROL, 1);
+}
+
+function setP2FlyerAttack(level) {
+    if (flyerAtkSaved == 0) {
+        flyerAtkOrig = bread(UPG_SC_LEVEL + 1 * 46 + UPG_ZERG_FLYER_ATK);
+        flyerAtkSaved = 1;
+    }
+    bwrite(UPG_SC_LEVEL + 1 * 46 + UPG_ZERG_FLYER_ATK, level);
+}
+
+function restoreP2FlyerAttack() {
+    if (flyerAtkSaved == 0) return;
+    bwrite(UPG_SC_LEVEL + 1 * 46 + UPG_ZERG_FLYER_ATK, flyerAtkOrig);
+    flyerAtkSaved = 0;
+}
+
+// --- main.eps와 주고받는 이관 요청 ---
+
+function requestTransfer(kind, u, uid, mc) {
+    pendingReq = kind;
+    reqUnit = u;
+    reqUid = uid;
+    mcCaster = mc;
+}
+
+function pollTransferRequest() {
+    curReq = pendingReq;
+    pendingReq = REQ_NONE;
+    if (curReq != REQ_NONE) reqWait = 1;
+    return curReq;
+}
+
+function getTransferUnit() {
+    return reqUnit;
+}
+
+function getTransferUid() {
+    return reqUid;
+}
+
+function getMcCaster() {
+    return mcCaster;
+}
+
+// 넘겨받은 사수가 두 번째 탄을 쏘지 않게 묶는다 (묶음이 풀리면 유저가 조작한다)
+function suppressShooter() {
+    if (isAlive(shooter) == 0) return;
+    if (scene == SC_SPINES) {
+        bwrite(shooter + 0x55, LURKER_SUPPRESS_CD);
+        return;
+    }
+    if (scene == SC_BROOD) return;
+    bwrite(shooter + 0x55, SUPPRESS_CD);
+    bwrite(shooter + 0x56, SUPPRESS_CD);
+    stopUnit(shooter);
+}
+
+function onTransferDone() {
+    reqWait = 0;
+    if (curReq == REQ_GIVE_P1) {
+        transferred = 1;
+        giveTick = t;
+        suppressShooter();
+    } else if (curReq == REQ_MIND_CONTROL) {
+        mcIssued = 1;
+    }
+}
+
+// --- 장면 정리 ---
+
+// 경기장 유닛과 패드 표지만 지운다 (앵커와 시야 유닛은 남긴다)
+function clearArena() {
+    RemoveUnit(T.UID_MUTALISK, P1);
+    RemoveUnit(T.UID_MUTALISK, P2);
+    RemoveUnit(T.UID_QUEEN, P1);
+    RemoveUnit(T.UID_QUEEN, P2);
+    RemoveUnit(T.UID_LURKER, P1);
+    RemoveUnit(T.UID_LURKER, P2);
+    RemoveUnit(T.UID_DARK_ARCHON, P1);
+    RemoveUnit(UID_DROPSHIP, P1);
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_OBSERVER, P1);
+    RemoveUnit(UID_BROODLING, P1);
+    RemoveUnit(UID_BROODLING, P2);
+    RemoveUnit(UID_SCV, P1);
+    RemoveUnit(UID_SCV, P2);
+    RemoveUnit(UID_SCV, P3);
+    RemoveUnit(UID_P_BEACON, P12);
+    shooter = 0;
+    target = 0;
+    caster = 0;
+    dropship = 0;
+    p1Side = 0;
+    p2ScvA = 0;
+    p2ScvB = 0;
+    p2Side = 0;
+    p1Ally = 0;
+    p3Enemy = 0;
+    scene = SC_NONE;
+    sceneLive = 0;
+    sceneDone = 0;
+    pendingReq = REQ_NONE;
+    reqWait = 0;
+    reqRefused = 0;
+}
+
+function resetSceneState() {
+    sceneStep = 0;
+    sceneTick = t;
+    sceneDone = 0;
+    prevCd = 0;
+    prevEnergy = 0;
+    fireTick = 0;
+    actionAsked = 0;
+    transferred = 0;
+    giveTick = 0;
+    mcIssued = 0;
+    castIssued = 0;
+    castAt = 0;
+    shooterKilled = 0;
+    allHitTick = 0;
+    targetDeadTick = 0;
+    p1TargetDead = 0;
+    p1AllyDead = 0;
+    p3Dead = 0;
+    resHit1Dmg = 0;
+    resBounceHits = 0;
+    resAllyDmg = 0;
+    resNoBounce = 0;
+    resShooterGone = 0;
+    resTargetDead = 0;
+    resP1Brood = 0;
+    resP2Brood = 0;
+    resP2Dmg = 0;
+    resP1Kills = 0;
+    resP3Dead = 0;
+    resP2ScoreDelta = 0;
+    resP1ScoreDelta = 0;
+    resLurkerKills = 0;
+    resKillSplitOk = 0;
+}
+
+// --- 장면 A: 글레이브 웜 바운스 (1막 Give Units, 점검 2단계 Mind Control, 점검 5단계 발사자 사망) ---
+
+function setupBounceScene(kind) {
+    dropship = spawnAt(1, UID_DROPSHIP, HIT1_X, STAGE_Y);
+    holdPosition(dropship);
+    if (kind == SC_SHOOTER_DIE) {
+        // 바운스가 이어진다면 P2의 적인 이 P1 SCV로 튄다
+        p1Side = spawnAt(1, UID_SCV, BOUNCE_X, BOUNCE_A_Y);
+        holdPosition(p1Side);
+    } else {
+        p1Side = spawnAt(1, UID_SCV, HIT1_X, P1_SIDE_Y);
+        holdPosition(p1Side);
+        p2ScvA = spawnAt(2, UID_SCV, BOUNCE_X, BOUNCE_A_Y);
+        holdPosition(p2ScvA);
+        p2ScvB = spawnAt(2, UID_SCV, BOUNCE_X, BOUNCE_B_Y);
+        holdPosition(p2ScvB);
+        setScvHp(2, p2ScvB, 1);
+    }
+    dropStart = hpOf(dropship);
+    sideStart = hpOf(p1Side);
+    aStart = hpOf(p2ScvA);
+    bStart = hpOf(p2ScvB);
+    if (kind == SC_BOUNCE_MC) {
+        caster = spawnAt(1, T.UID_DARK_ARCHON, DA_X, DA_Y);
+        if (caster != 0) wwrite(caster + 0xA2, 200 * 256);
+    }
+    shooter = spawnAt(2, T.UID_MUTALISK, MUTA_X, STAGE_Y);
+    armShooter(dropship, ORD_ATTACK_UNIT);
+    spawnPadBeacon(MUTA_X, STAGE_Y);
+    spawnPadBeacon(HIT1_X, STAGE_Y);
+    spawnPadBeacon(BOUNCE_X, STAGE_Y);
+}
+
+function killShooterMidair() {
+    if (isAlive(shooter) == 0) return;
+    boxLoc(L_WORK, wread(shooter + 0x28), wread(shooter + 0x2A), 8);
+    KillUnitAt(1, T.UID_MUTALISK, L_WORK, P2);
+    shooterKilled = 1;
+}
+
+function tickBounceScene() {
+    watchFire(0x56);
+    if (isAlive(dropship) == 1) {
+        if (bread(dropship + 0x4D) != ORD_HOLD) holdPosition(dropship);
+    }
+    if (fireTick > 0 && actionAsked == 0 && t >= fireTick + GIVE_DELAY) {
+        actionAsked = 1;
+        if (scene == SC_BOUNCE) requestTransfer(REQ_GIVE_P1, shooter, T.UID_MUTALISK, 0);
+        else if (scene == SC_BOUNCE_MC) requestTransfer(REQ_MIND_CONTROL, shooter, T.UID_MUTALISK, caster);
+        else killShooterMidair();
+    }
+    // Mind Control은 시전이 끝나는 프레임에 소유자가 바뀐다 (느린 오더 타이머를 0으로 당겨 지연 제거)
+    if (mcIssued == 1 && transferred == 0) {
+        if (isAlive(caster) == 1) bwrite(caster + 0x85, 0);
+        if (isAlive(shooter) == 1) {
+            if (bread(shooter + 0x4C) == 0) {
+                transferred = 1;
+                giveTick = t;
+                suppressShooter();
+            }
+        }
+    }
+    resHit1Dmg = hpLost(dropship, dropStart);
+    resAllyDmg = hpLost(p1Side, sideStart);
+    if (scene == SC_SHOOTER_DIE) {
+        if (shooterKilled == 1 && isAlive(shooter) == 0) resShooterGone = 1;
+        if (fireTick > 0 && t >= fireTick + DIE_JUDGE) {
+            resNoBounce = 0;
+            if (resAllyDmg == 0) resNoBounce = 1;
+            sceneDone = 1;
+        }
+        return;
+    }
+    resBounceHits = isHit(p2ScvA, aStart) + isHit(p2ScvB, bStart);
+    if (allHitTick == 0 && resHit1Dmg > 0 && resBounceHits == 2) allHitTick = t;
+    if (allHitTick > 0 && t >= allHitTick + BOUNCE_SETTLE) sceneDone = 1;
+    if (fireTick > 0 && t >= fireTick + BOUNCE_LIMIT) sceneDone = 1;
+}
+
+// --- 장면 B: 브루들링 공중 탈취 (2막, 점검 3단계) ---
+
+function setupBroodScene() {
+    target = spawnAt(1, UID_MARINE, MARINE_X, STAGE_Y);
+    holdPosition(target);
+    shooter = spawnAt(2, T.UID_QUEEN, QUEEN_X, STAGE_Y);
+    if (shooter != 0) wwrite(shooter + 0xA2, 200 * 256);
+    prevEnergy = 200 * 256;
+    castAt = t + CAST_WAIT;
+    spawnPadBeacon(QUEEN_X, STAGE_Y);
+    spawnPadBeacon(MARINE_X, STAGE_Y);
+}
+
+function tickBroodScene() {
+    if (castIssued == 0 && t >= castAt) {
+        castBroodling(shooter, target);
+        castIssued = 1;
+    }
+    if (castIssued == 1 && fireTick == 0 && isAlive(shooter) == 1) {
+        var e = wread(shooter + 0xA2);
+        if (e < prevEnergy) fireTick = t;
+        prevEnergy = e;
+    }
+    if (fireTick > 0 && actionAsked == 0 && t >= fireTick + BROOD_GIVE_DELAY) {
+        actionAsked = 1;
+        requestTransfer(REQ_GIVE_P1, shooter, T.UID_QUEEN, 0);
+    }
+    if (targetDeadTick == 0 && isAlive(target) == 0) targetDeadTick = t;
+    var judge = 0;
+    if (targetDeadTick > 0 && t >= targetDeadTick + BROOD_SETTLE) judge = 1;
+    if (fireTick > 0 && t >= fireTick + BROOD_LIMIT) judge = 1;
+    if (judge == 1) {
+        resTargetDead = 0;
+        if (targetDeadTick > 0) resTargetDead = 1;
+        resP1Brood = countBroodlings(1);
+        resP2Brood = countBroodlings(2);
+        sceneDone = 1;
+    }
+}
+
+// --- 장면 C: 럴커 가시 피아 역전과 킬 귀속 분열 (3막, 점검 4단계) ---
+
+function setupSpinesScene() {
+    shooter = spawnAt(2, T.UID_LURKER, LURKER_X, STAGE_Y);
+    burrowUnit(shooter);
+    spawnAt(1, UID_OBSERVER, LURKER_X, OBS_Y);
+    spawnPadBeacon(LURKER_X, STAGE_Y);
+    sceneStep = 1;
+}
+
+// 버로우가 끝난 프레임에 표적 줄을 세우고 점수 기준선을 잡는다
+function spawnSpineLine() {
+    p2Side = spawnAt(2, UID_SCV, P2_SIDE_X, STAGE_Y);
+    holdPosition(p2Side);
+    target = spawnAt(1, UID_SCV, P1_HIT_X, STAGE_Y);
+    holdPosition(target);
+    p1Ally = spawnAt(1, UID_SCV, P1_HIT_X, P1_ALLY_Y);
+    holdPosition(p1Ally);
+    p3Enemy = spawnAt(3, UID_SCV, P3_X, STAGE_Y);
+    holdPosition(p3Enemy);
+    setScvHp(1, target, 25);
+    setScvHp(1, p1Ally, 25);
+    setScvHp(3, p3Enemy, 25);
+    p2SideStart = hpOf(p2Side);
+    baseP1Score = T.readPlayerKillScore(0);
+    baseP2Score = T.readPlayerKillScore(1);
+    spawnPadBeacon(P2_SIDE_X, STAGE_Y);
+    spawnPadBeacon(P1_HIT_X, STAGE_Y);
+    spawnPadBeacon(P3_X, STAGE_Y);
+    armShooter(target, ORD_ATTACK_FIXED);
+}
+
+function tickSpinesScene() {
+    if (sceneStep == 1) {
+        var burrowed = 0;
+        if (isAlive(shooter) == 1) {
+            if ((dwread(shooter + 0xDC) & 0x10) != 0) burrowed = 1;
+        }
+        if (burrowed == 1) {
+            spawnSpineLine();
+            sceneStep = 2;
+        } else if (t >= sceneTick + BURROW_RETRY && (t - sceneTick) % BURROW_RETRY == 0) {
+            burrowUnit(shooter);
+        }
+        return;
+    }
+    watchFire(0x55);
+    if (fireTick > 0 && actionAsked == 0 && t >= fireTick + GIVE_DELAY) {
+        actionAsked = 1;
+        requestTransfer(REQ_GIVE_P1, shooter, T.UID_LURKER, 0);
+    }
+    if (isAlive(target) == 0) p1TargetDead = 1;
+    if (isAlive(p1Ally) == 0) p1AllyDead = 1;
+    if (isAlive(p3Enemy) == 0) p3Dead = 1;
+    resP2Dmg = hpLost(p2Side, p2SideStart);
+    resP1Kills = p1TargetDead + p1AllyDead;
+    resP3Dead = p3Dead;
+    resP2ScoreDelta = T.readPlayerKillScore(1) - baseP2Score;
+    resP1ScoreDelta = T.readPlayerKillScore(0) - baseP1Score;
+    resLurkerKills = T.readUnitKills(shooter);
+    if (fireTick > 0 && t >= fireTick + SPINES_JUDGE) {
+        resKillSplitOk = 0;
+        if (resP3Dead == 1 && resP2ScoreDelta >= 300 && resP1ScoreDelta == 0 && resLurkerKills == 1) resKillSplitOk = 1;
+        sceneDone = 1;
+    }
+}
+
+// --- 장면 진행 ---
+
+function startScene(kind) {
+    resetSceneState();
+    scene = kind;
+    sceneLive = 1;
+    centerCam();
+    if (kind == SC_BOUNCE || kind == SC_BOUNCE_MC || kind == SC_SHOOTER_DIE) setupBounceScene(kind);
+    else if (kind == SC_BROOD) setupBroodScene();
+    else if (kind == SC_SPINES) setupSpinesScene();
+}
+
+function tickScene() {
+    if (sceneLive == 0 || sceneDone == 1) return;
+    if (scene == SC_BROOD) tickBroodScene();
+    else if (scene == SC_SPINES) tickSpinesScene();
+    else tickBounceScene();
+}
+
+function beginAct(n) {
+    clearArena();
+    phase = n;
+    flushTimer = FLUSH;
+    if (n == 1) {
+        act1Done = 0;
+        act1Hit1Dmg = 0;
+        act1BounceP2Hits = 0;
+        act1P1AllyDmg = 0;
+    } else if (n == 2) {
+        act2Done = 0;
+        act2P1Broodlings = 0;
+        act2P2Broodlings = 0;
+    } else if (n == 3) {
+        act3Done = 0;
+        act3P2BystanderDmg = 0;
+        act3P1AllyKills = 0;
+        act3KillSplitOk = 0;
+    }
+}
+
+function finishAct() {
+    if (phase == 1) {
+        act1Hit1Dmg = resHit1Dmg;
+        act1BounceP2Hits = resBounceHits;
+        act1P1AllyDmg = resAllyDmg;
+        act1Done = 1;
+    } else if (phase == 2) {
+        act2P1Broodlings = resP1Brood;
+        act2P2Broodlings = resP2Brood;
+        act2Done = 1;
+    } else if (phase == 3) {
+        act3P2BystanderDmg = resP2Dmg;
+        act3P1AllyKills = resP1Kills;
+        act3KillSplitOk = resKillSplitOk;
+        act3Done = 1;
+    }
+}
+
+// 막이 끝나면 넘겨받은 유닛과 남은 유닛을 유저가 직접 조작한다
+function tickActs() {
+    if (sceneLive == 0 || sceneDone == 1) return;
+    tickScene();
+    if (sceneDone == 0 && t > sceneTick + SCENE_TIMEOUT) sceneDone = 1;
+    if (sceneDone == 1) finishAct();
+}
+
+// --- 추가 점검 (F12) ---
+
+function nextStressStage(n, wait) {
+    clearArena();
+    stStage = n;
+    stTimer = 0;
+    stWait = wait;
+}
+
+function finishStress() {
+    clearArena();
+    restoreP2FlyerAttack();
+    stDatZeroOk = isDatUntouched();
+    stressDone = 1;
+    stStage = 6;
+}
+
+// 단계 1: 거절 가드, 같은 프레임 환영 비트, 정식 이관, 무기 표 무변경
+function stressGuards() {
+    var ok = 1;
+    if (T.isUnitAlive(0) != 0) ok = 0;
+    if (T.isSafeTransferUnit(0) != 0) ok = 0;
+    if (T.transferP2ToP1At(0, UID_SCV, L_GIVE) != 0) ok = 0;
+    var p2Scv = spawnAt(2, UID_SCV, CAM_X, GUARD_Y);
+    var p1Scv = spawnAt(1, UID_SCV, CAM_X + 64, GUARD_Y);
+    var da = spawnAt(1, T.UID_DARK_ARCHON, CAM_X - 96, GUARD_Y);
+    if (p2Scv == 0 || p1Scv == 0 || da == 0) ok = 0;
+    if (ok == 1) {
+        wwrite(da + 0xA2, 200 * 256);
+        var daOrder = bread(da + 0x4D);
+        if (T.isSafeTransferUnit(p2Scv) != 1) ok = 0;
+
+        // 환영 비트는 이 프레임 안에서만 켰다가 원래 값으로 되돌린다
+        var flags = dwread(p2Scv + 0xDC);
+        dwwrite(p2Scv + 0xDC, flags | 0x40000000);
+        if (T.isSafeTransferUnit(p2Scv) != 0) ok = 0;
+        if (T.transferP2ToP1At(p2Scv, UID_SCV, L_GIVE) != 0) ok = 0;
+        if (T.castMindControl(da, p2Scv) != 0) ok = 0;
+        dwwrite(p2Scv + 0xDC, flags);
+        if (bread(p2Scv + 0x4C) != 1) ok = 0;
+
+        // P2가 아닌 유닛, 같은 소유자, 다크 아콘이 아닌 시전자, 에너지 부족은 거절한다
+        if (T.transferP2ToP1At(p1Scv, UID_SCV, L_GIVE) != 0) ok = 0;
+        if (T.castMindControl(da, p1Scv) != 0) ok = 0;
+        if (T.castMindControl(p1Scv, p2Scv) != 0) ok = 0;
+        wwrite(da + 0xA2, 100 * 256);
+        if (T.castMindControl(da, p2Scv) != 0) ok = 0;
+        wwrite(da + 0xA2, 200 * 256);
+        if (bread(da + 0x4D) != daOrder) ok = 0;
+
+        // 정식 Give Units 경로는 그 1기만 P1으로 넘긴다
+        if (T.transferP2ToP1At(p2Scv, UID_SCV, L_GIVE) != 1) ok = 0;
+        if (bread(p2Scv + 0x4C) != 0) ok = 0;
+    }
+    if (isDatUntouched() != 1) ok = 0;
+    if (ok == 1) stressMask = stressMask | 1;
+}
+
+function finishStressStage() {
+    if (stStage == 2) {
+        if (transferred == 1 && resHit1Dmg == 8 && resBounceHits == 2 && resAllyDmg == 0) stressMask = stressMask | 2;
+        nextStressStage(3, STRESS_FLUSH);
+    } else if (stStage == 3) {
+        if (resTargetDead == 1 && resP1Brood == 2 && resP2Brood == 0) stressMask = stressMask | 4;
+        nextStressStage(4, STRESS_FLUSH);
+    } else if (stStage == 4) {
+        if (resP2Dmg == 0 && resP1Kills == 2 && resKillSplitOk == 1) stressMask = stressMask | 8;
+        nextStressStage(5, STRESS_FLUSH);
+    } else if (stStage == 5) {
+        stMidairDeathDmg = resHit1Dmg;
+        stMidairDeathNoBounce = resNoBounce;
+        var gone = resShooterGone;
+        finishStress();
+        if (stMidairDeathDmg == 11 && stMidairDeathNoBounce == 1 && gone == 1 && stDatZeroOk == 1) {
+            stressMask = stressMask | 16;
+        }
+    }
+}
+
+function tickStress() {
+    if (stressDone == 1) return;
+    if (stWait > 0) {
+        stWait -= 1;
+        return;
+    }
+    stTimer += 1;
+    if (stStage == 1) {
+        stressGuards();
+        nextStressStage(2, STRESS_FLUSH);
+        return;
+    }
+    if (sceneLive == 0) {
+        if (stStage == 2) {
+            startScene(SC_BOUNCE_MC);
+        } else if (stStage == 3) {
+            startScene(SC_BROOD);
+        } else if (stStage == 4) {
+            startScene(SC_SPINES);
+        } else if (stStage == 5) {
+            // P2만 공중 공격 3단계: 첫 타는 탄에 적힌 P2 단계로 9 + 3 - 방어 1 = 11
+            setP2FlyerAttack(3);
+            startScene(SC_SHOOTER_DIE);
+        }
+        return;
+    }
+    tickScene();
+    if (sceneDone == 1) {
+        finishStressStage();
+    } else if (stTimer > STRESS_LIMIT) {
+        // 한 단계가 끝나지 않으면 그 단계 비트 없이 다음으로 넘어간다
+        if (stStage == 5) finishStress();
+        else nextStressStage(stStage + 1, STRESS_FLUSH);
+    }
+}
+
+function startStress() {
+    SetDeaths(P8, SetTo, 1, 219);
+    stressOn = 1;
+    flushTimer = 0;
+    stressMask = 0;
+    stressDone = 0;
+    stMidairDeathDmg = 0;
+    stMidairDeathNoBounce = 0;
+    stDatZeroOk = 0;
+    nextStressStage(1, STRESS_FLUSH);
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    restoreP2FlyerAttack();
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) res = 1;
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function pollStressKey() {
+    var f12 = keyPressed(3, 0x7B);
+    if (f12 == 1 && stageReady == 1 && stressOn == 0) startStress();
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, 0x4A);
+    var kK = keyPressed(1, 0x4B);
+    var kL = keyPressed(2, 0x4C);
+    if (stageReady == 0) return;
+    if (kJ == 1) {
+        stopStress();
+        beginAct(1);
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        beginAct(2);
+        flashKey(1);
+    } else if (kL == 1) {
+        stopStress();
+        beginAct(3);
+        flashKey(2);
+    }
+}
+
+// --- 무대 ---
+
+function initStage() {
+    // 맵에 미리 놓인 유닛(P12 비콘 포함)을 모두 지운다
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    // 패배 방지용 화면 밖 무적 앵커 (건물이 타일에 맞춰 밀려도 잡히게 넓은 상자로 무적을 건다)
+    boxLoc(L_WORK, 480, 384, 8);
+    CreateUnit(1, UID_DEPOT, L_WORK, P1);
+    boxLoc(L_WORK, 480, 384, 48);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    boxLoc(L_WORK, 544, 384, 8);
+    CreateUnit(1, UID_PYLON, L_WORK, P2);
+    boxLoc(L_WORK, 544, 384, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // 경기장 시야 (P2도 표적을 봐야 시전하고 쏜다)
+    boxLoc(L_WORK, CAM_X, CAM_Y, 8);
+    CreateUnit(1, UID_REVEALER, L_WORK, P1);
+    CreateUnit(1, UID_REVEALER, L_WORK, P2);
+    boxLoc(L_WORK, CAM_X, CAM_Y, 24);
+    SetInvincibility(Enable, UID_REVEALER, P1, L_WORK);
+    SetInvincibility(Enable, UID_REVEALER, P2, L_WORK);
+
+    // P1, P2, P3는 서로 적이다 (P3는 두 소유자 모두의 적인 제3세력)
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+
+    enableDemoTech();
+    snapshotDat();
+    centerCam();
+    stageReady = 1;
+}
+
+function stepFrame() {
+    t += 1;
+    if (reqWait == 1) {
+        // 지난 프레임 요청을 tech.eps 가드가 거절했다
+        reqWait = 0;
+        reqRefused = 1;
+    }
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollKeys();
+    pollStressKey();
+    if (started == 0) {
+        started = 1;
+        beginAct(1);
+        flushTimer = FIRST_FLUSH;
+        flashKey(0);
+    }
+    if (stressOn == 1) {
+        tickStress();
+    } else if (flushTimer > 0) {
+        flushTimer -= 1;
+        if (flushTimer == 0) startScene(phase);
+    } else {
+        tickActs();
+    }
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, act1Done, 202);
+    SetDeaths(P8, SetTo, act1Hit1Dmg, 203);
+    SetDeaths(P8, SetTo, act1BounceP2Hits, 204);
+    SetDeaths(P8, SetTo, act1P1AllyDmg, 205);
+    SetDeaths(P8, SetTo, act2Done, 206);
+    SetDeaths(P8, SetTo, act2P1Broodlings, 207);
+    SetDeaths(P8, SetTo, act2P2Broodlings, 208);
+    SetDeaths(P8, SetTo, act3Done, 209);
+    SetDeaths(P8, SetTo, act3P2BystanderDmg, 210);
+    SetDeaths(P8, SetTo, act3P1AllyKills, 211);
+    SetDeaths(P8, SetTo, act3KillSplitOk, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stMidairDeathDmg, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, stMidairDeathNoBounce, 216);
+    SetDeaths(P8, SetTo, stDatZeroOk, 217);
+    SetDeaths(P8, SetTo, stageReady, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+// --- HUD (하단 3줄 고정) ---
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Bounce Parry   \x04[K] Broodling Hijack   [L] Splash Inversion");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Bounce Parry   \x07[K] Broodling Hijack   \x04[L] Splash Inversion");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Bounce Parry   [K] Broodling Hijack   \x07[L] Splash Inversion");
+    } else {
+        printAt(10, "\x04[J] Bounce Parry   [K] Broodling Hijack   [L] Splash Inversion");
+    }
+}
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Bounce Parry] \x04Shooter: \x07P2 Mutalisk   \x04Given to P1: \x07glave in flight");
+    if (sceneLive == 0) {
+        printAt(9, "\x04Setting up the field");
+    } else if (fireTick == 0) {
+        printAt(9, "\x04Waiting for the first glave");
+    } else if (act1Done == 1) {
+        printAt(9, "\x04Dropship: \x07-{}   \x04Bounced into P2: \x07{}/2   \x04P1 SCV: \x07-{}   \x04Free play: \x07P1 Mutalisk", act1Hit1Dmg, act1BounceP2Hits, act1P1AllyDmg);
+    } else {
+        printAt(9, "\x04Dropship: \x07-{}   \x04Bounced into P2: \x07{}/2   \x04P1 SCV: \x07-{}   \x04Mutalisk: \x07P{}", resHit1Dmg, resBounceHits, resAllyDmg, ownerNo(shooter));
+    }
+}
+
+function drawAct2() {
+    printAt(8, "\x03[2/3 Broodling Hijack] \x04Caster: \x07P2 Queen   \x04Given to P1: \x07spell in flight");
+    if (sceneLive == 0) {
+        printAt(9, "\x04Setting up the field");
+    } else if (fireTick == 0) {
+        printAt(9, "\x04Waiting for the cast");
+    } else if (act2Done == 1) {
+        printAt(9, "\x04Broodlings  P1: \x07{}   \x04P2: \x07{}   \x04Free play: \x07P1 Queen and Broodlings", act2P1Broodlings, act2P2Broodlings);
+    } else {
+        printAt(9, "\x04Spell in flight   \x04Queen: \x07P{}", ownerNo(shooter));
+    }
+}
+
+function drawAct3() {
+    printAt(8, "\x03[3/3 Splash Inversion] \x04Shooter: \x07P2 Lurker   \x04Given to P1: \x07spines in flight");
+    if (sceneLive == 0) {
+        printAt(9, "\x04Setting up the field");
+    } else if (sceneStep == 1) {
+        printAt(9, "\x04Lurker burrowing");
+    } else if (fireTick == 0) {
+        printAt(9, "\x04Waiting for the spines");
+    } else {
+        printAt(9, "\x04P2 SCV: \x07-{}   \x04P1 down: \x07{}/2   \x04Score P2 \x07+{} \x04P1 \x07+{}   \x04Lurker kills: \x07{}", resP2Dmg, resP1Kills, resP2ScoreDelta, resP1ScoreDelta, resLurkerKills);
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (reqRefused == 1) {
+            printAt(8, "\x03[Owner Split] \x04Transfer refused");
+            printAt(9, "\x04Press a key to restart a scene");
+        } else if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

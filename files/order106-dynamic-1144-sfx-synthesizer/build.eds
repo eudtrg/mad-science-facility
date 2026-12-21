@@ -1,0 +1,8 @@
+[main]
+input: order106-dynamic-1144-sfx-synthesizer-base.scx
+output: order106-dynamic-1144-sfx-synthesizer.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

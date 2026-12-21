@@ -1,0 +1,8 @@
+[main]
+input: flee-distance-table-base.scx
+output: flee-distance-table.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

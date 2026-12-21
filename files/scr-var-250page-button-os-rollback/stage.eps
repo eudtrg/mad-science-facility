@@ -1,0 +1,299 @@
+// scr-var-250page-button-os-rollback: 2창(P1 커스텀 UI OS | P2 바닐라 UI) 비대칭 무디싱크 무대, MSQC 동기 입력, P8 관측, F12 스트레스
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK   = 0x51CE98;
+
+// build.eds [MSQC] 동기 키 채널 (P1/P2 완전 동기)
+const KEY_D_J   = 220;
+const KEY_D_K   = 221;
+const KEY_D_L   = 222;
+const KEY_D_F12 = 223;
+
+const UID_MARINE   = 0;
+const UID_REVEALER = 101;
+const ST_INVINCIBLE = 0x04000000;
+
+// 640x480 기준 CenterView(1024, 988) -> screen = (x - 704, y - 796)
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+const P1_MAR_X = 944;  // screen (240, 196) - P1 커스텀 250페이지 UI OS 주 마린
+const P1_MAR_Y = 992;
+const P2_MAR_X = 1104; // screen (400, 196) - P2 바닐라 UI 대조 마린
+const P2_MAR_Y = 992;
+
+var t = 0;
+var p1Marine = 0;
+var p2Marine = 0;
+
+// 100% 동기 상태 카운터 (양 창 완전 동일 -> P8 관측용, 로컬 0x68C14C 값 절대 혼입 금지!)
+var toggleCount   = 0;
+var rollbackState = 0; // 0: P1 커스텀 OS 배포, 1: P1 센티넬 #249 바닐라 롤백
+var patrolSeen    = 0;
+var holdSeen      = 0;
+var stopAfterHold = 0;
+
+var cmdCool      = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+// F12 스트레스 (Deaths P8 219 == 1 전용)
+var stTick  = 0;
+var stPhase = 0;
+var stWait  = 0;
+var stMask  = 0;
+var stDone  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isType(u, uid) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAtAll(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function spawnMarines() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+    p1Marine = spawnPtr(UID_MARINE, P1, P1_MAR_X, P1_MAR_Y);
+    p2Marine = spawnPtr(UID_MARINE, P2, P2_MAR_X, P2_MAR_Y);
+    if (p1Marine != 0) dwwrite(p1Marine + 0xDC, dwread(p1Marine + 0xDC) | ST_INVINCIBLE);
+    if (p2Marine != 0) dwwrite(p2Marine + 0xDC, dwread(p2Marine + 0xDC) | ST_INVINCIBLE);
+}
+
+// P1 로컬 클라이언트에만 센티넬 #249 롤백 상태를 적용한다 (P2는 상시 바닐라 유지 -> 비대칭 UI 무디싱크 실증).
+function applyLocalRollbackState(state) {
+    if (getuserplayerid() == 0) {
+        T.setSentinelVanillaRollback(state);
+    }
+}
+
+// [J] 센티넬 #249 1-DWORD 원자 롤백 <-> 재배포 토글
+function toggleRollback() {
+    rollbackState = 1 - rollbackState;
+    toggleCount += 1;
+    applyLocalRollbackState(rollbackState);
+}
+
+// [K] P1 마린 위치를 중앙으로 재정렬 (반복 체험 편의)
+function recenterMarines() {
+    if (isType(p1Marine, UID_MARINE) == 1) {
+        boxLoc($L("Location 1"), wread(p1Marine + 0x28), wread(p1Marine + 0x2A), 32);
+        boxLoc($L("Location 2"), P1_MAR_X, P1_MAR_Y, 16);
+        MoveUnit(1, UID_MARINE, P1, $L("Location 1"), $L("Location 2"));
+        bwrite(p1Marine + 0x4E, 0);
+        bwrite(p1Marine + 0x4D, 2);
+    }
+}
+
+// --- main.eps API ---
+
+function initStage() {
+    // P1/P2 동맹 + 완전 공유 시야
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, AlliedVictory);
+    setcurpl(P2); SetAllianceStatus(P1, AlliedVictory);
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+
+    RemoveUnit(UID_REVEALER, P1);
+    boxLoc($L("Location 1"), 960,  988, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1088, 988, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    // 플레이어별 비대칭 로컬 UI 분기: P1만 CImage VAR 250페이지 UI OS 설치, P2는 바닐라 UI 유지!
+    if (getuserplayerid() == 0) {
+        T.installLocalUiOs();
+    }
+
+    toggleCount   = 0;
+    rollbackState = 0;
+    patrolSeen    = 0;
+    holdSeen      = 0;
+    stopAfterHold = 0;
+
+    spawnMarines();
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stTick  = 0;
+        stPhase = 0;
+        stWait  = 0;
+        stMask  = 0;
+        stDone  = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+
+    // P1 마린 동기 오더 이력 관측 (각 페이지 전용 버튼 클릭이 실제 동기 패킷으로 발동했음을 양 창에서 동일 검증)
+    if (isType(p1Marine, UID_MARINE) == 1) {
+        const ord = bread(p1Marine + 0x4D);
+        if (ord == 152) patrolSeen = 1;
+        if (ord == 107) holdSeen   = 1;
+        if (holdSeen == 1 && (ord == 2 || ord == 3)) stopAfterHold = 1;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool      = 8;
+        keyFlashSlot = 1;
+        keyFlashTick = 18;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool      = 8;
+        keyFlashSlot = 2;
+        keyFlashTick = 18;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool      = 8;
+        keyFlashSlot = 3;
+        keyFlashTick = 18;
+        return 3;
+    }
+    return 0;
+}
+
+function resetStage() {
+    rollbackState = 0;
+    applyLocalRollbackState(0);
+    spawnMarines();
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+// F12 스트레스 (Deaths P8 219 == 1 전용, 2창 완전 동기)
+// Bit 1: tech.eps 경계·act_fn==0·reqVar>255·센티넬 인덱스 가드 거부 검증
+// Bit 2: 센티넬 #249 ptr=1<->0 + 0x68C14C=0xFFFF 12회 연속 고속 왕복 무크래시(UAF 0)
+// Bit 4: 최종 커스텀 OS 재배포 복원 및 양 마린 정상 생존 확인
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        var g = 0;
+        g += T.writeVarButton(0x52F564, 1, 0, T.FN_REQ_ALWAYS, T.FN_ACT_NOP, 0, 0, 666, 0);
+        g += T.writeVarButton(T.CIMAGE_VAR_BASE, 1, 0, T.FN_REQ_ALWAYS, 0, 0, 0, 666, 0);
+        g += T.writeVarButton(T.CIMAGE_VAR_BASE, 1, 0, T.FN_REQ_ALWAYS, T.FN_ACT_NOP, 256, 0, 666, 0);
+        g += T.bindButtonSet(249, 1, T.CIMAGE_VAR_BASE);
+        g += T.bindButtonSet(0, 0, T.CIMAGE_VAR_BASE);
+        g += T.bindButtonSet(0, 10, T.CIMAGE_VAR_BASE);
+        if (g == 0) stMask |= 1;
+        stPhase = 1;
+        stWait  = 0;
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait <= 24) {
+            // 매 2틱마다 1-DWORD 롤백 <-> 재배포 12회 연속 왕복
+            if ((stWait % 2) == 1) {
+                toggleRollback();
+            }
+        } else {
+            stMask |= 2;
+            stPhase = 2;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 2) {
+            rollbackState = 0;
+            applyLocalRollbackState(0);
+        } else if (stWait == 10) {
+            if (isType(p1Marine, UID_MARINE) == 1 && isType(p2Marine, UID_MARINE) == 1) {
+                stMask |= 4;
+            }
+            stDone  = 1;
+            stPhase = 3;
+        }
+        return;
+    }
+}
+
+function observe() {
+    const p1Ord = (isType(p1Marine, UID_MARINE) == 1) ? bread(p1Marine + 0x4D) : 0;
+    const p2Ord = (isType(p2Marine, UID_MARINE) == 1) ? bread(p2Marine + 0x4D) : 0;
+
+    SetDeaths(P8, SetTo, t,             200);
+    SetDeaths(P8, SetTo, p1Ord,         201);
+    SetDeaths(P8, SetTo, p2Ord,         202);
+    SetDeaths(P8, SetTo, patrolSeen,    203);
+    SetDeaths(P8, SetTo, holdSeen,      204);
+    SetDeaths(P8, SetTo, stopAfterHold, 205);
+    SetDeaths(P8, SetTo, rollbackState, 206);
+    SetDeaths(P8, SetTo, toggleCount,   207);
+    SetDeaths(P8, SetTo, stMask,        208);
+    SetDeaths(P8, SetTo, stDone,        215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (getuserplayerid() == 0) {
+            const curPg = T.getLocalCurrentPage();
+            if (rollbackState == 0) {
+                printAt(0, "\x03[P1 Local UI OS] \x04CImage VAR 320KB | Page \x07#{} \x04(0/240/241/248) | \x07CUSTOM OS ACTIVE", curPg);
+            } else {
+                printAt(0, "\x03[P1 Local UI OS] \x06Sentinel #249 1-DWORD Rollback -> VANILLA UI ACTIVE (Shadow Intact!)");
+            }
+        } else {
+            printAt(0, "\x03[P2 Vanilla Client] \x04100% Vanilla Marine UI | Lockstep Sync Tick \x07{} \x04| Zero Desync", t);
+        }
+
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] 1-DWORD Rollback/Deploy\x04   [K] Recenter   [L] Reset   [Click 7/8/9] Pages");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] 1-DWORD Rollback/Deploy   \x07[K] Recenter\x04   [L] Reset   [Click 7/8/9] Pages");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] 1-DWORD Rollback/Deploy   [K] Recenter   \x07[L] Reset\x04   [Click 7/8/9] Pages");
+        else                        printAt(10, "\x04[J] 1-DWORD Rollback/Deploy   [K] Recenter   [L] Reset   [Click 7/8/9] Pages");
+        setcurpl(cp);
+    }
+}

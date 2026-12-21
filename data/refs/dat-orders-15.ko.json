@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-15","table":"orders","index":15,"name":"Building Is Being Infested","does":"체력이 반 아래인 완성된 Command Center가 잠시 뒤 감염된 종류로 바뀌고 대상(Queen)의 소유자에게 넘어감. 예약 오더는 모두 지움","ends":"바뀌고 나면 보조 오더가 Nothing 2 (Normal)(23)이 되고 다음 오더로 넘어감. 대상이 없거나 조건이 안 맞으면 바로 다음 오더로 넘어감","runs":"9프레임마다"}

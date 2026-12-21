@@ -1,0 +1,41 @@
+// Order 106 완료 분기 1틱 주입으로 준비소리 칸에 넣은 SFX를 재생하는 시연 진입점 (무대, HUD, 입력 중계는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 1) 직전 프레임에 무장한 Order 106이 끝나 대기 오더로 돌아왔으면 units.dat[29] 2바이트를 원본으로 되돌린다.
+    if (S.isBracketOpen() == 1) {
+        if (T.finishBracketIfIdle(S.getEmitterP1(), S.UID_EMITTER, S.savedReadySound()) == 1) {
+            S.onBracketClosed();
+        }
+    }
+
+    // 2) 키 중계, 프리셋 순환, 발음 더미 패드 이동, 처음 쓰는 소리의 재발사 예약을 갱신한다.
+    S.stepFrame();
+
+    // 3) 핑 억제: 켜는 순간과 6프레임마다 대화 초상화를 다시 걸고, 끄는 순간 1ms로 풀어 준다.
+    if (S.needHoldSuppress() == 1) {
+        T.holdAlertSuppress();
+    }
+    if (S.needClearSuppress() == 1) {
+        T.clearAlertSuppress();
+    }
+
+    // 4) 쏠 소리가 있으면 창마다 다른 SFX를 준비소리 칸에 쓰고 발음 더미에 Order 106을 1틱 무장한다.
+    if (S.isBracketOpen() == 0) {
+        if (S.popFireRequest() == 1) {
+            if (T.triggerLocalSfx(S.getEmitterP1(), S.getEmitterP2(), S.fireSfxP1(), S.fireSfxP2()) == 1) {
+                S.onFired();
+            }
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,337 @@
+// orderqueuecount-gate-command-lock-and-undying: 3막 순차 시연, 샌드박스([J]/[K]/[L]), 영문 HUD, P8 관측
+import tech as T;
+
+const LOC_WORK        = $L("Location 1");
+const LOC_CAM         = $L("Location 3");
+const FIRST_ACTIVE    = 0x628430;
+const NEXT_UNIT       = 0x628438;
+const UNIT_KILL_SCORE = 0x581F04; // 플레이어별 킬 스코어 (4B x 12)
+const TECH_AVAIL_SC   = 0x58CE24; // u8[12][24]
+const TECH_DONE_SC    = 0x58CF44; // u8[12][24]
+const VK_ARRAY        = 0x596A18; // 1인 체험 키 배열 (stage.eps 전용)
+
+const KEY_J, KEY_K, KEY_L = 0x4A, 0x4B, 0x4C;
+const UID_MARINE, UID_FIREBAT, UID_ZERGLING = 0, 32, 37;
+const UID_BROODLING, UID_QUEEN, UID_DEFILER = 40, 45, 46;
+const UID_ZEALOT, UID_REVEALER = 65, 101;
+const CAM_X, CAM_Y = 1024, 960;
+
+const _keyPrev = EUDArray(4);
+const rAtk     = EUDArray(4);
+
+var totalTick, act, actT = 0, 0, 0;
+var techReq, reqU, pendingAct = 0, 0, 0;
+var act1Done, act2Done, act3Done = 0, 0, 0;
+
+// Act 1 상태 및 관측
+var uLeft, uRight, a1RightX0, a1RightY0, a1UnlockX, a1UnlockY = 0, 0, 1168, 980, 1168, 980;
+var a1LockVal, a1CmdLockMovedPx, a1CmdLockOrdChanged = 0, 0, 0;
+var a1LeftDead, a1RightUndying, a1BothFrame = 0, 0, 0;
+var a1ScoreSnap, a1ScoreSnapReady, a1ScoreDeltaAfterZero = 0, 0, 0;
+var a1AggroHitsAfterZero, a1UnlockMovePx, a1InputCue = 0, 0, 0;
+
+// Act 2, Act 3, 샌드박스 상태 및 관측
+var uDefiler, uLing, uQueen, a2Step, a2StepTick = 0, 0, 0, 0, 0;
+var a2E1, a2E2, a2BroodMax, a2LingSurvivedAll = 0, 0, 0, 0;
+var uAct3Ling, a3CleanDieEntered, a3GhostLingCount, a3CleanSpriteFreed = 0, 0, 99, 0;
+var uSandHero, sandboxHeroLocked = 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r);
+}
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_WORK, x, y, 6);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_WORK, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function spawnZealot(x, y, hpPct, shPct) {
+    var u = spawnPtr(UID_ZEALOT, P1, x, y);
+    if (u != 0) {
+        boxLoc(LOC_WORK, x, y, 20);
+        ModifyUnitHitPoints(1, UID_ZEALOT, P1, LOC_WORK, hpPct);
+        ModifyUnitShields(1, UID_ZEALOT, P1, LOC_WORK, shPct);
+    }
+    return u;
+}
+function spawnHoldEnemy(uid, x, y) {
+    var u = spawnPtr(uid, P3, x, y);
+    if (u != 0) {
+        boxLoc(LOC_WORK, x, y, 20);
+        SetInvincibility(Enable, uid, P3, LOC_WORK);
+        bwrite(u + 0x4D, 107); bwrite(u + 0x21, 128);
+    }
+    return u;
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req, u) { techReq = req; reqU = u; }
+function castUnitOrder(caster, ord, tgt) {
+    if (T.isUnitPresent(caster) == 0 || T.isUnitPresent(tgt) == 0) return;
+    dwwrite(caster + 0x58, dwread(tgt + 0x28)); dwwrite(caster + 0x5C, tgt);
+    bwrite(caster + 0x4E, 0); bwrite(caster + 0x4F, bread(caster + 0x4F) & 0xFD);
+    bwrite(caster + 0x85, 0); bwrite(caster + 0x4D, ord);
+}
+function countActiveUnits(uid, owner) {
+    var u = dwread(FIRST_ACTIVE); var step = 0; var cnt = 0;
+    while (u != 0 && step < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x4C) == owner && wread(u + 0x64) == uid) cnt += 1;
+        u = dwread(u + 0x04); step += 1;
+    }
+    return cnt;
+}
+
+function clearCombatUnits() {
+    RemoveUnit(UID_ZEALOT, P1); RemoveUnit(UID_ZERGLING, P1); RemoveUnit(UID_DEFILER, P1);
+    RemoveUnit(UID_MARINE, P3); RemoveUnit(UID_FIREBAT, P3);
+    RemoveUnit(UID_QUEEN, P3);  RemoveUnit(UID_BROODLING, P3);
+    uLeft, uRight, uDefiler, uLing, uQueen, uAct3Ling, uSandHero = 0, 0, 0, 0, 0, 0, 0;
+    for (var i = 0; i < 4; i++) rAtk[i] = 0;
+}
+
+// --- 막별 무대 세팅 ---
+function setupAct1() {
+    clearCombatUnits();
+    act, actT, act1Done = 1, 0, 0;
+    a1LockVal, a1CmdLockMovedPx, a1CmdLockOrdChanged = 0, 0, 0;
+    a1LeftDead, a1RightUndying, a1BothFrame = 0, 0, 0;
+    a1ScoreSnap, a1ScoreSnapReady, a1ScoreDeltaAfterZero = 0, 0, 0;
+    a1AggroHitsAfterZero, a1UnlockMovePx, a1InputCue = 0, 0, 0;
+
+    uLeft = spawnZealot(880, 980, 40, 17);
+    if (uLeft != 0) bwrite(uLeft + 0x4D, 107);
+    uRight = spawnZealot(1168, 980, 40, 17);
+    queueTech(1, uRight);
+
+    spawnHoldEnemy(UID_MARINE, 848, 904); spawnHoldEnemy(UID_MARINE, 880, 904);
+    spawnHoldEnemy(UID_MARINE, 912, 904); spawnHoldEnemy(UID_FIREBAT, 880, 944);
+    rAtk[0] = spawnHoldEnemy(UID_MARINE, 1136, 904); rAtk[1] = spawnHoldEnemy(UID_MARINE, 1168, 904);
+    rAtk[2] = spawnHoldEnemy(UID_MARINE, 1200, 904); rAtk[3] = spawnHoldEnemy(UID_FIREBAT, 1168, 944);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function setupAct2() {
+    clearCombatUnits();
+    act, actT, a2Step, a2StepTick, act2Done = 2, 0, 0, 0, 0;
+    a2E1, a2E2, a2BroodMax, a2LingSurvivedAll = 0, 0, 0, 0;
+
+    uDefiler = spawnPtr(UID_DEFILER, P1, 976, 956);
+    if (uDefiler != 0) {
+        boxLoc(LOC_WORK, 976, 956, 20);
+        SetInvincibility(Enable, UID_DEFILER, P1, LOC_WORK);
+        wwrite(uDefiler + 0xA2, 50 * 256); bwrite(uDefiler + 0x21, 64);
+    }
+    uLing = spawnPtr(UID_ZERGLING, P1, 1016, 956);
+    queueTech(1, uLing);
+
+    uQueen = spawnPtr(UID_QUEEN, P3, 1144, 956);
+    if (uQueen != 0) {
+        boxLoc(LOC_WORK, 1144, 956, 20);
+        SetInvincibility(Enable, UID_QUEEN, P3, LOC_WORK);
+        wwrite(uQueen + 0xA2, 0); bwrite(uQueen + 0x21, 192); bwrite(uQueen + 0x4D, 107);
+    }
+    lookAt(CAM_X, CAM_Y);
+}
+
+function setupAct3() {
+    clearCombatUnits();
+    act, actT, act3Done = 3, 0, 0;
+    a3CleanDieEntered, a3GhostLingCount, a3CleanSpriteFreed, sandboxHeroLocked = 0, 99, 0, 0;
+    uAct3Ling = spawnPtr(UID_ZERGLING, P1, 1024, 960);
+    queueTech(1, uAct3Ling);
+    lookAt(CAM_X, CAM_Y);
+}
+
+// --- Act 1: Command Lock + 0-HP Undying + Unlock Free Walk ---
+function tickAct1() {
+    if (actT == 1 && uRight != 0) {
+        a1RightX0 = wread(uRight + 0x28); a1RightY0 = wread(uRight + 0x2A);
+        a1LockVal = bread(uRight + 0x84);
+    }
+    if (actT == 4) a1InputCue = 1;
+    if (actT >= 4 && actT <= 100) {
+        if (T.isUnitPresent(uRight) != 0) {
+            var d = absDiff(wread(uRight + 0x28), a1RightX0) + absDiff(wread(uRight + 0x2A), a1RightY0);
+            if (d > a1CmdLockMovedPx) a1CmdLockMovedPx = d;
+            var ord = bread(uRight + 0x4D);
+            if (ord == 1 || ord == 6 || ord == 14 || ord == 107) a1CmdLockOrdChanged += 1;
+        }
+        if (a1LeftDead == 0 && T.isUnitPresent(uLeft) == 0) a1LeftDead = 1;
+        if (a1RightUndying == 0 && T.isZeroHpUndying(uRight) != 0) a1RightUndying = 1;
+        if (a1BothFrame == 0 && a1LeftDead != 0 && a1RightUndying != 0) a1BothFrame = actT;
+
+        if (a1BothFrame > 0 && actT == a1BothFrame + 2) {
+            a1ScoreSnap = dwread(UNIT_KILL_SCORE + 8); a1ScoreSnapReady = 1;
+        }
+        if (a1ScoreSnapReady != 0) {
+            var curS = dwread(UNIT_KILL_SCORE + 8);
+            var deltaS = (curS >= a1ScoreSnap) ? (curS - a1ScoreSnap) : 0;
+            if (deltaS > a1ScoreDeltaAfterZero) a1ScoreDeltaAfterZero = deltaS;
+        }
+        if (a1BothFrame > 0 && actT >= a1BothFrame + 24) {
+            var hit = 0;
+            for (var k = 0; k < 4; k++) {
+                var a = rAtk[k];
+                if (a != 0 && bread(a + 0x55) > 0) hit = 1;
+            }
+            if (hit != 0) a1AggroHitsAfterZero += 1;
+        }
+    }
+    if (actT == 104 && uRight != 0) {
+        a1UnlockX = wread(uRight + 0x28); a1UnlockY = wread(uRight + 0x2A);
+        queueTech(2, uRight); a1InputCue = 2;
+    }
+    if (actT == 156) {
+        if (T.isZeroHpUndying(uRight) != 0) {
+            a1UnlockMovePx = absDiff(wread(uRight + 0x28), a1UnlockX) + absDiff(wread(uRight + 0x2A), a1UnlockY);
+        } else a1UnlockMovePx = 0;
+    }
+    if (actT >= 160) act1Done = 1;
+}
+
+// --- Act 2: Infinite Consume x2 + Queen Spawn Broodlings Immunity ---
+function tickAct2() {
+    if (a2Step == 0 && actT == 8) {
+        castUnitOrder(uDefiler, 145, uLing); a2Step = 1;
+    } else if (a2Step == 1) {
+        var e1 = (uDefiler != 0) ? wread(uDefiler + 0xA2) : 0;
+        if (e1 >= 95 * 256) { a2E1 = e1 / 256; a2StepTick = actT; a2Step = 2; }
+        else if (actT == 36 && uDefiler != 0 && bread(uDefiler + 0x4D) != 145) castUnitOrder(uDefiler, 145, uLing);
+    } else if (a2Step == 2) {
+        if (actT >= a2StepTick + 14 && uDefiler != 0 && bread(uDefiler + 0x4D) != 145) {
+            castUnitOrder(uDefiler, 145, uLing); a2StepTick = actT; a2Step = 3;
+        }
+    } else if (a2Step == 3) {
+        var e2 = (uDefiler != 0) ? wread(uDefiler + 0xA2) : 0;
+        if (e2 >= 145 * 256) { a2E2 = e2 / 256; a2StepTick = actT; a2Step = 4; }
+        else if (actT == a2StepTick + 28 && uDefiler != 0 && bread(uDefiler + 0x4D) != 145) castUnitOrder(uDefiler, 145, uLing);
+    } else if (a2Step == 4) {
+        if (actT >= a2StepTick + 14 && uQueen != 0) {
+            wwrite(uQueen + 0xA2, 200 * 256); castUnitOrder(uQueen, 121, uLing);
+            a2StepTick = actT; a2Step = 5;
+        }
+    } else if (a2Step == 5) {
+        var bc = countActiveUnits(UID_BROODLING, 2);
+        if (bc > a2BroodMax) a2BroodMax = bc;
+        if (actT == a2StepTick + 26 && a2BroodMax == 0 && uQueen != 0 && bread(uQueen + 0x4D) != 121 && wread(uQueen + 0xA2) >= 150 * 256) {
+            castUnitOrder(uQueen, 121, uLing);
+        }
+    }
+    if (actT == 152) a2LingSurvivedAll = T.isUnitPresent(uLing);
+    if (actT >= 156) act2Done = 1;
+}
+
+// --- Act 3: Clean Death (Unlock -> KillUnit) + Locked Hero Ready ---
+function tickAct3() {
+    if (actT == 36) queueTech(3, uAct3Ling);
+    if (actT == 37 && uAct3Ling != 0) {
+        if (bread(uAct3Ling + 0x84) == 0 && bread(uAct3Ling + 0x4D) == 0) a3CleanDieEntered = 1;
+    }
+    if (actT == 72) {
+        a3GhostLingCount = countActiveUnits(UID_ZERGLING, 0);
+        if (uAct3Ling != 0 && dwread(uAct3Ling + 0x0C) == 0) a3CleanSpriteFreed = 1;
+    }
+    if (actT == 84) {
+        uSandHero = spawnZealot(1024, 980, 60, 34);
+        queueTech(1, uSandHero);
+    }
+    if (actT == 86 && uSandHero != 0 && bread(uSandHero + 0x84) == 20) {
+        sandboxHeroLocked = 1;
+    }
+    if (actT >= 88) act3Done = 1;
+}
+
+// --- main.eps 공개 인터페이스 ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+    bwrite(TECH_AVAIL_SC + 16, 1);      bwrite(TECH_DONE_SC + 16, 1);      // P1 Consume
+    bwrite(TECH_AVAIL_SC + 48 + 13, 1); bwrite(TECH_DONE_SC + 48 + 13, 1); // P3 Spawn Broodlings
+    spawnPtr(UID_REVEALER, P1, 832, 960); spawnPtr(UID_REVEALER, P1, 1024, 960); spawnPtr(UID_REVEALER, P1, 1216, 960);
+    spawnPtr(UID_REVEALER, P3, 832, 960); spawnPtr(UID_REVEALER, P3, 1024, 960); spawnPtr(UID_REVEALER, P3, 1216, 960);
+    act, actT = 0, 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    totalTick += 1; actT += 1;
+}
+
+function updateStage() {
+    if (pendingAct != 0) {
+        var nextA = pendingAct;
+        pendingAct = 0;
+        if (nextA == 1) setupAct1();
+        else if (nextA == 2) setupAct2();
+        else setupAct3();
+        return;
+    }
+    if (keyPressed(0, KEY_J) != 0) { pendingAct = 1; queueTech(5, 0); return; }
+    if (keyPressed(1, KEY_K) != 0) { pendingAct = 2; queueTech(5, 0); return; }
+    if (keyPressed(2, KEY_L) != 0) { pendingAct = 3; queueTech(5, 0); return; }
+
+    if (act == 0) { if (actT >= 1) setupAct1(); }
+    else if (act == 1) tickAct1();
+    else if (act == 2) tickAct2();
+    else if (act == 3) tickAct3();
+}
+
+function takeTechReq() { var r = techReq; techReq = 0; return r; }
+function reqTarget() { return reqU; }
+function workLoc() { return LOC_WORK; }
+
+function observe() {
+    SetDeaths(P8, SetTo, totalTick, 200);           SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, a1LockVal, 202);           SetDeaths(P8, SetTo, a1CmdLockMovedPx, 203);
+    SetDeaths(P8, SetTo, a1CmdLockOrdChanged, 204); SetDeaths(P8, SetTo, a1LeftDead, 205);
+    SetDeaths(P8, SetTo, a1RightUndying, 206);      SetDeaths(P8, SetTo, a1ScoreDeltaAfterZero, 207);
+    SetDeaths(P8, SetTo, a1AggroHitsAfterZero, 208);SetDeaths(P8, SetTo, a1UnlockMovePx, 209);
+    SetDeaths(P8, SetTo, a1InputCue, 210);          SetDeaths(P8, SetTo, a2E1, 211);
+    SetDeaths(P8, SetTo, a2E2, 212);                SetDeaths(P8, SetTo, a2BroodMax, 213);
+    SetDeaths(P8, SetTo, a2LingSurvivedAll, 214);   SetDeaths(P8, SetTo, a3CleanDieEntered, 215);
+    SetDeaths(P8, SetTo, a3GhostLingCount, 216);    SetDeaths(P8, SetTo, a3CleanSpriteFreed, 217);
+    SetDeaths(P8, SetTo, sandboxHeroLocked, 218);
+    SetDeaths(P8, SetTo, act1Done, 219);
+    SetDeaths(P8, SetTo, act2Done, 220);
+    SetDeaths(P8, SetTo, act3Done, 221);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act <= 1) {
+        var rHp = (T.isUnitPresent(uRight) != 0) ? (dwread(uRight + 0x08) / 256) : 0;
+        if (a1InputCue < 2) eprintf("\x03[Act 1/3 - Locked] \x04Right ignores commands and survives at 0 HP (HP {})", rHp);
+        else                eprintf("\x07[Act 1/3 - Unlocked] \x040 HP undying Zealot walks freely under fire (HP {})", rHp);
+        printAt(10, "\x07[J] Act 1 Lock & Undying   \x04[K] Act 2 Consume & Broodling   \x04[L] Act 3 Clean Death");
+    } else if (act == 2) {
+        var dEn = (T.isUnitPresent(uDefiler) != 0) ? (wread(uDefiler + 0xA2) / 256) : 0;
+        eprintf("\x03[Act 2/3] \x04Defiler Energy {}  Zergling survives 2x Consume and Broodling", dEn);
+        printAt(10, "\x04[J] Act 1 Lock & Undying   \x07[K] Act 2 Consume & Broodling   \x04[L] Act 3 Clean Death");
+    } else {
+        if (uSandHero != 0) {
+            var sHp = (T.isUnitPresent(uSandHero) != 0) ? (dwread(uSandHero + 0x08) / 256) : 0;
+            eprintf("\x07[Act 3/3 - Clean Death OK] \x04Ghost: {}  Locked Hero HP {} ready", a3GhostLingCount, sHp);
+        } else {
+            eprintf("\x03[Act 3/3] \x04Unlock queue before KillUnit for clean death without ghosting");
+        }
+        printAt(10, "\x04[J] Act 1 Lock & Undying   \x04[K] Act 2 Consume & Broodling   \x07[L] Act 3 Clean Death");
+    }
+    setcurpl(cp);
+}

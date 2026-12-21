@@ -1,0 +1,632 @@
+// w109-native-32f-iframes: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT   = 0x628438;
+const VK_ARRAY    = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용)
+const KEY_J       = 0x4A;     // [J] 양쪽 쌍링 발사
+const KEY_K       = 0x4B;     // [K] 우측 발사자 처치 (고아 2f 광폭화)
+const KEY_L       = 0x4C;     // [L] 아레나 리셋
+const KEY_STRESS  = 0x7B;     // [F12] 스트레스 진입 (Deaths P8 219 = 1)
+
+const UNITS_MAX_HP = 0x662350; // units.dat[8] 최대 체력 (4B x 228, HP x 256)
+const UNITS_ARMOR  = 0x65FEC8; // units.dat[27] 기본 방어력 (1B x 228)
+const UNITS_FLAGS  = 0x664080; // units.dat[22] 특수 능력 플래그 (4B x 228)
+
+const UID_ULTRA    = 39;
+const UID_DRAGOON  = 66;
+const UID_FENIX    = 78;
+
+const ULTRA_HP_PTS = 2400;
+const ULTRA_MAX_HP = 2400 * 256;
+
+// 640x480 기준 CenterView(camX, camY) -> 좌측(camX-154), 우측(camX+156)
+// Sector 0: (1024, 988) -> 좌측 (870, 920), 우측 (1180, 920)
+const SEC_CAM_X    = [1024, 1024, 1024, 420];
+const SEC_CAM_Y    = [988,  380,  1596, 380];
+const SEC_REVEALED = EUDArray(4);
+
+const ST_CAM_X     = 1620;
+const ST_CAM_Y     = 1596;
+var stRevealed     = 0;
+
+const _keyPrev     = EUDArray(8);
+var keyFlashSlot   = -1;
+var keyFlashTick   = 0;
+
+var t              = 0;
+var arenaSlot      = 0;
+var camX           = 1024;
+var camY           = 988;
+var pendingFireAt  = 0;
+
+// 공개 시연 유닛 포인터 및 발사 상태
+var leftCaster     = 0;
+var leftUltra      = 0;
+var leftArmed      = 0;
+var leftFired      = 0;
+var leftShotTick   = 0;
+var leftRetreated  = 0;
+
+var rightCaster    = 0;
+var rightUltra     = 0;
+var rightArmed     = 0;
+var rightFired     = 0;
+var rightShotTick  = 0;
+var rightRetreated = 0;
+
+// 공개 관측값 (P8 200..207)
+var obsLeftDmg          = 0;
+var obsRightAliveDmg    = 0;
+var obsRightAliveHits   = 0;
+var obsRightMinGap      = 0;
+var obsEnrageHits       = 0;
+var obsRightCasterAlive = 0;
+var obsGuardOk          = 0;
+
+var rightCasterKilled   = 0;
+var lastRightHitTick    = 0;
+var prevRightHp         = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, P8 208..215)
+var stPhase           = 0;
+var stTick            = 0;
+var stSubTick         = 0;
+var stGuardMask       = 0;
+var stDualHits        = 0;
+var stDualDmg         = 0;
+var stOrphanStressDmg = 0;
+var stRestoreOk       = 0;
+var stRespawnOk       = 0;
+var stDone            = 0;
+
+var stUltra           = 0;
+var stCasterA         = 0;
+var stCasterB         = 0;
+var stAArmed          = 0;
+var stBArmed          = 0;
+var stAFired          = 0;
+var stBFired          = 0;
+var stPrevHp          = 0;
+var stFirstHitSub     = 0;
+var stOrphanStartHp   = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function immobilizeDummy(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0x08, ULTRA_MAX_HP);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF); // CanMove(0x20000) 해제 -> 피격 도주 차단
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function moveUnit(u, x, y) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+function fireSingleShot(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function ensureSectorVision(slot) {
+    if (SEC_REVEALED[slot] != 0) return;
+    const cx = SEC_CAM_X[slot];
+    const cy = SEC_CAM_Y[slot];
+    boxLoc($L("Location 1"), cx - 154, cy - 30, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), cx,       cy - 30, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), cx + 156, cy - 30, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    SEC_REVEALED[slot] = 1;
+}
+
+function spawnArenaPair() {
+    camX = SEC_CAM_X[arenaSlot];
+    camY = SEC_CAM_Y[arenaSlot];
+    ensureSectorVision(arenaSlot);
+
+    const lx = camX - 168;
+    const rx = camX + 168;
+    const uy = camY - 56;
+    const cy = camY + 72;
+
+    leftUltra = spawnPtr(UID_ULTRA, P2, lx, uy);
+    immobilizeDummy(leftUltra);
+
+    leftCaster = spawnPtr(UID_DRAGOON, P1, lx, cy);
+    if (isAlive(leftCaster) == 1) {
+        holdUnit(leftCaster);
+        bwrite(leftCaster + 0x55, 240);
+        bwrite(leftCaster + 0x56, 240);
+    }
+
+    rightUltra = spawnPtr(UID_ULTRA, P2, rx, uy);
+    immobilizeDummy(rightUltra);
+
+    rightCaster = spawnPtr(UID_FENIX, P1, rx, cy);
+    if (isAlive(rightCaster) == 1) {
+        holdUnit(rightCaster);
+        bwrite(rightCaster + 0x55, 240);
+        bwrite(rightCaster + 0x56, 240);
+    }
+
+    leftArmed           = 0;
+    leftFired           = 0;
+    leftShotTick        = 0;
+    leftRetreated       = 0;
+    rightArmed          = 0;
+    rightFired          = 0;
+    rightShotTick       = 0;
+    rightRetreated      = 0;
+
+    obsLeftDmg          = 0;
+    obsRightAliveDmg    = 0;
+    obsRightAliveHits   = 0;
+    obsRightMinGap      = 0;
+    obsEnrageHits       = 0;
+    obsRightCasterAlive = isAlive(rightCaster);
+    obsGuardOk          = T.checkGuards(T.FLINGY_W109);
+
+    rightCasterKilled   = 0;
+    lastRightHitTick    = 0;
+    prevRightHp         = ULTRA_MAX_HP;
+
+    lookAt($L("Location 1"), camX, camY);
+}
+
+function trackTelemetry() {
+    obsGuardOk = T.checkGuards(T.FLINGY_W109);
+    if (rightCasterKilled != 0) {
+        obsRightCasterAlive = 0;
+    } else {
+        obsRightCasterAlive = isAlive(rightCaster);
+    }
+
+    if (isAlive(leftUltra) == 1) {
+        const lHp = dwread(leftUltra + 0x08);
+        if (ULTRA_MAX_HP > lHp) obsLeftDmg = (ULTRA_MAX_HP - lHp) / 256;
+        else obsLeftDmg = 0;
+    } else if (leftUltra != 0) {
+        obsLeftDmg = ULTRA_HP_PTS;
+    }
+
+    var rHp = 0;
+    if (isAlive(rightUltra) == 1) {
+        rHp = dwread(rightUltra + 0x08);
+    }
+    if (rightUltra != 0 && prevRightHp > rHp) {
+        const drop = prevRightHp - rHp;
+        if (drop >= 2560 || (prevRightHp > 0 && rHp == 0)) {
+            if (rightCasterKilled == 0 && obsRightCasterAlive == 1) {
+                obsRightAliveHits += 1;
+                obsRightAliveDmg = (ULTRA_MAX_HP - rHp) / 256;
+                if (lastRightHitTick > 0) {
+                    const gap = t - lastRightHitTick;
+                    if (obsRightMinGap == 0 || gap < obsRightMinGap) {
+                        obsRightMinGap = gap;
+                    }
+                }
+                lastRightHitTick = t;
+            } else {
+                obsEnrageHits += 1;
+            }
+        }
+        prevRightHp = rHp;
+    }
+}
+
+// --- main.eps에서 호출하는 무대 제어 API ---
+
+function initStage() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // P2 표적 울트라리스크를 1000 HP, 방어 0, 자연재생 0, 무장 해제 더미로 설정
+    dwwrite(UNITS_MAX_HP + UID_ULTRA * 4, ULTRA_MAX_HP);
+    bwrite(UNITS_ARMOR + UID_ULTRA, 0);
+    dwwrite(UNITS_FLAGS + UID_ULTRA * 4, dwread(UNITS_FLAGS + UID_ULTRA * 4) & 0xFFFFFF7F);
+    bwrite(T.UNITS_GND_WEP + UID_ULTRA, 130);
+    bwrite(T.UNITS_AIR_WEP + UID_ULTRA, 130);
+
+    arenaSlot = 0;
+    pendingFireAt = 0;
+    spawnArenaPair();
+}
+
+function nextTick() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function isPendingAutoFire() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (pendingFireAt > 0 && t == pendingFireAt) {
+        pendingFireAt = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedFire() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedKillCaster() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function fireBothLanes() {
+    leftArmed      = 1;
+    leftFired      = 0;
+    leftShotTick   = 0;
+    leftRetreated  = 0;
+    rightArmed     = 1;
+    rightFired     = 0;
+    rightShotTick  = 0;
+    rightRetreated = 0;
+    fireSingleShot(leftCaster, leftUltra);
+    fireSingleShot(rightCaster, rightUltra);
+}
+
+function killRightCaster() {
+    // 처치 직전까지의 생존 구간 피해를 먼저 정산한 뒤 우측 발사자를 제거한다
+    trackTelemetry();
+    rightCasterKilled = 1;
+    obsRightCasterAlive = 0;
+    KillUnit(UID_FENIX, P1);
+}
+
+function resetArena() {
+    // 살아 있는 표적은 먼 구석으로 이동시켜 잔류 탄환을 유도 소멸시킨 뒤 제거한다
+    if (isAlive(leftUltra) == 1 || isAlive(rightUltra) == 1) {
+        boxLoc($L("Location 1"), camX, camY - 68, 220);
+        boxLoc($L("Location 2"), 128, 128, 16);
+        MoveUnit(All, UID_ULTRA, P2, $L("Location 1"), $L("Location 2"));
+    }
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_FENIX, P1);
+    RemoveUnit(UID_ULTRA, P2);
+
+    arenaSlot = (arenaSlot + 1) & 3;
+    spawnArenaPair();
+    pendingFireAt = t + 6;
+}
+
+function updateCasterState() {
+    const lx = camX - 168;
+    const rx = camX + 168;
+    const ry = camY + 96;
+
+    if (isAlive(leftCaster) == 1) {
+        if (leftArmed == 0) {
+            bwrite(leftCaster + 0x55, 240);
+            bwrite(leftCaster + 0x56, 240);
+        } else if (leftFired == 0 && bread(leftCaster + 0x55) > 0) {
+            leftFired = 1;
+            leftShotTick = t;
+            bwrite(leftCaster + 0x55, 240);
+            bwrite(leftCaster + 0x56, 240);
+        } else if (leftFired == 1) {
+            bwrite(leftCaster + 0x55, 240);
+            bwrite(leftCaster + 0x56, 240);
+            if (leftRetreated == 0 && t >= leftShotTick + 18) {
+                leftRetreated = 1;
+                moveUnit(leftCaster, lx, ry);
+            } else if (leftRetreated == 1 && wread(leftCaster + 0x2A) >= ry - 4) {
+                leftRetreated = 2;
+                holdUnit(leftCaster);
+            }
+        }
+    }
+
+    if (isAlive(rightCaster) == 1) {
+        if (rightArmed == 0) {
+            bwrite(rightCaster + 0x55, 240);
+            bwrite(rightCaster + 0x56, 240);
+        } else if (rightFired == 0 && bread(rightCaster + 0x55) > 0) {
+            rightFired = 1;
+            rightShotTick = t;
+            bwrite(rightCaster + 0x55, 240);
+            bwrite(rightCaster + 0x56, 240);
+        } else if (rightFired == 1) {
+            bwrite(rightCaster + 0x55, 240);
+            bwrite(rightCaster + 0x56, 240);
+            if (rightRetreated == 0 && t >= rightShotTick + 18) {
+                rightRetreated = 1;
+                moveUnit(rightCaster, rx, ry);
+            } else if (rightRetreated == 1 && wread(rightCaster + 0x2A) >= ry - 4) {
+                rightRetreated = 2;
+                holdUnit(rightCaster);
+            }
+        }
+    }
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1) 전용
+function tickStress() {
+    stTick += 1;
+
+    // 1) 가드 4종 검사: turnSpeed=0 클램프, img 985=0, 미사일 flingy 거부, 크래시 explosion 거부
+    if (stPhase == 0) {
+        RemoveUnit(UID_DRAGOON, P1);
+        RemoveUnit(UID_FENIX, P1);
+        RemoveUnit(UID_ULTRA, P2);
+        leftCaster = 0; leftUltra = 0; rightCaster = 0; rightUltra = 0;
+
+        if (stRevealed == 0) {
+            boxLoc($L("Location 1"), ST_CAM_X - 120, ST_CAM_Y - 68, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            boxLoc($L("Location 1"), ST_CAM_X + 120, ST_CAM_Y - 68, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+            stRevealed = 1;
+        }
+        lookAt($L("Location 1"), ST_CAM_X, ST_CAM_Y);
+
+        stGuardMask = 0;
+        T.initOrbitFlingy(T.FLINGY_W109, T.ORBIT_TOP_SPEED, 0);
+        if (bread(T.FLINGY_TURNSPD + T.FLINGY_W109) == 2) stGuardMask |= 1;
+        if (bread(T.IMAGES_FULL_ISC + T.IMG_ORBIT_MAIN) == 0) stGuardMask |= 2;
+        if (T.initOrbitFlingy(150, T.ORBIT_TOP_SPEED, 10) == 0) stGuardMask |= 4;
+        if (T.configureOrbitWeapon(T.WEP_LURKER, T.FLINGY_W109, 20, 64, 19, 240) == 0) stGuardMask |= 8;
+
+        // 스트레스 실사격용 공전 속도 복구
+        T.initOrbitFlingy(T.FLINGY_W109, T.ORBIT_TOP_SPEED, T.ORBIT_TURN_SPEED);
+        stPhase = 1;
+        stSubTick = 0;
+        return;
+    }
+
+    // 2) 독립 W109 발사자 2기 동시 표적 검증: 서로 다른 공격자(source1 != source2)는 각자 독립 32f i-frame
+    if (stPhase == 1) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            stUltra   = spawnPtr(UID_ULTRA, P2, ST_CAM_X,       ST_CAM_Y - 68);
+            immobilizeDummy(stUltra);
+            stCasterA = spawnPtr(UID_FENIX, P1, ST_CAM_X - 128, ST_CAM_Y - 68);
+            stCasterB = spawnPtr(UID_FENIX, P1, ST_CAM_X + 128, ST_CAM_Y - 68);
+            if (isAlive(stCasterA) == 1) { holdUnit(stCasterA); bwrite(stCasterA + 0x55, 240); bwrite(stCasterA + 0x56, 240); }
+            if (isAlive(stCasterB) == 1) { holdUnit(stCasterB); bwrite(stCasterB + 0x55, 240); bwrite(stCasterB + 0x56, 240); }
+            stAArmed = 0; stBArmed = 0;
+            stAFired = 0; stBFired = 0;
+            stPrevHp = ULTRA_MAX_HP;
+            stFirstHitSub = 0;
+            stDualHits = 0;
+            stDualDmg = 0;
+        }
+        if (stSubTick == 4) {
+            stAArmed = 1;
+            fireSingleShot(stCasterA, stUltra);
+        }
+        if (stSubTick == 14) {
+            stBArmed = 1;
+            fireSingleShot(stCasterB, stUltra);
+        }
+        if (stSubTick >= 2) {
+            if (isAlive(stCasterA) == 1) {
+                if (stAArmed == 0) {
+                    bwrite(stCasterA + 0x55, 240); bwrite(stCasterA + 0x56, 240);
+                } else {
+                    if (stAFired == 0 && bread(stCasterA + 0x55) > 0) stAFired = 1;
+                    if (stAFired == 1) { bwrite(stCasterA + 0x55, 240); bwrite(stCasterA + 0x56, 240); }
+                }
+            }
+            if (isAlive(stCasterB) == 1) {
+                if (stBArmed == 0) {
+                    bwrite(stCasterB + 0x55, 240); bwrite(stCasterB + 0x56, 240);
+                } else {
+                    if (stBFired == 0 && bread(stCasterB + 0x55) > 0) stBFired = 1;
+                    if (stBFired == 1) { bwrite(stCasterB + 0x55, 240); bwrite(stCasterB + 0x56, 240); }
+                }
+            }
+            var sHp = 0;
+            if (isAlive(stUltra) == 1) sHp = dwread(stUltra + 0x08);
+            if (stPrevHp > sHp) {
+                const d = stPrevHp - sHp;
+                if (d >= 2560) {
+                    if (stFirstHitSub == 0) stFirstHitSub = stSubTick;
+                    if (stSubTick < stFirstHitSub + 26) {
+                        stDualHits += 1;
+                        stDualDmg = (ULTRA_MAX_HP - sHp) / 256;
+                    }
+                }
+                stPrevHp = sHp;
+            }
+            if ((stFirstHitSub > 0 && stSubTick >= stFirstHitSub + 26) || stSubTick >= 60) {
+                stPhase = 2;
+                stSubTick = 0;
+            }
+        }
+        return;
+    }
+
+    // 3) 2기 중 1기만 처치 -> 고아 탄환 즉시 2f 광폭화 확인 후 잔여 발사자 정리
+    if (stPhase == 2) {
+        stSubTick += 1;
+        if (stSubTick == 1) {
+            stOrphanStartHp = 0;
+            if (isAlive(stUltra) == 1) stOrphanStartHp = dwread(stUltra + 0x08);
+            if (isAlive(stCasterA) == 1) {
+                boxLoc($L("Location 1"), wread(stCasterA + 0x28), wread(stCasterA + 0x2A), 24);
+                KillUnitAt(1, UID_FENIX, $L("Location 1"), P1);
+            }
+        }
+        if (stSubTick == 25) {
+            var nowHp = 0;
+            if (isAlive(stUltra) == 1) nowHp = dwread(stUltra + 0x08);
+            if (stOrphanStartHp > nowHp) stOrphanStressDmg = (stOrphanStartHp - nowHp) / 256;
+            KillUnit(UID_FENIX, P1);
+            RemoveUnit(UID_ULTRA, P2);
+            stPhase = 3;
+            stSubTick = 0;
+        }
+        return;
+    }
+
+    // 4) 전역 DAT 원복 검증 + 재초기화/재스폰 스트레스
+    if (stPhase == 3) {
+        stSubTick += 1;
+        if (stSubTick == 2) {
+            T.restoreAll();
+            if (
+                bread(T.WEP_BEHAVIOR + T.WEP_LURKER) == 9 &&
+                bread(T.WEP_BEHAVIOR + T.WEP_DRAGOON) == 1 &&
+                wread(T.FLINGY_SPRITE + T.FLINGY_W109 * 2) == 381 &&
+                wread(T.FLINGY_SPRITE + T.FLINGY_CTRL * 2) == 382 &&
+                wread(T.SPRITES_IMG + T.SPRITE_TRAIL * 2) == 961 &&
+                bread(T.UNITS_GND_WEP + UID_FENIX) == 67
+            ) {
+                stRestoreOk = 1;
+            }
+        } else if (stSubTick == 6) {
+            T.initW109IframeOrbit(T.ORBIT_DAMAGE, T.ORBIT_SPLASH, T.ORBIT_TOP_SPEED, T.ORBIT_TURN_SPEED);
+            T.setOrbitTrailVisual(T.IMG_FIRE_TRAIL);
+            T.initControlOrbit(T.WEP_DRAGOON, T.FLINGY_CTRL, T.ORBIT_DAMAGE, T.ORBIT_SPLASH, T.ORBIT_TOP_SPEED, T.ORBIT_TURN_SPEED);
+            T.equipW109(UID_FENIX);
+            const rU = spawnPtr(UID_ULTRA, P2, ST_CAM_X - 240, ST_CAM_Y - 260);
+            const rF = spawnPtr(UID_FENIX, P1, ST_CAM_X - 240, ST_CAM_Y - 192);
+            immobilizeDummy(rU);
+            if (isAlive(rU) == 1 && isAlive(rF) == 1) {
+                stRespawnOk = 1;
+            }
+        } else if (stSubTick == 18) {
+            RemoveUnit(UID_FENIX, P1);
+            RemoveUnit(UID_ULTRA, P2);
+            stDone = 1;
+            stPhase = 4;
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    updateCasterState();
+    trackTelemetry();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                   200);
+    SetDeaths(P8, SetTo, obsLeftDmg,          201);
+    SetDeaths(P8, SetTo, obsRightAliveDmg,    202);
+    SetDeaths(P8, SetTo, obsRightAliveHits,   203);
+    SetDeaths(P8, SetTo, obsRightMinGap,      204);
+    SetDeaths(P8, SetTo, obsEnrageHits,       205);
+    SetDeaths(P8, SetTo, obsRightCasterAlive, 206);
+    SetDeaths(P8, SetTo, obsGuardOk,          207);
+    SetDeaths(P8, SetTo, stGuardMask,         208);
+    SetDeaths(P8, SetTo, stDualHits,          209);
+    SetDeaths(P8, SetTo, stDualDmg,           210);
+    SetDeaths(P8, SetTo, stOrphanStressDmg,   211);
+    SetDeaths(P8, SetTo, stRestoreOk,         212);
+    SetDeaths(P8, SetTo, stRespawnOk,         213);
+    SetDeaths(P8, SetTo, stTick,              214);
+    SetDeaths(P8, SetTo, stDone,              215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (rightCasterKilled == 0) {
+            eprintf("\x03Left W66: \x04{} dmg  \x04|  \x07Right W109 (32f): \x04{} dmg ({} hits, {}f gap)", obsLeftDmg, obsRightAliveDmg, obsRightAliveHits, obsRightMinGap);
+        } else {
+            eprintf("\x03Left W66: \x04{} dmg  \x04|  \x06Right W109 Orphan 2f Enrage: \x07{} hits", obsLeftDmg, obsEnrageHits);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Fire Both\x04   [K] Kill Right Caster   [L] Reset Arena");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Fire Both   \x07[K] Kill Right Caster\x04   [L] Reset Arena");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Fire Both   [K] Kill Right Caster   \x07[L] Reset Arena");
+        else                        printAt(10, "\x04[J] Fire Both   [K] Kill Right Caster   [L] Reset Arena");
+        setcurpl(cp);
+    }
+    observe();
+}

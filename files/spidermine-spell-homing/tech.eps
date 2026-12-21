@@ -1,0 +1,139 @@
+// spidermine-spell-homing: 격리 오더 65 2바이트 + 스파이더 마인 추적형 마법 탄두 핵심 기법
+// 호출 순서:
+//   1) 출격 전: setWarheadWeapon(WARHEAD_STORM) 등으로 오더 65 탄두 슬롯 활성화 및 런타임 교체
+//   2) 마인 생성 직후(매설 전): launchSpellMine(minePtr, targetPtr) 또는 launchSpellMineToPos(minePtr, x, y)
+//   3) 원복 시: restoreWarheadSlot() (orders.dat[1][65]와 orders.dat[13][65] 원판값 복원)
+const ORD_USE_WEP_TGT = 0x664B00; // orders.dat[1] 무기 표적 검사 사용 여부 (1B x 189, 오더 65 원판 1)
+const ORD_TECH        = 0x664E00; // orders.dat[14] 오더 기술 번호 (1B x 189, 오더 65 원판 44 = 없음)
+const ORD_WEAPON      = 0x665880; // orders.dat[13] 오더 지정 무기 번호 (1B x 189, 오더 65 원판 130 = 없음)
+
+const WEP_FLINGY      = 0x656CA8; // weapons.dat[1] 탄환 flingy 번호 (4B x 130)
+const WEP_BEHAVIOR    = 0x656670; // weapons.dat[8] 탄환 행동 (1B x 130)
+const WEP_EXPLOSION   = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130)
+
+const UNIT_SPIDER_MINE     = 13;    // 스파이더 마인 (접촉 동작 13: 오더 무기 시전 후 신호 1)
+const ORDER_SPIDER_MINE    = 20;    // 원판 스파이더 마인 매설 및 감지 오더
+const ORDER_HOMING_WARHEAD = 65;    // 격리 탄두 오더 (원판 스캐럽은 자체 무기 82 고정이라 이 슬롯 미사용)
+const STATUS_BURROW_LOCK   = 0x810; // CUnit+0xDC 매설(0x10) 및 이동 불가(0x800) 비트
+
+// 안전 검증된 범위 마법 탄두 (표적 생존 시 표적 중심, 추적 중 표적 사망 및 지점 발사 시 도착 지점 기폭)
+const WARHEAD_STORM      = 84;  // 사이오닉 스톰 (지속 범위 피해)
+const WARHEAD_STASIS     = 83;  // 스테이시스 필드 (범위 동결)
+const WARHEAD_EMP        = 33;  // EMP 충격파 (보호막과 에너지 소진, 환상 제거)
+const WARHEAD_ENSNARE    = 58;  // 인스네어 (범위 감속, 은폐 탐지)
+const WARHEAD_PLAGUE     = 60;  // 플레이그 (범위 지속 피해)
+const WARHEAD_MAELSTROM  = 108; // 마엘스톰 (생체 마비, 환상 제거)
+const WARHEAD_DARK_SWARM = 59;  // 다크 스웜 (원거리 피해 차단 구름)
+const WARHEAD_DWEB       = 101; // 디스럽션 웹 (지상 공격 차단)
+
+// 안전 검증된 단일 표적 및 폭발 탄두 (단일 마법은 기폭 시점 표적 생존 필요)
+const WARHEAD_LOCKDOWN   = 32;  // 락다운 (단일 대상 마비)
+const WARHEAD_IRRADIATE  = 34;  // 이레디에이트 (단일 방사능 피해)
+const WARHEAD_PARASITE   = 56;  // 패러사이트 (시야 공유)
+const WARHEAD_OPTICAL    = 107; // 옵티컬 플레어 (시야 축소, 환상 제거)
+const WARHEAD_YAMATO     = 30;  // 야마토 포 (단일 고화력)
+const WARHEAD_SCARAB     = 82;  // 스캐럽 (적 한정 스플래시)
+const WARHEAD_NUKE       = 31;  // 핵 미사일 (광역 폭발)
+
+// 원복용 오더 65 원본 백업
+var slotSaved    = 0;
+var bakUseWepTgt = 1;
+var bakWeapon    = 130;
+
+// --- 내부 안전 가드 ---
+// 무기 범위(0..129), 탄환 그래픽 존재, 시전 중 재진입 자폭 행동(6),
+// 폭발 분류 크래시 번호(19/20/23/25+), 자폭 직후 공격자 소멸로 무발동되는 분류(0/7/14) 차단
+function isSafeWarheadWeapon(w) {
+    if (w >= 130) return 0;
+    if (dwread(WEP_FLINGY + w * 4) == 0) return 0;
+    if (bread(WEP_BEHAVIOR + w) == 6) return 0;
+    var exp = bread(WEP_EXPLOSION + w);
+    if (exp == 0 || exp == 7 || exp == 14) return 0;
+    if (exp > 24 || exp == 19 || exp == 20 || exp == 23) return 0;
+    return 1;
+}
+
+// 발사 가능한 비매설 생존 스파이더 마인 검증
+function isLaunchableSpiderMine(mine) {
+    if (mine == 0) return 0;
+    if (dwread(mine + 0x0C) == 0) return 0;
+    var ord = bread(mine + 0x4D);
+    if (ord == 0) return 0;
+    if (wread(mine + 0x64) != UNIT_SPIDER_MINE) return 0;
+    if ((dwread(mine + 0xDC) & STATUS_BURROW_LOCK) != 0) return 0;
+    var st = bread(mine + 0x4E);
+    if (ord == ORDER_SPIDER_MINE && st >= 2) return 0;
+    if (ord == ORDER_HOMING_WARHEAD && st >= 6) return 0;
+    return 1;
+}
+
+// 살아 있는 추적 표적 유닛 검증
+function isValidTargetUnit(target) {
+    if (target == 0) return 0;
+    if (dwread(target + 0x0C) == 0) return 0;
+    if (bread(target + 0x4D) == 0) return 0;
+    return 1;
+}
+
+// --- 1) 오더 65 탄두 슬롯 설정 및 런타임 교체 ---
+// orders.dat[1][65] = 0, orders.dat[13][65] = w (2바이트만 기록)
+function setWarheadWeapon(w) {
+    if (isSafeWarheadWeapon(w) == 0) return 0;
+    if (bread(ORD_TECH + ORDER_HOMING_WARHEAD) <= 43) return 0;
+    if (slotSaved == 0) {
+        bakUseWepTgt = bread(ORD_USE_WEP_TGT + ORDER_HOMING_WARHEAD);
+        bakWeapon    = bread(ORD_WEAPON + ORDER_HOMING_WARHEAD);
+        slotSaved    = 1;
+    }
+    bwrite(ORD_USE_WEP_TGT + ORDER_HOMING_WARHEAD, 0);
+    bwrite(ORD_WEAPON + ORDER_HOMING_WARHEAD, w);
+    return 1;
+}
+
+function getWarheadWeapon() {
+    return bread(ORD_WEAPON + ORDER_HOMING_WARHEAD);
+}
+
+// 오더 65 원본 2바이트 복원 (orders.dat[1][65]=1, orders.dat[13][65]=130)
+function restoreWarheadSlot() {
+    if (slotSaved == 0) return 0;
+    bwrite(ORD_USE_WEP_TGT + ORDER_HOMING_WARHEAD, bakUseWepTgt);
+    bwrite(ORD_WEAPON + ORDER_HOMING_WARHEAD, bakWeapon);
+    slotSaved = 0;
+    return 1;
+}
+
+// --- 2) 스파이더 마인 표적 추적 출격 (수명 90프레임, 초기 7프레임 충돌 무시) ---
+function launchSpellMine(mine, target) {
+    if (slotSaved == 0) return 0;
+    if (isLaunchableSpiderMine(mine) == 0) return 0;
+    if (isValidTargetUnit(target) == 0) return 0;
+    if (mine == target) return 0;
+
+    dwwrite(mine + 0x5C, target);
+    bwrite(mine + 0x4F, 0);
+    bwrite(mine + 0x4E, 0);
+    bwrite(mine + 0x4D, ORDER_HOMING_WARHEAD);
+    return 1;
+}
+
+// 선택: 지정 지상 좌표로 추적 출격 (범위 마법 탄두 전용)
+function launchSpellMineToPos(mine, x, y) {
+    if (slotSaved == 0) return 0;
+    if (isLaunchableSpiderMine(mine) == 0) return 0;
+
+    dwwrite(mine + 0x5C, 0);
+    wwrite(mine + 0x58, x);
+    wwrite(mine + 0x5A, y);
+    bwrite(mine + 0x4F, 0);
+    bwrite(mine + 0x4E, 0);
+    bwrite(mine + 0x4D, ORDER_HOMING_WARHEAD);
+    return 1;
+}
+
+// --- 3) 기폭 상태 조회 (상태 6 진입 여부) ---
+function isSpellMineDetonating(mine) {
+    if (mine == 0 || dwread(mine + 0x0C) == 0) return 0;
+    if (bread(mine + 0x4D) == ORDER_HOMING_WARHEAD && bread(mine + 0x4E) == 6) return 1;
+    return 0;
+}

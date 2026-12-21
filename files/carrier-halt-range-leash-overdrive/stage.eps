@@ -1,0 +1,323 @@
+// carrier-halt-range-leash-overdrive: 3막 순차 시연, 샌드박스([J]/[K]/[L]), 영문 HUD, P8 관측
+import tech as T;
+
+const LOC_SRC, LOC_DST, LOC_CAM, LOC_ALL = $L("Location 1"), $L("Location 2"), $L("Location 3"), $L("Anywhere");
+const NEXT_UNIT, VK_ARRAY, UPG_SC_LEVEL  = 0x628438, 0x596A18, 0x58D2B0;
+const KEY_J, KEY_K, KEY_L, UPG_CAR_CAP   = 0x4A, 0x4B, 0x4C, 43;
+const UID_VULTURE, UID_OBSERVER, UID_REVEALER, UID_NEXUS, UID_PYLON = 2, 84, 101, 154, 156;
+const ORD_CARRIER_ATK, ORD_HOLD_POS      = 53, 107;
+const WEST_X, EAST_X, MID_Y              = 192, 1632, 960; // 1,440 px = 45 tiles
+
+const _keyPrev = EUDArray(4);
+const reqKind, reqPtr, reqA, reqS, reqD = EUDArray(8), EUDArray(8), EUDArray(8), EUDArray(8), EUDArray(8);
+
+var reqHead, reqTail, curReqU, curReqA, curReqS, curReqD = 0, 0, 0, 0, 0, 0;
+var totalTick, act, actT, actDone = 0, 0, 0, 0;
+var scAtkCnt, scRetCnt, scMaxDist = 0, 0, 0;
+
+// Act 1 배우 및 관측 (45타일 바닐라 vs 정지 요새 대조)
+var uA1Van, uA1Fort, uA1Pylon, uA1Obs = 0, 0, 0, 0;
+var a1FortX0, a1FortY0, a1VanX0, a1KillTick = 192, 1024, 192, 0;
+var a1FortOut, a1VanOut, a1FortDrift, a1VanMoved, a1MaxDistPx, a1DepotKilled = 0, 0, 0, 0, 0, 0;
+
+// Act 2 배우 및 관측 (2A 1비트 긴급 회수 + 2B 이동 표적 역방향 vs 동방향 경계)
+var uA2Fort, uA2Nexus, uA2Vult, uA2Obs, a2Phase, a2bBaseTick = 0, 0, 0, 0, 0, 0;
+var a2aEngagedPre, a2aRecallCount, a2aRecallLatency = 0, 0, 0;
+var a2bOppAtkMax, a2bOppRetMax, a2bSameRetMax = 0, 0, 0;
+
+// Act 3 배우 및 관측 (가드 클램프 + 순항 기동 모드)
+var uA3Van, uA3Cruise, uA3Nexus, uA3Obs, a3CruiseX0 = 0, 0, 0, 0, 512;
+var a3GuardMask, a3CruiseMoved, a3CruiseOut, a3VanCruiseOut, a4SandReady = 0, 0, 0, 0, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function boxLoc(loc, x, y, r) { setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r); }
+function isAlive(u) {
+    if (u == 0) return 0;
+    return (bread(u + 0x4D) != 0 && dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) ? 1 : 0;
+}
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function spawnCarrier8(x, y) {
+    var u = spawnPtr(T.UID_CARRIER, P1, x, y);
+    if (u != 0) { boxLoc(LOC_SRC, x, y, 24); ModifyUnitHangarCount(8, 1, T.UID_CARRIER, P1, LOC_SRC); }
+    return u;
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function orderCarrierAttack(u, tgt) {
+    if (T.isCarrierAlive(u) == 0 || isAlive(tgt) == 0) return;
+    dwwrite(u + 0x5C, tgt); wwrite(u + 0x58, wread(tgt + 0x28)); wwrite(u + 0x5A, wread(tgt + 0x2A));
+    bwrite(u + 0x4E, 0); bwrite(u + 0x54, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, ORD_CARRIER_ATK);
+}
+function orderMove(u, uid, owner, dstX, dstY) {
+    if (isAlive(u) == 0) return;
+    boxLoc(LOC_SRC, wread(u + 0x28), wread(u + 0x2A), 20);
+    boxLoc(LOC_DST, dstX, dstY, 8);
+    Order(uid, owner, LOC_SRC, Move, LOC_DST);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req, u, acc, spd, dir) {
+    if (reqTail < 8) {
+        reqKind[reqTail] = req; reqPtr[reqTail] = u; reqA[reqTail] = acc; reqS[reqTail] = spd; reqD[reqTail] = dir;
+        reqTail += 1;
+    }
+}
+function scanInterceptors(carrier, minX) {
+    scAtkCnt, scRetCnt, scMaxDist = 0, 0, 0;
+    if (T.isCarrierAlive(carrier) == 0) return;
+    var cx = wread(carrier + 0x28);
+    var u = dwread(T.FIRST_ACTIVE_UNIT);
+    var step = 0;
+    while (u != 0 && step < 1700) {
+        var ord = bread(u + 0x4D);
+        if (ord != 0 && wread(u + 0x64) == T.UID_INTERCEPTOR && dwread(u + 0xC0) == carrier) {
+            var ux = wread(u + 0x28);
+            if (ux > minX) {
+                if (ord == T.ORD_INTERCEPTOR_ATK) {
+                    scAtkCnt += 1;
+                    var dx = (ux > cx) ? (ux - cx) : 0;
+                    if (dx > scMaxDist) scMaxDist = dx;
+                } else if (ord == T.ORD_RETURN) scRetCnt += 1;
+            }
+        }
+        u = dwread(u + 0x04); step += 1;
+    }
+}
+function clearArena() {
+    reqHead, reqTail = 0, 0;
+    RemoveUnit(T.UID_INTERCEPTOR, P1); RemoveUnit(T.UID_CARRIER, P1); RemoveUnit(UID_OBSERVER, P1);
+    RemoveUnit(UID_PYLON, P3); RemoveUnit(UID_NEXUS, P3); RemoveUnit(UID_VULTURE, P3);
+    uA1Van, uA1Fort, uA1Pylon, uA1Obs = 0, 0, 0, 0;
+    uA2Fort, uA2Nexus, uA2Vult, uA2Obs = 0, 0, 0, 0;
+    uA3Van, uA3Cruise, uA3Nexus, uA3Obs = 0, 0, 0, 0;
+}
+
+// --- 막별 무대 세팅 ---
+function setupAct1() {
+    clearArena();
+    act, actT, actDone, a1KillTick = 1, 0, 0, 0;
+    a1FortOut, a1VanOut, a1FortDrift, a1VanMoved, a1MaxDistPx, a1DepotKilled = 0, 0, 0, 0, 0, 0;
+    uA1Van = spawnCarrier8(WEST_X, 864); uA1Fort = spawnCarrier8(WEST_X, 1024);
+    uA1Pylon = spawnPtr(UID_PYLON, P3, EAST_X, MID_Y);
+    if (uA1Pylon != 0) {
+        boxLoc(LOC_SRC, EAST_X, MID_Y, 32);
+        ModifyUnitShields(1, UID_PYLON, P3, LOC_SRC, 0);
+        ModifyUnitHitPoints(1, UID_PYLON, P3, LOC_SRC, 35); // 105 HP, 0 방어, 연소 없음
+    }
+    uA1Obs = spawnPtr(UID_OBSERVER, P1, 1504, 864);
+    lookAt(384, MID_Y);
+}
+function setupAct2A() {
+    clearArena();
+    act, actT, actDone, a2Phase, a2bBaseTick = 2, 0, 0, 0, 0;
+    a2aEngagedPre, a2aRecallCount, a2aRecallLatency = 0, 0, 0;
+    a2bOppAtkMax, a2bOppRetMax, a2bSameRetMax = 0, 0, 0;
+    uA2Fort = spawnCarrier8(WEST_X, MID_Y); uA2Nexus = spawnPtr(UID_NEXUS, P3, EAST_X, MID_Y);
+    uA2Obs  = spawnPtr(UID_OBSERVER, P1, 1504, 864);
+    lookAt(384, MID_Y);
+}
+function setupAct2B() {
+    clearArena();
+    a2Phase, a2bBaseTick = 1, actT;
+    uA2Fort = spawnCarrier8(WEST_X, MID_Y); uA2Vult = spawnPtr(UID_VULTURE, P3, 1664, MID_Y);
+    if (uA2Vult != 0) {
+        bwrite(uA2Vult + 0x21, 192); bwrite(uA2Vult + 0x23, 192);
+        bwrite(uA2Vult + 0x4E, 0);   bwrite(uA2Vult + 0x4D, ORD_HOLD_POS);
+    }
+    uA2Obs = spawnPtr(UID_OBSERVER, P1, 1472, 848);
+    lookAt(1472, MID_Y);
+}
+function setupAct3() {
+    clearArena();
+    act, actT, actDone, a4SandReady = 3, 0, 0, 0;
+    a3GuardMask, a3CruiseMoved, a3CruiseOut, a3VanCruiseOut = 0, 0, 0, 0;
+    uA3Van = spawnCarrier8(448, 864); uA3Cruise = spawnCarrier8(448, 1024);
+    uA3Nexus = spawnPtr(UID_NEXUS, P3, 1344, MID_Y); uA3Obs = spawnPtr(UID_OBSERVER, P1, 1248, 864);
+    lookAt(768, MID_Y);
+}
+
+// --- Act 1: 45타일(1,440px) 바닐라 vs 정지 요새 원격 출격 및 표적 격파 ---
+function tickAct1() {
+    if (actT == 2) {
+        if (uA1Fort != 0) { a1FortX0 = wread(uA1Fort + 0x28); a1FortY0 = wread(uA1Fort + 0x2A); }
+        if (uA1Van != 0)  a1VanX0 = wread(uA1Van + 0x28);
+        queueTech(1, uA1Fort, 1, T.DEFAULT_SPEED2, 192);
+    }
+    if (actT == 3) { orderCarrierAttack(uA1Van, uA1Pylon); orderCarrierAttack(uA1Fort, uA1Pylon); }
+    if (actT >= 4 && T.isCarrierAlive(uA1Fort) != 0) {
+        var drift = absDiff(wread(uA1Fort + 0x28), a1FortX0) + absDiff(wread(uA1Fort + 0x2A), a1FortY0);
+        if (drift > a1FortDrift) a1FortDrift = drift;
+    }
+    if (actT == 70) {
+        a1FortOut = T.getOutHangarCount(uA1Fort); a1VanOut = T.getOutHangarCount(uA1Van);
+        if (uA1Van != 0) a1VanMoved = absDiff(wread(uA1Van + 0x28), a1VanX0);
+    }
+    if (actT >= 76 && actT <= 106 && (actT % 2 == 0)) lookAt(384 + (actT - 76) * 38, MID_Y);
+    if (actT == 108) lookAt(1536, MID_Y);
+    if (actT >= 90 && actT <= 250 && (actT % 2 == 0)) {
+        scanInterceptors(uA1Fort, 640);
+        if (scMaxDist > a1MaxDistPx) a1MaxDistPx = scMaxDist;
+    }
+    if (a1DepotKilled == 0 && actT >= 80 && isAlive(uA1Pylon) == 0) { a1DepotKilled = 1; a1KillTick = actT; }
+    if (actDone == 0 && ((a1KillTick > 0 && actT >= a1KillTick + 32 && actT >= 180) || actT >= 272)) actDone = 1;
+}
+
+// --- Act 2: 2A(1비트 긴급 회수) + 2B(이동 표적 역방향 vs 동방향 리쉬 경계) ---
+function tickAct2() {
+    if (a2Phase == 0) {
+        if (actT == 2) queueTech(1, uA2Fort, 1, T.DEFAULT_SPEED2, 192);
+        if (actT == 3) orderCarrierAttack(uA2Fort, uA2Nexus);
+        if (actT >= 44 && actT <= 74 && (actT % 2 == 0)) lookAt(384 + (actT - 44) * 38, MID_Y);
+        if (actT == 76) lookAt(1536, MID_Y);
+        if (actT == 170) { scanInterceptors(uA2Fort, 1100); a2aEngagedPre = scAtkCnt; }
+        if (actT == 172) queueTech(2, uA2Fort, 0, 0, 0);
+        if (actT >= 173 && actT <= 212) {
+            scanInterceptors(uA2Fort, 640);
+            if (scRetCnt > a2aRecallCount) a2aRecallCount = scRetCnt;
+            if (scRetCnt >= 4 && a2aRecallLatency == 0) a2aRecallLatency = actT - 172;
+        }
+        if (actT >= 216) setupAct2B();
+    } else {
+        var bT = actT - a2bBaseTick;
+        if (isAlive(uA2Vult) != 0) {
+            dwwrite(uA2Vult + 0x08, 80 * 256);
+            if (bT < 135) bwrite(uA2Vult + 0x4D, 23); // prevent reactive-flee east before opposite-dir phase
+        }
+        if (bT == 2) queueTech(1, uA2Fort, 1, T.DEFAULT_SPEED2, 64);
+        if (bT == 3) orderCarrierAttack(uA2Fort, uA2Vult);
+        if (bT == 135) orderMove(uA2Vult, UID_VULTURE, P3, 1152, MID_Y);
+        if (bT >= 145 && bT <= 178) {
+            scanInterceptors(uA2Fort, 640);
+            if (scAtkCnt > a2bOppAtkMax) a2bOppAtkMax = scAtkCnt;
+            if (scRetCnt > a2bOppRetMax) a2bOppRetMax = scRetCnt;
+        }
+        if (bT == 180) orderMove(uA2Vult, UID_VULTURE, P3, 1920, MID_Y);
+        if (bT >= 186 && bT <= 238 && isAlive(uA2Vult) != 0) {
+            scanInterceptors(uA2Fort, 640);
+            if (scRetCnt > a2bSameRetMax) a2bSameRetMax = scRetCnt;
+        }
+        if (actDone == 0 && bT >= 242) actDone = 2;
+    }
+}
+
+// --- Act 3: 산술·타입 가드 감사 + 순항 기동 모드(+0x97=0, +0x48=1) 26타일 이동 출격 ---
+function runGuardAudit() {
+    if (T.isCarrierAlive(uA3Cruise) == 0) return;
+    T.armCarrierFortress(uA3Cruise, 0, 9999, 64);
+    if (wread(uA3Cruise + 0x48) == T.MIN_ACCEL && dwread(uA3Cruise + 0x3C) == T.MAX_SPEED2) a3GuardMask |= 1;
+    if (T.armCarrierFortress(0, 1, T.DEFAULT_SPEED2, 64) == 0 && T.armCarrierFortress(uA3Obs, 1, T.DEFAULT_SPEED2, 64) == 0) a3GuardMask |= 2;
+    T.restoreCarrierVanilla(uA3Cruise);
+    if (bread(uA3Cruise + 0x97) == 0 && wread(uA3Cruise + 0x48) == T.VANILLA_CARRIER_ACCEL
+        && (bread(uA3Cruise + 0x20) & T.FLAG_ACCEL) == 0 && dwread(uA3Cruise + 0x3C) == 0) a3GuardMask |= 4;
+}
+function tickAct3() {
+    if (actT == 2) queueTech(6, uA3Cruise, 0, 0, 0);
+    if (actT == 4) { orderMove(uA3Van, T.UID_CARRIER, P1, 960, 864); orderMove(uA3Cruise, T.UID_CARRIER, P1, 960, 1024); }
+    if (actT == 38) queueTech(3, uA3Cruise, 1, 0, 0);
+    if (actT == 40) {
+        if (uA3Cruise != 0) a3CruiseX0 = wread(uA3Cruise + 0x28);
+        orderCarrierAttack(uA3Van, uA3Nexus); orderCarrierAttack(uA3Cruise, uA3Nexus);
+    }
+    if (actT == 95) {
+        if (uA3Cruise != 0) a3CruiseMoved = absDiff(wread(uA3Cruise + 0x28), a3CruiseX0);
+        a3CruiseOut = T.getOutHangarCount(uA3Cruise); a3VanCruiseOut = T.getOutHangarCount(uA3Van);
+    }
+    if (actT >= 96 && actT <= 120 && (actT % 2 == 0)) lookAt(768 + (actT - 96) * 16, MID_Y);
+    if (actT >= 164 && a4SandReady == 0) {
+        if (T.isCarrierAlive(uA3Cruise) != 0) a4SandReady = 1;
+        actDone = 3;
+    }
+}
+
+function pollKeys() {
+    if (keyPressed(0, KEY_J) != 0) { setupAct1(); return 1; }
+    if (keyPressed(1, KEY_K) != 0) { setupAct2A(); return 1; }
+    if (keyPressed(2, KEY_L) != 0) { setupAct3(); return 1; }
+    return 0;
+}
+
+// --- main.eps 공개 인터페이스 ---
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    var cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+    bwrite(UPG_SC_LEVEL + UPG_CAR_CAP, 1);
+    spawnPtr(UID_REVEALER, P1, 256, MID_Y);  spawnPtr(UID_REVEALER, P1, 704, MID_Y);
+    spawnPtr(UID_REVEALER, P1, 1152, MID_Y); spawnPtr(UID_REVEALER, P1, 1600, MID_Y);
+    spawnPtr(UID_REVEALER, P3, 1600, MID_Y);
+    act, actT = 0, 0;
+    lookAt(384, MID_Y);
+}
+function nextTick() {
+    totalTick += 1; actT += 1;
+}
+function updateStage() {
+    if (act == 0) { if (actT >= 1) setupAct1(); return; }
+    if (pollKeys() != 0) return;
+    if (act == 1) tickAct1();
+    else if (act == 2) tickAct2();
+    else tickAct3();
+}
+function hasTechReq() { return (reqHead < reqTail) ? 1 : 0; }
+function takeTechReq() {
+    var r = reqKind[reqHead];
+    curReqU = reqPtr[reqHead]; curReqA = reqA[reqHead]; curReqS = reqS[reqHead]; curReqD = reqD[reqHead];
+    reqHead += 1;
+    if (reqHead >= reqTail) { reqHead = 0; reqTail = 0; }
+    return r;
+}
+function reqTarget() { return curReqU; }
+function reqAccel()  { return curReqA; }
+function reqSpeed()  { return curReqS; }
+function reqDir()    { return curReqD; }
+
+function observe() {
+    SetDeaths(P8, SetTo, totalTick, 200);        SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, a1FortOut, 202);        SetDeaths(P8, SetTo, a1VanOut, 203);
+    SetDeaths(P8, SetTo, a1FortDrift, 204);      SetDeaths(P8, SetTo, a1VanMoved, 205);
+    SetDeaths(P8, SetTo, a1MaxDistPx, 206);      SetDeaths(P8, SetTo, a1DepotKilled, 207);
+    SetDeaths(P8, SetTo, a2aEngagedPre, 208);    SetDeaths(P8, SetTo, a2aRecallCount, 209);
+    SetDeaths(P8, SetTo, a2aRecallLatency, 210); SetDeaths(P8, SetTo, a2bOppAtkMax, 211);
+    SetDeaths(P8, SetTo, a2bOppRetMax, 212);     SetDeaths(P8, SetTo, a2bSameRetMax, 213);
+    SetDeaths(P8, SetTo, a3GuardMask, 214);      SetDeaths(P8, SetTo, a3CruiseMoved, 215);
+    SetDeaths(P8, SetTo, a3CruiseOut, 216);      SetDeaths(P8, SetTo, a3VanCruiseOut, 217);
+    SetDeaths(P8, SetTo, a4SandReady, 218);      SetDeaths(P8, SetTo, actDone, 219);
+}
+function drawHud() {
+    observe();
+    var cp = getcurpl(); setcurpl(getuserplayerid());
+    if (act <= 1) {
+        if (actT < 108) eprintf("\x03[Act 1/3] \x0445-Tile Remote Launch   Vanilla Out: {}   \x07Fortress Out: {} (0 px Drift)", T.getOutHangarCount(uA1Van), T.getOutHangarCount(uA1Fort));
+        else if (a1DepotKilled == 0) eprintf("\x03[Act 1/3] \x0445-Tile Outpost Strike   \x07Fortress Squadron Engaged   Max Reach: {} px", a1MaxDistPx);
+        else eprintf("\x03[Act 1/3] \x0445-Tile Target Destroyed   Vanilla Out: {}   \x07Fortress Drift: {} px", a1VanOut, a1FortDrift);
+        printAt(10, "\x07[J] 45-Tile Fortress Launch   \x04[K] 1-Bit Recall & Leash   \x04[L] Cruise & Reset");
+    } else if (act == 2) {
+        if (a2Phase == 0) {
+            if (actT < 172) eprintf("\x03[Act 2/3] \x0445-Tile Leash Hold   \x07Bonus: {} px   Out: {}", T.getHaltBonusPx(uA2Fort), T.getOutHangarCount(uA2Fort));
+            else eprintf("\x03[Act 2/3] \x071-Bit Emergency Recall Cut   \x04Recalled: {}   Latency: {} ticks", a2aRecallCount, a2aRecallLatency);
+        } else {
+            if (actT - a2bBaseTick < 180) eprintf("\x03[Act 2/3] \x04Moving Target Opposite Dir   \x07Chasing: {}   Returned: {}", a2bOppAtkMax, a2bOppRetMax);
+            else eprintf("\x03[Act 2/3] \x07Moving Target Same-Dir Flee   \x04Leash Cut -> Returned: {}", a2bSameRetMax);
+        }
+        printAt(10, "\x04[J] 45-Tile Fortress Launch   \x07[K] 1-Bit Recall & Leash   \x04[L] Cruise & Reset");
+    } else {
+        eprintf("\x03[Act 3/3] \x04Cruise Maneuver Mode   Vanilla Out: {}   \x07Cruise Out: {}   Glide: {} px", T.getOutHangarCount(uA3Van), T.getOutHangarCount(uA3Cruise), a3CruiseMoved);
+        printAt(10, "\x04[J] 45-Tile Fortress Launch   \x04[K] 1-Bit Recall & Leash   \x07[L] Cruise & Reset");
+    }
+    setcurpl(cp);
+}

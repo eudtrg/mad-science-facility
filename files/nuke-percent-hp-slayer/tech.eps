@@ -1,0 +1,101 @@
+// nuke-percent-hp-slayer: 럴커 가시 무기(W109) + 핵 폭발 공식(explosion=5) +
+// 크기별 DamageFactor 배율로 동일 소유자 유닛만 제외하고 최대 체력 비례 피해를 가하는 순수 기법 모듈.
+// 호출 순서:
+//   1) 초기 1회: enablePercentSlayer(maxRange, acquireRange)
+//                setSlayerSplash(innerR, outerR)
+//                setDamageFactor(DT_IGNORE_ARMOR, SZ_SMALL, 0)
+//                setDamageFactor(DT_IGNORE_ARMOR, SZ_LARGE, 38) // (2/3)*(38/256) = 약 9.89%
+//   2) 원복 시:  restorePercentSlayer()
+
+const WEP_LURKER       = 109;      // 럴커 가시 무기 (동일 소유자만 제외하는 전용 판정 콜백)
+const UID_LURKER       = 103;      // Zerg Lurker
+
+const WEAP_MAX_RANGE   = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+const WEAP_DMG_TYPE    = 0x657258; // weapons.dat[7] 피해 분류 (1B x 130)
+const WEAP_EXPLOSION   = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130)
+const WEAP_INNER_SPL   = 0x656888; // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEAP_OUTER_SPL   = 0x657780; // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const UNITS_ACQUIRE    = 0x662DB8; // units.dat[23] 탐색 거리 (1B x 228, 타일 단위)
+const DAMAGE_FACTOR    = 0x515B88; // DamageFactor[dt*5 + sz] (4B x 24, 인덱스 24 이상 쓰기 금지)
+
+const EXP_NUKE         = 5;        // 대상 최대 체력+보호막의 2/3 공식 (하한 500)
+const DT_IGNORE_ARMOR  = 4;        // 방어 무시 피해 분류 행
+
+const SZ_INDEPENDENT   = 0;
+const SZ_SMALL         = 1;
+const SZ_MEDIUM        = 2;
+const SZ_LARGE         = 3;
+
+// 원복용 DAT 및 DamageFactor 백업
+var wepSaved   = 0;
+var bkExp      = 0;
+var bkDmgType  = 0;
+var bkMaxRange = 0;
+var bkInnerSpl = 0;
+var bkOuterSpl = 0;
+var bkAcquire  = 0;
+
+const dfSaved  = EUDArray(24);
+const bkDfVal  = EUDArray(24);
+
+function backupSlayerWeapon() {
+    if (wepSaved == 1) return;
+    bkExp      = bread(WEAP_EXPLOSION + WEP_LURKER);
+    bkDmgType  = bread(WEAP_DMG_TYPE + WEP_LURKER);
+    bkMaxRange = dwread(WEAP_MAX_RANGE + WEP_LURKER * 4);
+    bkInnerSpl = wread(WEAP_INNER_SPL + WEP_LURKER * 2);
+    bkOuterSpl = wread(WEAP_OUTER_SPL + WEP_LURKER * 2);
+    bkAcquire  = bread(UNITS_ACQUIRE + UID_LURKER);
+    wepSaved   = 1;
+}
+
+// 럴커 가시 무기(W109)에 핵 폭발 공식(5)과 방어 무시 피해 분류(4), 사거리, 탐색 거리를 적용
+function enablePercentSlayer(maxRange, acquireRange) {
+    backupSlayerWeapon();
+    bwrite(WEAP_EXPLOSION + WEP_LURKER, EXP_NUKE);
+    bwrite(WEAP_DMG_TYPE + WEP_LURKER, DT_IGNORE_ARMOR);
+    dwwrite(WEAP_MAX_RANGE + WEP_LURKER * 4, maxRange);
+    bwrite(UNITS_ACQUIRE + UID_LURKER, acquireRange);
+    return 1;
+}
+
+// 럴커 가시 안쪽·바깥 스플래시 반경 설정 (바깥 반경 >= 안쪽 반경 유지 가드)
+function setSlayerSplash(innerR, outerR) {
+    backupSlayerWeapon();
+    var safeOuter = outerR;
+    if (safeOuter < innerR) safeOuter = innerR;
+    wwrite(WEAP_INNER_SPL + WEP_LURKER * 2, innerR);
+    wwrite(WEAP_OUTER_SPL + WEP_LURKER * 2, safeOuter);
+    return 1;
+}
+
+// 크기별 피해 배율 설정: dmgType 0..4, unitSize 0..3만 허용 (표 범위 밖 인덱스 24 쓰기 차단)
+function setDamageFactor(dmgType, unitSize, factor256) {
+    if (dmgType > 4 || unitSize > 3) return 0;
+    var idx = dmgType * 5 + unitSize;
+    if (dfSaved[idx] == 0) {
+        bkDfVal[idx] = dwread(DAMAGE_FACTOR + idx * 4);
+        dfSaved[idx] = 1;
+    }
+    dwwrite(DAMAGE_FACTOR + idx * 4, factor256);
+    return 1;
+}
+
+// 수정한 W109, 럴커 탐색 거리, DamageFactor 표를 모두 원판 값으로 복원
+function restorePercentSlayer() {
+    if (wepSaved == 1) {
+        bwrite(WEAP_EXPLOSION + WEP_LURKER, bkExp);
+        bwrite(WEAP_DMG_TYPE + WEP_LURKER, bkDmgType);
+        dwwrite(WEAP_MAX_RANGE + WEP_LURKER * 4, bkMaxRange);
+        wwrite(WEAP_INNER_SPL + WEP_LURKER * 2, bkInnerSpl);
+        wwrite(WEAP_OUTER_SPL + WEP_LURKER * 2, bkOuterSpl);
+        bwrite(UNITS_ACQUIRE + UID_LURKER, bkAcquire);
+        wepSaved = 0;
+    }
+    for (var i = 0; i < 24; i++) {
+        if (dfSaved[i] == 1) {
+            dwwrite(DAMAGE_FACTOR + i * 4, bkDfVal[i]);
+            dfSaved[i] = 0;
+        }
+    }
+}

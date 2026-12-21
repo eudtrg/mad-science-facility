@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-156","table":"orders","index":156,"name":"Script (Computer)","does":"컴퓨터 유닛의 AI 대기. 오더 타이머(CUnit+0x54)가 0이 될 때마다 AI 기록에 따라 할 일을 고름. 다친 Terran 기계 유닛은 찾은 유닛에게 Follow(49)로 감","ends":"AI가 없으면 units.dat 컴퓨터 기본 명령으로, Medic은 경우에 따라 Idle (Medic)(175)로 넘어감. 그 밖은 AI 처리에 맡기고 머묾","runs":"9프레임마다"}

@@ -1,0 +1,113 @@
+// chk-mrgn-highword-0x40000000-consumer-split: MRGN 상위워드 소비자 분화 슬롯 읽기 전용 계약 감사 라이브러리
+// 로케이션 표(0x58DC60)와 전역 DAT에 쓰지 않고 상위바이트 패킹, 짝수 합 가드, 0x20 해제 및 유닛 위치만 조회한다.
+
+const LOC_TABLE_BASE = 0x58DC60;       // 런타임 로케이션 표 기저 (255슬롯 x 20B)
+const LOC_STRIDE = 20;
+const LOC_SLOTS = 255;
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// 1-based 트리거 로케이션 ID 및 0-based MRGN 슬롯 번호
+const LOC_SPLIT = 10;                  // Slot A: 0x40 패킹 [1000..1200] 소비자 분화 슬롯
+const LOC_UNLOCK = 11;                 // Slot B: 0x20 패킹 [1000..1200] MoveLocation 해제 슬롯
+const SLOT_SPLIT = 9;
+const SLOT_UNLOCK = 10;
+
+// 아레나 [1000..1200] 32비트 경계 상수 (하위 짝수 합 2200, 상위워드 짝수 합)
+const ARENA_MIN = 1000;                // 0x03E8
+const ARENA_MAX = 1200;                // 0x04B0
+const ARENA_SPAN = 200;
+const ARENA_CENTER = 1100;             // 0x044C
+
+const SPLIT_MIN = 0x400003E8;          // 0x40000000 | 1000
+const SPLIT_MAX = 0x400004B0;          // 0x40000000 | 1200
+const UNLOCK_MIN = 0x200003E8;         // 0x20000000 | 1000
+const UNLOCK_MAX = 0x200004B0;         // 0x20000000 | 1200
+
+const CORNER_BOUND = 160;              // 좌상단 (0, 0) 코너 첫 건물 워프 판정 상한
+const CORNER_BUILD_BOUND = 224;        // 좌상단 (0, 0) 코너 인접 2동째 건설 판정 상한
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function readUnitX(u) { return (isAliveUnit(u) == 0) ? 0 : wread(u + 0x28); }
+function readUnitY(u) { return (isAliveUnit(u) == 0) ? 0 : wread(u + 0x2A); }
+function readOrderTargetX(u) { return (isAliveUnit(u) == 0) ? 0 : wread(u + 0x58); }
+function readOrderTargetY(u) { return (isAliveUnit(u) == 0) ? 0 : wread(u + 0x5A); }
+
+function isInArenaBox(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    return (ux >= ARENA_MIN && ux <= ARENA_MAX && uy >= ARENA_MIN && uy <= ARENA_MAX) ? 1 : 0;
+}
+
+function isInCorner(u, limit) {
+    if (isAliveUnit(u) == 0) return 0;
+    return (wread(u + 0x28) < limit && wread(u + 0x2A) < limit) ? 1 : 0;
+}
+
+function locAddr(slot) { return LOC_TABLE_BASE + slot * LOC_STRIDE; }
+function readLocLeft(slot) { return (slot >= LOC_SLOTS) ? 0 : dwread(locAddr(slot)); }
+function readLocTop(slot) { return (slot >= LOC_SLOTS) ? 0 : dwread(locAddr(slot) + 4); }
+function readLocRight(slot) { return (slot >= LOC_SLOTS) ? 0 : dwread(locAddr(slot) + 8); }
+function readLocBottom(slot) { return (slot >= LOC_SLOTS) ? 0 : dwread(locAddr(slot) + 12); }
+function readLocElev(slot) { return (slot >= LOC_SLOTS) ? 0 : wread(locAddr(slot) + 18); }
+function readLocHighByte(slot) { return (slot >= LOC_SLOTS) ? 0 : bread(locAddr(slot) + 3); }
+
+function hasEvenSumGuard(slot) {
+    if (slot >= LOC_SLOTS) return 0;
+    const a = locAddr(slot);
+    if (readLocElev(slot) != 0) return 0;
+    if ((wread(a) + wread(a + 8)) % 2 != 0) return 0;
+    if ((wread(a + 4) + wread(a + 12)) % 2 != 0) return 0;
+    if ((wread(a + 2) + wread(a + 10)) % 2 != 0) return 0;
+    if ((wread(a + 6) + wread(a + 14)) % 2 != 0) return 0;
+    return 1;
+}
+
+// Slot A(0x40) 원형 보존 확인: MoveLocation 미호출 상태 유지
+function isSplitSlotIntact(slot) {
+    if (readLocLeft(slot) != SPLIT_MIN) return 0;
+    if (readLocTop(slot) != SPLIT_MIN) return 0;
+    if (readLocRight(slot) != SPLIT_MAX) return 0;
+    if (readLocBottom(slot) != SPLIT_MAX) return 0;
+    return hasEvenSumGuard(slot);
+}
+
+// Slot B(0x20) 초기 패킹 확인
+function isUnlockSlotArmed(slot) {
+    if (readLocLeft(slot) != UNLOCK_MIN) return 0;
+    if (readLocTop(slot) != UNLOCK_MIN) return 0;
+    if (readLocRight(slot) != UNLOCK_MAX) return 0;
+    if (readLocBottom(slot) != UNLOCK_MAX) return 0;
+    return hasEvenSumGuard(slot);
+}
+
+// MoveLocation 1회 실행 후 Slot B의 상위워드가 0x0000으로 제거되고 200x200 아레나로 복구되었는지 확인
+function isHighwordCleared(slot) {
+    const l = readLocLeft(slot);
+    const t = readLocTop(slot);
+    const r = readLocRight(slot);
+    const b = readLocBottom(slot);
+    if (l >= 0x10000 || t >= 0x10000 || r >= 0x10000 || b >= 0x10000) return 0;
+    if (r <= l || b <= t) return 0;
+    if (r - l != ARENA_SPAN || b - t != ARENA_SPAN) return 0;
+    if (l < 800 || r > 1400 || t < 800 || b > 1400) return 0;
+    return 1;
+}
+
+// 맵 로드 시 CHK MRGN의 0x40/0x20 2슬롯 무손실 적재 계약 일괄 감사
+function verifyMrgnContract() {
+    if (isSplitSlotIntact(SLOT_SPLIT) != 1) return 0;
+    if (isUnlockSlotArmed(SLOT_UNLOCK) != 1) return 0;
+    return 1;
+}

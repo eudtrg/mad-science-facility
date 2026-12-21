@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-1","table":"orders","index":1,"name":"Stop","does":"Sets the move target to the current position and stops there","ends":"Goes on to the next order right away","runs":"every 9 frames"}

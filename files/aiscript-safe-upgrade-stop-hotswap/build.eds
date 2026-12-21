@@ -1,0 +1,8 @@
+[main]
+input: aiscript-safe-upgrade-stop-hotswap-base.scx
+output: aiscript-safe-upgrade-stop-hotswap.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

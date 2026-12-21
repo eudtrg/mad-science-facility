@@ -1,0 +1,283 @@
+// fow-door-custom-graphic-desync-cure: 2창(P1 안개 출입 토글 | P2 상시 시야) 무디싱크·RNG 완전 일치 실증 무대
+import tech as T;
+
+const SHARED_VIS = 0x57F1EC;
+const FOG_TICK   = 0x51CE98;
+const RNG_SEED   = 0x51CA14;
+
+const KEY_D_J    = 220;
+const KEY_D_K    = 221;
+const KEY_D_L    = 222;
+const KEY_D_F12  = 223;
+
+const UID_DOOR_205 = 205;
+const UID_DEPOT    = 109;
+const UID_SCOUT    = 0;   // P1/P2 시야 스카우트 마린 (제거 시 즉시 진짜 전장 안개 진입!)
+const UID_OBSERVER = 84;
+
+const CAM_X = 1024;
+const CAM_Y = 988;
+
+var t            = 0;
+var p1VisState   = 1; // 1: P1 시야 ON, 0: P1만 전장 안개 진입(P2는 상시 시야 유지!)
+var fowCycles    = 0;
+var skinVariant  = 0;
+
+var uDoorA       = 0;
+var uDoorB       = 0;
+var uDoorC       = 0;
+var uDepotT1     = 0;
+
+var cmdCool      = 0;
+var keyFlashSlot = 0;
+var keyFlashTick = 0;
+
+// F12 스트레스 (Deaths P8 219 == 1 전용)
+var stPhase      = 0;
+var stWait       = 0;
+var stMask       = 0;
+var stDone       = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAtAll(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function setP1Vision(enable) {
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(SHARED_VIS + 8, 4);
+    RemoveUnit(UID_SCOUT, P1);
+    RemoveUnit(UID_OBSERVER, P1);
+    if (enable != 0) {
+        boxLoc($L("Location 1"), 1024, 988, 16);
+        CreateUnit(1, UID_SCOUT, $L("Location 1"), P1);
+        SetInvincibility(Enable, UID_SCOUT, P1, $L("Location 1"));
+        p1VisState = 1;
+    } else {
+        p1VisState = 0;
+    }
+    dwwrite(FOG_TICK, 1);
+    fowCycles += 1;
+}
+
+function spawnShowcaseUnits(variant) {
+    T.prepareBuildingRemove(uDepotT1);
+    RemoveUnit(UID_DOOR_205, P3);
+    RemoveUnit(UID_DEPOT, P3);
+
+    const imgA = (variant == 0) ? T.IMG_MARINE : T.IMG_BC;
+    const imgB = (variant == 0) ? T.IMG_ZEALOT : T.IMG_MARINE;
+    const imgC = (variant == 0) ? T.IMG_HYDRA  : T.IMG_ZEALOT;
+
+    // 트랙 2: 도어 205 x 3기 — 생성 1틱 커스텀 이미지 -> 같은 패스 즉시 742 복원 (실물+안개 잔상 유지, RNG 소비 0!)
+    boxLoc($L("Location 1"), 928, 928, 16);
+    uDoorA = T.spawnDoorCustomCured(UID_DOOR_205, T.SPR_DOOR_205, imgA, P3, $L("Location 1"));
+    boxLoc($L("Location 1"), 1120, 928, 16);
+    uDoorB = T.spawnDoorCustomCured(UID_DOOR_205, T.SPR_DOOR_205, imgB, P3, $L("Location 1"));
+    boxLoc($L("Location 1"), 928, 1056, 16);
+    uDoorC = T.spawnDoorCustomCured(UID_DOOR_205, T.SPR_DOOR_205, imgC, P3, $L("Location 1"));
+
+    // 트랙 1: 비도어 건물(보급고 109) 커스텀 파일런(189)/포톤캐논(183) 이미지(anim 16 Built 선언) + CUnit+0xDC 비트 1 해제
+    const imgT1 = (variant == 0) ? T.IMG_PYLON : T.IMG_CANNON;
+    boxLoc($L("Location 1"), 1120, 1056, 32);
+    uDepotT1 = T.spawnBuildingNoGhostCured(UID_DEPOT, T.SPR_DEPOT_109, imgT1, T.IMG_DEPOT_ORIG, P3, $L("Location 1"));
+}
+
+function toggleP1Fog() {
+    setP1Vision(1 - p1VisState);
+}
+
+function cycleCustomSkins() {
+    skinVariant = 1 - skinVariant;
+    spawnShowcaseUnits(skinVariant);
+}
+
+function initStage() {
+    // P1/P2 비공유 시야 (P1만 안개 진입, P2는 상시 밝은 시야 -> 비대칭 로컬 FoW 진입 시 RNG 동기 검증!)
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Ally); RunAIScript("Turn OFF Shared Vision for Player 2");
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Ally); RunAIScript("Turn OFF Shared Vision for Player 1");
+    setcurpl(cp0);
+
+    dwwrite(SHARED_VIS + 0, 1); // P1은 자기 시야만
+    dwwrite(SHARED_VIS + 4, 2); // P2는 자기 시야만
+
+    // P2 상시 시야 스카우트 배치 (P2는 상시 밝은 시야 유지!)
+    RemoveUnit(UID_SCOUT, P2);
+    boxLoc($L("Location 1"), 1024, 988, 16);
+    CreateUnit(1, UID_SCOUT, $L("Location 1"), P2);
+    SetInvincibility(Enable, UID_SCOUT, P2, $L("Location 1"));
+
+    // P1 초기 시야 ON (스카우트 배치)
+    RemoveUnit(UID_SCOUT, P1);
+    boxLoc($L("Location 1"), 1024, 988, 16);
+    CreateUnit(1, UID_SCOUT, $L("Location 1"), P1);
+    SetInvincibility(Enable, UID_SCOUT, P1, $L("Location 1"));
+    dwwrite(FOG_TICK, 1);
+
+    p1VisState  = 1;
+    fowCycles   = 0;
+    skinVariant = 0;
+    spawnShowcaseUnits(0);
+    lookAtAll(CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+        stPhase = 0;
+        stWait  = 0;
+        stMask  = 0;
+        stDone  = 0;
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+    return t;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool      = 12;
+        keyFlashSlot = 1;
+        keyFlashTick = 18;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool      = 12;
+        keyFlashSlot = 2;
+        keyFlashTick = 18;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool      = 12;
+        keyFlashSlot = 3;
+        keyFlashTick = 18;
+        return 3;
+    }
+    return 0;
+}
+
+function resetStage() {
+    initStage();
+}
+
+// F12 스트레스:
+// Bit 1: 가드 거부(image_id>=999, sprId>=517, 비도어 트랙2, 도어 트랙1) 검증
+// Bit 2: P1 단독 안개 출입 6회 연속 반복(총 12회 토글) 무디싱크·RNG 일치
+// Bit 4: sprites.dat[381]==742, 트랙1 bit1==0, 4유닛 생존 확인
+function tickStress() {
+    if (stPhase == 0) {
+        var g = 0;
+        g += T.setSpriteImageSafe(517, 742);
+        g += T.setSpriteImageSafe(T.SPR_DOOR_205, 999);
+        boxLoc($L("Location 1"), 912, 988, 16);
+        g += T.spawnDoorCustomCured(0, T.SPR_DOOR_205, T.IMG_MARINE, P3, $L("Location 1"));
+        g += T.spawnBuildingNoGhostCured(205, T.SPR_DOOR_205, T.IMG_PYLON, T.SAFE_FOW_IMAGE, P3, $L("Location 1"));
+        if (g == 0) stMask |= 1;
+        stPhase = 1;
+        stWait  = 0;
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        // 매 8틱마다 P1 시야 OFF <-> ON 6회 왕복 (매 OFF마다 로컬 P1에서 안개 잔상 생성 실행)
+        if (stWait <= 48 && (stWait % 8) == 1) {
+            toggleP1Fog();
+        }
+        if (stWait == 58) {
+            setP1Vision(1);
+            stMask |= 2;
+            stPhase = 2;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 6) {
+            const sprImg = wread(T.SPRITE_IMAGE_BASE + T.SPR_DOOR_205 * 2);
+            const t1Bit  = (isAlive(uDepotT1) == 1) ? (dwread(uDepotT1 + 0xDC) & T.ST_GROUNDED_BLDG) : 99;
+            const alive  = isAlive(uDoorA) + isAlive(uDoorB) + isAlive(uDoorC) + isAlive(uDepotT1);
+            if (sprImg == T.SAFE_FOW_IMAGE && t1Bit == 0 && alive == 4) {
+                stMask |= 4;
+            }
+            stDone  = 1;
+            stPhase = 3;
+        }
+    }
+}
+
+function observe() {
+    const sprImg = wread(T.SPRITE_IMAGE_BASE + T.SPR_DOOR_205 * 2);
+    const t1Bit  = (isAlive(uDepotT1) == 1) ? (dwread(uDepotT1 + 0xDC) & T.ST_GROUNDED_BLDG) : 99;
+    const alive  = isAlive(uDoorA) + isAlive(uDoorB) + isAlive(uDoorC) + isAlive(uDepotT1);
+    const rng    = dwread(RNG_SEED);
+
+    SetDeaths(P8, SetTo, t,                 200);
+    SetDeaths(P8, SetTo, p1VisState,        201);
+    SetDeaths(P8, SetTo, fowCycles,         202);
+    SetDeaths(P8, SetTo, sprImg,            203);
+    SetDeaths(P8, SetTo, t1Bit,             204);
+    SetDeaths(P8, SetTo, alive,             205);
+    SetDeaths(P8, SetTo, rng & 0xFFFF,           206);
+    SetDeaths(P8, SetTo, rng / 65536,            207);
+    SetDeaths(P8, SetTo, stMask,                 208);
+    SetDeaths(P8, SetTo, dwread(SHARED_VIS + 0), 209);
+    SetDeaths(P8, SetTo, dwread(SHARED_VIS + 4), 210);
+    SetDeaths(P8, SetTo, stDone,                 215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        const sprImg = wread(T.SPRITE_IMAGE_BASE + T.SPR_DOOR_205 * 2);
+        if (getuserplayerid() == 0) {
+            if (p1VisState == 1) {
+                printAt(0, "\x03[P1 Vision ON] \x04Door205 x3 (sprites[381]=\x07{}\x04) + Track1 Depot | FoW Cycles: \x07{}", sprImg, fowCycles);
+            } else {
+                if (skinVariant == 0) {
+                    printAt(0, "\x03[P1 FOG OF WAR] \x07Marine/Zealot/Hydra Ghosts Intact! \x04Pylon-Depot Hidden | FoW #\x07{}", fowCycles);
+                } else {
+                    printAt(0, "\x03[P1 FOG OF WAR] \x07BC/Marine/Zealot Ghosts Intact! \x04Cannon-Depot Hidden | FoW #\x07{}", fowCycles);
+                }
+            }
+        } else {
+            printAt(0, "\x03[P2 Always Vision] \x04Live Units Visible | P1 FoW Cycles: \x07{} \x04| Zero Desync", fowCycles);
+        }
+
+        if (keyFlashSlot == 1)      printAt(10, "\x07[J] Toggle P1 Fog of War\x04   [K] Swap Custom Skins   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Toggle P1 Fog of War   \x07[K] Swap Custom Skins\x04   [L] Reset");
+        else if (keyFlashSlot == 3) printAt(10, "\x04[J] Toggle P1 Fog of War   [K] Swap Custom Skins   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Toggle P1 Fog of War   [K] Swap Custom Skins   [L] Reset");
+        setcurpl(cp);
+    }
+}

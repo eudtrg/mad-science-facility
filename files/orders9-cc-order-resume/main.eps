@@ -1,0 +1,33 @@
+// orders9-cc-order-resume:
+// orders.dat[9] 안전 화이트리스트(25종) + 활성 유닛 CC 현장 가드로
+// 3종 CC(락다운·스테이시스·마엘스트롬) 해제 후 원명령 재개 및 주문 소프트락 복구.
+// 무대 배치, 3막 순차 시연, 키 체험, HUD, 관측은 stage.eps에 분리되어 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveOrders9Originals();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    const req = S.takeWhitelistReq();
+    if (req == 1) {
+        T.enableOrders9Whitelist();
+    } else if (req == 2) {
+        T.restoreOrders9Whitelist();
+    }
+
+    if (S.isTechEnabled() != 0) {
+        T.guardActiveCCUnits();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

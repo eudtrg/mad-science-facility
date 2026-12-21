@@ -1,0 +1,51 @@
+// 게임 헤더 옵션 실시간 전환 시연 흐름 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.saveGameHeaderRules();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // 1막. 같은 Defeat()를 좌측(UMS=0)은 중립화 생존, 우측(Sudden Death=5)은 전멸 폭발로 분기한다.
+    if (t == 56) {
+        T.setVictoryRule(T.VICTORY_UMS);
+        S.defeatLeftBase();
+    }
+    if (t == 140) {
+        T.setVictoryRule(T.VICTORY_SUDDEN_DEATH);
+        S.defeatRightBase();
+    }
+
+    // 2막. 동맹, 치트, 토너먼트 저장 규칙을 실시간 잠금과 개방으로 전환한 뒤 원본으로 복원한다.
+    if (t == 228) {
+        T.setAlliesAllowed(0);
+        T.setCheatsAllowed(0);
+        T.setTournamentLock(1);
+    }
+    if (t == 264) {
+        T.setVictoryRule(T.VICTORY_CTF);
+        T.setAlliesAllowed(1);
+        T.setCheatsAllowed(1);
+        T.setTournamentLock(0);
+    }
+    if (t == 296) {
+        T.restoreGameHeaderRules();
+    }
+
+    // 공개 시연 종료 후 유저가 직접 규칙을 바꿔 볼 수 있게 열어 둔다.
+    if (S.pressedQ() == 1) T.setVictoryRule(S.nextVictoryPreset());
+    if (S.pressedW() == 1) T.setTournamentLock(S.toggleTournamentPreset());
+    if (S.pressedE() == 1) T.setAlliesAllowed(S.toggleAlliesPreset());
+    if (S.pressedR() == 1) T.restoreGameHeaderRules();
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

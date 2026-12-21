@@ -1,0 +1,108 @@
+// orders15-ht-direct-scarab-artillery:
+// 전역 DAT 2바이트(orders.dat[15][142], sprites.dat[3][370])만으로
+// 하이 템플러의 원판 사이오닉 스톰(Order 142)을 스캐럽 유닛 없는 9타일 직격 W82 포격으로 전환하는 순수 기법 모듈
+
+const DAT_ORD_ANIM    = 0x664D40; // orders.dat[15] iscript 애니메이션 (1B x 189)
+const DAT_SPR_VISIBLE = 0x665C48; // sprites.dat[3] 스프라이트 표시 여부 (1B x 517)
+
+const ORD_GUARD          = 2;
+const ORD_PSI_STORM      = 142; // 0x8E 사이오닉 스톰 오더
+const ANIM_DIRECT_SCARAB = 232; // iscript 158 확장 슬롯 (useweapon 82; sigorder 1; goto 31162)
+const SPR_SCARAB_BLAST   = 370; // W82 스캐럽 탄환(flingy 172 -> sprite 370)
+
+const UID_INF_KERRIGAN = 51; // iscript 20 anim 232 OOB 크래시 대상 (명시 거부)
+const UID_HIGH_TEMPLAR = 67; // iscript 158 허용 시전자
+const UID_TASSADAR     = 79; // iscript 158 허용 시전자
+const UID_ALDARIS      = 87; // iscript 158 허용 시전자
+
+const ST_UNDER_DWEB = 0x00008000; // CUnit+0xDC bit 15 (디스럽션 웹 내부)
+
+var datBackedUp    = 0;
+var origOrd142Anim = 7;
+var origSpr370Vis  = 0;
+
+// CUnit 포인터 생존 4중 가드
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 시전자 화이트리스트 가드: iscript 158을 공유하는 3종(67, 79, 87)만 허용하고 인페스티드 케리건(51)을 명시 거부
+function canUseDirectScarabStorm(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid == UID_INF_KERRIGAN) return 0;
+    if (uid == UID_HIGH_TEMPLAR || uid == UID_TASSADAR || uid == UID_ALDARIS) return 1;
+    return 0;
+}
+
+// 인페스티드 케리건(uid 51)이 활성 상태에서 Order 142에 진입하면 즉시 취소해 크래시 차단
+function guardKerriganPsiStorm(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) == UID_INF_KERRIGAN && bread(u + 0x4D) == ORD_PSI_STORM) {
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, ORD_GUARD);
+        return 1;
+    }
+    return 0;
+}
+
+// 원본 바이트 백업 후 직격 스캐럽 포격 활성화 (visibleFx: 1 가시 착탄 표식, 0 투명·무음)
+function enableDirectScarabArtillery(visibleFx) {
+    if (datBackedUp == 0) {
+        origOrd142Anim = bread(DAT_ORD_ANIM + ORD_PSI_STORM);
+        origSpr370Vis = bread(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST);
+        datBackedUp = 1;
+    }
+    bwrite(DAT_ORD_ANIM + ORD_PSI_STORM, ANIM_DIRECT_SCARAB);
+    bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, (visibleFx != 0) ? 1 : 0);
+}
+
+// 전역 DAT 2바이트를 활성화 직전 원본 값으로 원복
+function disableDirectScarabArtillery() {
+    if (datBackedUp != 0) {
+        bwrite(DAT_ORD_ANIM + ORD_PSI_STORM, origOrd142Anim);
+        bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, origSpr370Vis);
+    } else {
+        bwrite(DAT_ORD_ANIM + ORD_PSI_STORM, 7);
+        bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, 0);
+    }
+}
+
+// 착탄 표식(sprites.dat[3][370]) 가시성 실시간 전환 (1 표시, 0 투명)
+function setExplosionVisible(on) {
+    bwrite(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST, (on != 0) ? 1 : 0);
+}
+
+function isDirectScarabEnabled() {
+    return (bread(DAT_ORD_ANIM + ORD_PSI_STORM) == ANIM_DIRECT_SCARAB) ? 1 : 0;
+}
+
+function isExplosionVisible() {
+    return (bread(DAT_SPR_VISIBLE + SPR_SCARAB_BLAST) != 0) ? 1 : 0;
+}
+
+// 유닛이 현재 디스럽션 웹 영향권(UnderDisruptionWeb) 안에 있는지 조회
+function isUnderDisruptionWeb(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & ST_UNDER_DWEB) != 0) ? 1 : 0;
+}
+
+// 발사 직후 Order 142 state=2 잔류 상태에서 StartingAttack(bit 3)과 +0x85 대기 타이머를 정리하고 sigorder 2(bit 1)를 주입해 다음 틱 Guard/예약 오더로 즉시 탈출
+function releaseCasterIfDone(u) {
+    if (canUseDirectScarabStorm(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORD_PSI_STORM && bread(u + 0x4E) == 2) {
+        var sig = bread(u + 0x4F);
+        if ((sig & 1) != 0) {
+            var mv = bread(u + 0x20);
+            bwrite(u + 0x20, mv & 0xF7);
+            bwrite(u + 0x4F, (sig & 0xFE) | 2);
+            bwrite(u + 0x85, 0);
+            return 1;
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-6","table":"orders","index":6,"name":"Ignore (Normal)","does":"Moves to the target unit (CUnit+0x5C) if there is one, otherwise to the target position (CUnit+0x58). Does not attack on the way","ends":"Goes on to the next order on reaching the goal. AI units also clear their auto target at this point","runs":"every 9 frames"}

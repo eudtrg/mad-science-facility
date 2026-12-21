@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-176","table":"orders","index":176,"name":"Use Ability (Heal)","does":"Medic이 대상(CUnit+0x5C)을 쫓아가 30 안에서 에너지를 써 체력을 채움","ends":"치료할 수 없는 대상이거나 쫓기를 그만두면 다음 오더로 넘어감. 치료하는 동안 Return To Idle After Heal(179)를 대기열 앞에 넣음","runs":"프레임마다"}

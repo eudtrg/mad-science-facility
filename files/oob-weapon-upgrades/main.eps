@@ -1,0 +1,53 @@
+// oob-weapon-upgrades: 4인 이하 맵 전용 신규 OOB 무기 업그레이드 15종 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const WPN_MARINE = 0;   // 테란 마린 가우스 라이플 (기본 피해 6, 보너스 1)
+const WPN_HYDRA  = 38;  // 저그 히드라리스크 가시 침 (2번 독립 슬롯 대조)
+const SLOT_MAIN  = 166; // 신규 OOB 무기 업그레이드 #0 (P1: 0x58F3A4)
+const SLOT_ALT   = 167; // 신규 OOB 무기 업그레이드 #1 (P1: 0x58F3A5)
+
+function onPluginStart() {
+    S.initStage();
+
+    // 마린(w=0)에 166번, 히드라리스크(w=38)에 167번 신규 무기 업그레이드를 연결한다.
+    // 좌측 고스트(w=2)는 원판 테란 보병 공격력(7번) 그대로 두어 바닐라 무오염을 대조한다.
+    T.bindWeaponUpgrade(WPN_MARINE, SLOT_MAIN);
+    T.bindWeaponUpgrade(WPN_HYDRA,  SLOT_ALT);
+    T.setWeaponUpgradeLv(0, SLOT_MAIN, 0);
+    T.setWeaponUpgradeLv(0, SLOT_ALT,  0);
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    if (t > 0) {
+        // [J] 슬롯 166을 10단계(6+10 = 16 피해)로 상승 — 바닐라와 슬롯 167은 6 피해 유지
+        if (S.pressedLv10() == 1) {
+            T.setWeaponUpgradeLv(0, SLOT_MAIN, 10);
+            T.setWeaponUpgradeLv(0, SLOT_ALT,  0);
+            S.resetArenaVolley();
+        }
+
+        // [K] 슬롯 166을 25단계(31 피해), 슬롯 167을 15단계(21 피해)로 독립 상승
+        if (S.pressedLv25() == 1) {
+            T.setWeaponUpgradeLv(0, SLOT_MAIN, 25);
+            T.setWeaponUpgradeLv(0, SLOT_ALT,  15);
+            S.resetArenaVolley();
+        }
+
+        // [L] 두 OOB 업그레이드를 0단계로 초기화하고 표적 3열을 새로 배치
+        if (S.pressedReset() == 1) {
+            T.setWeaponUpgradeLv(0, SLOT_MAIN, 0);
+            T.setWeaponUpgradeLv(0, SLOT_ALT,  0);
+            S.resetArenaVolley();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0); // 매 프레임 실행 (하이퍼 트리거)
+}

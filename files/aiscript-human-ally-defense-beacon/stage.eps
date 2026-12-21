@@ -1,0 +1,970 @@
+// 시연 무대: 동맹 P2 본진과 서쪽, 동쪽 전초지 배치, J K L 장면, 저글링 투입, 키 입력, F12 추가 점검, HUD, P8 관측
+// 비컨 동작(동맹 초기화, 비컨, 리셋, 최소 방어치)은 main.eps가 tech.eps로 실행하고,
+// 여기서는 프레임마다 요청을 정하고 결과를 확인한다. 장면 분기는 동기 상태 변수로만 움직인다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438;      // 다음 CreateUnit이 쓸 CUnit 칸
+const SHARED_VIS = 0x57F1EC;     // 플레이어별 공유 시야 마스크
+const FOG_TICK = 0x51CE98;       // 안개 즉시 재계산 카운터
+const VK_ARRAY = 0x596A18;       // 로컬 키 상태 (1인 체험 키 감지 전용)
+
+const L_WORK = $L("Location 1");
+const CAM_X = 1008;
+const CAM_Y = 500;
+
+const UID_MARINE = 0;
+const UID_SCV = 7;
+const UID_SWEEP = 33;
+const UID_ZERGLING = 37;
+const UID_REVEALER = 101;
+const UID_CC = 106;
+const UID_COMSAT = 107;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+const UID_BEACON = 195;
+
+const ORDER_CAST_SCAN = 139;
+const QUEUE_EMPTY = 228;
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;         // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+
+// 평지 9 x 8 타일 지역 격자: 서쪽 전초지 576..863(중심 720), 동맹 본진 864..1151(중심 1008), 동쪽 전초지 1152..1439(중심 1296)
+const WEST_EDGE = 864;
+const EAST_EDGE = 1152;
+const PAD_WEST_X = 736;
+const PAD_EAST_X = 1280;
+const PAD_Y = 624;
+const LING_WEST_X = 736;
+const LING_EAST_X = 1280;
+const LING_Y = 624;
+
+// main.eps가 받는 요청
+const REQ_NONE = 0;
+const REQ_INIT_ALLY = 1;
+const REQ_DEFAULT_MIN = 2;
+const REQ_CLEAR = 3;
+const REQ_DEPLOY = 4;
+const REQ_REFRESH = 5;
+
+// 요청 구역 (사각형 표 번호)
+const AREA_BASE = 0;
+const AREA_WEST_PING = 1;
+const AREA_EAST_PING = 2;
+const AREA_WEST_ZONE = 3;
+const AREA_EAST_ZONE = 4;
+
+const SIDE_NONE = 0;
+const SIDE_WEST = 1;
+const SIDE_EAST = 2;
+
+// 1막 시간표 (장면 프레임)
+const ACT1_INIT_AT = 1;
+const ACT1_BEACON_AT = 4;
+const ACT1_HOLD_END = 52;
+const ACT1_WAVE_AT = 53;
+
+// F12 추가 점검 단계
+const ST_IDLE = 0;
+const ST_SETUP = 1;
+const ST_HOME = 2;
+const ST_HOLD_ARM = 3;
+const ST_HOLD = 4;
+const ST_CTRL_ARM = 5;
+const ST_CTRL_DEPLOY = 6;
+const ST_CTRL_WATCH = 7;
+const ST_CTRL_UNDO = 8;
+const ST_WEST_ARM = 9;
+const ST_WEST_WATCH = 10;
+const ST_EAST_CLEAR = 11;
+const ST_EAST_ARM = 12;
+const ST_EAST_WATCH = 13;
+const ST_END = 14;
+
+const ST_HOLD_TIME = 72;
+const ST_CTRL_TIME = 120;
+const ST_WEST_TIME = 480;
+const ST_EAST_TIME = 600;
+
+var t = 0;
+var actT = 0;
+var phase = 1;
+
+// 무대 개체
+var uCC = 0;
+var uBarracks = 0;
+var uComsat = 0;
+const squad = EUDArray(6);
+const homeX = EUDArray(6);
+const homeY = EUDArray(6);
+const lings = EUDArray(4);
+var lingN = 0;
+var waveSpawned = 0;
+const waveDX = EUDArray(3);
+const waveDY = EUDArray(3);
+const padPosX = EUDArray(3);
+const padPosY = EUDArray(3);
+
+// 요청 사각형 표
+const areaL = EUDArray(5);
+const areaT = EUDArray(5);
+const areaR = EUDArray(5);
+const areaB = EUDArray(5);
+
+// 요청 대기열
+const reqKind = EUDArray(8);
+const reqArea = EUDArray(8);
+const reqVal = EUDArray(8);
+var reqHead = 0;
+var reqTail = 0;
+var curKind = 0;
+var curArea = 0;
+var curVal = 0;
+
+// 비컨 상태
+var initRequested = 0;
+var initDone = 0;
+var litSide = 0;
+var pendingSide = 0;
+var pendingAt = 0;
+var pendingWave = 0;
+var curDefMin = 0;
+
+// 적 투입
+var waveActive = 0;
+
+// 장면 기록
+var act1HoldBad = 0;
+var act1EmptyHoldOk = 0;
+var act1WestDispatched = 0;
+var act1WestCleared = 0;
+var act2ClearOk = 0;
+var act2ResetFired = 0;
+var act2EastDispatched = 0;
+var act2EastCleared = 0;
+var act3ToggleCount = 0;
+var act3Side = 0;
+var act3ClearCount = 0;
+var ghostBuildCount = 0;
+var wasTraining = 0;
+var invEverBad = 0;
+
+// 키 표시
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+
+// F12 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stTimer = 0;
+var stMask = 0;
+var stHoldBad = 0;
+var stSawOut = 0;
+var stGhostControlSeen = 0;
+var stDefMinHigh = 0;
+var stDone = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isUnitOf(u, uid, owner) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function lookAt(x, y) {
+    boxLoc(L_WORK, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+function centerCam() {
+    lookAt(CAM_X, CAM_Y);
+}
+
+// 배열 앞 n칸 중 owner 소유 uid 생존 유닛 수 (x가 [xLo, xHi) 안인 것만)
+function countInBand(arr, n, uid, owner, xLo, xHi) {
+    const a = EUDArray.cast(arr);
+    var c = 0;
+    for (var i = 0; i < n; i++) {
+        var u = a[i];
+        if (isUnitOf(u, uid, owner) == 1) {
+            var x = wread(u + 0x28);
+            if (x >= xLo && x < xHi) c += 1;
+        }
+    }
+    return c;
+}
+
+function squadIn(xLo, xHi) {
+    return countInBand(squad, 6, UID_MARINE, P2, xLo, xHi);
+}
+
+function lingsAlive() {
+    return countInBand(lings, lingN, UID_ZERGLING, P3, 0, 65536);
+}
+
+// 생산 대기열 5칸 중 하나라도 차 있으면 1
+function isTraining(u) {
+    if (isAlive(u) == 0) return 0;
+    for (var i = 0; i < 5; i++) {
+        if (wread(u + 0x98 + i * 2) != QUEUE_EMPTY) return 1;
+    }
+    return 0;
+}
+
+// --- 구역과 좌표 ---
+
+function setArea(i, l, tp, r, b) {
+    areaL[i] = l;
+    areaT[i] = tp;
+    areaR[i] = r;
+    areaB[i] = b;
+}
+
+function padX(side) {
+    if (side == SIDE_EAST) return PAD_EAST_X;
+    return PAD_WEST_X;
+}
+
+function lingX(side) {
+    if (side == SIDE_EAST) return LING_EAST_X;
+    return LING_WEST_X;
+}
+
+function pingArea(side) {
+    if (side == SIDE_EAST) return AREA_EAST_PING;
+    return AREA_WEST_PING;
+}
+
+function zoneArea(side) {
+    if (side == SIDE_EAST) return AREA_EAST_ZONE;
+    return AREA_WEST_ZONE;
+}
+
+// --- main.eps와 주고받는 요청 ---
+
+function pushReq(kind, area, val) {
+    if (reqTail >= 8) return;
+    reqKind[reqTail] = kind;
+    reqArea[reqTail] = area;
+    reqVal[reqTail] = val;
+    reqTail += 1;
+}
+
+// 다음 요청을 꺼내고 작업 로케이션을 그 구역 사각형으로 맞춘다
+function pollAction() {
+    if (reqHead >= reqTail) {
+        reqHead = 0;
+        reqTail = 0;
+        return REQ_NONE;
+    }
+    curKind = reqKind[reqHead];
+    curArea = reqArea[reqHead];
+    curVal = reqVal[reqHead];
+    reqHead += 1;
+    setloc(L_WORK, areaL[curArea], areaT[curArea], areaR[curArea], areaB[curArea]);
+    return curKind;
+}
+
+function allyPlayer() {
+    return P2;
+}
+
+function humanPlayer() {
+    return P1;
+}
+
+function actionLoc() {
+    return L_WORK;
+}
+
+function actionValue() {
+    return curVal;
+}
+
+// 켜진 비컨 구역이 있으면 그 구역 리셋을 요청한다
+function requestClearLit() {
+    if (litSide == SIDE_NONE) return 0;
+    pushReq(REQ_CLEAR, zoneArea(litSide), 0);
+    return 1;
+}
+
+// --- 비컨 패드, 스캐너 스윕, 미니맵 핑 ---
+
+function spawnPad(side) {
+    const x = padX(side);
+    const u = spawnPtr(UID_BEACON, P1, x, PAD_Y);
+    padPosX[side] = x;
+    padPosY[side] = PAD_Y;
+    if (u != 0) {
+        padPosX[side] = wread(u + 0x28);
+        padPosY[side] = wread(u + 0x2A);
+    }
+    boxLoc(L_WORK, padPosX[side], padPosY[side], 24);
+    GiveUnits(1, UID_BEACON, P1, L_WORK, P12);
+}
+
+// 켜진 비컨은 P1 색, 꺼진 비컨은 중립
+function setPadLit(side, on) {
+    boxLoc(L_WORK, padPosX[side], padPosY[side], 24);
+    if (on == 1) {
+        GiveUnits(1, UID_BEACON, P12, L_WORK, P1);
+    } else {
+        GiveUnits(1, UID_BEACON, P1, L_WORK, P12);
+    }
+}
+
+// 화면 밖 P1 컴샛이 비컨 위치에 스캐너 스윕을 쏘고 미니맵에 핑을 찍는다
+function pingSide(side) {
+    const x = padX(side);
+    RemoveUnit(UID_SWEEP, P1);
+    if (isUnitOf(uComsat, UID_COMSAT, P1) == 1) {
+        wwrite(uComsat + 0xA2, 200 * 256);
+        wwrite(uComsat + 0x58, x);
+        wwrite(uComsat + 0x5A, PAD_Y);
+        bwrite(uComsat + 0x4E, 0);
+        bwrite(uComsat + 0x4D, ORDER_CAST_SCAN);
+    }
+    boxLoc(L_WORK, x, PAD_Y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    MinimapPing(L_WORK);
+    setcurpl(cp);
+}
+
+function onActionDone(kind, ok) {
+    var side = SIDE_WEST;
+    if (ok == 0) return;
+    if (kind == REQ_INIT_ALLY) {
+        initDone = 1;
+    } else if (kind == REQ_DEFAULT_MIN) {
+        curDefMin = curVal;
+    } else if (kind == REQ_CLEAR) {
+        if (curArea == AREA_EAST_ZONE) side = SIDE_EAST;
+        setPadLit(side, 0);
+        if (litSide == side) litSide = SIDE_NONE;
+        if (phase == 2) act2ClearOk = 1;
+    } else if (kind == REQ_DEPLOY) {
+        if (curArea == AREA_EAST_PING) side = SIDE_EAST;
+        litSide = side;
+        setPadLit(side, 1);
+        pingSide(side);
+        if (stressOn == 0) {
+            if (phase == 2 && side == SIDE_EAST && act2ClearOk == 1) act2ResetFired = 1;
+            if (phase == 3) {
+                act3ToggleCount += 1;
+                act3Side = side;
+            }
+        }
+    }
+}
+
+// --- 분대와 저글링 ---
+
+function spawnSquadAt(i) {
+    squad[i] = spawnPtr(UID_MARINE, P2, homeX[i], homeY[i]);
+}
+
+// 첫 배치 때 실제 생성 좌표를 원위치로 저장한다 (같은 칸 재생성 시 기존 경비 슬롯에 다시 붙음)
+function spawnSquadFirst() {
+    for (var i = 0; i < 6; i++) {
+        spawnSquadAt(i);
+        var u = squad[i];
+        if (u != 0) {
+            homeX[i] = wread(u + 0x28);
+            homeY[i] = wread(u + 0x2A);
+        }
+    }
+}
+
+function resetSquadHome() {
+    RemoveUnit(UID_MARINE, P2);
+    for (var i = 0; i < 6; i++) {
+        spawnSquadAt(i);
+    }
+    dwwrite(FOG_TICK, 1);
+}
+
+// 죽은 칸만 원위치에 다시 만들고 전원 체력을 채운다
+function refillSquad() {
+    for (var i = 0; i < 6; i++) {
+        if (isUnitOf(squad[i], UID_MARINE, P2) == 0) spawnSquadAt(i);
+    }
+    ModifyUnitHitPoints(All, UID_MARINE, P2, $L("Anywhere"), 100);
+}
+
+// 기준점에서 오프셋 표를 따라 저글링 n기를 깐다 (동쪽은 x 오프셋을 좌우 반전)
+function spawnWaveAt(dxArr, dyArr, n, cx, cy, side) {
+    const dx = EUDArray.cast(dxArr);
+    const dy = EUDArray.cast(dyArr);
+    waveSpawned = 0;
+    for (var i = 0; i < n; i++) {
+        var x = cx - dx[i];
+        if (side == SIDE_EAST) x = cx + dx[i];
+        var u = spawnPtr(UID_ZERGLING, P3, x, cy - dy[i]);
+        lings[i] = u;
+        if (u != 0) {
+            // 전초지 안쪽에 자리를 지키게 두어 동맹 분대가 실제로 구역 경계 안까지 진입해 교전하게 한다
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, 107);
+            waveSpawned += 1;
+        }
+    }
+    lingN = n;
+}
+
+function spawnWave(side, n) {
+    RemoveUnit(UID_ZERGLING, P3);
+    spawnWaveAt(waveDX, waveDY, n, lingX(side), LING_Y, side);
+    waveActive = 1;
+    dwwrite(FOG_TICK, 1);
+}
+
+function clearWaves() {
+    RemoveUnit(UID_ZERGLING, P3);
+    waveActive = 0;
+    lingN = 0;
+    waveSpawned = 0;
+}
+
+function waveDone() {
+    if (waveSpawned == 0) return 0;
+    if (lingsAlive() != 0) return 0;
+    return 1;
+}
+
+// --- 장면 진행 ---
+
+function startAct1() {
+    phase = 1;
+    actT = 0;
+    clearWaves();
+    requestClearLit();
+    resetSquadHome();
+    SetResources(P2, SetTo, 5000, Ore);
+    act1HoldBad = 0;
+    act1EmptyHoldOk = 0;
+    act1WestDispatched = 0;
+    act1WestCleared = 0;
+    centerCam();
+}
+
+function startAct2() {
+    phase = 2;
+    actT = 0;
+    clearWaves();
+    SetResources(P2, SetTo, 0, Ore);
+    refillSquad();
+    act2ClearOk = 1;
+    if (requestClearLit() == 1) act2ClearOk = 0;
+    act2ResetFired = 0;
+    act2EastDispatched = 0;
+    act2EastCleared = 0;
+    pendingSide = SIDE_EAST;
+    pendingAt = 1;
+    pendingWave = 3;
+    centerCam();
+}
+
+function toggleAct3() {
+    if (phase != 3) {
+        phase = 3;
+        actT = 0;
+        act3ToggleCount = 0;
+        act3Side = 0;
+        act3ClearCount = 0;
+        centerCam();
+    }
+    clearWaves();
+    SetResources(P2, SetTo, 0, Ore);
+    refillSquad();
+    var next = SIDE_WEST;
+    if (litSide == SIDE_WEST) next = SIDE_EAST;
+    requestClearLit();
+    pendingSide = next;
+    pendingAt = actT + 1;
+    pendingWave = 2;
+}
+
+// 리셋 다음 프레임에 새 비컨과 저글링을 보낸다
+function tickPending() {
+    if (pendingSide == SIDE_NONE) return;
+    if (actT < pendingAt) return;
+    pushReq(REQ_DEPLOY, pingArea(pendingSide), 0);
+    spawnWave(pendingSide, pendingWave);
+    pendingSide = SIDE_NONE;
+}
+
+function tickAct1() {
+    if (actT == ACT1_INIT_AT && initRequested == 0) {
+        pushReq(REQ_INIT_ALLY, AREA_BASE, 0);
+        initRequested = 1;
+    }
+    if (actT == ACT1_BEACON_AT) {
+        pushReq(REQ_DEPLOY, AREA_WEST_PING, 0);
+    }
+    if (actT > ACT1_BEACON_AT && actT <= ACT1_HOLD_END) {
+        // 적 0기 빈 비컨: 분대 6기 본진 대기, 배럭 생산 0
+        if (squadIn(WEST_EDGE, EAST_EDGE) != 6) act1HoldBad = 1;
+        if (isTraining(uBarracks) == 1) act1HoldBad = 1;
+        if (actT == ACT1_HOLD_END && act1HoldBad == 0 && litSide == SIDE_WEST) act1EmptyHoldOk = 1;
+    }
+    if (actT == ACT1_WAVE_AT) {
+        // 경비 보충 훈련이 병력 수를 흐리지 않게 자원을 비우고 서쪽에 저글링 3기
+        SetResources(P2, SetTo, 0, Ore);
+        spawnWave(SIDE_WEST, 3);
+    }
+}
+
+function tickWave() {
+    if (waveActive == 0) return;
+    var west = squadIn(0, WEST_EDGE);
+    var east = squadIn(EAST_EDGE, 65536);
+    if (phase == 1 && west > act1WestDispatched) act1WestDispatched = west;
+    if (phase == 2 && east > act2EastDispatched) act2EastDispatched = east;
+    if (waveDone() == 1) {
+        waveActive = 0;
+        if (phase == 1) act1WestCleared = 1;
+        if (phase == 2) act2EastCleared = 1;
+        if (phase == 3) act3ClearCount += 1;
+    }
+}
+
+// 빈 비컨 구간 밖에서도 배럭 생산이 새로 시작되면 센다 (F12 점검 중 제외)
+function tickGhostWatch() {
+    var now = isTraining(uBarracks);
+    if (now == 1 && wasTraining == 0 && stressOn == 0) ghostBuildCount += 1;
+    wasTraining = now;
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    var down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) res = 1;
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function stopStress() {
+    if (stressOn == 0) return;
+    stressOn = 0;
+    stStage = ST_IDLE;
+    SetDeaths(P8, SetTo, 0, 219);
+    if (stDefMinHigh == 1) {
+        pushReq(REQ_DEFAULT_MIN, AREA_BASE, 0);
+        stDefMinHigh = 0;
+    }
+    SetResources(P2, SetTo, 0, Ore);
+}
+
+function pollStressKey() {
+    var f12 = keyPressed(3, KEY_STRESS);
+    if (f12 == 0) return;
+    if (initDone == 0 || stressOn == 1) return;
+    SetDeaths(P8, SetTo, 1, 219);
+    stressOn = 1;
+    phase = 0;
+    pendingSide = SIDE_NONE;
+    stStage = ST_SETUP;
+    stTimer = 0;
+    stMask = 0;
+    stHoldBad = 0;
+    stSawOut = 0;
+    stGhostControlSeen = 0;
+    stDone = 0;
+}
+
+function pollKeys() {
+    var kJ = keyPressed(0, KEY_J);
+    var kK = keyPressed(1, KEY_K);
+    var kL = keyPressed(2, KEY_L);
+    if (initDone == 0) return;
+    if (pendingSide != SIDE_NONE) return;
+    if (kJ == 1) {
+        stopStress();
+        startAct1();
+        flashKey(0);
+    } else if (kK == 1) {
+        stopStress();
+        startAct2();
+        flashKey(1);
+    } else if (kL == 1) {
+        stopStress();
+        toggleAct3();
+        flashKey(2);
+    }
+}
+
+// --- F12 추가 점검 ---
+
+// 비트 1: 8 이상 플레이어 거부 6종, 비트 2: 인간 슬롯, PB3F 원복, 경과 시간 게이트
+function stressGuards() {
+    var g = 1;
+    boxLoc(L_WORK, PAD_WEST_X, PAD_Y, 64);
+    if (T.initAllyAi(8, L_WORK) != 0) g = 0;
+    if (T.setDefaultMin(11, 0) != 0) g = 0;
+    if (T.deployBeacon(8, L_WORK) != 0) g = 0;
+    if (T.deployBeacon(11, L_WORK) != 0) g = 0;
+    if (T.clearBeacon(8, P1, L_WORK) != 0) g = 0;
+    if (T.clearBeacon(P2, 11, L_WORK) != 0) g = 0;
+    if (T.refreshBeacon(8) != 0) g = 0;
+    if (g == 1) stMask |= 1;
+    if (T.isHumanSlot(P1) == 1 && T.isPb3fRestored() == 1 && dwread(T.ELAPSED_TIME) >= 10) stMask |= 2;
+}
+
+function invariantsOk() {
+    if (initDone == 1 && invEverBad == 0) return 1;
+    return 0;
+}
+
+function tickStress() {
+    if (stStage == ST_SETUP) {
+        clearWaves();
+        requestClearLit();
+        stressGuards();
+        stStage = ST_HOME;
+    } else if (stStage == ST_HOME) {
+        // 원위치 재생성으로 경비 슬롯 6칸을 채운 뒤 자원 5000, 최소 방어치 0
+        resetSquadHome();
+        SetResources(P2, SetTo, 5000, Ore);
+        pushReq(REQ_DEFAULT_MIN, AREA_BASE, 0);
+        stStage = ST_HOLD_ARM;
+    } else if (stStage == ST_HOLD_ARM) {
+        pushReq(REQ_DEPLOY, AREA_WEST_PING, 0);
+        stHoldBad = 0;
+        stTimer = 0;
+        stStage = ST_HOLD;
+    } else if (stStage == ST_HOLD) {
+        // 비트 4: 빈 서쪽 비컨 72프레임 동안 출격 0기, 배럭 생산 0
+        stTimer += 1;
+        if (squadIn(WEST_EDGE, EAST_EDGE) != 6) stHoldBad = 1;
+        if (isTraining(uBarracks) == 1) stHoldBad = 1;
+        if (stTimer >= ST_HOLD_TIME) {
+            if (stHoldBad == 0 && litSide == SIDE_WEST && curDefMin == 0) stMask |= 4;
+            stStage = ST_CTRL_ARM;
+        }
+    } else if (stStage == ST_CTRL_ARM) {
+        // 음성 대조: 최소 방어치 100으로 같은 빈 비컨을 다음 프레임에 다시 켠다
+        requestClearLit();
+        pushReq(REQ_DEFAULT_MIN, AREA_BASE, 100);
+        stDefMinHigh = 1;
+        stStage = ST_CTRL_DEPLOY;
+    } else if (stStage == ST_CTRL_DEPLOY) {
+        pushReq(REQ_DEPLOY, AREA_WEST_PING, 0);
+        stTimer = 0;
+        stStage = ST_CTRL_WATCH;
+    } else if (stStage == ST_CTRL_WATCH) {
+        // 비트 8: 분대 전원 본진 대기 중 배럭이 유령 방어 생산을 시작해야 한다
+        stTimer += 1;
+        if (isTraining(uBarracks) == 1 && squadIn(WEST_EDGE, EAST_EDGE) == 6 && curDefMin == 100) {
+            stGhostControlSeen = 1;
+            stMask |= 8;
+            stStage = ST_CTRL_UNDO;
+        } else if (stTimer >= ST_CTRL_TIME) {
+            stStage = ST_CTRL_UNDO;
+        }
+    } else if (stStage == ST_CTRL_UNDO) {
+        requestClearLit();
+        pushReq(REQ_DEFAULT_MIN, AREA_BASE, 0);
+        stDefMinHigh = 0;
+        SetResources(P2, SetTo, 0, Ore);
+        stStage = ST_WEST_ARM;
+    } else if (stStage == ST_WEST_ARM) {
+        pushReq(REQ_DEPLOY, AREA_WEST_PING, 0);
+        spawnWave(SIDE_WEST, 2);
+        stSawOut = 0;
+        stTimer = 0;
+        stStage = ST_WEST_WATCH;
+    } else if (stStage == ST_WEST_WATCH) {
+        // 비트 16: 서쪽 출격과 격퇴
+        stTimer += 1;
+        if (squadIn(0, WEST_EDGE) >= 1) stSawOut = 1;
+        if (waveDone() == 1) {
+            if (stSawOut == 1) stMask |= 16;
+            stStage = ST_EAST_CLEAR;
+        } else if (stTimer >= ST_WEST_TIME) {
+            stStage = ST_EAST_CLEAR;
+        }
+    } else if (stStage == ST_EAST_CLEAR) {
+        clearWaves();
+        requestClearLit();
+        stStage = ST_EAST_ARM;
+    } else if (stStage == ST_EAST_ARM) {
+        pushReq(REQ_DEPLOY, AREA_EAST_PING, 0);
+        spawnWave(SIDE_EAST, 2);
+        stSawOut = 0;
+        stTimer = 0;
+        stStage = ST_EAST_WATCH;
+    } else if (stStage == ST_EAST_WATCH) {
+        // 비트 32: 서쪽 리셋 다음 프레임 동쪽 비컨, 동쪽 횡단 출격과 격퇴
+        stTimer += 1;
+        if (squadIn(EAST_EDGE, 65536) >= 1) stSawOut = 1;
+        if (waveDone() == 1) {
+            if (stSawOut == 1) stMask |= 32;
+            stStage = ST_END;
+        } else if (stTimer >= ST_EAST_TIME) {
+            stStage = ST_END;
+        }
+    } else if (stStage == ST_END) {
+        stDone = 2;
+        if (stMask == 63 && stGhostControlSeen == 1 && invariantsOk() == 1) stDone = 1;
+        stStage = ST_IDLE;
+    }
+}
+
+// --- 프레임 진행 ---
+
+function stepFrame() {
+    t += 1;
+    actT += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    // 타운이 뽑는 일꾼은 무대에서 지운다 (배럭 생산만 관측)
+    RemoveUnit(UID_SCV, P2);
+    if (stressOn == 1) {
+        tickStress();
+    } else {
+        tickPending();
+        if (phase == 1) tickAct1();
+        tickWave();
+    }
+    if (litSide != SIDE_NONE && pendingSide == SIDE_NONE && reqHead == reqTail && (t & 15) == 0) {
+        pushReq(REQ_REFRESH, AREA_BASE, 0);
+    }
+    tickGhostWatch();
+    pollKeys();
+    pollStressKey();
+}
+
+// --- 무대 ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P4);
+    RemoveUnit("(any unit)", P5);
+    RemoveUnit("(any unit)", P6);
+    RemoveUnit("(any unit)", P7);
+    RemoveUnit("(any unit)", P8);
+    RemoveUnit("(any unit)", P12);
+
+    // 요청 구역: 동맹 본진 집결지(Col 3, Row 2: 864..1151), 서쪽(Col 2: 576..863), 동쪽(Col 4: 1152..1439)
+    setArea(AREA_BASE, 864, 480, 1151, 704);
+    setArea(AREA_WEST_PING, 656, 512, 784, 640);
+    setArea(AREA_EAST_PING, 1232, 512, 1360, 640);
+    setArea(AREA_WEST_ZONE, 576, 480, 863, 704);
+    setArea(AREA_EAST_ZONE, 1152, 480, 1439, 704);
+
+    // 저글링 오프셋 (비컨 중심 (720/1296, 576) 바로 둘레, 본진 최단 마린과 256px > 224px 시야 밖)
+    waveDX[0] = 0;
+    waveDY[0] = 20;
+    waveDX[1] = 16;
+    waveDY[1] = -16;
+    waveDX[2] = 0;
+    waveDY[2] = -24;
+
+    // 동맹 마린 6기 원위치 (본진 Col 3, Row 2 집결지 중심 1008, 3 x 2 격자, 32px 간격)
+    homeX[0] = 976;
+    homeY[0] = 608;
+    homeX[1] = 1008;
+    homeY[1] = 608;
+    homeX[2] = 1040;
+    homeY[2] = 608;
+    homeX[3] = 976;
+    homeY[3] = 640;
+    homeX[4] = 1008;
+    homeY[4] = 640;
+    homeX[5] = 1040;
+    homeY[5] = 640;
+
+    // 공유 시야: P1과 P2가 P1, P2, P3 시야를 함께 본다
+    dwwrite(SHARED_VIS + 0, 7);
+    dwwrite(SHARED_VIS + 4, 7);
+
+    // P1과 P2는 양방향 동맹, P3는 양쪽과 적
+    var cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+
+    // 화면 밖 무적 앵커 (패배 방지, P2 보급)
+    spawnPtr(UID_DEPOT, P1, 176, 160);
+    spawnPtr(UID_DEPOT, P2, 272, 160);
+    spawnPtr(UID_DEPOT, P2, 368, 160);
+    spawnPtr(UID_DEPOT, P3, 464, 160);
+    setloc(L_WORK, 96, 96, 544, 224);
+    SetInvincibility(Enable, UID_DEPOT, P1, L_WORK);
+    SetInvincibility(Enable, UID_DEPOT, P2, L_WORK);
+    SetInvincibility(Enable, UID_DEPOT, P3, L_WORK);
+
+    // 비컨 점등 때 스캐너 스윕을 쏠 화면 밖 무적 P1 컴샛
+    uComsat = spawnPtr(UID_COMSAT, P1, 160, 288);
+    boxLoc(L_WORK, 160, 288, 48);
+    SetInvincibility(Enable, UID_COMSAT, P1, L_WORK);
+
+    // 동맹 P2 본진 건물: Col 3, Row 1 (y 336..431) — 서/동 전초지(Col 2/4, Row 2)와 비인접이라 이동 중 병력 부족 시 상태 0 파기 대신 집결 출격으로 넘긴다
+    uCC = spawnPtr(UID_CC, P2, 944, 384);
+    uBarracks = spawnPtr(UID_BARRACKS, P2, 1072, 384);
+    spawnSquadFirst();
+    SetResources(P2, SetTo, 5000, Ore);
+
+    // 서쪽, 동쪽 전초지 비컨 패드 (꺼진 상태는 중립)
+    spawnPad(SIDE_WEST);
+    spawnPad(SIDE_EAST);
+
+    // 전장 시야
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    dwwrite(FOG_TICK, 1);
+
+    SetDeaths(P8, SetTo, 0, 219);
+    phase = 1;
+    actT = 0;
+    centerCam();
+}
+
+// --- 관측과 HUD ---
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    if (initDone == 1) {
+        if (T.isHumanSlot(P1) == 0) invEverBad = 1;
+        if (T.isPb3fRestored() == 0) invEverBad = 1;
+        if (dwread(T.ELAPSED_TIME) < 10) invEverBad = 1;
+    }
+    var readyNow = 0;
+    if (T.isReady() == 1 && initDone == 1 && dwread(T.ELAPSED_TIME) >= 10) {
+        if (isUnitOf(uCC, UID_CC, P2) == 1 && isUnitOf(uBarracks, UID_BARRACKS, P2) == 1) readyNow = 1;
+    }
+    var invOk = invariantsOk();
+    var p2Alive = squadIn(0, 65536);
+    var p3Alive = lingsAlive();
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, readyNow, 201);
+    SetDeaths(P8, SetTo, phase, 202);
+    SetDeaths(P8, SetTo, invOk, 203);
+    SetDeaths(P8, SetTo, act1EmptyHoldOk, 204);
+    SetDeaths(P8, SetTo, act1WestDispatched, 205);
+    SetDeaths(P8, SetTo, act1WestCleared, 206);
+    SetDeaths(P8, SetTo, act2ResetFired, 207);
+    SetDeaths(P8, SetTo, act2EastDispatched, 208);
+    SetDeaths(P8, SetTo, act2EastCleared, 209);
+    SetDeaths(P8, SetTo, act3ToggleCount, 210);
+    SetDeaths(P8, SetTo, act3Side, 211);
+    SetDeaths(P8, SetTo, act3ClearCount, 212);
+    SetDeaths(P8, SetTo, p2Alive, 213);
+    SetDeaths(P8, SetTo, p3Alive, 214);
+    SetDeaths(P8, SetTo, ghostBuildCount, 215);
+    SetDeaths(P8, SetTo, stMask, 216);
+    SetDeaths(P8, SetTo, stGhostControlSeen, 217);
+    SetDeaths(P8, SetTo, stDone, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Restart   \x04[K] Move Beacon East   [L] Ping West or East");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Restart   \x07[K] Move Beacon East   \x04[L] Ping West or East");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Restart   [K] Move Beacon East   \x07[L] Ping West or East");
+    } else {
+        printAt(10, "\x04[J] Restart   [K] Move Beacon East   [L] Ping West or East");
+    }
+}
+
+function drawAct1() {
+    printAt(8, "\x03[1/3 Ally Defense Beacon] \x04Human P1 marks the west outpost for allied AI P2");
+    if (actT < ACT1_WAVE_AT && litSide != SIDE_WEST) {
+        printAt(9, "\x04Allied AI starting   \x07Minimum defense 0 before town");
+    } else if (actT < ACT1_WAVE_AT) {
+        printAt(9, "\x04West beacon on, no enemy   \x07Squad holds at base   \x04Barracks idle");
+    } else if (waveActive == 1) {
+        printAt(9, "\x04Zerglings at the west beacon   \x07Allied squad out {}/6", act1WestDispatched);
+    } else {
+        printAt(9, "\x04West cleared   \x07Squad stays there as reserve   \x04Press [K]");
+    }
+}
+
+function drawAct2() {
+    printAt(8, "\x03[2/3 Move Beacon] \x04West zone reset, east beacon on the next frame");
+    if (waveActive == 1) {
+        printAt(9, "\x04Zerglings at the east beacon   \x07Reserve crossing east {}/6", act2EastDispatched);
+    } else if (act2EastCleared == 1) {
+        printAt(9, "\x04East cleared   \x07Squad stays there as reserve   \x04Press [L]");
+    } else {
+        printAt(9, "\x04Resetting the west zone");
+    }
+}
+
+function drawAct3() {
+    printAt(8, "\x03[3/3 Ping Defense] \x04Each [L] moves the beacon to the other side");
+    if (act3Side == SIDE_WEST) {
+        printAt(9, "\x04Beacon \x07West   \x04Pings \x07{}   \x04Holds \x07{}", act3ToggleCount, act3ClearCount);
+    } else if (act3Side == SIDE_EAST) {
+        printAt(9, "\x04Beacon \x07East   \x04Pings \x07{}   \x04Holds \x07{}", act3ToggleCount, act3ClearCount);
+    } else {
+        printAt(9, "\x04Switching the beacon");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 1) {
+            drawAct1();
+        } else if (phase == 2) {
+            drawAct2();
+        } else if (phase == 3) {
+            drawAct3();
+        }
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

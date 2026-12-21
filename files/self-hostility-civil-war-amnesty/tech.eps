@@ -1,0 +1,57 @@
+// self-hostility-civil-war-amnesty: 자기 동맹 대각선으로 진영 내전을 열고 0-루프 일괄 사면으로 끝내는 기법
+// 3대 안전 가드: 인간 슬롯(P1..P8) 전용, F11 덮어쓰기 매 프레임 재잠금, 사면 시 CurrentPlayer와 Enemy 인자 고정
+
+const ALLIANCE_MATRIX = 0x58D634;   // 12x12 동맹 행렬 (플레이어당 12칸, 칸당 1바이트)
+const PLAYER_TYPE     = 0x57EEE8;   // 플레이어 정보표 슬롯 종류 (36바이트 간격, 2는 인간)
+
+// 가드 3: 인간 플레이어 P1..P8 슬롯만 허용 (AI 슬롯과 범위 밖 슬롯 거부)
+function isHumanSlot(p) {
+    if (p >= 8) return 0;
+    if (bread(PLAYER_TYPE + p * 36) != 2) return 0;
+    return 1;
+}
+
+// 플레이어 p의 자기 동맹 대각선 칸 주소
+function selfAllianceAddr(p) {
+    return ALLIANCE_MATRIX + p * 12 + p;
+}
+
+// 플레이어 p가 진영 내전 상태인지 (자기 동맹 대각선이 0이면 1)
+function isCivilWarActive(p) {
+    if (isHumanSlot(p) == 0) return 0;
+    if (bread(selfAllianceAddr(p)) == 0) return 1;
+    return 0;
+}
+
+// 진영 내전 발동: 자기 동맹 대각선을 0으로 써서 소유권과 초록 선택원은 유지한 채 동족 교전을 연다
+function enableCivilWar(p) {
+    if (isHumanSlot(p) == 0) return 0;
+    bwrite(selfAllianceAddr(p), 0);
+    return 1;
+}
+
+// 가드 2: 내전 활성 중 F11 동맹 패킷이 대각선을 1로 덮어쓰지 못하도록 매 프레임 0으로 재잠금한다
+function keepCivilWarClamp(p) {
+    if (isHumanSlot(p) == 0) return 0;
+    bwrite(selfAllianceAddr(p), 0);
+    return 1;
+}
+
+// 대조용 단독 복원: 자기 동맹 대각선만 1로 되돌린다 (이미 락온된 표적은 잔류 사격을 계속한다)
+function restoreSelfAllianceOnly(p) {
+    if (isHumanSlot(p) == 0) return 0;
+    bwrite(selfAllianceAddr(p), 1);
+    return 1;
+}
+
+// 가드 1: 자기 동맹 대각선을 1로 복원한 뒤 CurrentPlayer와 Enemy 인자로 표준 동맹 액션을 1회 호출한다
+// 타 플레이어 동맹 칸을 한 바이트도 건드리지 않으면서 포탑 보조유닛과 벙커 마린까지 전군 락온을 즉시 해제한다
+function endCivilWarWithAmnesty(p) {
+    if (isHumanSlot(p) == 0) return 0;
+    bwrite(selfAllianceAddr(p), 1);
+    const cp = getcurpl();
+    setcurpl(p);
+    SetAllianceStatus(CurrentPlayer, Enemy);
+    setcurpl(cp);
+    return 1;
+}

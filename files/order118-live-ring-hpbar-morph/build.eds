@@ -1,0 +1,8 @@
+[main]
+input: order118-live-ring-hpbar-morph-base.scx
+output: order118-live-ring-hpbar-morph.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

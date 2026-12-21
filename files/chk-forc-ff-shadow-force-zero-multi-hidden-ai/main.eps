@@ -1,0 +1,33 @@
+// chk-forc-ff-shadow-force-zero-multi-hidden-ai: 0-EUD CHK FORC=0xFF 다중 숨김 AI 3막 시연 흐름
+// 무대 배치, 막 전환, 관전자 겸용 HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    T.initShadowAiAlliances();
+    S.recordPostAlliance();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 2 전반: 표준 Force1 트리거 발동 (Shadow Force 0 숨김 AI 0% 반응, 인간 Force 1만 반응)
+    if (S.wantsAct2Force1() == 1) {
+        T.applyForce1Test(S.act2OrderLoc());
+        S.onAct2Force1Done();
+    }
+
+    // 막 2 후반: 표준 Foes 트리거 발동 (적대 숨김 AI 전 세력 일괄 제어)
+    if (S.wantsAct2Foes() == 1) {
+        T.applyFoesAndSlotTest(S.act2OrderLoc());
+        S.onAct2FoesDone();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

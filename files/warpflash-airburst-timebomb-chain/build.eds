@@ -1,0 +1,8 @@
+[main]
+input: warpflash-airburst-timebomb-chain-base.scx
+output: warpflash-airburst-timebomb-chain.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

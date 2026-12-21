@@ -1,0 +1,147 @@
+// orders8-native-modeswitch-shift-queue 공용 라이브러리
+// 런타임 트리거, 버튼 배열, 유닛 표 수정 없이 orders.dat[8]과 orders.dat[16]만으로
+// 비표적 모드전환(시즈, 언시즈, 버로우)과 마인 및 바닐라 마법의 네이티브 Shift 예약을 해금한다.
+
+// 전역 오더 표 논리 주소 (각 189개)
+const ORDERS_QUEUEABLE = 0x665700; // orders.dat[8]  예약 가능 플래그 (1B x 189)
+const ORDERS_HIGHLIGHT = 0x664EC0; // orders.dat[16] 강조 아이콘 번호 (2B x 189)
+
+// 8건 큐 상한(CUnit+0x84 카운터) 활성화를 위한 기본 유효 아이콘 번호
+const GUARD_ICON_ID = 230;
+
+// 핵심 대상 오더 번호
+const ORDER_MOVE           = 6;
+const ORDER_SIEGE_MODE     = 98;
+const ORDER_TANK_MODE      = 99;
+const ORDER_WATCH_TARGET   = 100;
+const ORDER_BUNKER_UNLOAD  = 111; // 벙커 전용 (항상 제외)
+const ORDER_YAMATO         = 113;
+const ORDER_LOCKDOWN       = 115;
+const ORDER_BURROW         = 116;
+const ORDER_BURROWED       = 117;
+const ORDER_DARK_SWARM     = 119;
+const ORDER_EMP            = 122;
+const ORDER_PLACE_MINE     = 132;
+const ORDER_RECALL         = 137;
+const ORDER_DEF_MATRIX     = 141;
+const ORDER_PSI_STORM      = 142;
+const ORDER_IRRADIATE      = 143;
+const ORDER_PLAGUE         = 144;
+const ORDER_ENSNARE        = 146;
+const ORDER_STASIS         = 147;
+const ORDER_HALLUCINATION  = 148;
+const ORDER_RESTORATION    = 180;
+const ORDER_DISRUPTION_WEB = 181;
+const ORDER_MIND_CONTROL   = 182;
+const ORDER_DARK_ARCHON    = 183;
+const ORDER_FEEDBACK       = 184;
+const ORDER_OPTICAL_FLARE  = 185;
+const ORDER_MAELSTROM      = 186;
+
+// 원본 백업 저장소
+const bkQueueable = EUDArray(189);
+const bkHighlight = EUDArray(189);
+var originalsSaved = 0;
+var shiftQueueActive = 0;
+
+// 시작 시 orders.dat[8]과 orders.dat[16] 189개 원본을 1회 백업한다
+function saveOriginals() {
+    if (originalsSaved == 1) return 1;
+    for (var i = 0; i < 189; i++) {
+        bkQueueable[i] = bread(ORDERS_QUEUEABLE + i);
+        bkHighlight[i] = wread(ORDERS_HIGHLIGHT + i * 2);
+    }
+    originalsSaved = 1;
+    return 1;
+}
+
+// 단일 오더에 네이티브 Shift 예약과 8건 상한 아이콘 가드를 적용한다 (오더 111 제외)
+function enableOrderShiftQueue(ord, guardIcon) {
+    if (ord >= 189 || ord == ORDER_BUNKER_UNLOAD) return 0;
+    if (originalsSaved == 0) saveOriginals();
+    bwrite(ORDERS_QUEUEABLE + ord, 1);
+    if (wread(ORDERS_HIGHLIGHT + ord * 2) == 0xFFFF && guardIcon != 0xFFFF) {
+        wwrite(ORDERS_HIGHLIGHT + ord * 2, guardIcon);
+    }
+    return 1;
+}
+
+// 3대 모드전환(98, 99, 116)과 스파이더 마인(132) 및 바닐라 마법 일괄 해금
+function enableNativeShiftQueue() {
+    if (originalsSaved == 0) saveOriginals();
+
+    // 비표적 모드전환 3종 (원판 orders.dat[16]이 이미 비-0xFFFF: 245, 246, 259)
+    enableOrderShiftQueue(ORDER_SIEGE_MODE, GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_TANK_MODE,  GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_BURROW,     GUARD_ICON_ID);
+
+    // 스파이더 마인 및 바닐라 마법 확장 (원판 0xFFFF 항목은 자동으로 230 기록해 8건 상한 강제)
+    enableOrderShiftQueue(ORDER_PLACE_MINE,     GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_PSI_STORM,      GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_DEF_MATRIX,     GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_IRRADIATE,      GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_EMP,            GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_STASIS,         GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_PLAGUE,         GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_DARK_SWARM,     GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_ENSNARE,        GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_YAMATO,         GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_LOCKDOWN,       GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_HALLUCINATION,  GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_RECALL,         GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_RESTORATION,    GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_DISRUPTION_WEB, GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_MIND_CONTROL,   GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_DARK_ARCHON,    GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_FEEDBACK,       GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_OPTICAL_FLARE,  GUARD_ICON_ID);
+    enableOrderShiftQueue(ORDER_MAELSTROM,      GUARD_ICON_ID);
+
+    shiftQueueActive = 1;
+    return 1;
+}
+
+// orders.dat[8]과 orders.dat[16] 전체 189개 항목을 원본으로 복원한다
+function disableNativeShiftQueue() {
+    if (originalsSaved == 0) return 0;
+    for (var i = 0; i < 189; i++) {
+        bwrite(ORDERS_QUEUEABLE + i, bkQueueable[i]);
+        wwrite(ORDERS_HIGHLIGHT + i * 2, bkHighlight[i]);
+    }
+    shiftQueueActive = 0;
+    return 1;
+}
+
+// 모든 189개 항목이 백업된 원본 값과 완전히 일치하는지 검증한다
+function isOriginalsRestored() {
+    if (originalsSaved == 0) return 0;
+    for (var i = 0; i < 189; i++) {
+        if (bread(ORDERS_QUEUEABLE + i) != bkQueueable[i]) return 0;
+        if (wread(ORDERS_HIGHLIGHT + i * 2) != bkHighlight[i]) return 0;
+    }
+    return 1;
+}
+
+// 개별 오더의 예약 플래그/강조 아이콘 직접 설정 (대조 검증용)
+function setOrderQueueable(ord, val) {
+    if (ord >= 189 || ord == ORDER_BUNKER_UNLOAD || val > 1) return 0;
+    bwrite(ORDERS_QUEUEABLE + ord, val);
+    return 1;
+}
+
+function setOrderHighlight(ord, iconId) {
+    if (ord >= 189 || ord == ORDER_BUNKER_UNLOAD) return 0;
+    wwrite(ORDERS_HIGHLIGHT + ord * 2, iconId);
+    return 1;
+}
+
+// 안전 불변식: 벙커 오더 111 미수정 및 활성 상태에서 마인/스톰 8건 상한 아이콘 유지
+function isGuardIntact() {
+    if (originalsSaved == 0) return 0;
+    if (bread(ORDERS_QUEUEABLE + ORDER_BUNKER_UNLOAD) != bkQueueable[ORDER_BUNKER_UNLOAD]) return 0;
+    if (shiftQueueActive == 1) {
+        if (wread(ORDERS_HIGHLIGHT + ORDER_PLACE_MINE * 2) == 0xFFFF) return 0;
+        if (wread(ORDERS_HIGHLIGHT + ORDER_PSI_STORM * 2) == 0xFFFF) return 0;
+    }
+    return 1;
+}

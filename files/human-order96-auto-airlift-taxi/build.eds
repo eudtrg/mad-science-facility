@@ -1,0 +1,8 @@
+[main]
+input: human-order96-auto-airlift-taxi-base.scx
+output: human-order96-auto-airlift-taxi.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

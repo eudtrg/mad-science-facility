@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-19","table":"orders","index":19,"name":"Attack (Building)","does":"방어 건물이 대상을 공격함. 행동 불가가 아니고 공격을 실행했으면 대상 좌표(CUnit+0x58) 쪽으로 방향을 맞춤","ends":"행동 불가(Disable · Lockdown · Stasis Field · Maelstrom)가 되거나 공격을 이어 갈 수 없으면 다음 오더로 넘어감","runs":"9프레임마다"}

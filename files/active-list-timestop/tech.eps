@@ -1,0 +1,119 @@
+// active-list-timestop: 활성 유닛 연결 리스트 분리와 재삽입 무이펙트 시간 정지
+// 호출 순서:
+//   1) 정지 대상 뒤에 살아 있는 활성 유닛이 1기 이상 있어야 함 (꼬리 노드는 분리 불가)
+//   2) freezeUnit(u): 활성 목록에서 u 분리 (성공 1, 불가 또는 이미 정지 0)
+//   3) unfreezeUnit(u): 무효 표적 참조 정리 후 활성 목록 머리 앞에 u 재삽입 (성공 1, 불가 0)
+//   4) isFrozen(u): u가 어느 엔진 목록에도 없는 정지 상태인지 판별 (정지 1, 그 외 0)
+
+const FIRST_HIDDEN_UNIT = 0x628428; // 숨김 유닛 목록 머리 (4B)
+const LAST_DYING_UNIT   = 0x62842C; // 사망 유닛 목록 꼬리 (4B)
+const FIRST_ACTIVE_UNIT = 0x628430; // 활성 유닛 목록 머리 (4B)
+const FIRST_REVEALER    = 0x628434; // 리빌러 목록 머리 (4B)
+const FIRST_EMPTY_UNIT  = 0x628438; // 빈 유닛 목록 머리 (4B)
+const UNITS_FLAGS       = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+
+// 활성 목록에 속할 수 없는 특수 종류(서브유닛, 스캐너 스윕 33, 맵 리빌러 101) 차단
+function isEligibleUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (uid == 33 || uid == 101) return 0;
+    if ((dwread(UNITS_FLAGS + uid * 4) & 0x10) != 0) return 0;
+    return 1;
+}
+
+// 숨김 목록 순회 확인 (숨김 유닛이 0기면 즉시 반환)
+function isInHiddenList(u) {
+    var cur = dwread(FIRST_HIDDEN_UNIT);
+    while (cur != 0) {
+        if (cur == u) return 1;
+        cur = dwread(cur + 0x04);
+    }
+    return 0;
+}
+
+// 정지 도중 다른 유닛이 사망 또는 은닉됐을 때 남은 표적 포인터 정리
+function clearStaleRef(u, off) {
+    const t = dwread(u + off);
+    if (t == 0) return;
+    if (dwread(t + 0x0C) == 0) {
+        dwwrite(u + off, 0);
+        return;
+    }
+    if (bread(t + 0x4D) == 0) {
+        dwwrite(u + off, 0);
+        return;
+    }
+    if (isInHiddenList(t) != 0) {
+        dwwrite(u + off, 0);
+    }
+}
+
+function sanitizeUnitRefs(u) {
+    clearStaleRef(u, 0x14);
+    clearStaleRef(u, 0x5C);
+    clearStaleRef(u, 0x7C);
+    clearStaleRef(u, 0x80);
+    clearStaleRef(u, 0xEC);
+    clearStaleRef(u, 0x11C);
+}
+
+// u가 5개 엔진 목록 어느 곳에도 속하지 않은 정지 상태인지 반환 (1=정지, 0=그 외)
+function isFrozen(u) {
+    if (isEligibleUnit(u) == 0) return 0;
+    if (dwread(u + 0x00) != 0) return 0;
+    if (dwread(u + 0x04) != 0) return 0;
+    if (dwread(FIRST_ACTIVE_UNIT) == u) return 0;
+    if (dwread(FIRST_HIDDEN_UNIT) == u) return 0;
+    if (dwread(LAST_DYING_UNIT) == u) return 0;
+    if (dwread(FIRST_REVEALER) == u) return 0;
+    if (dwread(FIRST_EMPTY_UNIT) == u) return 0;
+    return 1;
+}
+
+// 활성 목록에서 u 분리 (머리 및 중간 노드 지원, 꼬리 노드와 이중 호출 차단)
+function freezeUnit(u) {
+    if (isEligibleUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x20) != 0) return 0;
+    const next = dwread(u + 0x04);
+    if (next == 0) return 0;
+    const prev = dwread(u + 0x00);
+    if (prev == 0) {
+        if (dwread(FIRST_ACTIVE_UNIT) != u) return 0;
+        dwwrite(FIRST_ACTIVE_UNIT, next);
+        dwwrite(next + 0x00, 0);
+    } else {
+        if (isInHiddenList(u) != 0) return 0;
+        dwwrite(prev + 0x04, next);
+        dwwrite(next + 0x00, prev);
+    }
+    dwwrite(u + 0x00, 0);
+    dwwrite(u + 0x04, 0);
+    return 1;
+}
+
+// 정지된 u를 활성 목록 머리 앞에 재삽입 (이중 삽입, 제거된 유닛, 빈 목록 차단)
+function unfreezeUnit(u) {
+    if (isFrozen(u) == 0) return 0;
+    const head = dwread(FIRST_ACTIVE_UNIT);
+    if (head == 0) return 0;
+    sanitizeUnitRefs(u);
+    const sub = dwread(u + 0x70);
+    if (sub != 0) {
+        if (dwread(sub + 0x0C) != 0) {
+            const subId = wread(sub + 0x64);
+            if (subId < 228) {
+                if ((dwread(UNITS_FLAGS + subId * 4) & 0x10) != 0) {
+                    sanitizeUnitRefs(sub);
+                }
+            }
+        }
+    }
+    dwwrite(u + 0x00, 0);
+    dwwrite(u + 0x04, head);
+    dwwrite(head + 0x00, u);
+    dwwrite(FIRST_ACTIVE_UNIT, u);
+    return 1;
+}

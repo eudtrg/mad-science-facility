@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-64","table":"orders","index":64,"name":"Move&Attack (Interceptor)","does":"Interceptor가 대상(CUnit+0x5C) 곁으로 날아가 사거리 안에서 공격하고, 빠져나갔다 돌아오기를 되풀이함","ends":"실드가 최대의 1/4 아래가 되거나, 표적이 없어지거나, 대상이 모체의 시야보다 2칸 넘게 멀어지면 Return To Parent (Interceptor)(69)로 넘어감. 모체가 없으면 Die(0)으로 넘어감","runs":"9프레임마다"}

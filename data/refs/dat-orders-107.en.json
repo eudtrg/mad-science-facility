@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-107","table":"orders","index":107,"name":"Hold Position (Normal)","does":"Stands in place without moving and attacks only targets within range. Searches for a target again each time the order timer (CUnit+0x54) reaches 0","ends":"Does not end on its own","runs":"every 9 frames"}

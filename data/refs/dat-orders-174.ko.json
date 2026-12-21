@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-174","table":"orders","index":174,"name":"Warp In (Unused)","does":"워프 인 동작. 신호가 오면 소환 그림 단계를 넘기고, 끝나면 늘 은폐하는 유닛은 은폐를 켬","ends":"마지막 동작이 끝나면 다음 오더로 넘어감","runs":"한 번"}

@@ -1,0 +1,8 @@
+[main]
+input: flag82-per-instance-portrait-router-base.scx
+output: flag82-per-instance-portrait-router.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

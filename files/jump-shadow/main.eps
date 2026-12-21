@@ -1,0 +1,55 @@
+// jump-shadow: 1프레임 Order 72 이륙 각인으로 지상 유닛 그림자 Y를 지면에 고정한 3D 점프 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    var t = S.nextTick();
+
+    // [1/3] 좌측 일반 MoveUnit vs 우측 1프레임 Order 72 지면 고정 그림자 점프
+    if (t == 22) {
+        T.setLiftDatFlag(S.UID_ULTRA, 1);
+        T.setLiftDatFlag(S.UID_DRAGOON, 1);
+        T.beginJumpStamp(S.rUltra);
+        T.beginJumpStamp(S.rDrag);
+    }
+    if (t == 23) {
+        T.setLiftDatFlag(S.UID_ULTRA, 0);
+        T.setLiftDatFlag(S.UID_DRAGOON, 0);
+        T.finishJumpStamp(S.rUltra);
+        T.finishJumpStamp(S.rDrag);
+    }
+    if (t == 124) {
+        T.snapLanding(S.rUltra);
+        T.snapLanding(S.rDrag);
+    }
+
+    // [2/3] 방어선 돌파 점프(t=168..246) 및 [3/3] 고지->저지 대각선 귀환 점프(t=314..396)
+    if (t == 168 || t == 314) {
+        for (var i = 0; i < 4; i++) {
+            T.setLiftDatFlag(S.getSquadUid(i), 1);
+            T.beginJumpStamp(S.getSquadUnit(i));
+        }
+    }
+    if (t == 169 || t == 315) {
+        for (var i = 0; i < 4; i++) {
+            var u = S.getSquadUnit(i);
+            T.setLiftDatFlag(S.getSquadUid(i), 0);
+            T.finishJumpStamp(u);
+            T.setAirPass(u, 1);
+        }
+    }
+    if (t == 246 || t == 396) {
+        for (var i = 0; i < 4; i++) {
+            var u = S.getSquadUnit(i);
+            T.setAirPass(u, 0);
+            T.snapLanding(u);
+        }
+    }
+
+    S.updateStage();
+}

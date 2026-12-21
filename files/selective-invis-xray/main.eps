@@ -1,0 +1,51 @@
+// selective-invis-xray: 보조유닛 포인터(CUnit+0x70)로 플레이어별 비표시와 검은 안개 투시 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initArenaAndAlliances();
+
+    // 1) 시야 0타일 설정 후 선두 센티넬과 P8 더미 생성 (0x10 비활성 상태 -> 목록 꼬리 배치)
+    T.setDummySightZero(T.DEFAULT_DUMMY_UID);
+    S.spawnSentinelAndDummies();
+
+    // 2) 더미 생성 직후 보조유닛 비트(0x10) 및 1x1 타일 샘플링 활성화 후 정지 고정
+    T.enableDummySubunitMode(T.DEFAULT_DUMMY_UID);
+    T.freezeDummy(S.d1);
+    T.freezeDummy(S.d2);
+
+    // 3) 대상 유닛을 더미보다 나중에 생성해 목록 앞쪽에 배치
+    S.spawnTargetsAndVision();
+}
+
+function beforeTriggerExec() {
+    var t = S.nextTick();
+
+    if (t == 1) {
+        if (T.isTargetBeforeDummy(S.e1, S.d1) == 1 && T.isTargetBeforeDummy(S.e2, S.d2) == 1) {
+            S.setListOrderOk();
+        }
+        S.startCombatOrders();
+    }
+
+    T.keepDummyFrozen(S.d1);
+    T.keepDummyFrozen(S.d2);
+    T.keepDummyFrozen(S.obs);
+
+    S.updateTimeline();
+
+    // [2/3] 선택 비표시 (P1 숨김, P2 표시) / [3/3] 검은 안개 단독 투시 (P1 표시, P2 암흑)
+    if (S.link1 == 1) T.linkVisibilityTarget(S.d1, S.e1, T.DEFAULT_DUMMY_UID);
+    else T.unlinkVisibilityTarget(S.d1);
+
+    if (S.link2 == 1) T.linkVisibilityTarget(S.d2, S.e2, T.DEFAULT_DUMMY_UID);
+    else T.unlinkVisibilityTarget(S.d2);
+
+    S.updateCombatStats();
+    S.drawHud();
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    S.publishStatus();
+}

@@ -1,0 +1,8 @@
+[main]
+input: opmove-isolated-physics-infantry-base.scx
+output: opmove-isolated-physics-infantry.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

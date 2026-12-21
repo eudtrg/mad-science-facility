@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-20","table":"orders","index":20,"name":"Script (Spider Mine)","does":"Spider Mine 동작. 잠깐 기다렸다 땅에 묻혀 숨고, 적이 들어오면 튀어나와 쫓아가 30 안에 붙으면 터짐. 놓치면 다시 묻힘","ends":"터지는 동작이 끝나면 예약 오더를 비우고 Die(0)으로 넘어감","runs":"9프레임마다"}

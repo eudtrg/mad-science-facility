@@ -1,0 +1,10 @@
+[main]
+input : ../map/base.scx
+output : ../map/built.scx
+
+[patch_forc.py]
+
+[main.eps]
+
+[freeze]
+freeze : 0

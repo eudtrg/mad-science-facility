@@ -1,0 +1,30 @@
+// 전역 DAT 무수정 비행 점막 고속도로 시연 흐름 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    var t = S.nextTick();
+
+    // 매 프레임: 분사 활성 상태일 때 하단 오버로드 3기에 보조 오더 102(Spread Creep)와 쿨타임 0을 주입한다.
+    if (S.sprayOn == 1) {
+        S.ovBot1 = T.sprayCreepOrClear(S.ovBot1);
+        S.ovBot2 = T.sprayCreepOrClear(S.ovBot2);
+        S.ovBot3 = T.sprayCreepOrClear(S.ovBot3);
+    }
+
+    // 3막 진입: 점막 분사를 끄고(+0xA6 = 23) 북쪽 빈 땅으로 이동해 미생성 대조를 확인한다.
+    if (t == 364) {
+        S.sprayOn = 0;
+        T.stopCreepSpray(S.ovBot1);
+        T.stopCreepSpray(S.ovBot2);
+        T.stopCreepSpray(S.ovBot3);
+        S.moveOffCreepFormation();
+    }
+
+    S.updateStage();
+}

@@ -1,0 +1,1110 @@
+// flying-carrier-secorder38-airborne-factory:
+// 무대 배치, 순차 3막 연출, 샌드박스, 체험 키 입력, 상단 HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const CUNIT_BASE          = 0x59CCA8;
+const CUNIT_END           = 0x6283E8;
+const NEXT_UNIT           = 0x628438;
+const MINERALS_P1         = 0x57F0F0;
+const GAS_P1              = 0x57F120;
+const SUPPLY_TERRAN_USED  = 0x582204; // u32[12] 테란 소비 보급량
+const SUPPLY_PROTOSS_USED = 0x582294; // u32[12] 프로토스 소비 보급량
+const UPGRADE_SC_BASE     = 0x58D2B0; // u8[12][46] 업그레이드 표 (43 = 캐리어 수용량)
+const ALLIANCE_BASE       = 0x58D634; // u8[12][12] 플레이어 동맹 행렬
+const SHARED_VIS          = 0x57F1EC;
+const FOG_TICK            = 0x51CE98;
+const VK_ARRAY            = 0x596A18;
+const SYNC_RNG_ADDR       = 0x51CA14;
+const PLAYER_TYPE         = 0x57EEE8; // Player+0x8 (stride 36: 2=사람)
+
+const KEY_J               = 0x4A;
+const KEY_K               = 0x4B;
+const KEY_L               = 0x4C;
+const KEY_STRESS          = 0x7B;
+
+const UID_TANK            = 5;
+const UID_TURRET          = 6;
+const UID_BATTLECRUISER   = 12;
+const UID_CORSAIR         = 60;
+const UID_ZEALOT          = 65;
+const UID_DRAGOON         = 66;
+const UID_CARRIER         = 72;
+const UID_INTERCEPTOR     = 73;
+const UID_REAVER          = 83;
+const UID_REVEALER        = 101;
+const UID_DEPOT           = 109;
+const UID_PYLON           = 156;
+
+const ST_COMPLETED        = 0x00000001;
+const ST_CAN_MOVE         = 0x00020000;
+const ST_INVINCIBLE       = 0x04000000;
+
+const ORDER_HOLD          = 107;
+const SEC_ORDER_TRAIN     = 38;
+const QUEUE_EMPTY         = 0x00E4;
+
+// 64x64 Badlands 서쪽 육지(x<1024) + 동쪽 바다(x>=1024) 카메라 기준
+// CAM_X=1024, CAM_Y=918 -> screen_x = world_x - 704, screen_y = world_y - 727
+// 해안선 world_x=1024 == screen_x=320 (화면 정중앙)
+const CAM_X               = 1024;
+const CAM_Y               = 918;
+const SHORE_X             = 1024;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 전역 무대 상태 ----
+var t               = 0;
+var act             = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT            = 0;
+var replay          = 0;
+var isMulti         = 0;
+var syncRng         = 0;
+var reqTech         = 0; // 0 없음, 1 install, 2 restore
+var inputReady      = 0; // 1: Act1A, 2: Act1B(Ocean fly), 3: Act2A(Cancel), 4: Act2B(Ocean ground), 5: Act2C(Ocean air), 6: Act3(Kill 50%)
+
+// ---- 막 1 상태 및 관측 (비행 캐리어 8 인터셉터 교전 병행 + 질럿·시즈탱크·배틀크루저 궤적 직배치) ----
+var a1Step            = 0;
+var a1WaitT           = 0;
+var a1Carrier         = 0;
+var a1Sandbag         = 0;
+var a1ChildZealot     = 0;
+var a1ChildTank       = 0;
+var a1ChildBc         = 0;
+var a1SecTrainSeen    = 0;
+var a1InterceptorsOut = 0;
+var act1ZealotOk      = 0;
+var act1TankTurretOk  = 0;
+var act1BcOceanOk     = 0;
+var act1CombatOk      = 0;
+
+// ---- 막 2 상태 및 관측 (CMD 0x20 3슬롯 취소 100% 환불 + 바다 착공 지상 자동 환불 vs 공중 스폰) ----
+var a2Step                = 0;
+var a2WaitT               = 0;
+var a2Carrier             = 0;
+var a2OceanCarrier        = 0;
+var a2AirCarrier          = 0;
+var a2ChildGround         = 0;
+var a2ChildAir            = 0;
+var a2PeakDeductOk        = 0;
+var a2OceanDeductOk       = 0;
+var a2CrossedLandBefore   = 0;
+var a2MinDisp             = 5000;
+var a2GasDisp             = 5000;
+var act2CancelRefundOk    = 0;
+var act2OceanRefundOk     = 0;
+var act2OceanAirOk        = 0;
+
+// ---- 막 3 상태 및 관측 (50% 시즈 탱크 훈련 중 캐리어 격추 시 숨김 자식·포탑·보급 무누수 정리) ----
+var a3Step            = 0;
+var a3WaitT           = 0;
+var a3Carrier         = 0;
+var a3ChildTank       = 0;
+var a3ChildTurret     = 0;
+var a3BaseTerranSup   = 0;
+var a3MidSeen         = 0;
+var a3Killed          = 0;
+var a3RemDisp         = 0;
+var act3KillCleanupOk = 0;
+var allActsComplete   = 0;
+
+// ---- [F12] 추가 점검 상태 (Bit 1, 2, 4, 8) ----
+var stressStep        = 0; // 0 꺼짐, 1 시작, 2 H1, 3 H2A, 4 H2B, 5 H3A, 6 H3B, 7 H4
+var stressMask        = 0;
+var stressDone        = 0;
+var stPhase           = 0;
+var stWaitT           = 0;
+var stBit1Ok          = 0;
+var stBit2Ok          = 0;
+var stBit4Ok          = 0;
+var stBit8Ok          = 0;
+var h1GuardAndTankOk  = 0;
+var h2StartCoordLawOk = 0;
+var h3QueueKillGiveOk = 0;
+
+var stH1Carrier       = 0;
+var stH1Reaver        = 0;
+var stH1ChildTank     = 0;
+var stH1BracketOk     = 0;
+var stH1ReaverDenyOk  = 0;
+
+var stH2Carrier       = 0;
+var stH2Child         = 0;
+var stH2ADeductOk     = 0;
+var stH2ACrossedLand  = 0;
+var stH2AOk           = 0;
+var stH2BCrossedOcean = 0;
+var stH2BOk           = 0;
+
+var stH3Carrier       = 0;
+var stH3Child         = 0;
+var stH3Turret        = 0;
+var stH3BaseTerSup    = 0;
+var stH3BaseProSup    = 0;
+var stH3FullSeen      = 0;
+var stH3Cancel3Ok     = 0;
+var stH3Killed        = 0;
+var stH3AOk           = 0;
+var stH3BCarrier      = 0;
+var stH3BChild        = 0;
+var stH3BTurret       = 0;
+var stH3BGiven        = 0;
+var stH3BOk           = 0;
+
+// ---- 공용 유틸 ----
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isCompletedUnit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & ST_COMPLETED) != 0) ? 1 : 0;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnExactBldg(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 32);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnStageCarrier(owner, x, y, withInterceptors) {
+    boxLoc(LOC_SRC, x, y, 16);
+    var u = T.spawnFactoryCarrier(owner, LOC_SRC);
+    if (u != 0 && withInterceptors == 1) {
+        boxLoc(LOC_SRC, x, y, 48);
+        ModifyUnitHangarCount(8, All, UID_CARRIER, owner, LOC_SRC);
+    }
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+// 비무적 고정 적 샌드백: 캐리어 인터셉터 교전 유도를 위해 비무적 유지 + 체력 자동 보충
+function spawnSandbagBc(x, y) {
+    var u = spawnPtr(UID_BATTLECRUISER, P3, x, y);
+    if (u != 0) {
+        var fl = dwread(u + 0xDC);
+        dwwrite(u + 0xDC, fl & (0xFFFFFFFF - ST_CAN_MOVE));
+        bwrite(u + 0x4D, ORDER_HOLD);
+        bwrite(u + 0x105, bread(u + 0x105) | 2);
+        bwrite(u + 0x55, 24);
+        bwrite(u + 0x56, 24);
+    }
+    return u;
+}
+
+function maintainSandbag(u) {
+    if (isAliveUnit(u) == 0) return;
+    if (dwread(u + 0x08) < 350 * 256) {
+        boxLoc(LOC_SRC, wread(u + 0x28), wread(u + 0x2A), 32);
+        ModifyUnitHitPoints(All, UID_BATTLECRUISER, P3, LOC_SRC, 100);
+    }
+    if (bread(u + 0x55) < 12) bwrite(u + 0x55, 24);
+    if (bread(u + 0x56) < 12) bwrite(u + 0x56, 24);
+}
+
+function queueOccupiedCount(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var cnt = 0;
+    for (var i = 0; i < 5; i++) {
+        if (wread(u + 0x98 + i * 2) != QUEUE_EMPTY) cnt += 1;
+    }
+    return cnt;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (isMulti != 0) return;
+    if (stressStep == 0 && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        stressStep = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    return (bread(PLAYER_TYPE + player * 36) == 2) ? 1 : 0;
+}
+
+function checkInvariants() {
+    if (isHumanSlot(P1) == 0) return 0;
+    if (T.isProbeAndBoundaryIntact() == 0) return 0;
+    return 1;
+}
+
+// ---- 무대 정리 ----
+function clearStageUnits() {
+    RemoveUnit(UID_CARRIER,       P1);
+    RemoveUnit(UID_INTERCEPTOR,   P1);
+    RemoveUnit(UID_ZEALOT,        P1);
+    RemoveUnit(UID_DRAGOON,       P1);
+    RemoveUnit(UID_TANK,          P1);
+    RemoveUnit(UID_TURRET,        P1);
+    RemoveUnit(UID_CORSAIR,       P1);
+    RemoveUnit(UID_BATTLECRUISER, P1);
+    RemoveUnit(UID_REAVER,        P1);
+
+    RemoveUnit(UID_CARRIER,       P2);
+    RemoveUnit(UID_INTERCEPTOR,   P2);
+    RemoveUnit(UID_ZEALOT,        P2);
+    RemoveUnit(UID_TANK,          P2);
+    RemoveUnit(UID_TURRET,        P2);
+    RemoveUnit(UID_BATTLECRUISER, P2);
+
+    RemoveUnit(UID_BATTLECRUISER, P3);
+
+    a1Carrier = 0;
+    a1Sandbag = 0;
+    a1ChildZealot = 0;
+    a1ChildTank = 0;
+    a1ChildBc = 0;
+
+    a2Carrier = 0;
+    a2OceanCarrier = 0;
+    a2AirCarrier = 0;
+    a2ChildGround = 0;
+    a2ChildAir = 0;
+
+    a3Carrier = 0;
+    a3ChildTank = 0;
+    a3ChildTurret = 0;
+
+    stH1Carrier = 0;
+    stH1Reaver = 0;
+    stH1ChildTank = 0;
+    stH2Carrier = 0;
+    stH2Child = 0;
+    stH3Carrier = 0;
+    stH3Child = 0;
+    stH3Turret = 0;
+    stH3BCarrier = 0;
+    stH3BChild = 0;
+    stH3BTurret = 0;
+}
+
+function spawnSandboxLineup() {
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    spawnStageCarrier(P1, 864, 944, 1);
+    spawnSandbagBc(1088, 864);
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    inputReady = 0;
+    clearStageUnits();
+    reqTech = 1;
+    spawnSandboxLineup();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    inputReady = 0;
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    clearStageUnits();
+
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1SecTrainSeen = 0;
+        a1InterceptorsOut = 0;
+        if (replay == 1) {
+            act1ZealotOk = 0;
+            act1TankTurretOk = 0;
+            act1BcOceanOk = 0;
+            act1CombatOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2PeakDeductOk = 0;
+        a2OceanDeductOk = 0;
+        a2CrossedLandBefore = 0;
+        a2MinDisp = 5000;
+        a2GasDisp = 5000;
+        if (replay == 1) {
+            act2CancelRefundOk = 0;
+            act2OceanRefundOk = 0;
+            act2OceanAirOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3WaitT = 0;
+        a3MidSeen = 0;
+        a3Killed = 0;
+        a3RemDisp = 0;
+        if (replay == 1) {
+            act3KillCleanupOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(PLAYER_TYPE + 36) == 2) isMulti = 1;
+
+    // 비대칭 동맹: P1/P2는 P3를 적으로 공격하고, P3는 P1/P2를 아군으로 두어 반격 0회
+    bwrite(ALLIANCE_BASE + 0 * 12 + 1, 1);
+    bwrite(ALLIANCE_BASE + 0 * 12 + 2, 0);
+    bwrite(ALLIANCE_BASE + 1 * 12 + 0, 1);
+    bwrite(ALLIANCE_BASE + 1 * 12 + 2, 0);
+    bwrite(ALLIANCE_BASE + 2 * 12 + 0, 1);
+    bwrite(ALLIANCE_BASE + 2 * 12 + 1, 1);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+
+    // 캐리어 수용량 업그레이드(43) 활성화 -> 인터셉터 8기 탑재
+    bwrite(UPGRADE_SC_BASE + 0 * 46 + 43, 1);
+    bwrite(UPGRADE_SC_BASE + 1 * 46 + 43, 1);
+
+    // 카메라 밖 원거리 육지 코너에 테란+프로토스 이중 보급 확보 (교차 종족 생산 보급 여유)
+    makeInvincible(spawnExactBldg(UID_DEPOT, P1, 96,  96));
+    makeInvincible(spawnExactBldg(UID_DEPOT, P1, 224, 96));
+    makeInvincible(spawnExactBldg(UID_DEPOT, P1, 352, 96));
+    makeInvincible(spawnExactBldg(UID_DEPOT, P1, 480, 96));
+    makeInvincible(spawnExactBldg(UID_PYLON, P1, 96,  192));
+    makeInvincible(spawnExactBldg(UID_PYLON, P1, 224, 192));
+    makeInvincible(spawnExactBldg(UID_PYLON, P1, 352, 192));
+    makeInvincible(spawnExactBldg(UID_PYLON, P1, 480, 192));
+
+    makeInvincible(spawnExactBldg(UID_DEPOT, P2, 96,  288));
+    makeInvincible(spawnExactBldg(UID_DEPOT, P2, 224, 288));
+    makeInvincible(spawnExactBldg(UID_PYLON, P2, 352, 288));
+    makeInvincible(spawnExactBldg(UID_PYLON, P2, 480, 288));
+
+    makeInvincible(spawnExactBldg(UID_DEPOT, P3, 608, 96));
+
+    // P1/P2 무대(서쪽 육지 + 동쪽 바다) 전역 시야 확보
+    spawnPtr(UID_REVEALER, P1, 800,  864);
+    spawnPtr(UID_REVEALER, P1, 1024, 864);
+    spawnPtr(UID_REVEALER, P1, 1248, 864);
+    spawnPtr(UID_REVEALER, P1, 800,  1056);
+    spawnPtr(UID_REVEALER, P1, 1024, 1056);
+    spawnPtr(UID_REVEALER, P1, 1248, 1056);
+
+    spawnPtr(UID_REVEALER, P2, 800,  864);
+    spawnPtr(UID_REVEALER, P2, 1024, 864);
+    spawnPtr(UID_REVEALER, P2, 1248, 864);
+    spawnPtr(UID_REVEALER, P2, 800,  1056);
+    spawnPtr(UID_REVEALER, P2, 1024, 1056);
+    spawnPtr(UID_REVEALER, P2, 1248, 1056);
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1 ([J]): 비행 캐리어(8 인터셉터 교전 병행) 5슬롯 진행바 궤적 연속 투하 ----
+function runAct1() {
+    maintainSandbag(a1Sandbag);
+    if (a1Step == 0) {
+        reqTech = 1;
+        a1Carrier = spawnStageCarrier(P1, 784, 960, 1);
+        a1Sandbag = spawnSandbagBc(928, 864);
+        a1WaitT = 0;
+        a1Step = 1;
+        return;
+    }
+    if (a1Step == 1) {
+        a1WaitT += 1;
+        if (isAliveUnit(a1Carrier) == 1) {
+            if (bread(a1Carrier + 0xC9) > 0) a1InterceptorsOut = 1;
+        }
+        // 인터셉터가 출격해 교전에 들어간 뒤 입력 신호 발신
+        if (reqTech == 0 && (a1InterceptorsOut == 1 || a1WaitT >= 20)) {
+            inputReady = 1;
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+    if (a1Step == 2) {
+        a1WaitT += 1;
+        if (isAliveUnit(a1Carrier) == 1) {
+            if (bread(a1Carrier + 0xC9) > 0) a1InterceptorsOut = 1;
+            if (bread(a1Carrier + 0xA6) == SEC_ORDER_TRAIN) a1SecTrainSeen = 1;
+            const ch = dwread(a1Carrier + 0xEC);
+            if (ch != 0) {
+                const cid = wread(ch + 0x64);
+                if (cid == UID_ZEALOT && a1ChildZealot == 0) a1ChildZealot = ch;
+                else if (cid == UID_TANK && a1ChildTank == 0) a1ChildTank = ch;
+                else if (cid == UID_BATTLECRUISER && a1ChildBc == 0) a1ChildBc = ch;
+            }
+        }
+        // 슬롯 0 질럿 완료 + 슬롯 1 시즈 탱크 육지 착공 감지 -> 동쪽 바다 비행 신호 발신
+        if (act1ZealotOk == 0 && a1ChildZealot != 0 && isCompletedUnit(a1ChildZealot) == 1) {
+            if (wread(a1ChildZealot + 0x28) < SHORE_X) {
+                act1ZealotOk = 1;
+            }
+        }
+        if (act1ZealotOk == 1 && a1ChildTank != 0 && inputReady < 2) {
+            inputReady = 2;
+        }
+        // 슬롯 1 시즈 탱크(포탑 uid 6 동반) 육지 궤적 투하 확인
+        if (act1TankTurretOk == 0 && a1ChildTank != 0 && isCompletedUnit(a1ChildTank) == 1) {
+            const tur = dwread(a1ChildTank + 0x70);
+            if (wread(a1ChildTank + 0x28) < SHORE_X && tur != 0 && wread(tur + 0x64) == UID_TURRET) {
+                act1TankTurretOk = 1;
+            }
+        }
+        // 슬롯 2 배틀크루저 바다 상공 직배치 확인
+        if (act1BcOceanOk == 0 && a1ChildBc != 0 && isCompletedUnit(a1ChildBc) == 1) {
+            if (wread(a1ChildBc + 0x28) >= SHORE_X) {
+                act1BcOceanOk = 1;
+            }
+        }
+        if (a1SecTrainSeen == 1 && a1InterceptorsOut == 1) {
+            act1CombatOk = 1;
+        }
+        if (act1ZealotOk == 1 && act1TankTurretOk == 1 && act1BcOceanOk == 1 && act1CombatOk == 1) {
+            a1WaitT = 0;
+            a1Step = 3;
+        }
+        return;
+    }
+    if (a1Step == 3) {
+        a1WaitT += 1;
+        if (isMulti != 0 && a1WaitT >= 32) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2 ([K]): CMD 0x20 3슬롯 취소 100% 환불 + 바다 착공 지상 자동 환불 vs 공중 스폰 ----
+function runAct2() {
+    a2MinDisp = dwread(MINERALS_P1);
+    a2GasDisp = dwread(GAS_P1);
+
+    // 파트 A: 육지 캐리어 3슬롯 예약 -> CMD 0x20 3회 취소 -> 광물·가스 100% 환불
+    if (a2Step == 0) {
+        reqTech = 1;
+        SetResources(P1, SetTo, 5000, OreAndGas);
+        a2Carrier = spawnStageCarrier(P1, 864, 944, 0);
+        a2WaitT = 0;
+        a2Step = 1;
+        return;
+    }
+    if (a2Step == 1) {
+        a2WaitT += 1;
+        if (reqTech == 0 && a2WaitT >= 3) {
+            inputReady = 3;
+            a2WaitT = 0;
+            a2Step = 2;
+        }
+        return;
+    }
+    if (a2Step == 2) {
+        a2WaitT += 1;
+        const m = dwread(MINERALS_P1);
+        const g = dwread(GAS_P1);
+        if (m <= 4350 && g <= 4600 && queueOccupiedCount(a2Carrier) >= 3) {
+            a2PeakDeductOk = 1;
+        }
+        if (
+            a2PeakDeductOk == 1 &&
+            isAliveUnit(a2Carrier) == 1 &&
+            queueOccupiedCount(a2Carrier) == 0 &&
+            dwread(a2Carrier + 0xEC) == 0 &&
+            m == 5000 &&
+            g == 5000
+        ) {
+            act2CancelRefundOk = 1;
+            a2WaitT = 0;
+            a2Step = 3;
+        }
+        return;
+    }
+    if (a2Step == 3) {
+        a2WaitT += 1;
+        if (a2WaitT >= 16) {
+            // 파트 B: 바다 상공(1168, 944) 착공 -> 완료 전 육지 비행 -> 100% 자동 환불
+            clearStageUnits();
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            a2OceanCarrier = spawnStageCarrier(P1, 1168, 944, 0);
+            a2OceanDeductOk = 0;
+            a2CrossedLandBefore = 0;
+            a2ChildGround = 0;
+            a2WaitT = 0;
+            a2Step = 4;
+        }
+        return;
+    }
+    if (a2Step == 4) {
+        a2WaitT += 1;
+        if (a2WaitT >= 3) {
+            inputReady = 4;
+            a2WaitT = 0;
+            a2Step = 5;
+        }
+        return;
+    }
+    if (a2Step == 5) {
+        a2WaitT += 1;
+        const m = dwread(MINERALS_P1);
+        if (isAliveUnit(a2OceanCarrier) == 1) {
+            const ch = dwread(a2OceanCarrier + 0xEC);
+            if (ch != 0) {
+                if (a2ChildGround == 0) a2ChildGround = ch;
+                if (m == 4900) a2OceanDeductOk = 1;
+                if (wread(a2OceanCarrier + 0x28) < SHORE_X - 8) {
+                    a2CrossedLandBefore = 1;
+                }
+            }
+            if (
+                a2OceanDeductOk == 1 &&
+                a2CrossedLandBefore == 1 &&
+                queueOccupiedCount(a2OceanCarrier) == 0 &&
+                dwread(a2OceanCarrier + 0xEC) == 0 &&
+                m == 5000 &&
+                isAliveUnit(a2ChildGround) == 0 &&
+                Command(P1, Exactly, 0, UID_ZEALOT)
+            ) {
+                act2OceanRefundOk = 1;
+                a2WaitT = 0;
+                a2Step = 6;
+            }
+        }
+        return;
+    }
+    if (a2Step == 6) {
+        a2WaitT += 1;
+        if (a2WaitT >= 12) {
+            // 파트 C 대조: 동일 바다 상공(1168, 944)에서 공중 유닛 배틀크루저 즉시 스폰
+            a2AirCarrier = spawnStageCarrier(P1, 1168, 944, 0);
+            a2ChildAir = 0;
+            a2WaitT = 0;
+            a2Step = 7;
+        }
+        return;
+    }
+    if (a2Step == 7) {
+        a2WaitT += 1;
+        if (a2WaitT >= 3) {
+            inputReady = 5;
+            a2WaitT = 0;
+            a2Step = 8;
+        }
+        return;
+    }
+    if (a2Step == 8) {
+        a2WaitT += 1;
+        if (isAliveUnit(a2AirCarrier) == 1) {
+            const ch = dwread(a2AirCarrier + 0xEC);
+            if (ch != 0 && a2ChildAir == 0) a2ChildAir = ch;
+        }
+        if (a2ChildAir != 0 && isCompletedUnit(a2ChildAir) == 1 && wread(a2ChildAir + 0x28) >= SHORE_X) {
+            act2OceanAirOk = 1;
+            a2WaitT = 0;
+            a2Step = 9;
+        }
+        return;
+    }
+    if (a2Step == 9) {
+        a2WaitT += 1;
+        if (isMulti != 0 && a2WaitT >= 24) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3 ([L]): 50% 훈련 중 캐리어 격추 시 숨김 자식·포탑·보급 무누수 정리 ----
+function runAct3() {
+    if (a3Step == 0) {
+        reqTech = 1;
+        SetResources(P1, SetTo, 5000, OreAndGas);
+        a3BaseTerranSup = dwread(SUPPLY_TERRAN_USED);
+        a3Carrier = spawnStageCarrier(P1, 912, 944, 0);
+        a3WaitT = 0;
+        a3Step = 1;
+        return;
+    }
+    if (a3Step == 1) {
+        a3WaitT += 1;
+        if (reqTech == 0 && a3WaitT >= 3) {
+            a3BaseTerranSup = dwread(SUPPLY_TERRAN_USED);
+            inputReady = 6;
+            a3WaitT = 0;
+            a3Step = 2;
+        }
+        return;
+    }
+    if (a3Step == 2) {
+        a3WaitT += 1;
+        if (isAliveUnit(a3Carrier) == 1) {
+            const ch = dwread(a3Carrier + 0xEC);
+            if (ch != 0 && wread(ch + 0x64) == UID_TANK) {
+                if (a3ChildTank == 0) {
+                    a3ChildTank = ch;
+                    a3ChildTurret = dwread(ch + 0x70);
+                }
+                const rem = wread(ch + 0xAC);
+                a3RemDisp = rem;
+                if (bread(a3Carrier + 0xA6) == SEC_ORDER_TRAIN && a3ChildTurret != 0) {
+                    a3MidSeen = 1;
+                }
+                // 진행률 약 50% 도달 시 캐리어 격추
+                if (a3MidSeen == 1 && rem <= 32 && a3Killed == 0) {
+                    a3Killed = 1;
+                    KillUnit(UID_CARRIER, P1);
+                    a3WaitT = 0;
+                    a3Step = 3;
+                }
+            }
+        }
+        return;
+    }
+    if (a3Step == 3) {
+        a3WaitT += 1;
+        if (a3WaitT >= 32) {
+            if (
+                a3MidSeen == 1 &&
+                isAliveUnit(a3ChildTank) == 0 &&
+                isAliveUnit(a3ChildTurret) == 0 &&
+                Command(P1, Exactly, 0, UID_TANK) &&
+                Command(P1, Exactly, 0, UID_TURRET) &&
+                dwread(SUPPLY_TERRAN_USED) == a3BaseTerranSup
+            ) {
+                act3KillCleanupOk = 1;
+            }
+            allActsComplete = 1;
+            a3Step = 4;
+            if (isMulti != 0) {
+                enterSandbox();
+            }
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 체험 키 (1인 전용 게이트) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return 0;
+    if (act == 0) return 0;
+    if (keyPressed(0, KEY_J) == 1) { replay = 1; startAct(1); return 1; }
+    else if (keyPressed(1, KEY_K) == 1) { replay = 1; startAct(2); return 1; }
+    else if (keyPressed(2, KEY_L) == 1) { replay = 1; startAct(3); return 1; }
+    return 0;
+}
+
+// ---- [F12] 추가 점검 (Bit 1, 2, 4, 8, 테스트 전용) ----
+function finalizeStress() {
+    T.installAirborneFactory();
+    stressMask = stBit1Ok | (stBit2Ok * 2) | (stBit4Ok * 4) | (stBit8Ok * 8);
+    if (stressMask == 15 && checkInvariants() == 1) {
+        stressDone = 1;
+    } else {
+        stressDone = 2;
+    }
+    clearStageUnits();
+    spawnSandboxLineup();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+
+    // Bit 1 (H1): images.dat[3][112]=0 브래킷 원자성 + 리버(83) 거부 가드 + 0xFF05 제거 시즈 탱크(포탑 6) 제조
+    if (stPhase == 0) {
+        clearStageUnits();
+        T.installAirborneFactory();
+        SetResources(P1, SetTo, 5000, OreAndGas);
+        stH1Carrier = spawnStageCarrier(P1, 864, 944, 0);
+        stH1BracketOk = (T.lastBracketOk == 1 && T.isSafeAirborneFactory(stH1Carrier) == 1) ? 1 : 0;
+        stH1Reaver = spawnPtr(UID_REAVER, P1, 768, 1024);
+        stH1ReaverDenyOk = (stH1Reaver != 0 && T.isSafeAirborneFactory(stH1Reaver) == 0) ? 1 : 0;
+        stH1ChildTank = 0;
+        stWaitT = 0;
+        lookAt(CAM_X, CAM_Y);
+        stressStep = 2;
+        SetDeaths(P8, SetTo, 2, 219);
+        stPhase = 10;
+        return;
+    }
+
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (isAliveUnit(stH1Carrier) == 1) {
+            const ch = dwread(stH1Carrier + 0xEC);
+            if (ch != 0 && wread(ch + 0x64) == UID_TANK && stH1ChildTank == 0) {
+                stH1ChildTank = ch;
+            }
+        }
+        var done1 = 0;
+        if (stH1ChildTank != 0 && isCompletedUnit(stH1ChildTank) == 1) {
+            const tur = dwread(stH1ChildTank + 0x70);
+            if (stH1BracketOk == 1 && stH1ReaverDenyOk == 1 && tur != 0 && wread(tur + 0x64) == UID_TURRET) {
+                h1GuardAndTankOk = 1;
+                stBit1Ok = 1;
+            }
+            done1 = 1;
+        }
+        if (done1 == 1 || stWaitT >= 160) {
+            // Bit 2A (H2A): 바다 착공(1168, 944) -> 완료 전 육지 비행 -> 100% 자동 환불
+            clearStageUnits();
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stH2Carrier = spawnStageCarrier(P1, 1168, 944, 0);
+            stH2Child = 0;
+            stH2ADeductOk = 0;
+            stH2ACrossedLand = 0;
+            stH2AOk = 0;
+            stH2BCrossedOcean = 0;
+            stH2BOk = 0;
+            stWaitT = 0;
+            stressStep = 3;
+            SetDeaths(P8, SetTo, 3, 219);
+            stPhase = 20;
+        }
+        return;
+    }
+
+    if (stPhase == 20) {
+        stWaitT += 1;
+        var done2A = 0;
+        const m = dwread(MINERALS_P1);
+        if (isAliveUnit(stH2Carrier) == 1) {
+            const ch = dwread(stH2Carrier + 0xEC);
+            if (ch != 0) {
+                if (stH2Child == 0) stH2Child = ch;
+                if (m == 4900) stH2ADeductOk = 1;
+                if (wread(stH2Carrier + 0x28) < SHORE_X - 8) stH2ACrossedLand = 1;
+            }
+            if (
+                stH2ADeductOk == 1 &&
+                stH2ACrossedLand == 1 &&
+                queueOccupiedCount(stH2Carrier) == 0 &&
+                dwread(stH2Carrier + 0xEC) == 0 &&
+                m == 5000 &&
+                isAliveUnit(stH2Child) == 0 &&
+                Command(P1, Exactly, 0, UID_ZEALOT)
+            ) {
+                stH2AOk = 1;
+                done2A = 1;
+            }
+        }
+        if (done2A == 1 || stWaitT >= 180) {
+            // Bit 2B (H2B): 육지 착공(896, 944) -> 완료 전 바다 비행 -> 육지 착공점 인근 스폰 확인
+            clearStageUnits();
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stH2Carrier = spawnStageCarrier(P1, 896, 944, 0);
+            stH2Child = 0;
+            stWaitT = 0;
+            stressStep = 4;
+            SetDeaths(P8, SetTo, 4, 219);
+            stPhase = 25;
+        }
+        return;
+    }
+
+    if (stPhase == 25) {
+        stWaitT += 1;
+        var done2B = 0;
+        if (isAliveUnit(stH2Carrier) == 1) {
+            const ch = dwread(stH2Carrier + 0xEC);
+            if (ch != 0) {
+                if (stH2Child == 0) stH2Child = ch;
+                if (wread(stH2Carrier + 0x28) > SHORE_X + 16) stH2BCrossedOcean = 1;
+            }
+        }
+        if (stH2Child != 0 && isCompletedUnit(stH2Child) == 1) {
+            const zx = wread(stH2Child + 0x28);
+            const cx = (isAliveUnit(stH2Carrier) == 1) ? wread(stH2Carrier + 0x28) : 0;
+            if (stH2BCrossedOcean == 1 && zx < 992 && cx > SHORE_X) {
+                stH2BOk = 1;
+            }
+            done2B = 1;
+        }
+        if (done2B == 1 || stWaitT >= 180) {
+            if (stH2AOk == 1 && stH2BOk == 1) {
+                h2StartCoordLawOk = 1;
+                stBit2Ok = 1;
+            }
+            // Bit 4A (H3A): RemoveUnit 차틱 보급 정산 완료(2틱) 뒤 기준 보급 스냅샷 & 5슬롯 풀큐 진입
+            clearStageUnits();
+            stWaitT = 0;
+            stPhase = 29;
+        }
+        return;
+    }
+
+    if (stPhase == 29) {
+        stWaitT += 1;
+        if (stWaitT >= 3) {
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stH3BaseTerSup = dwread(SUPPLY_TERRAN_USED);
+            stH3BaseProSup = dwread(SUPPLY_PROTOSS_USED);
+            stH3Carrier = spawnStageCarrier(P1, 864, 944, 0);
+            stH3Child = 0;
+            stH3Turret = 0;
+            stH3FullSeen = 0;
+            stH3Cancel3Ok = 0;
+            stH3Killed = 0;
+            stH3AOk = 0;
+            stH3BOk = 0;
+            stWaitT = 0;
+            stressStep = 5;
+            SetDeaths(P8, SetTo, 5, 219);
+            stPhase = 30;
+        }
+        return;
+    }
+
+    if (stPhase == 30) {
+        stWaitT += 1;
+        const m = dwread(MINERALS_P1);
+        const g = dwread(GAS_P1);
+        if (stH3Killed == 0 && isAliveUnit(stH3Carrier) == 1) {
+            const ch = dwread(stH3Carrier + 0xEC);
+            if (ch != 0 && stH3Child == 0) stH3Child = ch;
+            // 5슬롯 풀큐: 질럿(100)+탱크(150/100)+배틀(400/300)+질럿(100)+탱크(150/100) = 900m/500g -> 4100/4500
+            if (queueOccupiedCount(stH3Carrier) == 5 && m == 4100 && g == 4500) {
+                stH3FullSeen = 1;
+            }
+            // 3회 취소 후: 슬롯 4(탱크)+3(질럿)+2(배틀) = +650m/+400g 환불 -> 4750/4900, 2슬롯 남음
+            if (
+                stH3FullSeen == 1 &&
+                queueOccupiedCount(stH3Carrier) == 2 &&
+                m == 4750 &&
+                g == 4900 &&
+                ch != 0
+            ) {
+                stH3Cancel3Ok = 1;
+                stH3Killed = 1;
+                KillUnit(UID_CARRIER, P1);
+                stWaitT = 0;
+            }
+        } else if (stH3Killed == 1) {
+            if (stWaitT >= 32) {
+                if (
+                    stH3Cancel3Ok == 1 &&
+                    isAliveUnit(stH3Child) == 0 &&
+                    Command(P1, Exactly, 0, UID_ZEALOT) &&
+                    Command(P1, Exactly, 0, UID_TANK) &&
+                    Command(P1, Exactly, 0, UID_TURRET) &&
+                    dwread(SUPPLY_TERRAN_USED) == stH3BaseTerSup &&
+                    dwread(SUPPLY_PROTOSS_USED) == stH3BaseProSup
+                ) {
+                    stH3AOk = 1;
+                }
+                // Bit 4B (H3B): 시즈 탱크 50% 훈련 중 GiveUnits(P1 -> P2) 무크래시·환불·무누수
+                clearStageUnits();
+                SetResources(P1, SetTo, 5000, OreAndGas);
+                stH3BCarrier = spawnStageCarrier(P1, 864, 944, 0);
+                stH3BChild = 0;
+                stH3BTurret = 0;
+                stH3BGiven = 0;
+                stWaitT = 0;
+                stressStep = 6;
+                SetDeaths(P8, SetTo, 6, 219);
+                stPhase = 35;
+            }
+            return;
+        }
+        if (stWaitT >= 180) {
+            clearStageUnits();
+            SetResources(P1, SetTo, 5000, OreAndGas);
+            stH3BCarrier = spawnStageCarrier(P1, 864, 944, 0);
+            stH3BChild = 0;
+            stH3BTurret = 0;
+            stH3BGiven = 0;
+            stWaitT = 0;
+            stressStep = 6;
+            SetDeaths(P8, SetTo, 6, 219);
+            stPhase = 35;
+        }
+        return;
+    }
+
+    if (stPhase == 35) {
+        stWaitT += 1;
+        if (stH3BGiven == 0 && isAliveUnit(stH3BCarrier) == 1) {
+            const ch = dwread(stH3BCarrier + 0xEC);
+            if (ch != 0 && wread(ch + 0x64) == UID_TANK && wread(ch + 0xAC) <= 48) {
+                stH3BChild = ch;
+                stH3BTurret = dwread(ch + 0x70);
+                boxLoc(LOC_SRC, wread(stH3BCarrier + 0x28), wread(stH3BCarrier + 0x2A), 48);
+                GiveUnits(1, UID_CARRIER, P1, LOC_SRC, P2);
+                stH3BGiven = 1;
+                stWaitT = 0;
+            }
+        } else if (stH3BGiven == 1) {
+            if (stWaitT >= 24) {
+                if (
+                    isAliveUnit(stH3BCarrier) == 1 &&
+                    bread(stH3BCarrier + 0x4C) == 1 &&
+                    dwread(stH3BCarrier + 0xEC) == 0 &&
+                    queueOccupiedCount(stH3BCarrier) == 0 &&
+                    isAliveUnit(stH3BChild) == 0 &&
+                    isAliveUnit(stH3BTurret) == 0 &&
+                    Command(P1, Exactly, 0, UID_TANK) &&
+                    Command(P2, Exactly, 0, UID_TANK) &&
+                    dwread(MINERALS_P1) == 5000 &&
+                    dwread(GAS_P1) == 5000
+                ) {
+                    stH3BOk = 1;
+                }
+                if (stH3AOk == 1 && stH3BOk == 1) {
+                    h3QueueKillGiveOk = 1;
+                    stBit4Ok = 1;
+                }
+                stressStep = 7;
+                SetDeaths(P8, SetTo, 7, 219);
+                stPhase = 40;
+            }
+            return;
+        }
+        if (stWaitT >= 120) {
+            stressStep = 7;
+            SetDeaths(P8, SetTo, 7, 219);
+            stPhase = 40;
+        }
+        return;
+    }
+
+    // Bit 8 (H4): 0x516D08 프로브 메뉴 체크섬 + s_button[240] + 0x5142D8==0xFFFF + restoreOriginals() 전체 원복
+    if (stPhase == 40) {
+        clearStageUnits();
+        const preIntact = T.isProbeAndBoundaryIntact();
+        T.restoreOriginals();
+        const postRestored = T.isOriginalsRestored();
+        if (preIntact == 1 && postRestored == 1) {
+            stBit8Ok = 1;
+        }
+        finalizeStress();
+        stPhase = 50;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingTechReq() { return reqTech; }
+function onTechReqApplied() { reqTech = 0; }
+
+function nextTick() {
+    t += 1;
+    if (stressStep == 0) actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (stressStep != 0) {
+        tickStress();
+        return;
+    }
+    if (pollReplayKeys() != 0) return;
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1ZealotOk, 202);
+    SetDeaths(P8, SetTo, act1TankTurretOk, 203);
+    SetDeaths(P8, SetTo, act1BcOceanOk, 204);
+    SetDeaths(P8, SetTo, act1CombatOk, 205);
+    SetDeaths(P8, SetTo, act2CancelRefundOk, 206);
+    SetDeaths(P8, SetTo, act2OceanRefundOk, 207);
+    SetDeaths(P8, SetTo, inputReady, 208);
+    SetDeaths(P8, SetTo, act2OceanAirOk, 209);
+    SetDeaths(P8, SetTo, act3KillCleanupOk, 210);
+    SetDeaths(P8, SetTo, h1GuardAndTankOk, 211);
+    SetDeaths(P8, SetTo, checkInvariants(), 212);
+    SetDeaths(P8, SetTo, h2StartCoordLawOk, 213);
+    SetDeaths(P8, SetTo, h3QueueKillGiveOk, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (stressStep != 0) {
+        printAt(0, "\x03[Check] \x04Bracket/Guard, Start-Coord Law, 5-Queue/Kill/Give, Restore  \x07Mask: {}", stressMask);
+        printAt(1, "\x04Verifying Carrier factory guards, ocean refund, ownership transfer, and restore");
+        printAt(2, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(0, "\x03[Setup] \x04Flying Carrier Airborne Factory (Native 5-Slot Train Queue)");
+        printAt(1, "\x04Left: Land Drop Pad   Right: Deep Ocean   Slots 6-8 Train, Slot 9 Cancel");
+        printAt(2, "\x07[J] Trajectory Drop   \x04[K] Cancel & Ocean Safety   [L] Mid-Build Kill");
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Flying Carrier Air-Drop  \x07Zealot:{}  Tank+Turret:{}  OceanBC:{}  Fight:{}", act1ZealotOk, act1TankTurretOk, act1BcOceanOk, act1CombatOk);
+        printAt(1, "\x048 Interceptors engage while Carrier trains Zealot, Siege Tank, and Battlecruiser");
+        printAt(2, "\x07[J] Trajectory Drop   \x04[K] Cancel & Ocean Safety   [L] Mid-Build Kill");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Cancel & Ocean Safety  \x07Cancel100%:{}  OceanRefund:{}  OceanAir:{}  M:{} G:{}", act2CancelRefundOk, act2OceanRefundOk, act2OceanAirOk, a2MinDisp, a2GasDisp);
+        printAt(1, "\x04Cancel refunds 100%; ground unit started over Ocean auto-refunds even over Land");
+        printAt(2, "\x04[J] Trajectory Drop   \x07[K] Cancel & Ocean Safety   \x04[L] Mid-Build Kill");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Mid-Training Destruction Cleanup  \x07Rem:{}  Clean:{}", a3RemDisp, act3KillCleanupOk);
+        printAt(1, "\x04Destroying Carrier at 50% Siege Tank build cleanly frees hidden child and turret");
+        printAt(2, "\x04[J] Trajectory Drop   [K] Cancel & Ocean Safety   \x07[L] Mid-Build Kill");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Select Carrier and click slots 6-8 (slot 9 Cancel)");
+        printAt(1, "\x04Fly across Land and Ocean to test trajectory drops, or press J, K, L to replay");
+        printAt(2, "\x07[J] Trajectory Drop   [K] Cancel & Ocean Safety   [L] Mid-Build Kill");
+    }
+    setcurpl(cp);
+}

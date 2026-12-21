@@ -1,0 +1,23 @@
+// chk-mrgn-highword-0x40000000-consumer-split: 0-EUD CHK MRGN 상위워드 0x40 소비자 분화와 0x20 해제 시연
+// 무대 배치, 3막 흐름, HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    const contractOk = T.verifyMrgnContract();
+    S.initStage(contractOk);
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    const splitIntact = T.isSplitSlotIntact(T.SLOT_SPLIT);
+    const unlockCleared = T.isHighwordCleared(T.SLOT_UNLOCK);
+    const unlockHiByte = T.readLocHighByte(T.SLOT_UNLOCK);
+    S.updateStage(splitIntact, unlockCleared, unlockHiByte);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

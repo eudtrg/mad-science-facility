@@ -1,0 +1,8 @@
+[main]
+input: orbital-blade-base.scx
+output: orbital-blade.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

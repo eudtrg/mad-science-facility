@@ -1,0 +1,8 @@
+[main]
+input: moba-ghost-walk-base.scx
+output: moba-ghost-walk.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

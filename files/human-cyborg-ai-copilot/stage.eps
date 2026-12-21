@@ -1,0 +1,921 @@
+// human-cyborg-ai-copilot: 무대 배치, 5대 자동 반응 추적, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (boxLoc, spawnPtr, isAlive, lookAt, keyPressed, pollStressKey) ---
+const NEXT_UNIT     = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const TECH_SC_AVAIL = 0x58CE24; // P1 SC 기술 사용 가능 (0..23)
+const TECH_SC_RES   = 0x58CF44; // P1 SC 기술 연구 완료 (0..23)
+const UPG_AVAIL     = 0x58D088; // P1 SC 업그레이드 최대치 (0..45)
+const UPG_RES       = 0x58D2B0; // P1 SC 업그레이드 현재치 (0..45)
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀, 그리드 단축키 및 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isInsideTransport(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x60) == 0x40) return 1;
+    return 0;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function attackTarget(u, tgt) {
+    if (isAlive(u) == 0 || isAlive(tgt) == 0) return;
+    wwrite(u + 0x58, wread(tgt + 0x28));
+    wwrite(u + 0x5A, wread(tgt + 0x2A));
+    dwwrite(u + 0x5C, tgt);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 10);
+}
+
+function boardTransport(u, tr) {
+    if (isAlive(u) == 0 || isAlive(tr) == 0) return;
+    if ((dwread(u + 0xDC) & 0x60) == 0x40) return;
+    wwrite(u + 0x58, wread(tr + 0x28));
+    wwrite(u + 0x5A, wread(tr + 0x2A));
+    dwwrite(u + 0x5C, tr);
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 92);
+}
+
+function keepHpAtLeast(u, minHpPts) {
+    if (isAlive(u) == 0) return;
+    const minRaw = minHpPts * 256;
+    if (dwread(u + 0x08) < minRaw) dwwrite(u + 0x08, minRaw);
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 좌상단: 커맨드센터(800, 880) + 부착 컴샛(896, 896) + Tier 2 보호 마린(944, 900/924) vs P2 은폐 닥템(972, 912)
+// 좌하단: Tier 1 고스트(760, 1028) + 러커(816, 1060, 버로우 미연구) vs P2 공격 마린(732, 1068 / 872, 1080)
+// 우상단: Tier 1 하이 템플러(1108, 888, 스톰 연구 + 에너지 100) vs 130~152px 거리 P2 히드라 3기(주변 96px 아군 0기)
+// 우하단: Tier 2 드랍십(1168, 1052, 마린 4기 탑승) vs P2 공중 레이스(1272, 1052)
+// 중앙:   Tier 1 수동 조종 마린(1036, 996 -> screen 332, 195) 클릭 + 우클릭 이동(332, 267) 입증
+const CAM_X    = 1024;
+const CAM_Y    = 992;
+
+const CC_X     = 800;
+const CC_Y     = 880;
+const COMSAT_X = 896;
+const COMSAT_Y = 896;
+const GMAR1_X  = 944;
+const GMAR1_Y  = 900;
+const GMAR2_X  = 944;
+const GMAR2_Y  = 924;
+const DT_X     = 972;
+const DT_Y     = 912;
+
+const GHOST_X  = 760;
+const GHOST_Y  = 1028;
+const LURK_X   = 816;
+const LURK_Y   = 1060;
+const BLE1_X   = 732;
+const BLE1_Y   = 1068;
+const BLE2_X   = 872;
+const BLE2_Y   = 1080;
+
+const HT_X     = 1108;
+const HT_Y     = 888;
+const TR_EX    = [1236, 1260, 1236];
+const TR_EY    = [868,  892,  916];
+
+const DROP_X   = 1168;
+const DROP_Y   = 1052;
+const WRAITH_X = 1272;
+const WRAITH_Y = 1052;
+
+const MAN_X    = 1036;
+const MAN_Y    = 996;
+
+const CREW_OX  = [0, 24, 0, 24];
+const CREW_OY  = [0, 0, 16, 16];
+
+var t = 0;
+
+// 고정 기지 건물 포인터
+var cmdCenter = 0;
+var comsat    = 0;
+
+// Tier 1 자유 조종 아군 (Player+0x8 == 2 상태에서 생성)
+var ghost     = 0;
+var lurker    = 0;
+var ht        = 0;
+var manualMar = 0;
+const dropCrew      = EUDArray(4);
+const dropWasLoaded = EUDArray(4);
+
+// Tier 2 GuardAI 아군 (Player+0x8 == 1 상태에서 생성)
+var guardMar1 = 0;
+var guardMar2 = 0;
+var dropship  = 0;
+
+// P2 적 공격자
+var enemyDT  = 0;
+var blEnemy1 = 0;
+var blEnemy2 = 0;
+var brWraith = 0;
+const trHydras = EUDArray(3);
+
+// 무대 진행 상태 및 지연 타이머
+var dropBoardPhase = 0;
+var dropBoardTick  = 0;
+var pendingReset   = 0;
+var resetReadyFlag = 0;
+var pendingWaveDT  = 0;
+
+// 공개 관측 카운터 (P8 200..210)
+var prevComsatEn   = 0;
+var scanCount      = 0;
+var prevHtEn       = 0;
+var stormCastCount = 0;
+var stormOrdCount  = 0;
+var prevHtStormOrd = 0;
+var ghostCloaked   = 0;
+var lurkerBurrowed = 0;
+var dropLoaded     = 0;
+var dropUnloaded   = 0;
+
+// 스트레스 검증 상태 (press F12 -> Deaths P8 219 == 1 전용)
+var stPhase         = 0;
+var stTick          = 0;
+var stSub           = 0;
+var stWait          = 0;
+var stGuardMask     = 0;
+var stToggleCount   = 0;
+var stSafeBuildMask = 0;
+var stKillMask      = 0;
+var stDone          = 0;
+var stSavedP8       = 0;
+var stSavedP11      = 0;
+var stRound         = 0;
+
+var stCC     = 0;
+var stComsat = 0;
+var stGMar   = 0;
+var stDT     = 0;
+var stDrop   = 0;
+var stWraith = 0;
+var stGhost  = 0;
+var stLurker = 0;
+var stHT     = 0;
+var stHydra  = 0;
+var stBlE1   = 0;
+var stBlE2   = 0;
+const stCrew = EUDArray(2);
+
+function clearCombatUnits() {
+    RemoveUnit(0,   P1); // Marine
+    RemoveUnit(1,   P1); // Ghost
+    RemoveUnit(11,  P1); // Dropship
+    RemoveUnit(33,  P1); // Scanner Sweep
+    RemoveUnit(67,  P1); // High Templar
+    RemoveUnit(103, P1); // Lurker
+
+    RemoveUnit(0,  P2); // Marine
+    RemoveUnit(8,  P2); // Wraith
+    RemoveUnit(38, P2); // Hydralisk
+    RemoveUnit(61, P2); // Dark Templar
+
+    ghost     = 0;
+    lurker    = 0;
+    ht        = 0;
+    manualMar = 0;
+    guardMar1 = 0;
+    guardMar2 = 0;
+    dropship  = 0;
+    enemyDT   = 0;
+    blEnemy1  = 0;
+    blEnemy2  = 0;
+    brWraith  = 0;
+    for (var i = 0; i < 4; i++) {
+        dropCrew[i]      = 0;
+        dropWasLoaded[i] = 0;
+    }
+    for (var j = 0; j < 3; j++) {
+        trHydras[j] = 0;
+    }
+}
+
+function clearAllForStress() {
+    clearCombatUnits();
+    RemoveUnit(7,   P1);
+    RemoveUnit(42,  P1);
+    RemoveUnit(64,  P1);
+    RemoveUnit(106, P1);
+    RemoveUnit(107, P1);
+    RemoveUnit(156, P1);
+    RemoveUnit(172, P1);
+    cmdCenter = 0;
+    comsat    = 0;
+    stCC      = 0;
+    stComsat  = 0;
+    stGMar    = 0;
+    stDT      = 0;
+    stDrop    = 0;
+    stWraith  = 0;
+    stGhost   = 0;
+    stLurker  = 0;
+    stHT      = 0;
+    stHydra   = 0;
+    stBlE1    = 0;
+    stBlE2    = 0;
+    stCrew[0] = 0;
+    stCrew[1] = 0;
+}
+
+function spawnAllEnemies() {
+    RemoveUnit(0,  P2);
+    RemoveUnit(8,  P2);
+    RemoveUnit(38, P2);
+    RemoveUnit(61, P2);
+
+    enemyDT = spawnPtr(61, P2, DT_X, DT_Y);
+    if (isAlive(guardMar1) == 1)      attackTarget(enemyDT, guardMar1);
+    else if (isAlive(guardMar2) == 1) attackTarget(enemyDT, guardMar2);
+
+    blEnemy1 = spawnPtr(0, P2, BLE1_X, BLE1_Y);
+    attackTarget(blEnemy1, ghost);
+
+    blEnemy2 = spawnPtr(0, P2, BLE2_X, BLE2_Y);
+    attackTarget(blEnemy2, lurker);
+
+    for (var j = 0; j < 3; j++) {
+        trHydras[j] = spawnPtr(38, P2, TR_EX[j], TR_EY[j]);
+        attackTarget(trHydras[j], ht);
+    }
+
+    brWraith = spawnPtr(8, P2, WRAITH_X, WRAITH_Y);
+    attackTarget(brWraith, dropship);
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function spawnTier1Actors() {
+    // 1) 좌하단: Tier 1 고스트(은폐 연구 완료) + 러커(버로우 미연구)
+    ghost = spawnPtr(1, P1, GHOST_X, GHOST_Y);
+    if (isAlive(ghost) == 1) {
+        wwrite(ghost + 0xA2, 200 * 256);
+        holdUnit(ghost);
+    }
+    lurker = spawnPtr(103, P1, LURK_X, LURK_Y);
+    holdUnit(lurker);
+
+    // 2) 우상단: Tier 1 하이 템플러(스톰 연구 완료 + 에너지 100, 피격 시 쿨다운/250HP 문턱 우회 즉발 스톰)
+    ht = spawnPtr(67, P1, HT_X, HT_Y);
+    if (isAlive(ht) == 1) {
+        wwrite(ht + 0xA2, 100 * 256);
+        prevHtEn = 100 * 256;
+        holdUnit(ht);
+    }
+
+    // 3) 중앙: 유저 마우스 클릭/우클릭 수동 조종 증명용 Tier 1 마린
+    manualMar = spawnPtr(0, P1, MAN_X, MAN_Y);
+    holdUnit(manualMar);
+
+    // 4) 우하단 드랍십에 탑승할 Tier 1 마린 4기
+    for (var i = 0; i < 4; i++) {
+        dropCrew[i]      = spawnPtr(0, P1, DROP_X - 12 + CREW_OX[i], DROP_Y - 8 + CREW_OY[i]);
+        dropWasLoaded[i] = 0;
+    }
+
+    // 컴샛 에너지 충전 및 관측 상태 정리
+    if (isAlive(comsat) == 1) {
+        wwrite(comsat + 0xA2, 200 * 256);
+        prevComsatEn = 200 * 256;
+    }
+    prevHtStormOrd = 0;
+    ghostCloaked   = 0;
+    lurkerBurrowed = 0;
+    dropLoaded     = 0;
+    dropUnloaded   = 0;
+}
+
+function spawnTier2Guards() {
+    // Player[0]+0x8 == 1 상태에서 생성 -> 원판 비건물 유닛 GuardAI 자동 장착
+    guardMar1 = spawnPtr(0, P1, GMAR1_X, GMAR1_Y);
+    guardMar2 = spawnPtr(0, P1, GMAR2_X, GMAR2_Y);
+    holdUnit(guardMar1);
+    holdUnit(guardMar2);
+
+    dropship = spawnPtr(11, P1, DROP_X, DROP_Y);
+    for (var i = 0; i < 4; i++) {
+        boardTransport(dropCrew[i], dropship);
+    }
+    dropBoardPhase = 1;
+    dropBoardTick  = 0;
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 전장 시야 확보
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 896,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+    boxLoc($L("Location 1"), 1152, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+
+    // 화면 밖 서플라이 디폿 (보급 여유 확보)
+    spawnPtr(109, P1, 128, 128);
+    spawnPtr(109, P1, 256, 128);
+
+    // P1 기술 설정: 고스트 은폐(Tech 10) + 사이오닉 스톰(Tech 19) 해금, 저그 버로우(Tech 11)·할루시네이션(Tech 20) 미연구
+    bwrite(TECH_SC_AVAIL + 10, 1);
+    bwrite(TECH_SC_RES   + 10, 1);
+    bwrite(TECH_SC_AVAIL + 11, 0);
+    bwrite(TECH_SC_RES   + 11, 0);
+    bwrite(TECH_SC_AVAIL + 19, 1);
+    bwrite(TECH_SC_RES   + 19, 1);
+    bwrite(TECH_SC_AVAIL + 20, 0);
+    bwrite(TECH_SC_RES   + 20, 0);
+
+    // 테란 보병 방어력 Lv3(Upgrade 0): 보호 마린(40 HP)이 다크템플러(40 dmg) 1타에 즉사하지 않도록 37 피해로 제한
+    bwrite(UPG_AVAIL + 0, 3);
+    bwrite(UPG_RES   + 0, 3);
+
+    // Player[0]+0x8 == 2(사람) 상태에서 카메라(CenterView) 먼저 고정
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+
+    // 좌상단: 애드온(컴샛 107)을 먼저 스폰한 뒤 커맨드센터(106)를 스폰해 원판 자동 부착 및 P1 소유권 이관
+    comsat    = spawnPtr(107, P1, COMSAT_X, COMSAT_Y);
+    cmdCenter = spawnPtr(106, P1, CC_X, CC_Y);
+    if (isAlive(comsat) == 1) {
+        wwrite(comsat + 0xA2, 200 * 256);
+        prevComsatEn = 200 * 256;
+    }
+
+    // 고정 기지 건물 무적
+    boxLoc($L("Location 1"), CC_X, CC_Y, 48);         SetInvincibility(Enable, 106, P1, $L("Location 1"));
+    boxLoc($L("Location 1"), COMSAT_X, COMSAT_Y, 32); SetInvincibility(Enable, 107, P1, $L("Location 1"));
+
+    // Tier 1 아군 배치
+    spawnTier1Actors();
+}
+
+function spawnAmbushWave() {
+    // 기존 스캐너 스윕(33)을 먼저 제거하고 2틱 뒤 신규 은폐 닥템과 공격조를 투입해 미탐지 상태 보장
+    RemoveUnit(33, P1);
+    RemoveUnit(61, P2);
+    RemoveUnit(0,  P2);
+    RemoveUnit(8,  P2);
+    RemoveUnit(38, P2);
+    enemyDT  = 0;
+    blEnemy1 = 0;
+    blEnemy2 = 0;
+    brWraith = 0;
+    for (var j = 0; j < 3; j++) trHydras[j] = 0;
+
+    if (isAlive(comsat) == 1) {
+        wwrite(comsat + 0xA2, 200 * 256);
+        prevComsatEn = 200 * 256;
+    }
+    if (isAlive(ht) == 1) {
+        wwrite(ht + 0xA2, 100 * 256);
+        prevHtEn = 100 * 256;
+        holdUnit(ht);
+    }
+    if (isAlive(ghost) == 1) {
+        wwrite(ghost + 0xA2, 200 * 256);
+    }
+    if (isAlive(guardMar1) == 1) holdUnit(guardMar1);
+    if (isAlive(guardMar2) == 1) holdUnit(guardMar2);
+
+    pendingWaveDT = 2;
+}
+
+function beginResetStage() {
+    clearCombatUnits();
+    pendingWaveDT  = 0;
+    dropBoardPhase = 0;
+    pendingReset   = 2;
+    resetReadyFlag = 0;
+    scanCount      = 0;
+    stormCastCount = 0;
+    stormOrdCount  = 0;
+    prevHtStormOrd = 0;
+}
+
+function readyResetStage() {
+    if (resetReadyFlag == 1) {
+        resetReadyFlag = 0;
+        return 1;
+    }
+    return 0;
+}
+
+function pressedToggleCopilot() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedAmbushWave() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedResetStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// --- 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입 ---
+function tickStress() {
+    stTick += 1;
+
+    // 스트레스 1: p >= 8 (P9..P12) 경계값 가드 차단 및 P1(0) ON/OFF 기본 토글 확인
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            T.disableCyborgCopilot(0);
+            clearAllForStress();
+            stSavedP8  = bread(0x57EEE8 + 8 * 36);
+            stSavedP11 = bread(0x57EEE8 + 11 * 36);
+        } else if (stTick == 3) {
+            const r8  = T.enableCyborgCopilot(8);
+            const r11 = T.enableCyborgCopilot(11);
+            if (r8 == 0 && r11 == 0
+                && bread(0x57EEE8 + 8 * 36) == stSavedP8
+                && bread(0x57EEE8 + 11 * 36) == stSavedP11) {
+                stGuardMask |= 1;
+            }
+            const d8  = T.disableCyborgCopilot(8);
+            const d11 = T.disableCyborgCopilot(11);
+            const q8  = T.isCyborgCopilotOn(8);
+            if (d8 == 0 && d11 == 0 && q8 == 0) {
+                stGuardMask |= 2;
+            }
+            if (T.enableCyborgCopilot(0) == 1 && T.isCyborgCopilotOn(0) == 1 && bread(0x57EEE8) == 1) {
+                stGuardMask |= 4;
+            }
+            if (T.disableCyborgCopilot(0) == 1 && T.isCyborgCopilotOn(0) == 0 && bread(0x57EEE8) == 2) {
+                stGuardMask |= 8;
+            }
+            stPhase = 1;
+            stSub   = 0;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 피격 교전 중 enableCyborgCopilot(0) <-> disableCyborgCopilot(0) 30회 연속 고속 토글
+    if (stPhase == 1) {
+        if (stSub == 0) {
+            stWait += 1;
+            if (stWait == 2) {
+                T.disableCyborgCopilot(0);
+                stGhost  = spawnPtr(1,   P1, 860, 960);
+                if (isAlive(stGhost) == 1) wwrite(stGhost + 0xA2, 200 * 256);
+                stLurker = spawnPtr(103, P1, 920, 960);
+                stHT     = spawnPtr(67,  P1, 1080, 920);
+                if (isAlive(stHT) == 1) wwrite(stHT + 0xA2, 200 * 256);
+                holdUnit(stGhost);
+                holdUnit(stLurker);
+                holdUnit(stHT);
+                T.enableCyborgCopilot(0);
+                stGMar   = spawnPtr(0,   P1, 980, 960);
+                holdUnit(stGMar);
+                T.disableCyborgCopilot(0);
+                stBlE1   = spawnPtr(0,   P2, 860, 1004);
+                stBlE2   = spawnPtr(0,   P2, 920, 1004);
+                stDT     = spawnPtr(61,  P2, 1004, 960);
+                stHydra  = spawnPtr(38,  P2, 1216, 920);
+                attackTarget(stBlE1,  stGhost);
+                attackTarget(stBlE2,  stLurker);
+                attackTarget(stDT,    stGMar);
+                attackTarget(stHydra, stHT);
+                stRound = 0;
+                stSub   = 1;
+                stWait  = 0;
+            }
+            return;
+        }
+        keepHpAtLeast(stGhost, 40);
+        keepHpAtLeast(stLurker, 100);
+        keepHpAtLeast(stHT, 40);
+        keepHpAtLeast(stGMar, 40);
+        keepHpAtLeast(stBlE1, 35);
+        keepHpAtLeast(stBlE2, 35);
+        keepHpAtLeast(stHydra, 70);
+        if (stRound < 30) {
+            if ((stRound & 1) == 0) {
+                T.enableCyborgCopilot(0);
+                if (T.isCyborgCopilotOn(0) == 1 && bread(0x57EEE8) == 1) stToggleCount += 1;
+            } else {
+                T.disableCyborgCopilot(0);
+                if (T.isCyborgCopilotOn(0) == 0 && bread(0x57EEE8) == 2) stToggleCount += 1;
+            }
+            stRound += 1;
+        } else {
+            T.disableCyborgCopilot(0);
+            clearAllForStress();
+            stPhase = 2;
+            stSub   = 0;
+            stWait  = 0;
+            stRound = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: Player+0x8 == 1 상태에서 건물(실드 배터리·파일런·CC)·일꾼(SCV·프로브)·오버로드
+    // 피격·RemoveUnit·KillUnit 반복 무크래시(units.dat[21] 무수정 불변식 확인) + OFF 후 CenterView 확인
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stWait == 2) {
+                if ((bread(0x660178 + 172) & 2) != 0
+                    && (bread(0x660178 + 106) & 2) != 0
+                    && (bread(0x660178 + 7)   & 2) != 0) {
+                    stSafeBuildMask |= 1;
+                }
+                T.enableCyborgCopilot(0);
+                stRound = 0;
+                stSub   = 1;
+                stWait  = 0;
+            }
+        } else if (stSub == 1) {
+            if (stRound < 3) {
+                if (stWait == 1) {
+                    const sb = spawnPtr(172, P1, 1200, 928);
+                    spawnPtr(156, P1, 1280, 864);
+                    spawnPtr(7,   P1, 1120, 928);
+                    spawnPtr(64,  P1, 1120, 960);
+                    spawnPtr(42,  P1, 1120, 896);
+                    stBlE1 = spawnPtr(0, P2, 1152, 928);
+                    attackTarget(stBlE1, sb);
+                } else if (stWait == 8) {
+                    if ((stRound & 1) == 0) {
+                        RemoveUnit(172, P1);
+                        RemoveUnit(156, P1);
+                        RemoveUnit(7,   P1);
+                        RemoveUnit(64,  P1);
+                        RemoveUnit(42,  P1);
+                    } else {
+                        KillUnit(172, P1);
+                        KillUnit(156, P1);
+                        KillUnit(7,   P1);
+                        KillUnit(64,  P1);
+                        KillUnit(42,  P1);
+                    }
+                    RemoveUnit(0, P2);
+                } else if (stWait >= 12) {
+                    stRound += 1;
+                    stWait = 0;
+                }
+            } else {
+                stSafeBuildMask |= 2;
+                T.disableCyborgCopilot(0);
+                lookAt($L("Location 1"), CAM_X, CAM_Y);
+                if (bread(0x57EEE8) == 2) stSafeBuildMask |= 4;
+                stPhase = 3;
+                stSub   = 0;
+                stWait  = 0;
+                stRound = 0;
+            }
+        }
+        return;
+    }
+
+    // 스트레스 4: 스캔/스톰/하차/은폐/잠복 발동 중 시전자+표적 KillUnit 즉사 + Tier 2 반복 생성/처치 무크래시
+    if (stPhase == 3) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stWait == 2) {
+                T.disableCyborgCopilot(0);
+                stComsat  = spawnPtr(107, P1, COMSAT_X, COMSAT_Y);
+                stCC      = spawnPtr(106, P1, CC_X, CC_Y);
+                if (isAlive(stComsat) == 1) wwrite(stComsat + 0xA2, 200 * 256);
+                stGhost   = spawnPtr(1,   P1, GHOST_X, GHOST_Y);
+                if (isAlive(stGhost) == 1) wwrite(stGhost + 0xA2, 200 * 256);
+                stLurker  = spawnPtr(103, P1, LURK_X, LURK_Y);
+                stHT      = spawnPtr(67,  P1, HT_X, HT_Y);
+                if (isAlive(stHT) == 1) wwrite(stHT + 0xA2, 200 * 256);
+                holdUnit(stHT);
+                stCrew[0] = spawnPtr(0, P1, DROP_X - 8, DROP_Y);
+                stCrew[1] = spawnPtr(0, P1, DROP_X + 8, DROP_Y);
+
+                T.enableCyborgCopilot(0);
+                stGMar = spawnPtr(0,  P1, GMAR1_X, GMAR1_Y);
+                holdUnit(stGMar);
+                stDrop = spawnPtr(11, P1, DROP_X, DROP_Y);
+                boardTransport(stCrew[0], stDrop);
+                boardTransport(stCrew[1], stDrop);
+                stSub  = 1;
+                stWait = 0;
+            }
+        } else if (stSub == 1) {
+            if (stWait <= 8 && (stWait & 1) == 1) {
+                boardTransport(stCrew[0], stDrop);
+                boardTransport(stCrew[1], stDrop);
+            }
+            if (stWait == 10) {
+                holdUnit(stDrop);
+                stDT     = spawnPtr(61, P2, DT_X, DT_Y);
+                stBlE1   = spawnPtr(0,  P2, BLE1_X, BLE1_Y);
+                stBlE2   = spawnPtr(0,  P2, BLE2_X, BLE2_Y);
+                stHydra  = spawnPtr(38, P2, TR_EX[0], TR_EY[1]);
+                stWraith = spawnPtr(8,  P2, WRAITH_X, WRAITH_Y);
+                attackTarget(stDT,     stGMar);
+                attackTarget(stBlE1,   stGhost);
+                attackTarget(stBlE2,   stLurker);
+                attackTarget(stHydra,  stHT);
+                attackTarget(stWraith, stDrop);
+            } else if (stWait == 30) {
+                // 반응 진행 도중 전 유닛·건물·적군 동시 즉사
+                KillUnit(0,   P1);
+                KillUnit(1,   P1);
+                KillUnit(11,  P1);
+                KillUnit(67,  P1);
+                KillUnit(103, P1);
+                KillUnit(107, P1);
+                KillUnit(106, P1);
+                KillUnit(0,   P2);
+                KillUnit(8,   P2);
+                KillUnit(38,  P2);
+                KillUnit(61,  P2);
+            } else if (stWait == 42) {
+                stKillMask |= 1;
+                stSub   = 2;
+                stWait  = 0;
+                stRound = 0;
+            }
+        } else if (stSub == 2) {
+            // Player+0x8 == 1 상태에서 Tier 2 비건물 유닛 대량 생성/즉사 10회 반복
+            if (stRound < 10) {
+                if (stWait == 1) {
+                    spawnPtr(0, P1, 960,  960);
+                    spawnPtr(0, P1, 992,  960);
+                    spawnPtr(0, P1, 1024, 960);
+                    spawnPtr(0, P1, 1056, 960);
+                } else if (stWait == 2) {
+                    KillUnit(0, P1);
+                } else if (stWait >= 4) {
+                    stRound += 1;
+                    stWait = 0;
+                }
+            } else {
+                stKillMask |= 2;
+                T.disableCyborgCopilot(0);
+                if (bread(0x57EEE8) == 2) {
+                    stKillMask |= 4;
+                }
+                stDone  = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    t += 1;
+
+    // [L] 리셋 지연 처리 (이전 유닛 완전 제거 후 다음 틱 main.eps에서 Tier 1/2 재배치)
+    if (pendingReset > 0) {
+        pendingReset -= 1;
+        if (pendingReset == 0) {
+            resetReadyFlag = 1;
+        }
+    }
+
+    // [K] 적 기습 웨이브 2틱 지연 투입 (구 스캐너 스윕 완전 소멸 뒤 은폐 닥템 생성)
+    if (pendingWaveDT > 0) {
+        pendingWaveDT -= 1;
+        if (pendingWaveDT == 0) {
+            spawnAllEnemies();
+        }
+    }
+
+    // 드랍십 승객 4기 탑승 보장 (1..10틱) 후 전 구역 적군 동시 개시
+    if (dropBoardPhase == 1) {
+        dropBoardTick += 1;
+        var loaded = 0;
+        for (var i = 0; i < 4; i++) {
+            if (isInsideTransport(dropCrew[i]) == 1) {
+                loaded += 1;
+                dropWasLoaded[i] = 1;
+            } else if ((dropBoardTick & 1) == 1) {
+                boardTransport(dropCrew[i], dropship);
+            }
+        }
+        if (loaded == 4 || dropBoardTick >= 12) {
+            dropBoardPhase = 0;
+            holdUnit(dropship);
+            spawnAllEnemies();
+        }
+    }
+
+    // 아군 핵심 시연 유닛 체력 보전 (교전 중 즉사 방지, 바닐라 OFF에서도 피격 대조 유지)
+    const copilotOn = T.isCyborgCopilotOn(0);
+    keepHpAtLeast(guardMar1, 40);
+    keepHpAtLeast(guardMar2, 40);
+    keepHpAtLeast(ghost,     35);
+    keepHpAtLeast(lurker,    100);
+    keepHpAtLeast(ht,        40);
+    keepHpAtLeast(dropship,  100);
+    keepHpAtLeast(manualMar, 40);
+    for (var i = 0; i < 4; i++) {
+        keepHpAtLeast(dropCrew[i], 35);
+    }
+
+    // 바닐라 OFF 구간에는 적 공격자 체력도 유지해 4구역 모두 무반응 대조가 지속되도록 보장
+    // 코파일럿 ON 구간에는 반응 발동 후 아군 반격으로 적이 쓰러지도록 개방
+    if (copilotOn == 0) {
+        keepHpAtLeast(enemyDT,  60);
+        keepHpAtLeast(blEnemy1, 35);
+        keepHpAtLeast(blEnemy2, 35);
+        keepHpAtLeast(brWraith, 100);
+        for (var j = 0; j < 3; j++) keepHpAtLeast(trHydras[j], 70);
+    } else {
+        if (ghostCloaked == 0)   keepHpAtLeast(blEnemy1, 35);
+        if (lurkerBurrowed == 0) keepHpAtLeast(blEnemy2, 35);
+        if (dropUnloaded == 0)   keepHpAtLeast(brWraith, 80);
+    }
+
+    // 적 공격 타겟 유지 (OFF/ON 모두 끊기지 않게 피격 유발)
+    if (isAlive(enemyDT) == 1 && dwread(enemyDT + 0x5C) == 0) {
+        if (isAlive(guardMar1) == 1)      attackTarget(enemyDT, guardMar1);
+        else if (isAlive(guardMar2) == 1) attackTarget(enemyDT, guardMar2);
+    }
+    if (isAlive(blEnemy1) == 1 && ghostCloaked == 0 && dwread(blEnemy1 + 0x5C) == 0) {
+        attackTarget(blEnemy1, ghost);
+    }
+    if (isAlive(blEnemy2) == 1 && dwread(blEnemy2 + 0x5C) == 0) {
+        attackTarget(blEnemy2, lurker);
+    }
+    for (var j = 0; j < 3; j++) {
+        if (isAlive(trHydras[j]) == 1 && dwread(trHydras[j] + 0x5C) == 0) {
+            attackTarget(trHydras[j], ht);
+        }
+    }
+    if (isAlive(brWraith) == 1 && dropUnloaded == 0 && dwread(brWraith + 0x5C) == 0) {
+        attackTarget(brWraith, dropship);
+    }
+
+    // 1) 컴샛 자동 스캔 발동 감지 (Order 139 실행 시 에너지 50*256 = 12800 차감)
+    if (isAlive(comsat) == 1) {
+        const curEn = wread(comsat + 0xA2);
+        if (prevComsatEn >= curEn + 10000) {
+            scanCount += 1;
+        }
+        prevComsatEn = curEn;
+    }
+
+    // 2) 고스트 자동 은폐 & 러커 자동 잠복 상태 추적
+    ghostCloaked   = (isAlive(ghost) == 1 && (dwread(ghost + 0xDC) & 0x300) != 0) ? 1 : 0;
+    lurkerBurrowed = (isAlive(lurker) == 1 && (dwread(lurker + 0xDC) & 0x10) != 0) ? 1 : 0;
+
+    // 3) 하이 템플러 피격 즉발 사이오닉 스톰(Order 142) & 에너지 75*256 차감 추적
+    if (isAlive(ht) == 1) {
+        const curHtEn = wread(ht + 0xA2);
+        if (prevHtEn >= curHtEn + 15000) {
+            stormCastCount += 1;
+        }
+        prevHtEn = curHtEn;
+
+        const htStormNow = (bread(ht + 0x4D) == 142) ? 1 : 0;
+        if (htStormNow == 1 && prevHtStormOrd == 0) {
+            stormOrdCount += 1;
+        }
+        prevHtStormOrd = htStormNow;
+    } else {
+        prevHtStormOrd = 0;
+    }
+
+    // 4) 드랍십 비상 하차(Order 111) 탑승/지면 출현 집계
+    var ld = 0;
+    var unl = 0;
+    for (var i = 0; i < 4; i++) {
+        if (isInsideTransport(dropCrew[i]) == 1) {
+            ld += 1;
+            dropWasLoaded[i] = 1;
+        } else if (dropWasLoaded[i] == 1 && isAlive(dropCrew[i]) == 1) {
+            unl += 1;
+        }
+    }
+    dropLoaded   = ld;
+    dropUnloaded = unl;
+}
+
+function observe() {
+    const slotType = bread(0x57EEE8);
+    const manY     = (isAlive(manualMar) == 1) ? wread(manualMar + 0x2A) : 0;
+    const manOrd   = (isAlive(manualMar) == 1) ? bread(manualMar + 0x4D) : 0;
+
+    SetDeaths(P8, SetTo, t,               200);
+    SetDeaths(P8, SetTo, slotType,        201);
+    SetDeaths(P8, SetTo, ghostCloaked,    202);
+    SetDeaths(P8, SetTo, lurkerBurrowed,  203);
+    SetDeaths(P8, SetTo, scanCount,       204);
+    SetDeaths(P8, SetTo, stormCastCount,  205);
+    SetDeaths(P8, SetTo, stormOrdCount,   206);
+    SetDeaths(P8, SetTo, dropUnloaded,    207);
+    SetDeaths(P8, SetTo, dropLoaded,      208);
+    SetDeaths(P8, SetTo, manY,            209);
+    SetDeaths(P8, SetTo, manOrd,          210);
+    SetDeaths(P8, SetTo, stGuardMask,     211);
+    SetDeaths(P8, SetTo, stToggleCount,   212);
+    SetDeaths(P8, SetTo, stSafeBuildMask, 213);
+    SetDeaths(P8, SetTo, stKillMask,      214);
+    SetDeaths(P8, SetTo, stDone,          215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const isOn = T.isCyborgCopilotOn(0);
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (isOn == 1) {
+            eprintf("\x07Cyborg Copilot ON  \x07Scan:{}  Storm:{}  Cloak:{}  Burrow:{}  Drop:{}/4",
+                scanCount, stormCastCount, ghostCloaked, lurkerBurrowed, dropUnloaded);
+        } else {
+            eprintf("\x03Vanilla Human OFF  \x04Scan:{}  Storm:{}  Cloak:{}  Burrow:{}  Drop:{}/4",
+                scanCount, stormCastCount, ghostCloaked, lurkerBurrowed, dropUnloaded);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Copilot ON/OFF\x04   [K] Ambush Wave   [L] Reset Stage");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Copilot ON/OFF   \x07[K] Ambush Wave\x04   [L] Reset Stage");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Copilot ON/OFF   [K] Ambush Wave   \x07[L] Reset Stage");
+        else                        printAt(10, "\x04[J] Copilot ON/OFF   [K] Ambush Wave   [L] Reset Stage");
+        setcurpl(cp);
+    }
+    observe();
+}

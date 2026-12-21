@@ -1,0 +1,345 @@
+// cimage-uaf-2ndslot-cross-sprite-mirror: 3-act interactive showcase, English HUD, P8 telemetry
+import tech as T;
+
+const NEXT_UNIT, VK_ARRAY    = 0x628438, 0x596A18;
+const KEY_J, KEY_K, KEY_L    = 0x4A, 0x4B, 0x4C;
+const LOC_WORK, LOC_DST      = $L("Location 1"), $L("Location 2");
+const LOC_CAM, LOC_OFF       = $L("Location 3"), $L("Location 4");
+const LOC_ALL                = $L("Anywhere");
+
+// Camera (992, 960): screen = world - (672, 768)
+// All active play stays in upper-mid y=808..972 (screen y=40..204), clear of bottom HUD
+const CAM_X, CAM_Y           = 992, 960;
+const PAD_X, PAD_Y           = 1168, 904;
+const MIRROR_SP_Y            = 862; // 904 - 42: imgulnextid 0,42 centers full-color mirror on pad
+const OFFSTAGE_X, OFFSTAGE_Y = 64, 64;
+const UID_OVERLORD, UID_BEACON = 42, 195;
+
+const REQ_SPAWN_MUTA, REQ_SPAWN_WRAITH  = 1, 2;
+const REQ_RESTORE_SPARK, REQ_LINK_MUTA  = 3, 4;
+const REQ_LINK_MISSILE, REQ_TUNE_MISSILE, REQ_RESTORE_ALL = 5, 6, 7;
+
+const _keyPrev = EUDArray(3);
+const hud      = StringBuffer(1024);
+const reqBuf   = EUDArray(8);
+const obs      = EUDArray(20); // P8 200..217 telemetry
+
+var reqHead, reqTail, tick, act, actTick = 0, 0, 0, 1, 0;
+var linkStage, linkStartTick, deathCountdown, reEntangleCount = 0, 2, 0, 0;
+var hadCombatBullets, a2ShotTick = 0, 0;
+var uMirrorA, uSourceB, uScout, uTarget, uSlotDummy = 0, 0, 0, 0, 0;
+
+// Act 1..3 telemetry trackers
+var a1LoopTick, a1DirMask, a1DirCount, a1AttackCount, a1PrevFiring, a1MirrorWrites, a1DatClean = 0, 0, 0, 0, 0, 0, 0;
+var a2ShotActive, a2ShotCount, a2ShotAge, a2CornerIdx, a2CornerCount, a2MirrorWrites = 0, 0, 0, 0, 0, 0;
+var a3LastX, a3LastY, a3MoveCount = 808, 904, 0;
+
+function absDiff(a, b) { return (a >= b) ? (a - b) : (b - a); }
+function boxLoc(loc, x, y, r) {
+    setloc(loc, (x > r) ? (x - r) : 0, (y > r) ? (y - r) : 0, x + r, y + r);
+}
+function lookAt(x, y) {
+    boxLoc(LOC_CAM, x, y, 16);
+    var cp = getcurpl(); setcurpl(getuserplayerid()); CenterView(LOC_CAM); setcurpl(cp);
+}
+function spawnPtr(uid, owner, x, y, r) {
+    boxLoc(LOC_WORK, x, y, r);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_WORK, owner);
+    return (dwread(NEXT_UNIT) == u) ? 0 : u;
+}
+function spawnNeutralBeacon(x, y) {
+    boxLoc(LOC_WORK, x, y, 24);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, UID_BEACON, LOC_WORK, P1);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, UID_BEACON, P1, LOC_WORK, P12);
+    return u;
+}
+function setupAlliances() {
+    var cp = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally); SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally); SetAllianceStatus(P3, Ally);
+    setcurpl(P3); SetAllianceStatus(P1, Ally); SetAllianceStatus(P2, Ally);
+    setcurpl(cp);
+}
+function freezeUnit(u) {
+    if (T.isUnitAlive(u) == 0) return;
+    dwwrite(u + 0x5C, 0); bwrite(u + 0x4E, 0); bwrite(u + 0x85, 0); bwrite(u + 0x4D, T.ORD_NOTHING);
+}
+function moveUnit(u, uid, owner, tx, ty) {
+    if (T.isUnitAlive(u) == 0) return;
+    boxLoc(LOC_WORK, wread(u + 0x28), wread(u + 0x2A), 16);
+    boxLoc(LOC_DST, tx, ty, 8);
+    Order(uid, owner, LOC_WORK, Move, LOC_DST);
+}
+function attackTarget(atk, tgt, facing) {
+    if (T.isUnitAlive(atk) == 0 || T.isUnitAlive(tgt) == 0) return;
+    wwrite(atk + 0x58, wread(tgt + 0x28)); wwrite(atk + 0x5A, wread(tgt + 0x2A));
+    dwwrite(atk + 0x5C, tgt);
+    bwrite(atk + 0x4E, 0); bwrite(atk + 0x55, 0); bwrite(atk + 0x56, 0); bwrite(atk + 0x85, 0);
+    if (facing <= 255) bwrite(atk + 0x21, facing);
+    bwrite(atk + 0x4D, T.ORD_ATTACK);
+}
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) { _keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+function queueTech(req) {
+    if (reqTail < 8) { reqBuf[reqTail] = req; reqTail += 1; }
+}
+function computeLinkDelay(fromAct) {
+    // Warp-flash charge takes ~51 ticks; small pre-delay guarantees prior missiles and trails vanish
+    if (fromAct == 2 && a2ShotActive != 0 && (tick - a2ShotTick) < 268) return 14;
+    return (hadCombatBullets != 0) ? 4 : 2;
+}
+function clearArena() {
+    reqHead, reqTail = 0, 0;
+    // Always remove mirror anchor A (P2) before source B / slot dummy
+    RemoveUnit(T.UID_MUTALISK, P2); RemoveUnit(T.UID_WRAITH, P2); RemoveUnit(T.UID_REVEALER, P2);
+    RemoveUnit(T.UID_MUTALISK, P1); RemoveUnit(T.UID_SCOUT, P1);
+    RemoveUnit(UID_OVERLORD, P3);   RemoveUnit(T.UID_MUTALISK, P3);
+    uMirrorA, uSourceB, uScout, uTarget, uSlotDummy = 0, 0, 0, 0, 0;
+    queueTech(REQ_RESTORE_ALL);
+}
+
+// --- Act setups (manual [J]/[K]/[L] only, zero auto-switch timers) ---
+function setupAct1() {
+    var delay = (tick == 0) ? 2 : computeLinkDelay(act);
+    clearArena();
+    act, actTick, linkStage, linkStartTick, deathCountdown = 1, 0, 0, delay, 0;
+    a1LoopTick, a1DirMask, a1DirCount, a1AttackCount, a1PrevFiring, a1MirrorWrites, a1DatClean = 0, 0, 0, 0, 0, 0, 0;
+    for (var i = 3; i <= 8; i++) obs[i] = 0;
+    uTarget = spawnPtr(UID_OVERLORD, P3, 912, 896, 4);
+    freezeUnit(uTarget);
+    lookAt(CAM_X, CAM_Y);
+}
+function setupAct2() {
+    var delay = computeLinkDelay(act);
+    clearArena();
+    act, actTick, linkStage, linkStartTick, deathCountdown = 2, 0, 0, delay, 0;
+    a2ShotActive, a2ShotCount, a2ShotAge, a2CornerIdx, a2CornerCount, a2MirrorWrites = 0, 0, 0, 0, 0, 0;
+    obs[10] = 0; obs[11] = 0; obs[12] = 0; obs[13] = 0;
+    queueTech(REQ_TUNE_MISSILE);
+    uScout = spawnPtr(T.UID_SCOUT, P1, 816, 904, 4);
+    freezeUnit(uScout);
+    if (T.isUnitAlive(uScout) != 0) bwrite(uScout + 0x21, 64);
+    uTarget = spawnPtr(T.UID_MUTALISK, P3, 928, 888, 4);
+    freezeUnit(uTarget);
+    lookAt(CAM_X, CAM_Y);
+}
+function setupAct3() {
+    var delay = computeLinkDelay(act);
+    clearArena();
+    act, actTick, linkStage, linkStartTick, deathCountdown = 3, 0, 0, delay, 0;
+    a3LastX, a3LastY, a3MoveCount = 808, 904, 0;
+    obs[15] = 0; obs[16] = 0;
+    uTarget = spawnPtr(UID_OVERLORD, P3, 992, 904, 4);
+    freezeUnit(uTarget);
+    lookAt(CAM_X, CAM_Y);
+}
+
+// --- Shared warp-flash -> Frame D (CUnit+0x4F bit 0) -> Frame D+3 slot-2 hijack stepper ---
+function stepAnchorLink(spawnReq, linkReq, needsSlotDummy) {
+    if (linkStage == 0) {
+        if (actTick >= linkStartTick) {
+            boxLoc(LOC_WORK, PAD_X, MIRROR_SP_Y, 4);
+            queueTech(spawnReq);
+            linkStage = 1;
+        }
+        return 0;
+    }
+    if (linkStage == 1) {
+        if (T.isAnchorWarpSignaled(uMirrorA) != 0) {
+            queueTech(REQ_RESTORE_SPARK);
+            deathCountdown = 3;
+            linkStage = 2;
+        }
+        return 0;
+    }
+    if (linkStage == 2) {
+        deathCountdown -= 1;
+        if (deathCountdown == 0) {
+            if (needsSlotDummy != 0) boxLoc(LOC_OFF, OFFSTAGE_X, OFFSTAGE_Y, 4);
+            queueTech(linkReq);
+            linkStage = 3;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+// --- Act 1: Red Mutalisk (Source) -> Full-Color Blue Mutalisk Mirror (0-Loop 32-Dir + Flap) ---
+function tickAct1() {
+    if (stepAnchorLink(REQ_SPAWN_MUTA, REQ_LINK_MUTA, 1) == 0) return;
+
+    // Active linked state: ZERO EUD writes to uMirrorA
+    obs[3] = T.isAnchorReleased(uMirrorA);
+    obs[4] = T.isUnitAlive(uSourceB);
+    a1DatClean = (T.areAllAnchorDatsVanilla() != 0 && T.areMissileDatsVanilla() != 0) ? 1 : 0;
+    obs[7] = a1MirrorWrites;
+    obs[8] = a1DatClean;
+
+    if (T.isUnitAlive(uSourceB) != 0) {
+        var bit = 1 << (bread(uSourceB + 0x21) / 8);
+        if ((a1DirMask & bit) == 0) { a1DirMask |= bit; a1DirCount += 1; }
+        var firing = (bread(uSourceB + 0x56) > 0 || bread(uSourceB + 0x55) > 0) ? 1 : 0;
+        if (firing != 0 && a1PrevFiring == 0) { a1AttackCount += 1; hadCombatBullets = 1; }
+        a1PrevFiring = firing;
+        obs[5] = a1DirCount; obs[6] = a1AttackCount;
+
+        var phase = a1LoopTick % 120;
+        a1LoopTick += 1;
+        if (phase == 1)        moveUnit(uSourceB, T.UID_MUTALISK, P1, 1016, 824);
+        else if (phase == 26)  moveUnit(uSourceB, T.UID_MUTALISK, P1, 1016, 968);
+        else if (phase == 50)  attackTarget(uSourceB, uTarget, 300);
+        else if (phase == 82)  moveUnit(uSourceB, T.UID_MUTALISK, P1, 808, 968);
+        else if (phase == 102) moveUnit(uSourceB, T.UID_MUTALISK, P1, 808, 824);
+    }
+}
+
+// --- Act 2: Curving Homing Missile (CBullet) -> Full-Color Blue Wraith 32-Dir Compass ---
+function cornerX(idx) { return (idx == 0 || idx == 1) ? 1024 : 816; }
+function cornerY(idx) { return (idx == 0 || idx == 3) ? 824 : 968; }
+
+function tickAct2() {
+    if (stepAnchorLink(REQ_SPAWN_WRAITH, REQ_LINK_MISSILE, 0) == 0) return;
+
+    // Active linked state: ZERO EUD writes to uMirrorA
+    obs[10] = T.isAnchorReleased(uMirrorA);
+    obs[13] = a2MirrorWrites;
+
+    if (a2ShotActive == 0) {
+        if (T.isUnitAlive(uScout) != 0 && bread(uScout + 0x56) > 0) {
+            a2ShotActive = 1; a2ShotCount += 1; a2ShotTick = tick; a2ShotAge = 0; hadCombatBullets = 1;
+            freezeUnit(uScout);
+            a2CornerIdx = 0;
+            moveUnit(uTarget, T.UID_MUTALISK, P3, cornerX(0), cornerY(0));
+        }
+    } else {
+        a2ShotAge += 1;
+        if (T.isUnitAlive(uTarget) != 0) {
+            var cx = cornerX(a2CornerIdx);
+            var cy = cornerY(a2CornerIdx);
+            if (absDiff(wread(uTarget + 0x28), cx) <= 28 && absDiff(wread(uTarget + 0x2A), cy) <= 28) {
+                a2CornerIdx = (a2CornerIdx + 1) % 4;
+                a2CornerCount += 1;
+                moveUnit(uTarget, T.UID_MUTALISK, P3, cornerX(a2CornerIdx), cornerY(a2CornerIdx));
+            } else if ((a2ShotAge % 24) == 0) {
+                var ord = bread(uTarget + 0x4D);
+                if (ord == 2 || ord == 3 || ord == T.ORD_NOTHING) moveUnit(uTarget, T.UID_MUTALISK, P3, cx, cy);
+            }
+        }
+        // After 255-tick missile expiry + 40-tick settle, cleanly re-launch inside Act 2
+        if (a2ShotAge >= 295) {
+            RemoveUnit(T.UID_WRAITH, P2); RemoveUnit(T.UID_MUTALISK, P3);
+            uMirrorA = 0;
+            uTarget = spawnPtr(T.UID_MUTALISK, P3, 928, 888, 4);
+            freezeUnit(uTarget);
+            if (T.isUnitAlive(uScout) != 0) { freezeUnit(uScout); bwrite(uScout + 0x21, 64); bwrite(uScout + 0x56, 0); }
+            a2ShotActive = 0; linkStage = 0; linkStartTick = actTick + 2; deathCountdown = 0;
+        }
+    }
+    obs[11] = a2ShotCount; obs[12] = a2CornerCount;
+}
+
+// --- Act 3: Live Interactive Flight Sandbox (Player controls Red Mutalisk B) ---
+function tickAct3() {
+    if (stepAnchorLink(REQ_SPAWN_MUTA, REQ_LINK_MUTA, 1) == 0) return;
+
+    var anchorOk = T.isAnchorReleased(uMirrorA);
+    var srcOk    = T.isUnitAlive(uSourceB);
+    obs[15] = (anchorOk != 0 && srcOk != 0) ? 1 : 0;
+    if (srcOk != 0) {
+        var curX = wread(uSourceB + 0x28);
+        var curY = wread(uSourceB + 0x2A);
+        if (absDiff(curX, a3LastX) + absDiff(curY, a3LastY) >= 20) {
+            a3MoveCount += 1; a3LastX = curX; a3LastY = curY;
+        }
+    }
+    obs[16] = a3MoveCount; obs[17] = reEntangleCount;
+}
+
+// --- Public main.eps callbacks ---
+function getAnchorLoc()     { return LOC_WORK; }
+function getOffstageLoc()   { return LOC_OFF; }
+function setMirrorAnchor(u) { uMirrorA = u; }
+function setSlotDummy(u)    { uSlotDummy = u; }
+function launchAct2Volley() { attackTarget(uScout, uTarget, 64); }
+function onLinkComplete()   { reEntangleCount += 1; obs[17] = reEntangleCount; }
+
+function spawnLinkedMutaliskSource() {
+    if (act == 1) {
+        uSourceB = spawnPtr(T.UID_MUTALISK, P1, 808, 824, 4);
+    } else {
+        uSourceB = spawnPtr(T.UID_MUTALISK, P1, 808, 904, 4);
+        a3LastX, a3LastY = 808, 904;
+    }
+}
+
+function initStage(guardOk) {
+    RemoveUnit("(any unit)", AllPlayers);
+    obs[2] = guardOk;
+    setupAlliances();
+    // Offscreen vision revealers + single hologram pad beacon right under mirror center (1168, 904)
+    spawnPtr(T.UID_REVEALER, P1, 832, 720, 4);  spawnPtr(T.UID_REVEALER, P1, 1152, 720, 4);
+    spawnPtr(T.UID_REVEALER, P1, 832, 1200, 4); spawnPtr(T.UID_REVEALER, P1, 1152, 1200, 4);
+    spawnNeutralBeacon(PAD_X, PAD_Y);
+    lookAt(CAM_X, CAM_Y);
+}
+function nextTick() {
+    tick += 1; actTick += 1;
+    if ((tick % 2) == 0) {
+        ModifyUnitHitPoints(All, "(any unit)", P1, LOC_ALL, 100);
+        ModifyUnitHitPoints(All, "(any unit)", P3, LOC_ALL, 100);
+        ModifyUnitShields(All, "(any unit)", P1, LOC_ALL, 100);
+    }
+}
+function pollKeys() {
+    if (keyPressed(0, KEY_J) != 0) { setupAct1(); return; }
+    if (keyPressed(1, KEY_K) != 0) { setupAct2(); return; }
+    if (keyPressed(2, KEY_L) != 0) { setupAct3(); }
+}
+function updateStage() {
+    if (act == 1) tickAct1(); else if (act == 2) tickAct2(); else tickAct3();
+}
+function hasTechReq() { return (reqHead < reqTail) ? 1 : 0; }
+function takeTechReq() {
+    var r = reqBuf[reqHead];
+    reqHead += 1;
+    if (reqHead >= reqTail) { reqHead = 0; reqTail = 0; }
+    return r;
+}
+
+function drawHud() {
+    obs[0] = tick; obs[1] = act; obs[17] = reEntangleCount;
+    SetDeaths(P8, SetTo, obs[0],  200); SetDeaths(P8, SetTo, obs[1],  201);
+    SetDeaths(P8, SetTo, obs[2],  202); SetDeaths(P8, SetTo, obs[3],  203);
+    SetDeaths(P8, SetTo, obs[4],  204); SetDeaths(P8, SetTo, obs[5],  205);
+    SetDeaths(P8, SetTo, obs[6],  206); SetDeaths(P8, SetTo, obs[7],  207);
+    SetDeaths(P8, SetTo, obs[8],  208); SetDeaths(P8, SetTo, obs[10], 210);
+    SetDeaths(P8, SetTo, obs[11], 211); SetDeaths(P8, SetTo, obs[12], 212);
+    SetDeaths(P8, SetTo, obs[13], 213); SetDeaths(P8, SetTo, obs[15], 215);
+    SetDeaths(P8, SetTo, obs[16], 216); SetDeaths(P8, SetTo, obs[17], 217);
+
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 1) {
+        hud.printAt(8,  "\x03Act 1: Unit-to-Unit Mirror  |  Mirror Loop: 0");
+        hud.printAt(9,  "\x04Left: Red Mutalisk (Source)  ->  Right: Blue Mirror (32-Dir + Flap)");
+        hud.printAt(10, "\x07[J] Unit Mirror   \x04[K] Missile Compass   \x04[L] Live Sandbox");
+    } else if (act == 2) {
+        hud.printAt(8,  "\x03Act 2: Homing Missile Compass  |  Mirror Loop: 0");
+        hud.printAt(9,  "\x04Left: Curving Missile (Unreadable)  ->  Right: Blue Wraith 32-Dir Lock");
+        hud.printAt(10, "\x04[J] Unit Mirror   \x07[K] Missile Compass   \x04[L] Live Sandbox");
+    } else {
+        hud.printAt(8,  "\x03Act 3: Live Flight Sandbox  |  Mirror Loop: 0");
+        hud.printAt(9,  "\x04Select Red Mutalisk: Right-click to fly, spin, or attack target");
+        hud.printAt(10, "\x04[J] Unit Mirror   \x04[K] Missile Compass   \x07[L] Live Sandbox");
+    }
+    setcurpl(cp);
+}

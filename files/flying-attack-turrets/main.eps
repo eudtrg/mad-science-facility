@@ -1,0 +1,437 @@
+// flying-attack-turrets 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const NEXT_UNIT    = 0x628438;
+const UNITS_MAXHP  = 0x662350;
+
+const UID_CANNON   = 162;
+const UID_TURRET   = 124;
+const UID_SUNKEN   = 146;
+const UID_SHUTTLE  = 69;
+
+var t = 0;
+var uCannon = 0;
+var uTurret = 0;
+var uSunken = 0;
+
+// 원본 DAT 스냅샷 (스트레스 원복 검증용)
+var origFlagsC = 0; var origFlagsT = 0; var origFlagsS = 0;
+var origCtrlC  = 0; var origCtrlT  = 0; var origCtrlS  = 0;
+var origTurnC  = 0; var origTurnT  = 0; var origTurnS  = 0;
+var origCidleS = 0;
+
+// 공개 시연 관측 수치 (P8 200..204, 209)
+var obsLiftoff    = 0;
+var obsAirKills   = 0;
+var obsAirMask    = 0;
+var obsLanded     = 0;
+var obsLandKills  = 0;
+var obsRelift     = 0;
+var baseLandKills = 0;
+var kC = 0; var kT = 0; var kS = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 공개 재생 미진입)
+var stressCtrl       = 0;
+var stressTick       = 0;
+var s1PreAir         = 0;
+var s2PreLand        = 0;
+var s2C = 0; var s2T = 0; var s2S = 0;
+var obsStressAirKill  = 0;
+var obsStressLandKill = 0;
+var obsStressRestore  = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnEnemy(uid, x, y, hp, ax, ay) {
+    const e = spawnPtr(uid, P2, x, y);
+    if (e == 0) return 0;
+    dwwrite(e + 0x08, hp * 256);
+    wwrite(e + 0x58, ax);
+    wwrite(e + 0x5A, ay);
+    dwwrite(e + 0x5C, 0);
+    bwrite(e + 0x4E, 0);
+    bwrite(e + 0x54, 0);
+    bwrite(e + 0x85, 0);
+    bwrite(e + 0x4D, tech.ORD_ATTACK_MOVE);
+    return e;
+}
+
+function isAirborne(u) {
+    if (tech.isTurretAlive(u) == 0) return 0;
+    const st = dwread(u + 0xDC);
+    if ((st & 0x04) != 0 && (st & 0x02) == 0) return 1;
+    return 0;
+}
+
+function isGrounded(u) {
+    if (tech.isTurretAlive(u) == 0) return 0;
+    const st = dwread(u + 0xDC);
+    if ((st & 0x04) == 0 && (st & 0x02) != 0) return 1;
+    return 0;
+}
+
+function isVoidLanded(u) {
+    if (isGrounded(u) == 0) return 0;
+    const py = wread(u + 0x2A);
+    if (py >= 940 && py <= 1040) return 1;
+    return 0;
+}
+
+function countAirborne3(a, b, c) {
+    return isAirborne(a) + isAirborne(b) + isAirborne(c);
+}
+
+function countVoidLanded3(a, b, c) {
+    return isVoidLanded(a) + isVoidLanded(b) + isVoidLanded(c);
+}
+
+function restoreUnitVital(u, uid) {
+    if (tech.isTurretAlive(u) == 0) return;
+    dwwrite(u + 0x08, dwread(UNITS_MAXHP + uid * 4));
+    if (uid == UID_CANNON) {
+        dwwrite(u + 0x60, 100 * 256);
+    }
+}
+
+function updateKills() {
+    if (tech.isTurretAlive(uCannon) == 1) kC = bread(uCannon + 0x8F);
+    if (tech.isTurretAlive(uTurret) == 1) kT = bread(uTurret + 0x8F);
+    if (tech.isTurretAlive(uSunken) == 1) kS = bread(uSunken + 0x8F);
+}
+
+function hasMinimapMoveOrder(u) {
+    if (tech.isTurretAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == tech.ORD_MOVE && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function onPluginStart() {
+    // 원복 검증용 원본 DAT 값 백업
+    const fidC = bread(tech.UNITS_FLINGY_ID + UID_CANNON);
+    const fidT = bread(tech.UNITS_FLINGY_ID + UID_TURRET);
+    const fidS = bread(tech.UNITS_FLINGY_ID + UID_SUNKEN);
+    origFlagsC = dwread(tech.UNITS_FLAGS + UID_CANNON * 4);
+    origFlagsT = dwread(tech.UNITS_FLAGS + UID_TURRET * 4);
+    origFlagsS = dwread(tech.UNITS_FLAGS + UID_SUNKEN * 4);
+    origCtrlC  = bread(tech.FLINGY_CTRL + fidC);
+    origCtrlT  = bread(tech.FLINGY_CTRL + fidT);
+    origCtrlS  = bread(tech.FLINGY_CTRL + fidS);
+    origTurnC  = bread(tech.FLINGY_TURN + fidC);
+    origTurnT  = bread(tech.FLINGY_TURN + fidT);
+    origTurnS  = bread(tech.FLINGY_TURN + fidS);
+    origCidleS = bread(tech.UNITS_CIDLE + UID_SUNKEN);
+
+    // 생성 전 방어타워 3종 비행 활성화 (전역 units.dat / flingy.dat)
+    tech.enableFlyingTurretType(UID_CANNON, 1280, 120, 60);
+    tech.enableFlyingTurretType(UID_TURRET, 1792, 256, 127);
+    tech.enableFlyingTurretType(UID_SUNKEN, 1280, 120, 60);
+
+    // 전장 시야 확보 (우주 공허 착지 구역을 피해 북/남 외곽 배치)
+    boxLoc($L("Location 1"), 864, 768, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 768, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1120, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 북쪽 데크(Y=832, 파일런 0, 사전 크립 0)에 3종 방어타워 대칭 배치
+    uCannon = spawnPtr(UID_CANNON, P1, 864, 832);
+    uTurret = spawnPtr(UID_TURRET, P1, 1024, 832);
+    uSunken = spawnPtr(UID_SUNKEN, P1, 1184, 832);
+
+    // 카메라 중앙 고정 (우주 공허와 북/남 데크를 한 화면에 조망)
+    boxLoc($L("Location 1"), 1024, 960, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 시연 종료(t >= 382) 후 테스트 제어 유닛 입력으로만 진입
+function tickStress() {
+    if (t == 380 && Deaths(P8, Exactly, 0, 219)) {
+        stressCtrl = spawnPtr(UID_SHUTTLE, P1, 1024, 960);
+    }
+    if (t >= 382 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(stressCtrl) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+
+    // 1) 공중 부양 중(InAir=1) 3종 동시 파괴 무크래시 검증
+    if (stressTick == 1) {
+        KillUnit("Protoss Shuttle", P1);
+        KillUnit("Any unit", P2);
+        s1PreAir = countAirborne3(uCannon, uTurret, uSunken);
+    }
+    if (stressTick == 3) {
+        KillUnit("Protoss Photon Cannon", P1);
+        KillUnit("Terran Missile Turret", P1);
+        KillUnit("Zerg Sunken Colony", P1);
+    }
+    if (stressTick >= 10 && stressTick <= 60 && obsStressAirKill == 0) {
+        if (s1PreAir == 3) {
+            if (tech.isTurretAlive(uCannon) == 0 && tech.isTurretAlive(uTurret) == 0 && tech.isTurretAlive(uSunken) == 0) {
+                if (dwread(uCannon + 0x0C) == 0 && dwread(uTurret + 0x0C) == 0 && dwread(uSunken + 0x0C) == 0) {
+                    obsStressAirKill = 1;
+                }
+            }
+        }
+    }
+
+    // 2) 새 3기 생성 -> 이륙 -> 우주 공허 픽셀 착지(InAir=0, Gnd=1) -> 3기 파괴 무크래시 검증
+    if (stressTick == 62) {
+        uCannon = 0;
+        uTurret = 0;
+        uSunken = 0;
+        s2C = spawnPtr(UID_CANNON, P1, 864, 832);
+        s2T = spawnPtr(UID_TURRET, P1, 1024, 832);
+        s2S = spawnPtr(UID_SUNKEN, P1, 1184, 832);
+    }
+    if (stressTick == 66) {
+        tech.liftTurret(s2C);
+        tech.liftTurret(s2T);
+        tech.liftTurret(s2S);
+    }
+    if (stressTick == 72) {
+        tech.landTurretAt(s2C, 868, 996);
+        tech.landTurretAt(s2T, 1024, 992);
+        tech.landTurretAt(s2S, 1180, 996);
+    }
+    if (stressTick == 78) {
+        s2PreLand = countVoidLanded3(s2C, s2T, s2S);
+    }
+    if (stressTick == 80) {
+        KillUnit("Protoss Photon Cannon", P1);
+        KillUnit("Terran Missile Turret", P1);
+        KillUnit("Zerg Sunken Colony", P1);
+    }
+    if (stressTick >= 86 && stressTick <= 136 && obsStressLandKill == 0) {
+        if (s2PreLand == 3) {
+            if (tech.isTurretAlive(s2C) == 0 && tech.isTurretAlive(s2T) == 0 && tech.isTurretAlive(s2S) == 0) {
+                if (dwread(s2C + 0x0C) == 0 && dwread(s2T + 0x0C) == 0 && dwread(s2S + 0x0C) == 0) {
+                    if (Command(P1, Exactly, 0, "Protoss Photon Cannon") && Command(P1, Exactly, 0, "Terran Missile Turret") && Command(P1, Exactly, 0, "Zerg Sunken Colony")) {
+                        obsStressLandKill = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3) restoreTurretType 3종 전역 DAT 원복 검증
+    if (stressTick == 140) {
+        const rc = tech.restoreTurretType(UID_CANNON);
+        const rt = tech.restoreTurretType(UID_TURRET);
+        const rs = tech.restoreTurretType(UID_SUNKEN);
+        const rDup = tech.restoreTurretType(UID_CANNON);
+        const fidC = bread(tech.UNITS_FLINGY_ID + UID_CANNON);
+        const fidT = bread(tech.UNITS_FLINGY_ID + UID_TURRET);
+        const fidS = bread(tech.UNITS_FLINGY_ID + UID_SUNKEN);
+        if (rc == 1 && rt == 1 && rs == 1 && rDup == 0) {
+            if (dwread(tech.UNITS_FLAGS + UID_CANNON * 4) == origFlagsC && dwread(tech.UNITS_FLAGS + UID_TURRET * 4) == origFlagsT && dwread(tech.UNITS_FLAGS + UID_SUNKEN * 4) == origFlagsS) {
+                if (bread(tech.FLINGY_CTRL + fidC) == origCtrlC && bread(tech.FLINGY_CTRL + fidT) == origCtrlT && bread(tech.FLINGY_CTRL + fidS) == origCtrlS) {
+                    if (bread(tech.FLINGY_TURN + fidC) == origTurnC && bread(tech.FLINGY_TURN + fidT) == origTurnT && bread(tech.FLINGY_TURN + fidS) == origTurnS && bread(tech.UNITS_CIDLE + UID_SUNKEN) == origCidleS) {
+                        obsStressRestore = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 맵은 날것 관측 수치만 P8 200..209에 기록하고 합격 판정(expect)은 테스트가 담당
+// P8 210..212는 착지 마스크/오더/상태 원시 진단용 (공개 HUD 미노출)
+function observe() {
+    var landMask = 0;
+    if (isVoidLanded(uCannon) == 1) landMask |= 1;
+    if (isVoidLanded(uTurret) == 1) landMask |= 2;
+    if (isVoidLanded(uSunken) == 1) landMask |= 4;
+    var ordPack = 0;
+    var stPack = 0;
+    if (uCannon != 0) { ordPack |= bread(uCannon + 0x4D); stPack |= (dwread(uCannon + 0xDC) & 6); }
+    if (uTurret != 0) { ordPack |= (bread(uTurret + 0x4D) << 8); stPack |= ((dwread(uTurret + 0xDC) & 6) << 4); }
+    if (uSunken != 0) { ordPack |= (bread(uSunken + 0x4D) << 16); stPack |= ((dwread(uSunken + 0xDC) & 6) << 8); }
+    SetDeaths(P8, SetTo, obsLiftoff, 200);
+    SetDeaths(P8, SetTo, obsAirKills, 201);
+    SetDeaths(P8, SetTo, obsLanded, 202);
+    SetDeaths(P8, SetTo, obsLandKills, 203);
+    SetDeaths(P8, SetTo, obsRelift, 204);
+    SetDeaths(P8, SetTo, obsStressAirKill, 205);
+    SetDeaths(P8, SetTo, obsStressLandKill, 206);
+    SetDeaths(P8, SetTo, obsStressRestore, 207);
+    SetDeaths(P8, SetTo, t, 208);
+    SetDeaths(P8, SetTo, obsAirMask, 209);
+    SetDeaths(P8, SetTo, landMask, 210);
+    SetDeaths(P8, SetTo, ordPack, 211);
+    SetDeaths(P8, SetTo, stPack, 212);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0); // 매 프레임 실행 (하이퍼 트리거 필수)
+    t += 1;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        // [1/3] 동시 이륙 & 우주 공허 상공 편대 자동 사격 (t=24..180)
+        if (t == 24) {
+            tech.liftTurret(uCannon);
+            tech.liftTurret(uTurret);
+            tech.liftTurret(uSunken);
+        }
+        if (t == 27) {
+            obsLiftoff = countAirborne3(uCannon, uTurret, uSunken);
+        }
+        if (t == 28) {
+            tech.moveFlyingTurret(uCannon, 868, 944, 0);
+            tech.moveFlyingTurret(uTurret, 1024, 944, 0);
+            tech.moveFlyingTurret(uSunken, 1180, 944, 0);
+        }
+        if (t == 62) {
+            // 우주 공허 상공 도달 직후 3기 정지 정렬 (미사일 터렛 선회 지연 방지 및 즉시 사격 대기)
+            tech.stopFlyingTurret(uCannon);
+            tech.stopFlyingTurret(uTurret);
+            tech.stopFlyingTurret(uSunken);
+        }
+        if (t == 66) {
+            // 1차 적 웨이브: 3종 방어타워 각 레인에 공중/지상 표적 투입 (저그 재생 감안 15 HP)
+            spawnEnemy(43, 812, 840, 15, 868, 944);
+            spawnEnemy(43, 848, 840, 15, 868, 944);
+            spawnEnemy(0,  868, 1088, 15, 868, 1064);
+            spawnEnemy(8,  1056, 832, 20, 1024, 944);
+            spawnEnemy(8,  1092, 832, 20, 1024, 944);
+            spawnEnemy(37, 1164, 1088, 15, 1180, 1064);
+            spawnEnemy(37, 1204, 1088, 15, 1180, 1064);
+            spawnEnemy(0,  1184, 1088, 15, 1180, 1064);
+        }
+        if (t == 116) {
+            // 공중 어택땅(Order 14) 소폭 전진 + 1b 보강 웨이브
+            tech.moveFlyingTurret(uCannon, 868, 964, 1);
+            tech.moveFlyingTurret(uTurret, 1024, 960, 1);
+            tech.moveFlyingTurret(uSunken, 1180, 964, 1);
+        }
+        if (t == 118) {
+            spawnEnemy(43, 824, 848, 15, 868, 964);
+            spawnEnemy(8,  1068, 848, 20, 1024, 960);
+            spawnEnemy(37, 1188, 1088, 15, 1180, 1064);
+        }
+        if (t == 132) {
+            tech.stopFlyingTurret(uCannon);
+            tech.stopFlyingTurret(uTurret);
+            tech.stopFlyingTurret(uSunken);
+        }
+
+        // [2/3] 우주 공허 비타일 픽셀 착지 & 교전 (t=181..295)
+        if (t == 178) {
+            updateKills();
+            obsAirKills = kC + kT + kS;
+            var m = 0;
+            if (kC >= 1) m |= 1;
+            if (kT >= 1) m |= 2;
+            if (kS >= 1) m |= 4;
+            obsAirMask = m;
+            // 단계 전환 전 아군 체력 회복 (시연 안정화)
+            restoreUnitVital(uCannon, UID_CANNON);
+            restoreUnitVital(uTurret, UID_TURRET);
+            restoreUnitVital(uSunken, UID_SUNKEN);
+        }
+        if (t == 179) {
+            // 1막 잔여 적군 정리 (착지 사각형 내 겹침 자동 재이륙 변수 차단)
+            RemoveUnit("Any unit", P2);
+        }
+        if (t == 180) {
+            tech.stopFlyingTurret(uCannon);
+            tech.stopFlyingTurret(uTurret);
+            tech.stopFlyingTurret(uSunken);
+        }
+        if (t == 182) {
+            tech.landTurretAt(uCannon, 868, 996);
+            tech.landTurretAt(uTurret, 1024, 992);
+            tech.landTurretAt(uSunken, 1180, 996);
+        }
+        if (t == 186) {
+            obsLanded = countVoidLanded3(uCannon, uTurret, uSunken);
+            updateKills();
+            baseLandKills = kC + kT + kS;
+        }
+        if (t == 196) {
+            // 2차 적 웨이브: 우주 공허에 착지한 3종 방어타워와 교전
+            spawnEnemy(43, 812, 864, 15, 868, 996);
+            spawnEnemy(43, 848, 864, 15, 868, 996);
+            spawnEnemy(0,  868, 1088, 15, 868, 1064);
+            spawnEnemy(8,  1056, 856, 20, 1024, 992);
+            spawnEnemy(8,  1092, 856, 20, 1024, 992);
+            spawnEnemy(37, 1164, 1088, 15, 1180, 1064);
+            spawnEnemy(37, 1200, 1088, 15, 1180, 1064);
+            spawnEnemy(0,  1184, 1088, 15, 1180, 1064);
+        }
+        if (t >= 187 && t <= 294) {
+            updateKills();
+            const curTot = kC + kT + kS;
+            if (curTot >= baseLandKills) {
+                obsLandKills = curTot - baseLandKills;
+            }
+            obsLanded = countVoidLanded3(uCannon, uTurret, uSunken);
+        }
+
+        // [3/3] 우주 공허 재이륙 & 북쪽 데크 편대 귀환 (t=296..376)
+        if (t == 296) {
+            tech.liftTurret(uCannon);
+            tech.liftTurret(uTurret);
+            tech.liftTurret(uSunken);
+        }
+        if (t == 299) {
+            obsRelift = countAirborne3(uCannon, uTurret, uSunken);
+        }
+        if (t == 300) {
+            tech.moveFlyingTurret(uCannon, 864, 848, 0);
+            tech.moveFlyingTurret(uTurret, 1024, 848, 0);
+            tech.moveFlyingTurret(uSunken, 1184, 848, 0);
+        }
+        if (t == 356) {
+            tech.stopFlyingTurret(uCannon);
+            tech.stopFlyingTurret(uTurret);
+            tech.stopFlyingTurret(uSunken);
+        }
+    }
+
+    // 매 프레임 필수 안전 가드 (주 이미지 및 미사일 터렛 자식 오버레이 anim 11/12/18 차단)
+    tech.guardFlyingTurret(uCannon);
+    tech.guardFlyingTurret(uTurret);
+    tech.guardFlyingTurret(uSunken);
+    tech.guardFlyingTurret(s2C);
+    tech.guardFlyingTurret(s2T);
+    tech.guardFlyingTurret(s2S);
+
+    updateKills();
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 378 && Deaths(P8, Exactly, 0, 219)) {
+        const curAir = countAirborne3(uCannon, uTurret, uSunken);
+        const curLand = countVoidLanded3(uCannon, uTurret, uSunken);
+        const totalKills = kC + kT + kS;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 24) {
+            eprintf("\x03[1/3] \x04Grounded Turrets (\x03Airborne: {}/3\x04)  \x07Kills: {}", curAir, totalKills);
+        } else if (t <= 180) {
+            eprintf("\x03[1/3] \x04Flying Turrets (\x07Airborne: {}/3\x04)  \x07Kills: {}", curAir, totalKills);
+        } else if (t <= 295) {
+            eprintf("\x03[2/3] \x04Pixel Void Landing (\x07Landed: {}/3\x04)  \x07Kills: {}", curLand, totalKills);
+        } else {
+            eprintf("\x03[3/3] \x04Void Re-Liftoff & Return (\x07Airborne: {}/3\x04)  \x07Kills: {}", curAir, totalKills);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

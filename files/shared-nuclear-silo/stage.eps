@@ -1,0 +1,568 @@
+// 시연 무대: P2 동맹 핵 사일로 + P1 고스트(사일로 0개) + P3 표적 분대, 키 입력, HUD, P8 관측, F12 점검
+import tech as T;
+
+// 시연 보조 주소 (스폰, 시야, 빠른 장전 설정, 1인 체험 키 입력)
+const NEXT_UNIT   = 0x628438;
+const SHARED_VIS  = 0x57F1EC;
+const FOG_TICK    = 0x51CE98;
+const VK_ARRAY    = 0x596A18;
+
+const U_GW        = 0x6636B8; // units.dat[17] groundWeapon (1B)
+const U_MINERAL   = 0x663888; // units.dat[40] mineralCost (2B)
+const U_GAS       = 0x65FD00; // units.dat[41] gasCost (2B)
+const U_BTIME     = 0x660428; // units.dat[42] buildTime (2B)
+const U_SUPPLY    = 0x663CE8; // units.dat[46] supplyUsed (1B)
+const U_COMP_IDLE = 0x662EA0; // units.dat[12] compAiIdle (1B)
+
+const KEY_J       = 0x4A;
+const KEY_K       = 0x4B;
+const KEY_L       = 0x4C;
+const KEY_STRESS  = 0x7B;
+
+const UID_MARINE   = 0;
+const UID_NUKE     = 14;
+const UID_CIVILIAN = 15;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+
+const ST_INVINCIBLE = 0x04000000;
+
+// 640x480 기준 한 화면 구도 (좌: P2 사령부+사일로, 중: P1 고스트, 우: P3 표적 기지)
+const CAM_X      = 1024;
+const CAM_Y      = 980;
+const CC_X       = 768;   // 4x3 타일 정렬 (704..832, 896..992)
+const CC_Y       = 944;
+const SILO_X     = 864;   // CC 우측 도킹 (+96, +16) -> 자동 P2 소유 이관
+const SILO_Y     = 960;
+const GHOST_X    = 912;   // 표적까지 264px (고스트 기본 시야 288px 이내, 핵 외곽 256px 바깥)
+const GHOST_Y    = 1032;
+const TARGET_X   = 1176;  // 빨간 조준점 및 폭발 중심
+const TARGET_Y   = 1032;
+const BARRACKS_X = 1216;
+const BARRACKS_Y = 976;
+
+const marineX = [1168, 1200, 1232, 1184, 1216];
+const marineY = [1044, 1044, 1044, 1072, 1072];
+const marines = EUDArray(5);
+const keyPrev = EUDArray(4);
+
+// 영구 앵커 및 무대 유닛 포인터
+var sentP1    = 0;
+var anchorP1  = 0;
+var anchorP3  = 0;
+var ccU       = 0;
+var siloU     = 0;
+var ghostU    = 0;
+var barracksU = 0;
+
+// 진행 및 관측 상태
+var t                 = 0;
+var strikeRequested   = 0;
+var strikeWait        = 0;
+var launchState       = 0; // 0=대기, 1=차단(대조), 2=발사/조준 중, 3=착탄 완료
+var activeNuke        = 0;
+var maxNukeState      = 0;
+var blockedCount      = 0;
+var launchCount       = 0;
+var impactCount       = 0;
+var launchedNukeOwner = 0;
+var resetCount        = 0;
+var barracksReady     = 0;
+
+// HUD 하이라이트
+var keyFlashSlot = 255;
+var keyFlashTick = 0;
+
+// F12 추가 점검 상태
+var stPhase     = 0;
+var stWait      = 0;
+var stMask      = 0;
+var stCycles    = 0;
+var stDone      = 0;
+var stNuke      = 0;
+var stArmedNuke = 0;
+
+function boxLoc(x, y, r) {
+    setloc($L("Location 1"), x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(x, y) {
+    boxLoc(x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var ret = 0;
+    if (down >= 1 && keyPrev[slot] == 0) {
+        ret = 1;
+        if (slot <= 2) {
+            keyFlashSlot = slot;
+            keyFlashTick = 20;
+        }
+    }
+    keyPrev[slot] = down;
+    return ret;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stPhase     = 0;
+            stWait      = 0;
+            stMask      = 0;
+            stCycles    = 0;
+            stDone      = 0;
+            stNuke      = 0;
+            stArmedNuke = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function setupAlliances() {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+}
+
+function armP2Silo(s) {
+    if (T.isAliveUnit(s) == 0) return 0;
+    if (dwread(s + 0xD4) != 0) return 1;
+    wwrite(s + 0x98, UID_NUKE);
+    bwrite(s + 0xA4, 0);
+    bwrite(s + 0xE2, 0);
+    bwrite(s + 0xA6, 38);
+    bwrite(s + 0x4D, 124);
+    bwrite(s + 0x4E, 0);
+    return 1;
+}
+
+function spawnArena() {
+    // 대여 중인 사일로는 제거 전 반드시 원래 P2 목록으로 복원
+    T.restoreOriginalList(siloU);
+
+    // 궤도 은닉 중인 핵 미사일이 있으면 안전 취소
+    if (activeNuke != 0 && T.isAliveUnit(activeNuke) == 1) {
+        dwwrite(activeNuke + 0x80, 0);
+    }
+
+    RemoveUnit(UID_NUKE,     P2);
+    RemoveUnit(T.UID_GHOST,  P1);
+    RemoveUnit(T.UID_SILO,   P2);
+    RemoveUnit(UID_CC,       P2);
+    RemoveUnit(T.UID_SILO,   P12);
+    RemoveUnit(UID_MARINE,   P3);
+    RemoveUnit(UID_BARRACKS, P3);
+
+    // 사일로(108)를 먼저 두고 좌측에 P2 사령부(106)를 두면 자동 도킹하며 소유권이 P2로 이관된다
+    siloU = spawnPtr(T.UID_SILO, P2, SILO_X, SILO_Y);
+    ccU   = spawnPtr(UID_CC,     P2, CC_X,   CC_Y);
+    if (ccU != 0) dwwrite(ccU + 0xDC, dwread(ccU + 0xDC) | ST_INVINCIBLE);
+    armP2Silo(siloU);
+
+    // P1 고스트 (P1 사일로 0개)
+    ghostU = spawnPtr(T.UID_GHOST, P1, GHOST_X, GHOST_Y);
+    if (ghostU != 0) {
+        dwwrite(ghostU + 0xDC, dwread(ghostU + 0xDC) | ST_INVINCIBLE);
+        bwrite(ghostU + 0x4D, 107);
+    }
+
+    // P3 적 기지 (배럭 + 마린 5기, 이동 잠금으로 조준점 주변에 정렬 유지)
+    barracksU = spawnPtr(UID_BARRACKS, P3, BARRACKS_X, BARRACKS_Y);
+    barracksReady = (barracksU != 0) ? 1 : 0;
+    for (var i = 0; i < 5; i++) {
+        const m = spawnPtr(UID_MARINE, P3, marineX[i], marineY[i]);
+        marines[i] = m;
+        if (m != 0) {
+            dwwrite(m + 0xDC, dwread(m + 0xDC) & 0xFFFDFFFF);
+            bwrite(m + 0x4D, 107);
+        }
+    }
+
+    strikeRequested   = 0;
+    strikeWait        = 0;
+    launchState       = 0;
+    activeNuke        = 0;
+    maxNukeState      = 0;
+    launchedNukeOwner = 0;
+}
+
+// 플레이어 p의 이중 연결 목록 전수 무결성 검사 (머리 prev==0, 양방향 대칭, 생존 슬롯, 순환 없음)
+function checkListIntegrity(player) {
+    var cur = dwread(T.FIRST_PLAYER_UNIT + player * 4);
+    if (cur == 0) return 1;
+    if (dwread(cur + 0x68) != 0) return 0;
+    var steps = 0;
+    while (cur != 0 && steps < 256) {
+        if (T.isAliveUnit(cur) == 0) return 0;
+        const nxt = dwread(cur + 0x6C);
+        if (nxt != 0) {
+            if (dwread(nxt + 0x68) != cur) return 0;
+        }
+        cur = nxt;
+        steps += 1;
+    }
+    if (cur != 0) return 0;
+    return 1;
+}
+
+function checkBothLists() {
+    if (T.isAliveUnit(sentP1) == 0) return 0;
+    if (T.isInPlayerList(sentP1, 0) == 0) return 0;
+    if (checkListIntegrity(0) == 0) return 0;
+    if (checkListIntegrity(1) == 0) return 0;
+    return 1;
+}
+
+function countP1OwnedSilos() {
+    var cur = dwread(T.FIRST_PLAYER_UNIT);
+    var cnt = 0;
+    var steps = 0;
+    while (cur != 0 && steps < 256) {
+        if (wread(cur + 0x64) == T.UID_SILO && bread(cur + 0x4C) == 0) cnt += 1;
+        cur = dwread(cur + 0x6C);
+        steps += 1;
+    }
+    return cnt;
+}
+
+function countEnemiesAlive() {
+    var c = 0;
+    for (var i = 0; i < 5; i++) {
+        if (T.isAliveUnit(marines[i]) == 1) c += 1;
+    }
+    return c;
+}
+
+// --- main.eps 공개 API ---
+
+function initStage() {
+    setupAlliances();
+    SetResources(P1, SetTo, 1000, OreAndGas);
+    SetResources(P2, SetTo, 1000, OreAndGas);
+
+    // 시연 전용: P2 핵탄두 5틱 재장전, 고스트 소총 해제(조준 대기 안정화)
+    wwrite(U_BTIME + UID_NUKE * 2, 5);
+    wwrite(U_MINERAL + UID_NUKE * 2, 0);
+    wwrite(U_GAS + UID_NUKE * 2, 0);
+    bwrite(U_SUPPLY + UID_NUKE, 0);
+    bwrite(U_GW + T.UID_GHOST, 130);
+    bwrite(U_COMP_IDLE + T.UID_SILO, 124);
+
+    // P1 <-> P2 시야 공유 + 화면 전체 리빌러
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    spawnPtr(UID_REVEALER, P1, CAM_X, CAM_Y);
+    spawnPtr(UID_REVEALER, P2, CAM_X, CAM_Y);
+
+    // 화면 밖 영구 P1 불사 센티널(firstPlayerUnit[0] 안전 앵커) 및 승패 방지 건물
+    sentP1 = spawnPtr(UID_CIVILIAN, P1, 64, 64);
+    if (sentP1 != 0) dwwrite(sentP1 + 0xDC, dwread(sentP1 + 0xDC) | ST_INVINCIBLE);
+    anchorP1 = spawnPtr(UID_DEPOT, P1, 128, 64);
+    if (anchorP1 != 0) dwwrite(anchorP1 + 0xDC, dwread(anchorP1 + 0xDC) | ST_INVINCIBLE);
+    anchorP3 = spawnPtr(UID_DEPOT, P3, 192, 64);
+    if (anchorP3 != 0) dwwrite(anchorP3 + 0xDC, dwread(anchorP3 + 0xDC) | ST_INVINCIBLE);
+
+    blockedCount = 0;
+    launchCount  = 0;
+    impactCount  = 0;
+    resetCount   = 0;
+    spawnArena();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function getSilo()     { return siloU; }
+function getSentinel() { return sentP1; }
+function getGhost()    { return ghostU; }
+
+function isStrikeBusy() {
+    if (strikeRequested == 1) return 1;
+    if (T.isAliveUnit(ghostU) == 0) return 1;
+    const ord = bread(ghostU + 0x4D);
+    if (ord == 128 || ord == 129) return 1;
+    return 0;
+}
+
+function onStrikeOrdered() {
+    strikeRequested = 1;
+    strikeWait      = 0;
+}
+
+function pressedToggleLink() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedLaunch() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function resetStage() {
+    resetCount += 1;
+    spawnArena();
+    lookAt(CAM_X, CAM_Y);
+}
+
+// F12 추가 점검 (Deaths P8 219 == 1 전용)
+// Bit 1: 7종 잘못된 인자 가드 거부 + 4회 연속 대여/복원 왕복 무결성
+// Bit 2: 타 플레이어 핵 발사 직후 비행 중 사일로 즉시 복원 (미사일 생존 및 목록 무결성)
+// Bit 4: 센티널 뒤에 이식된 장전 사일로 파괴(KillUnitAt) -> 탄두 자동 정리 + 댕글링 헤드 0건
+// Bit 8: 파괴 뒤 깔끔한 재구축 및 원래 P2 목록 복원 확인
+function tickStress() {
+    stWait += 1;
+
+    if (stPhase == 0) {
+        if (stWait == 1) {
+            spawnArena();
+        } else if (stWait >= 10 && T.isSiloArmed(siloU) == 1) {
+            var bad = 0;
+            bad += T.linkSiloAfterSentinel(0, sentP1);
+            bad += T.linkSiloAfterSentinel(ghostU, sentP1);
+            bad += T.linkSiloAfterSentinel(siloU, 0);
+            bad += T.linkSiloAfterSentinel(siloU, siloU);
+            bad += T.linkSiloAfterSentinel(siloU, ccU);
+            bad += T.orderNukeStrike(0, TARGET_X, TARGET_Y);
+            bad += T.orderNukeStrike(siloU, TARGET_X, TARGET_Y);
+
+            var cycOk = 1;
+            for (var i = 0; i < 4; i++) {
+                if (T.linkSiloAfterSentinel(siloU, sentP1) == 0) cycOk = 0;
+                if (T.isInPlayerList(siloU, 0) == 0 || T.isInPlayerList(siloU, 1) == 1) cycOk = 0;
+                if (bread(siloU + 0x4C) != 1 || dwread(siloU + 0x68) != sentP1) cycOk = 0;
+                if (checkBothLists() == 0) cycOk = 0;
+                if (T.restoreOriginalList(siloU) == 0) cycOk = 0;
+                if (T.isInPlayerList(siloU, 1) == 0 || T.isInPlayerList(siloU, 0) == 1) cycOk = 0;
+                if (checkBothLists() == 0) cycOk = 0;
+                stCycles += 1;
+            }
+            if (bad == 0 && cycOk == 1) stMask |= 1;
+            stPhase = 1;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        if (stWait == 1) {
+            T.linkSiloAfterSentinel(siloU, sentP1);
+            T.orderNukeStrike(ghostU, TARGET_X, TARGET_Y);
+            stNuke = 0;
+        } else if (stNuke == 0 && bread(ghostU + 0x4D) == 129) {
+            stNuke = dwread(ghostU + 0x80);
+            // 발사 직후 비행 중 사일로를 즉시 P2 목록으로 복원
+            const rOk = T.restoreOriginalList(siloU);
+            if (rOk == 1 && T.isInPlayerList(siloU, 1) == 1 && T.isInPlayerList(siloU, 0) == 0 && dwread(siloU + 0xD4) == 0) {
+                stWait = 60;
+            }
+        } else if (stWait == 80) {
+            if (stNuke != 0 && T.isAliveUnit(stNuke) == 1 && bread(stNuke + 0x4D) == 125 && bread(stNuke + 0x4C) == 1 && bread(ghostU + 0x4D) == 129 && checkBothLists() == 1) {
+                stMask |= 2;
+            }
+            if (stNuke != 0 && T.isAliveUnit(stNuke) == 1) dwwrite(stNuke + 0x80, 0);
+            stPhase = 2;
+            stWait  = 0;
+        } else if (stWait > 95) {
+            stPhase = 2;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        if (stWait == 1) {
+            spawnArena();
+        } else if (stWait >= 10 && T.isSiloArmed(siloU) == 1) {
+            stArmedNuke = dwread(siloU + 0xD0);
+            T.linkSiloAfterSentinel(siloU, sentP1);
+            stPhase = 3;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        if (stWait == 2) {
+            boxLoc(SILO_X, SILO_Y, 64);
+            KillUnitAt(All, T.UID_SILO, $L("Location 1"), P2);
+        } else if (stWait == 10) {
+            if (T.isAliveUnit(siloU) == 0 && T.isAliveUnit(stArmedNuke) == 0 && T.isInPlayerList(siloU, 0) == 0 && checkBothLists() == 1) {
+                stMask |= 4;
+            }
+            spawnArena();
+            stPhase = 4;
+            stWait  = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 4) {
+        if (stWait >= 12 && T.isSiloArmed(siloU) == 1) {
+            if (T.isInPlayerList(siloU, 1) == 1 && T.isInPlayerList(siloU, 0) == 0 && countP1OwnedSilos() == 0 && checkBothLists() == 1) {
+                stMask |= 8;
+            }
+            if (stMask == 15) stDone = 1;
+            stPhase = 5;
+        }
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    // [K] 핵 조준 요청 결과 추적 (엔진 실제 판정)
+    if (strikeRequested == 1) {
+        strikeWait += 1;
+        if (T.isAliveUnit(ghostU) == 1) {
+            const gOrd = bread(ghostU + 0x4D);
+            if (gOrd == 129) {
+                strikeRequested = 0;
+                launchCount += 1;
+                launchState = 2;
+                activeNuke = dwread(ghostU + 0x80);
+                maxNukeState = 0;
+                if (activeNuke != 0) launchedNukeOwner = bread(activeNuke + 0x4C) + 1;
+            } else if (gOrd != 128 || strikeWait >= 45) {
+                strikeRequested = 0;
+                blockedCount += 1;
+                launchState = 1;
+                bwrite(ghostU + 0x4D, 107);
+            }
+        } else {
+            strikeRequested = 0;
+        }
+    }
+
+    // 수동 고스트 선택 + [N] 발사 감지 지원
+    if (activeNuke == 0 && T.isAliveUnit(ghostU) == 1 && bread(ghostU + 0x4D) == 129) {
+        const nk = dwread(ghostU + 0x80);
+        if (nk != 0) {
+            activeNuke = nk;
+            maxNukeState = 0;
+            launchCount += 1;
+            launchState = 2;
+            launchedNukeOwner = bread(nk + 0x4C) + 1;
+        }
+    }
+
+    // 발사된 P2 핵탄두 강하 및 착탄 감지
+    if (activeNuke != 0) {
+        if (T.isAliveUnit(activeNuke) == 1 && bread(activeNuke + 0x4D) == 125) {
+            const ns = bread(activeNuke + 0x4E);
+            if (ns > maxNukeState) maxNukeState = ns;
+            if (ns >= 6) {
+                impactCount += 1;
+                launchState = 3;
+                activeNuke = 0;
+            }
+        } else {
+            if (maxNukeState >= 5) {
+                impactCount += 1;
+                launchState = 3;
+            }
+            activeNuke = 0;
+        }
+    }
+}
+
+function observe() {
+    t += 1;
+    const armed = (T.isSiloArmed(siloU) == 1 && bread(siloU + 0x4C) == 1) ? 1 : 0;
+    const inP1  = (T.isAliveUnit(siloU) == 1 && bread(siloU + 0x4C) == 1 && T.isInPlayerList(siloU, 0) == 1 && T.isInPlayerList(siloU, 1) == 0) ? 1 : 0;
+    const inP2  = (T.isAliveUnit(siloU) == 1 && bread(siloU + 0x4C) == 1 && T.isInPlayerList(siloU, 1) == 1 && T.isInPlayerList(siloU, 0) == 0) ? 1 : 0;
+    var bDmg = 0;
+    if (barracksReady == 1) {
+        if (T.isAliveUnit(barracksU) == 0 || dwread(barracksU + 0x08) < 500 * 256) bDmg = 1;
+    }
+
+    SetDeaths(P8, SetTo, t,                    200);
+    SetDeaths(P8, SetTo, armed,                201);
+    SetDeaths(P8, SetTo, inP1,                 202);
+    SetDeaths(P8, SetTo, blockedCount,         203);
+    SetDeaths(P8, SetTo, launchCount,          204);
+    SetDeaths(P8, SetTo, impactCount,          205);
+    SetDeaths(P8, SetTo, countEnemiesAlive(),  206);
+    SetDeaths(P8, SetTo, countP1OwnedSilos(),  207);
+    SetDeaths(P8, SetTo, inP2,                 208);
+    SetDeaths(P8, SetTo, launchedNukeOwner,    209);
+    SetDeaths(P8, SetTo, resetCount,           210);
+    SetDeaths(P8, SetTo, checkBothLists(),     211);
+    SetDeaths(P8, SetTo, bDmg,                 212);
+    SetDeaths(P8, SetTo, stMask,               213);
+    SetDeaths(P8, SetTo, stCycles,             214);
+    SetDeaths(P8, SetTo, stDone,               215);
+}
+
+function drawHud() {
+    observe();
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const linked = T.isInPlayerList(siloU, 0);
+        const armed  = T.isSiloArmed(siloU);
+        const alive  = countEnemiesAlive();
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (launchState == 3) {
+            eprintf("\x03[Shared Nuclear Silo]   \x07IMPACTED (P2 Warhead)   \x04P1 Silos: \x030   \x04Targets: \x07{}/5", alive);
+        } else if (launchState == 2) {
+            eprintf("\x03[Shared Nuclear Silo]   \x07LAUNCHED (P2 Silo -> P1 Ghost)   \x04P1 Silos: \x030   \x04Targets: \x04{}/5", alive);
+        } else if (linked == 1) {
+            if (armed == 1) {
+                eprintf("\x03[Shared Nuclear Silo]   \x07Link: P2 -> P1   \x04P1 Silos: \x030   \x04P2 Silo: \x07ARMED   \x04Targets: \x04{}/5", alive);
+            } else {
+                eprintf("\x03[Shared Nuclear Silo]   \x07Link: P2 -> P1   \x04P1 Silos: \x030   \x04P2 Silo: \x03EMPTY   \x04Targets: \x04{}/5", alive);
+            }
+        } else if (launchState == 1) {
+            eprintf("\x03[Shared Nuclear Silo]   \x04Link: \x03OFF   \x04P1 Silos: \x030   \x04Launch: \x03BLOCKED   \x04Targets: \x04{}/5", alive);
+        } else {
+            if (armed == 1) {
+                eprintf("\x03[Shared Nuclear Silo]   \x04Link: \x03OFF   \x04P1 Silos: \x030   \x04P2 Silo: \x07ARMED   \x04Targets: \x04{}/5", alive);
+            } else {
+                eprintf("\x03[Shared Nuclear Silo]   \x04Link: \x03OFF   \x04P1 Silos: \x030   \x04P2 Silo: \x03ARMING   \x04Targets: \x04{}/5", alive);
+            }
+        }
+
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Link/Restore P2 Silo   \x04[K] Launch Nuke   [L] Reset");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Link/Restore P2 Silo   \x07[K] Launch Nuke   \x04[L] Reset");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Link/Restore P2 Silo   [K] Launch Nuke   \x07[L] Reset");
+        } else {
+            printAt(10, "\x04[J] Link/Restore P2 Silo   [K] Launch Nuke   [L] Reset");
+        }
+        setcurpl(cp);
+    }
+}

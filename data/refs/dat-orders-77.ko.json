@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-77","table":"orders","index":77,"name":"Idle (Larva)","does":"Larva가 모체 곁의 크립 위를 10씩 무작위로 옮겨 다님. 모체에서 멀어지면 모체 쪽으로 돌아감","ends":"평소에는 끝나지 않음. 모체 쪽으로 가는 중이 아닌데 지금 자리에 크립이 없으면 Die(0)으로 넘어감","runs":"9프레임마다"}

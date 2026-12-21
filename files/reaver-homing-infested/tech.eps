@@ -1,0 +1,108 @@
+// 리버 격납고 유도 인페스티드 테란 공용 라이브러리
+// units.dat[46]/[42] 조정과 보조 오더 63으로 인페스티드 테란을 격납 및 유도 발사하고
+// 사망 직전 1프레임 창에 종류를 85로 전환해 부모 출격 링크(+0xC4)를 안전하게 정리한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// units.dat[46] supply_required (1바이트 x 228), units.dat[42] build_time (2바이트 x 228)
+const DAT_SUPPLY_USED = 0x663CE8;
+const DAT_BUILD_TIME = 0x660428;
+
+const UID_INFESTED = 50;
+const UID_WARBRINGER = 81;
+const UID_REAVER = 83;
+const UID_SCARAB = 85;
+const UID_EMPTY_SLOT = 228;
+
+const ORDER_TRAIN_FIGHTER = 63;
+const ORDER_SCARAB = 65;
+
+const FLAG_INVINCIBLE = 0x04000000;
+
+var origInfestedSupply = 2;
+var origInfestedBuildTime = 600;
+var datPatched = 0;
+
+// 살아 있는 CUnit 포인터인지 확인한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 리버 또는 워브링거인지 확인한다
+function isReaverUnit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid == UID_REAVER || uid == UID_WARBRINGER) return 1;
+    return 0;
+}
+
+// 인페스티드 테란 보급(0)과 생산 시간을 설정한다 (전역 DAT 2칸)
+function configureInfestedDat(buildFrames) {
+    if (datPatched == 0) {
+        origInfestedSupply = bread(DAT_SUPPLY_USED + UID_INFESTED);
+        origInfestedBuildTime = wread(DAT_BUILD_TIME + UID_INFESTED * 2);
+        datPatched = 1;
+    }
+    var bt = buildFrames;
+    if (bt < 1) bt = 1;
+    bwrite(DAT_SUPPLY_USED + UID_INFESTED, 0);
+    wwrite(DAT_BUILD_TIME + UID_INFESTED * 2, bt);
+}
+
+// 수정한 인페스티드 테란 전역 DAT 2칸을 원판 값으로 되돌린다
+function restoreInfestedDat() {
+    if (datPatched == 0) return;
+    bwrite(DAT_SUPPLY_USED + UID_INFESTED, origInfestedSupply);
+    wwrite(DAT_BUILD_TIME + UID_INFESTED * 2, origInfestedBuildTime);
+    datPatched = 0;
+}
+
+// 리버 생산 대기열에 인페스티드 테란 count기(1..5)를 채우고 보조 오더 63을 가동한다
+function loadInfestedQueue(reaver, count) {
+    if (isReaverUnit(reaver) == 0) return 0;
+    if (count < 1 || count > 5) return 0;
+    if (dwread(reaver + 0xEC) != 0) return 0;
+
+    for (var i = 0; i < 5; i++) {
+        if (i < count) {
+            wwrite(reaver + 0x98 + i * 2, UID_INFESTED);
+        } else {
+            wwrite(reaver + 0x98 + i * 2, UID_EMPTY_SLOT);
+        }
+    }
+    bwrite(reaver + 0xA4, 0);
+
+    // 대기열 소진 후 +0xE2가 4에 고정된 리버도 재가동하되 +0xE0->+0xE4 낙하 덮어쓰기를 복구한다
+    const vis = dwread(reaver + 0xE4);
+    dwwrite(reaver + 0xE0, 0);
+    dwwrite(reaver + 0xE4, vis);
+
+    bwrite(reaver + 0xA6, ORDER_TRAIN_FIGHTER);
+    return 1;
+}
+
+// 발사된 유도 인페스티드 테란 1기의 비행 무적 보호와 사망 직전 종류 85 전환을 처리한다
+function tickHomingChild(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wread(u + 0x64) != UID_INFESTED) return 0;
+    if (bread(u + 0x4D) != ORDER_SCARAB) return 0;
+
+    if ((dwread(u + 0xDC) & FLAG_INVINCIBLE) == 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_INVINCIBLE);
+    }
+
+    const st = bread(u + 0x4E);
+    const life = wread(u + 0x110);
+    if (st == 6 || (st >= 2 && life > 0 && life <= 2)) {
+        wwrite(u + 0x64, UID_SCARAB);
+        return 2;
+    }
+    return 1;
+}

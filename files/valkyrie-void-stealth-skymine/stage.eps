@@ -1,0 +1,488 @@
+// valkyrie-void-stealth-skymine: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 및 절제 검증 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const ALL_CNT    = 0x582324; // All Unit Counts Table: (uid * 12 + p) * 4
+const KILL_CNT   = 0x5878A4; // Killed Unit Counts Table: (uid * 12 + p) * 4
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 무대 구도 (64x64 우주 협곡 맵, 640x480 기준 CenterView(1024, 996) -> screen_x = x - 704, screen_y = y - 805)
+// 1타일 우주 협곡: x = 1024..1056 (screen_x = 320..352), 서쪽 갑판 x < 1024, 동쪽 섬 x >= 1056
+//   - P1 발키리(58):        (880, 996)  -> screen (176, 191)   [선택 클릭 (176, 191), [I] pos=7 (524, 456)]
+//   - 기뢰 부설 지점 1:      (1040, 996) -> screen (336, 191)   [협곡 중앙 상공]
+//   - 기뢰 부설 지점 2:      (1040, 966) -> screen (336, 161)
+//   - 기뢰 부설 지점 3:      (1040, 1026) -> screen (336, 221)
+//   - P2 공중 편대 진입:     (1280, lane) -> screen (576, lane - 805), 서쪽 (760, lane)으로 이동
+const CAM_X        = 1024;
+const CAM_Y        = 996;
+const VALK_X       = 880;
+const VALK_Y       = 996;
+const CHASM_X      = 1040;
+const WAVE_X       = 1280;
+const WAVE_DEST_X  = 760;
+const WAVE_DELAY   = 30;
+const LANE_MIN_Y   = 900;
+const LANE_MAX_Y   = 1100;
+
+const WRAITH_UID   = 8;
+const MUTALISK_UID = 43;
+const SCOUT_UID    = 70;
+
+const WARHEADS     = [12, 8, 10, 22, 3]; // 스테이시스, EMP, 인스네어, 마엘스트롬, 적 범위 피해
+const WAVE_UID     = [8, 70, 43, 43, 8];  // 탄두별 상대 편대 (범위 피해는 대형 레이스)
+const WAVE_DX      = [0, 16, 0];
+const WAVE_DY      = [-28, 0, 28];
+
+var t            = 0;
+var valk         = 0;
+var modeIdx      = 0;
+var lastMag      = 0;
+var curMag       = 0;
+var deployed     = 0;
+var pendingWave  = 0;
+var waveLaneY    = 996;
+var resetPending = 0;
+
+// 실시간 HUD 및 관측 스냅샷
+var curMines     = 0;
+var curStasis    = 0;
+var curSnared    = 0;
+var empLatch     = 0;
+var sapLatch     = 0;
+var curKills     = 0;
+var curInteg     = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick       = 0;
+var stPhase      = 0;
+var stWait       = 0;
+var stMask       = 0;
+var stPass       = 0;
+var stV          = 0;
+var stBaseMines  = 0;
+var stBaseKills  = 0;
+var stSap        = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function countAllP1(uid) {
+    return dwread(ALL_CNT + (uid * 12 + 0) * 4);
+}
+
+function countAirKillsP1() {
+    var k = dwread(KILL_CNT + (WRAITH_UID * 12 + 0) * 4);
+    k += dwread(KILL_CNT + (MUTALISK_UID * 12 + 0) * 4);
+    k += dwread(KILL_CNT + (SCOUT_UID * 12 + 0) * 4);
+    return k;
+}
+
+function spawnValkyrie() {
+    const u = spawnPtr(T.VALKYRIE_UID, P1, VALK_X, VALK_Y);
+    if (u != 0) {
+        boxLoc($L("Location 1"), VALK_X, VALK_Y, 32);
+        SetInvincibility(Enable, T.VALKYRIE_UID, P1, $L("Location 1"));
+    }
+    lastMag = 0;
+    return u;
+}
+
+function clearArena() {
+    RemoveUnit(T.VALKYRIE_UID, P1);
+    RemoveUnit(T.SKYMINE_UID,  P1);
+    RemoveUnit("(any unit)",   P2);
+}
+
+function spawnWaveAt(y) {
+    var ly = y;
+    if (ly < LANE_MIN_Y) ly = LANE_MIN_Y;
+    if (ly > LANE_MAX_Y) ly = LANE_MAX_Y;
+    if (Command(P2, AtLeast, 9, "(any unit)")) return;
+    const uid = WAVE_UID[modeIdx];
+    for (var i = 0; i < 3; i++) {
+        spawnPtr(uid, P2, WAVE_X + WAVE_DX[i], ly + WAVE_DY[i]);
+    }
+    boxLoc($L("Location 1"), WAVE_X + 8, ly, 48);
+    boxLoc($L("Location 2"), WAVE_DEST_X, ly, 16);
+    Order(uid, P2, $L("Location 1"), Move, $L("Location 2"));
+}
+
+// 12개 결합 주소 무결성 개수 (정상 12)
+function countIntegrity() {
+    var n = 0;
+    const src = T.S_BUTTON_BASE + T.VULTURE_UID * 12;
+    const dst = T.S_BUTTON_BASE + T.VALKYRIE_UID * 12;
+    if (dwread(dst) == dwread(src) && dwread(dst + 4) == dwread(src + 4) && dwread(dst + 8) == dwread(src + 8)) n += 1;
+    if (bread(T.TECH_AVAIL + T.TECH_SPIDER_MINES) == 1 && bread(T.TECH_RESEARCHED + T.TECH_SPIDER_MINES) == 1) n += 1;
+    const tw = T.findTechReqWord();
+    if (tw != 0) {
+        if (wread(tw) == T.VALKYRIE_UID) n += 1;
+    }
+    if (isAlive(valk) == 1) {
+        if (wread(valk + 0x64) == T.VALKYRIE_UID) n += 1;
+    }
+    if (bread(T.ORD_TECH + T.ORDER_PLACE_MINE) == T.PLACE_MINE_TECH && wread(T.ORD_REQ + T.ORDER_PLACE_MINE * 2) == T.PLACE_MINE_REQ) n += 1;
+    const fl = dwread(T.UNITS_FLAGS + T.SKYMINE_UID * 4);
+    if ((fl & T.FLAG_FLYER_PERMCLOAK) == T.FLAG_FLYER_PERMCLOAK && bread(T.UNITS_ELEV + T.SKYMINE_UID) == T.SKYMINE_ELEV && bread(T.UNITS_MOVE + T.SKYMINE_UID) == T.SKYMINE_MOVEFLAGS) n += 1;
+    if (bread(T.UNITS_AI_COMP + T.SKYMINE_UID) == T.ORDER_GUARD && bread(T.UNITS_AI_HUMAN + T.SKYMINE_UID) == T.ORDER_GUARD && bread(T.UNITS_AI_RETURN + T.SKYMINE_UID) == T.ORDER_GUARD) n += 1;
+    if (bread(T.UNITS_AIR_WEAPON + T.SKYMINE_UID) == T.SKYMINE_WEAPON && bread(T.UNITS_SEEK + T.SKYMINE_UID) == T.SKYMINE_RANGE && bread(T.UNITS_SIGHT + T.SKYMINE_UID) == T.SKYMINE_RANGE) n += 1;
+    if (bread(T.UNITS_AI_ATTACK + T.SKYMINE_UID) == T.ORDER_SAP_UNIT) n += 1;
+    const ow = T.findOrderReqWord();
+    if (ow != 0) {
+        if (wread(ow) == T.SKYMINE_UID) n += 1;
+    }
+    if (bread(T.ORD_WEAPON + T.ORDER_SAP_UNIT) == T.SKYMINE_WEAPON && wread(T.WEP_OUTER_SPLASH + T.SAP_RANGE_WEAPON * 2) == T.SAP_TRIGGER_RANGE) n += 1;
+    if (wread(T.WEP_TARGET_FLAGS + T.SKYMINE_WEAPON * 2) == 3 && T.isSafeSkyMineExplosion(T.getSkyMineWarhead()) == 1) n += 1;
+    return n;
+}
+
+// 공중에 떠 있는 은폐 기뢰 수 (InAir 0x4, 은폐 0x300)
+function countAirCloakedMines() {
+    var n = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.SKYMINE_UID && bread(u + 0x4D) != 0) {
+            const st = dwread(u + 0xDC);
+            if ((st & 0x4) != 0 && (st & 0x300) != 0) n += 1;
+            if (bread(u + 0x4D) == T.ORDER_SAP_UNIT) sapLatch = 1;
+        }
+    }
+    return n;
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    boxLoc($L("Location 1"), 784,  880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1040, 880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 880,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 784,  1100, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1040, 1100, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 1100, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    dwwrite(0x51CE98, 1);
+
+    valk = spawnValkyrie();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+    return valk;
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedWarhead() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedWave() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function nextWarhead() {
+    modeIdx += 1;
+    if (modeIdx >= 5) modeIdx = 0;
+    return WARHEADS[modeIdx];
+}
+
+function currentWarhead() {
+    return WARHEADS[modeIdx];
+}
+
+function getValkyrie() {
+    if (isAlive(valk) == 0) return 0;
+    return valk;
+}
+
+function spawnEnemyWave() {
+    spawnWaveAt(CAM_Y);
+}
+
+function resetStage() {
+    clearArena();
+    valk         = 0;
+    modeIdx      = 0;
+    lastMag      = 0;
+    curMag       = 0;
+    deployed     = 0;
+    pendingWave  = 0;
+    empLatch     = 0;
+    sapLatch     = 0;
+    resetPending = 2;
+}
+
+// 스트레스 + 실시간 절제 검증 (Deaths P8 219 == 1 전용)
+// Bit 1: 12주소 무결성 + 즉시 종료 탄두(19, 20, 23, 25) 거부 + 가드 차단
+// Bit 2: 탄창 0 부설 거부 -> 탄창 1 협곡 상공 부설 -> 공중 은폐 기뢰 생성 및 탄창 0 소진
+// Bit 4: 3기 기뢰 동시 요격 (Sap Unit 돌진 + 적 범위 피해로 레이스 격추)
+// Bit 8: 기뢰 5발 장전 상태 발키리 KillUnit 정리 후 진행 유지
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            var ok = 0;
+            if (countIntegrity() == 12) ok = 1;
+            const cur = T.getSkyMineWarhead();
+            if (T.setSkyMineWarhead(19) != 0) ok = 0;
+            if (T.setSkyMineWarhead(20) != 0) ok = 0;
+            if (T.setSkyMineWarhead(23) != 0) ok = 0;
+            if (T.setSkyMineWarhead(25) != 0) ok = 0;
+            if (T.getSkyMineWarhead() != cur) ok = 0;
+            for (var i = 0; i < 5; i++) {
+                if (T.setSkyMineWarhead(WARHEADS[i]) != 1) ok = 0;
+            }
+            T.setSkyMineWarhead(cur);
+            if (T.initSkyMineLayer(8) != 0) ok = 0;
+            if (T.loadSkyMineMagazine(0, 5) != 0) ok = 0;
+            if (T.orderSkyMineDrop(0, CHASM_X, VALK_Y) != 0) ok = 0;
+            if (ok == 1) stMask |= 1;
+
+            clearArena();
+            valk = 0;
+        } else if (stTick == 4) {
+            stBaseMines = countAllP1(T.SKYMINE_UID);
+            stV = spawnPtr(T.VALKYRIE_UID, P1, VALK_X, VALK_Y);
+            if (isAlive(stV) == 1) {
+                T.loadSkyMineMagazine(stV, 0);
+                if (T.orderSkyMineDrop(stV, CHASM_X, VALK_Y) == 0) {
+                    T.loadSkyMineMagazine(stV, 1);
+                    if (T.orderSkyMineDrop(stV, CHASM_X, VALK_Y) == 1) stSap = 1;
+                }
+            }
+            stPhase = 1;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        var done = 0;
+        if (stSap == 1 && countAllP1(T.SKYMINE_UID) > stBaseMines && T.getSkyMineMagazine(stV) == 0) {
+            if (countAirCloakedMines() >= 1 && T.orderSkyMineDrop(stV, CHASM_X, VALK_Y) == 0) {
+                stMask |= 2;
+            }
+            done = 1;
+        }
+        if (stWait >= 120) done = 1;
+        if (done == 1) {
+            RemoveUnit(T.SKYMINE_UID, P1);
+            stSap = 0;
+            stPhase = 2;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stWait == 3) {
+            T.setSkyMineWarhead(T.EXP_SPLASH);
+            spawnPtr(T.SKYMINE_UID, P1, CHASM_X, 964);
+            spawnPtr(T.SKYMINE_UID, P1, CHASM_X, 996);
+            spawnPtr(T.SKYMINE_UID, P1, CHASM_X, 1028);
+            stBaseKills = countAirKillsP1();
+            for (var j = 0; j < 6; j++) {
+                spawnPtr(WRAITH_UID, P2, WAVE_X + (j % 2) * 16, 940 + j * 22);
+            }
+            boxLoc($L("Location 1"), WAVE_X + 8, 996, 80);
+            boxLoc($L("Location 2"), WAVE_DEST_X, 996, 16);
+            Order(WRAITH_UID, P2, $L("Location 1"), Move, $L("Location 2"));
+            T.loadSkyMineMagazine(stV, 5);
+        } else if (stWait == 8) {
+            if (isAlive(stV) == 1 && T.getSkyMineMagazine(stV) == 5) {
+                stSap = 1;
+                KillUnit(T.VALKYRIE_UID, P1);
+            }
+        } else if (stWait == 20) {
+            if (stSap == 1 && countAllP1(T.VALKYRIE_UID) == 0) stMask |= 8;
+            stV = 0;
+        } else if (stWait > 20) {
+            countAirCloakedMines();
+            if (sapLatch == 1 && countAirKillsP1() > stBaseKills) {
+                stMask |= 4;
+                stPhase = 3;
+            } else if (stWait >= 180) {
+                stPhase = 3;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        clearArena();
+        T.setSkyMineWarhead(WARHEADS[modeIdx]);
+        valk = spawnValkyrie();
+        T.loadSkyMineMagazine(valk, 5);
+        if (stMask == 15) stPass = 1;
+        else stPass = 2;
+        stPhase = 4;
+    }
+}
+
+// 매 프레임 무대 갱신. 초기화 직후 새 발키리를 만들면 그 포인터를 돌려준다(main.eps가 탄창 장전).
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return 0;
+    }
+
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) {
+            valk = spawnValkyrie();
+            return valk;
+        }
+        return 0;
+    }
+
+    // 탄창 감소 = 기뢰 1발 부설: 부설 위치 높이로 30프레임 뒤 적 편대 투입
+    if (isAlive(valk) == 1) {
+        curMag = T.getSkyMineMagazine(valk);
+        if (curMag < lastMag) {
+            deployed += lastMag - curMag;
+            pendingWave = WAVE_DELAY;
+            waveLaneY = wread(valk + 0x2A);
+        }
+        lastMag = curMag;
+    } else {
+        curMag = 0;
+    }
+
+    if (pendingWave > 0) {
+        pendingWave -= 1;
+        if (pendingWave == 0) spawnWaveAt(waveLaneY);
+    }
+    return 0;
+}
+
+function observe() {
+    var stasis = 0;
+    var snared = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P2)) {
+        if (bread(u + 0x4D) != 0) {
+            if (bread(u + 0x119) != 0) stasis += 1;
+            if (bread(u + 0x116) != 0 || bread(u + 0x124) != 0) snared += 1;
+            if (wread(u + 0x64) == SCOUT_UID && dwread(u + 0x60) == 0) empLatch = 1;
+        }
+    }
+
+    curMines  = countAirCloakedMines();
+    curStasis = stasis;
+    curSnared = snared;
+    curKills  = countAirKillsP1();
+    curInteg  = countIntegrity();
+
+    SetDeaths(P8, SetTo, t,              200);
+    SetDeaths(P8, SetTo, curMag,         201);
+    SetDeaths(P8, SetTo, curMines,       202);
+    SetDeaths(P8, SetTo, deployed,       203);
+    SetDeaths(P8, SetTo, curStasis,      204);
+    SetDeaths(P8, SetTo, empLatch,       205);
+    SetDeaths(P8, SetTo, curKills,       206);
+    SetDeaths(P8, SetTo, modeIdx,        207);
+    SetDeaths(P8, SetTo, curInteg,       208);
+    SetDeaths(P8, SetTo, curSnared,      209);
+    SetDeaths(P8, SetTo, sapLatch,       210);
+    SetDeaths(P8, SetTo, isAlive(valk),  211);
+    SetDeaths(P8, SetTo, stMask,         212);
+    SetDeaths(P8, SetTo, stPass,         215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (modeIdx == 0)      printAt(0, "\x03[Sky-Mine] \x07Stasis\x04   Magazine \x07{}\x04   Active \x07{}\x04   Valkyrie [I] over the void", curMag, curMines);
+        else if (modeIdx == 1) printAt(0, "\x03[Sky-Mine] \x07EMP\x04   Magazine \x07{}\x04   Active \x07{}\x04   Valkyrie [I] over the void", curMag, curMines);
+        else if (modeIdx == 2) printAt(0, "\x03[Sky-Mine] \x07Ensnare\x04   Magazine \x07{}\x04   Active \x07{}\x04   Valkyrie [I] over the void", curMag, curMines);
+        else if (modeIdx == 3) printAt(0, "\x03[Sky-Mine] \x07Maelstrom\x04   Magazine \x07{}\x04   Active \x07{}\x04   Valkyrie [I] over the void", curMag, curMines);
+        else                   printAt(0, "\x03[Sky-Mine] \x07Splash\x04   Magazine \x07{}\x04   Active \x07{}\x04   Valkyrie [I] over the void", curMag, curMines);
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Warhead\x04   [K] Enemy Wave + Reload   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Warhead   \x07[K] Enemy Wave + Reload\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Warhead   [K] Enemy Wave + Reload   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Warhead   [K] Enemy Wave + Reload   [L] Reset");
+        setcurpl(cp);
+    }
+}

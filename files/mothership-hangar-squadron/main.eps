@@ -1,0 +1,56 @@
+// 배틀크루저 모선 격납고와 선회 편대 운용 시연 (무대·HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 보호막 없는 전투기(레이스)도 Order 64 교전 허용
+    T.initNoShieldCombat();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    var f = S.nextTick();
+    if (f == 0) return;
+
+    // 0틱 종류 전환으로 배틀크루저(12)와 전투기 5기를 격납고 리스트로 연결
+    if (f == 2) {
+        T.linkSquadron(S.boss, 12, S.cPtr, S.cType, S.cLinked, 5);
+    }
+
+    // 귀환 중인 편대기 회전 속도(127)와 매 프레임 판정(+0x85=0) 유지
+    T.assistDockingTurn(S.cPtr, S.cLinked, 5);
+
+    // [1/3] 이동 중인 모선으로 5기 전원 도킹 (Order 69)
+    if (f == 20) {
+        S.moveBossForDock();
+        T.orderDockSquadron(S.cPtr, S.cLinked, 5);
+    }
+
+    // [2/3] 적 생성 후 풀실드 완충 출격 및 선회 교전 (Order 56 -> Order 64)
+    if (f == 135) {
+        S.prepareBattle();
+        T.restoreTurnRadius(S.cPtr, S.cLinked, 5, 40);
+        T.launchSquadron(S.boss, S.enemy);
+    }
+
+    // [3/3] 전역 보호막 기준 9프레임 스위치로 5기 일제 귀환
+    if (f == 260) T.beginGlobalRecall();
+    if (f == 269) {
+        T.endGlobalRecall();
+        S.countRecalled();
+    }
+
+    S.updateStage();
+
+    // 5/5 귀환 도킹 뒤 재출격
+    if (f == 405 && S.bossAlive == 1) {
+        T.restoreTurnRadius(S.cPtr, S.cLinked, 5, 40);
+        T.launchSquadron(S.boss, S.enemy);
+        S.onRelaunch();
+    }
+}
+
+function afterTriggerExec() {
+    S.finishTick();
+    SetMemory(0x6509A0, SetTo, 0);
+}

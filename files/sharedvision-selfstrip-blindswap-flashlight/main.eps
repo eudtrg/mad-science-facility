@@ -1,0 +1,52 @@
+// sharedvision-selfstrip-blindswap-flashlight: 2P 시야 교차 스왑 · 암전 총구 섬광 · 0-슬롯 손전등 시연
+// 무대 배치, 3막 흐름, 영문 HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+    T.setSharedVisionRaw(0, 0x01);
+    T.setSharedVisionRaw(1, 0x02);
+    T.setSharedVisionRaw(2, 0x04);
+    T.commitFog();
+}
+
+function beforeTriggerExec() {
+    const cmd = S.nextTick();
+    if (cmd == 1) {
+        T.clearFlashlight(S.getSandboxUnit());
+        T.applyCrossSwap(0, 1);
+    } else if (cmd == 2) {
+        T.setSharedVisionRaw(0, 0x00);
+        T.setSharedVisionRaw(1, 0x02);
+        T.setSharedVisionRaw(2, 0x06);
+        T.commitFog();
+    } else if (cmd == 3) {
+        T.setFlashlight(S.getFlashUnit(), 0x01);
+    } else if (cmd == 4) {
+        T.clearFlashlight(S.getFlashUnit());
+        T.clearFlashlight(S.getSandboxUnit());
+        T.setSharedVisionRaw(0, 0x01);
+        T.setSharedVisionRaw(1, 0x02);
+        T.setSharedVisionRaw(2, 0x04);
+        T.commitFog();
+    } else if (cmd == 5) {
+        T.applyBlackout(0);
+        T.setFlashlight(S.getSandboxUnit(), 0x01);
+    } else if (cmd == 6) {
+        T.commitFog();
+    }
+
+    if (S.needMaintain() != 0) {
+        T.maintainSharedVision(0, S.wantVis0());
+        T.maintainSharedVision(1, S.wantVis1());
+        T.maintainSharedVision(2, S.wantVis2());
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

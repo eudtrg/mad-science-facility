@@ -1,0 +1,279 @@
+// resource-d3-lock-bypass-concurrent-harvest:
+// 전역 DAT 수정과 1,700유닛 전수 루프 없이 자원 노드의 잠금 바이트(+0xD3) 초기화와
+// 대기열(+0xD4 -> +0xD8) 무오버레이 원시 기상(+0x122=7, +0x124=1)을 결합해
+// 광물 1덩이 다중 동시 채광, 리파이너리 동시 잠입, 봉인·일제 해방 게이트를 무누수로 구동한다.
+
+const CUNIT_BASE   = 0x59CCA8;
+const CUNIT_END    = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const ORDER_DIE             = 0;
+const ORDER_MOVE_GAS        = 81;
+const ORDER_WAIT_GAS        = 82;
+const ORDER_HARVEST_GAS     = 83;
+const ORDER_RETURN_GAS      = 84;
+const ORDER_MOVE_MINERAL    = 85;
+const ORDER_WAIT_MINERAL    = 86;
+const ORDER_HARVEST_MINERAL = 87;
+const ORDER_WAIT_QUEUED     = 89;
+const ORDER_RETURN_MINERAL  = 90;
+
+const UID_SCV         = 7;
+const UID_DRONE       = 41;
+const UID_PROBE       = 64;
+const UID_REFINERY    = 110;
+const UID_EXTRACTOR   = 149;
+const UID_ASSIMILATOR = 157;
+const UID_MINERAL_1   = 176;
+const UID_MINERAL_2   = 177;
+const UID_MINERAL_3   = 178;
+
+const ST_COMPLETED = 0x00000001;
+const ST_DISABLED  = 0x00000400;
+
+const LOCK_SEALED = 0x7F;
+const MODE_OFF    = 0;
+const MODE_OPEN   = 1;
+const MODE_SEALED = 2;
+
+// 단일 128x128px 구역 과밀 충돌 회피를 위해 관리 일꾼 상한을 32기로 제한
+const MAX_NODES   = 8;
+const MAX_WORKERS = 32;
+
+const nodePtr          = EUDArray(MAX_NODES);
+const nodeMode         = EUDArray(MAX_NODES);
+const nodeSkipWakeOnce = EUDArray(MAX_NODES);
+const wrkPtr           = EUDArray(MAX_WORKERS);
+var   wrkCount = 0;
+
+var totalClears      = 0;
+var totalUnderflows  = 0;
+var totalWakes       = 0;
+var totalGuardSkips  = 0;
+var totalOrphanFixes = 0;
+
+function isValidUnitPtr(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (isValidUnitPtr(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORDER_DIE) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isResourceContainer(r) {
+    if (isAliveUnit(r) == 0) return 0;
+    var uid = wread(r + 0x64);
+    if (uid >= UID_MINERAL_1 && uid <= UID_MINERAL_3) return 1;
+    if (uid == UID_REFINERY || uid == UID_EXTRACTOR || uid == UID_ASSIMILATOR) {
+        if ((dwread(r + 0xDC) & ST_COMPLETED) != 0) return 1;
+    }
+    return 0;
+}
+
+function isWorkerUnit(w) {
+    if (isAliveUnit(w) == 0) return 0;
+    var uid = wread(w + 0x64);
+    if (uid == UID_SCV || uid == UID_DRONE || uid == UID_PROBE) return 1;
+    return 0;
+}
+
+function registerResourceNode(slot, resPtr, mode) {
+    if (slot >= MAX_NODES) return 0;
+    if (mode != MODE_OFF && isResourceContainer(resPtr) == 0) return 0;
+    nodePtr[slot] = resPtr;
+    nodeMode[slot] = mode;
+    nodeSkipWakeOnce[slot] = 0;
+    return 1;
+}
+
+function clearResourceNodes() {
+    for (var i = 0; i < MAX_NODES; i++) {
+        nodePtr[i] = 0;
+        nodeMode[i] = MODE_OFF;
+        nodeSkipWakeOnce[i] = 0;
+    }
+}
+
+function registerWorker(w) {
+    if (isWorkerUnit(w) == 0) return 0;
+    for (var i = 0; i < wrkCount; i++) {
+        if (wrkPtr[i] == w) return 1;
+    }
+    if (wrkCount >= MAX_WORKERS) return 0;
+    wrkPtr[wrkCount] = w;
+    wrkCount += 1;
+    return 1;
+}
+
+function clearRegisteredWorkers() {
+    for (var i = 0; i < MAX_WORKERS; i++) {
+        wrkPtr[i] = 0;
+    }
+    wrkCount = 0;
+}
+
+function countQueuedWorkers(resPtr) {
+    if (isResourceContainer(resPtr) == 0) return 0;
+    var cnt = 0;
+    var w = dwread(resPtr + 0xD4);
+    var steps = 0;
+    while (w != 0 && steps < MAX_WORKERS) {
+        if (isValidUnitPtr(w) == 0) break;
+        if (isAliveUnit(w) == 1 && dwread(w + 0xD0) == resPtr) {
+            cnt += 1;
+        }
+        w = dwread(w + 0xD8);
+        steps += 1;
+    }
+    return cnt;
+}
+
+function countActiveHarvesters(resPtr) {
+    if (isResourceContainer(resPtr) == 0) return 0;
+    var cnt = 0;
+    for (var i = 0; i < wrkCount; i++) {
+        var w = wrkPtr[i];
+        if (isWorkerUnit(w) == 1 && bread(w + 0xCE) != 0 && dwread(w + 0xD0) == resPtr) {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+// 대기열(+0xD4 -> +0xD8) 순회 및 무오버레이 원시 기상 (가드 통과 첫 대기자 1기 기상)
+function wakeQueuedWorkers(resPtr) {
+    if (isResourceContainer(resPtr) == 0) return 0;
+    var w = dwread(resPtr + 0xD4);
+    var steps = 0;
+    while (w != 0 && steps < MAX_WORKERS) {
+        if (isValidUnitPtr(w) == 0) break;
+        var nxt = dwread(w + 0xD8);
+        if (isWorkerUnit(w) == 1 && bread(w + 0xCE) == 0 && dwread(w + 0xD0) == resPtr) {
+            var ord = bread(w + 0x4D);
+            var st  = bread(w + 0x4E);
+            if ((ord == ORDER_WAIT_MINERAL || ord == ORDER_WAIT_GAS) && st == 2) {
+                // 최우선 가드: 진짜 마엘스트롬(+0x124), 스테이시스(+0x117), 락다운(+0x119), 비활성(0x400) 전부 0일 때만 기상
+                if (bread(w + 0x124) != 0 || bread(w + 0x117) != 0 || bread(w + 0x119) != 0 ||
+                    (dwread(w + 0xDC) & ST_DISABLED) != 0) {
+                    totalGuardSkips += 1;
+                } else {
+                    bwrite(w + 0x122, 7);
+                    bwrite(w + 0x124, 1);
+                    totalWakes += 1;
+                    // 첫 기상자가 다음 프레임에 +0xD3=1을 점유하므로 틱당 1기만 장전해 후속 대기자 명령 드랍 창을 방지
+                    return 1;
+                }
+            }
+        }
+        w = nxt;
+        steps += 1;
+    }
+    return 0;
+}
+
+// 동시 완료 언더플로(2..0xFF) 프레임에서 대기열이 끊긴 고아 일꾼의 명령 상태(+0x4E)를 0으로 복구
+function recoverOrphanWorkers(resPtr) {
+    var fixed = 0;
+    for (var i = 0; i < wrkCount; i++) {
+        var w = wrkPtr[i];
+        if (isWorkerUnit(w) == 1 && dwread(w + 0x5C) == resPtr &&
+            bread(w + 0xCE) == 0 && dwread(w + 0xD0) == 0) {
+            var ord = bread(w + 0x4D);
+            if ((ord == ORDER_WAIT_MINERAL || ord == ORDER_WAIT_GAS) && bread(w + 0x4E) == 2) {
+                bwrite(w + 0x4E, 0);
+                totalOrphanFixes += 1;
+                fixed += 1;
+            }
+        }
+    }
+    return fixed;
+}
+
+// 해방 모드 틱: +0xD3의 1..0xFF(언더플로 0xFF/0xFE 포함) 전수 청소 + 고아 복구 + 대기열 원시 기상
+function tickOpenResource(resPtr) {
+    if (isResourceContainer(resPtr) == 0) return 0;
+    var d3 = bread(resPtr + 0xD3);
+    if (d3 != 0) {
+        if (d3 >= 0xF0) {
+            totalUnderflows += 1;
+        }
+        if (d3 >= 2) {
+            recoverOrphanWorkers(resPtr);
+        }
+        bwrite(resPtr + 0xD3, 0);
+        totalClears += 1;
+    }
+    if (dwread(resPtr + 0xD4) != 0) {
+        wakeQueuedWorkers(resPtr);
+    }
+    return d3;
+}
+
+// 봉인 게이트(+0xD3=0x7F): 활성 채취자 0기 상태에서만 봉인해 완료 시 대기자 1기 이탈 누수를 차단
+function lockResourceGate(resPtr) {
+    if (isResourceContainer(resPtr) == 0) return 0;
+    if (bread(resPtr + 0xD3) != 0) return 0;
+    if (countActiveHarvesters(resPtr) != 0) return 0;
+    bwrite(resPtr + 0xD3, LOCK_SEALED);
+    return 1;
+}
+
+// 봉인 해제 및 대기열 일제 해방 진입 (슬롯을 해방 모드로 전환하고 즉시 첫 기상 장전)
+function unlockResourceAndWake(slot) {
+    if (slot >= MAX_NODES) return 0;
+    var resPtr = nodePtr[slot];
+    if (isResourceContainer(resPtr) == 0) {
+        nodePtr[slot] = 0;
+        nodeMode[slot] = MODE_OFF;
+        nodeSkipWakeOnce[slot] = 0;
+        return 0;
+    }
+    bwrite(resPtr + 0xD3, 0);
+    nodeMode[slot] = MODE_OPEN;
+    totalClears += 1;
+    if (dwread(resPtr + 0xD4) != 0) {
+        wakeQueuedWorkers(resPtr);
+    }
+    nodeSkipWakeOnce[slot] = 1;
+    return 1;
+}
+
+function tickAllResources() {
+    for (var i = 0; i < MAX_NODES; i++) {
+        if (nodeMode[i] == MODE_OPEN && nodePtr[i] != 0) {
+            if (nodeSkipWakeOnce[i] != 0) {
+                nodeSkipWakeOnce[i] = 0;
+            } else if (isResourceContainer(nodePtr[i]) == 1) {
+                tickOpenResource(nodePtr[i]);
+            } else {
+                nodePtr[i] = 0;
+                nodeMode[i] = MODE_OFF;
+            }
+        }
+    }
+}
+
+function restoreResourceLocks() {
+    for (var i = 0; i < MAX_NODES; i++) {
+        var r = nodePtr[i];
+        if (r != 0 && isResourceContainer(r) == 1) {
+            bwrite(r + 0xD3, 0);
+        }
+        nodePtr[i] = 0;
+        nodeMode[i] = MODE_OFF;
+        nodeSkipWakeOnce[i] = 0;
+    }
+}
+
+function getTotalClears()      { return totalClears; }
+function getTotalUnderflows()  { return totalUnderflows; }
+function getTotalWakes()       { return totalWakes; }
+function getTotalGuardSkips()  { return totalGuardSkips; }
+function getTotalOrphanFixes() { return totalOrphanFixes; }

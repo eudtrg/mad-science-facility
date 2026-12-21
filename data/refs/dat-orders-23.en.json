@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-23","table":"orders","index":23,"name":"Nothing 2 (Normal)","does":"Does nothing and waits for a queued order. AI-controlled burrowed units insert an in-place Unburrow(118) before the next order","ends":"Stays if there is no queued order. If there is one, goes on to that order","runs":"every 9 frames"}

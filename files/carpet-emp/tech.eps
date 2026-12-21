@@ -1,0 +1,209 @@
+// carpet-emp: 투사체 비행 경로 2프레임 융단 EMP, 인스네어, 스플래시 및 보행 지형 폭발 기둥
+// 호출 순서:
+//   1) 발사 전: setCarpetTrailVisual(IMG_FIRE_TRAIL) // 선택: 보행 지형 화염 폭발 기둥 연출
+//               enableCarpetWeapon(WEP_EMP)          // 기존 비행 마법 무기(EMP/인스네어 등) 활성화
+//               enableCarpetWeapon(WEP_ENSNARE)
+//               enableCarpetSplashWeapon(WEP_GLAVE, EXP_ENEMY_SPLASH, 15, 24, 40, 56) // 비행 무기 스플래시 전환
+//   2) 원복 시: restoreCarpetWeapon(w) 또는 restoreAllCarpetWeapons() (지면 잔상 포함 일괄 복원)
+const IMAGES_FULL_ISC = 0x66D4D8; // images.dat[3] 전체 iscript 플래그 (1B x 999)
+const IMAGES_ISCRIPT  = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999, 0..410)
+const SPRITES_IMG     = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517, 0..998)
+const FLINGY_SPRITE   = 0x6CA318; // flingy.dat[0] 스프라이트 번호 (2B x 209)
+
+const WEP_FLINGY      = 0x656CA8; // weapons.dat[1] 탄환 flingy 번호 (4B x 130)
+const WEP_BEHAVIOR    = 0x656670; // weapons.dat[8] 탄환 행동 (1B x 130, 비행: 0/1/7/8/9)
+const WEP_EXPLOSION   = 0x6566F8; // weapons.dat[10] 폭발 분류 (1B x 130)
+const WEP_INNER_SPL   = 0x656888; // weapons.dat[11] 안쪽 스플래시 반경 (2B x 130)
+const WEP_MID_SPL     = 0x6570C8; // weapons.dat[12] 중간 스플래시 반경 (2B x 130)
+const WEP_OUTER_SPL   = 0x657780; // weapons.dat[13] 바깥 스플래시 반경 (2B x 130)
+const WEP_DAMAGE      = 0x656EB0; // weapons.dat[14] 기본 피해 (2B x 130)
+
+const SCR_CARPET_LOOP = 395;      // 2프레임마다 보행 지형 잔상(511) + 현재 좌표 무기 폭발 반복
+const SPRITE_TRAIL    = 511;      // 보행 가능 지형에서만 분출되는 지면 잔상 스프라이트
+const IMG_FIRE_TRAIL  = 332;      // 화염 폭발 기둥 이미지 (18프레임 후 자동 소멸)
+
+// 대표 비행 무기 번호
+const WEP_EMP         = 33;       // EMP 충격파 (행동 0 직진, 이미지 554)
+const WEP_GLAVE       = 48;       // 뮤탈리스크 글레이브 웜 (행동 7 바운스, 이미지 511)
+const WEP_ENSNARE     = 58;       // 인스네어 (행동 1 유도, 이미지 516)
+
+// 현재 탄환 좌표를 참조해 비행 경로 전체에 적용되는 안전 폭발 분류
+const EXP_RADIAL_SPLASH = 2;      // 전체 스플래시
+const EXP_ENEMY_SPLASH  = 3;      // 적 스플래시 (동일 플레이어 제외)
+const EXP_NUKE_SPLASH   = 5;      // 핵 스플래시
+const EXP_EMP           = 8;      // 광역 EMP (보호막, 에너지 0 + 환상 제거)
+const EXP_ENSNARE       = 10;     // 광역 인스네어 (이동 감속 + 은폐 탐지)
+const EXP_AIR_SPLASH    = 24;     // 공중 스플래시
+
+// 원복용 백업 배열 (무기별 + 공유 이미지 참조 카운트 백업)
+const MAX_IMG_SLOTS = 16;
+const bakWepSaved   = EUDArray(130);
+const bakWepImg     = EUDArray(130);
+const bakWepExp     = EUDArray(130);
+const bakWepInner   = EUDArray(130);
+const bakWepMid     = EUDArray(130);
+const bakWepOuter   = EUDArray(130);
+const bakWepDmg     = EUDArray(130);
+
+const bakImgId      = EUDArray(16);
+const bakImgRef     = EUDArray(16);
+const bakImgIsc     = EUDArray(16);
+const bakImgFull    = EUDArray(16);
+
+var trailSaved  = 0;
+var bakTrailImg = 0;
+
+// --- 내부 안전 가드 ---
+// 실제로 비행 경로를 이동하는 탄환 행동(0/1/7/8/9)만 허용
+function isFlyingBehavior(beh) {
+    if (beh == 0 || beh == 1 || beh == 7 || beh == 8 || beh == 9) return 1;
+    return 0;
+}
+
+// 폭발 분류 크래시 번호(19, 20, 23, 25 이상), 유닛 대량 생성(7, 13, 17), 고정 표적 좌표(11, 12, 22) 차단
+function isSafeCarpetExplosion(exp) {
+    if (exp == 2 || exp == 3 || exp == 5 || exp == 8 || exp == 10 || exp == 24) return 1;
+    return 0;
+}
+
+// 투사체 전용 이미지 검증: 비탄환/유닛 공용 이미지(0)와 비무기 스프라이트 공용 이미지(523), 러커(W109) 차단
+function resolveSafeBulletImage(w) {
+    if (w >= 130 || w == 109) return 0xFFFF;
+    var beh = bread(WEP_BEHAVIOR + w);
+    if (isFlyingBehavior(beh) == 0) return 0xFFFF;
+    var fid = dwread(WEP_FLINGY + w * 4);
+    if (fid == 0 || fid > 208) return 0xFFFF;
+    var sp = wread(FLINGY_SPRITE + fid * 2);
+    if (sp > 516) return 0xFFFF;
+    var img = wread(SPRITES_IMG + sp * 2);
+    if (img == 0 || img > 998 || img == 523) return 0xFFFF;
+    return img;
+}
+
+function findImgSlot(img) {
+    for (var i = 0; i < MAX_IMG_SLOTS; i++) {
+        if (bakImgRef[i] != 0 && bakImgId[i] == img) {
+            return i;
+        }
+    }
+    return 0xFFFF;
+}
+
+// 이미지 백업 후 전체 iscript 플래그(0)를 먼저 끄고 395 스크립트 적용
+function acquireCarpetImage(img) {
+    var existing = findImgSlot(img);
+    if (existing != 0xFFFF) {
+        bakImgRef[existing] = bakImgRef[existing] + 1;
+        return 1;
+    }
+    for (var i = 0; i < MAX_IMG_SLOTS; i++) {
+        if (bakImgRef[i] == 0) {
+            bakImgId[i]   = img;
+            bakImgIsc[i]  = dwread(IMAGES_ISCRIPT + img * 4);
+            bakImgFull[i] = bread(IMAGES_FULL_ISC + img);
+            bakImgRef[i]  = 1;
+            bwrite(IMAGES_FULL_ISC + img, 0);
+            dwwrite(IMAGES_ISCRIPT + img * 4, SCR_CARPET_LOOP);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// 공유 참조가 0이 되면 원래 스크립트 번호를 먼저 되돌린 뒤 전체 iscript 플래그 복구
+function releaseCarpetImage(img) {
+    var slot = findImgSlot(img);
+    if (slot == 0xFFFF) return;
+    bakImgRef[slot] = bakImgRef[slot] - 1;
+    if (bakImgRef[slot] == 0) {
+        dwwrite(IMAGES_ISCRIPT + img * 4, bakImgIsc[slot]);
+        bwrite(IMAGES_FULL_ISC + img, bakImgFull[slot]);
+    }
+}
+
+function backupAndAttachWeapon(w, img) {
+    if (bakWepSaved[w] == 0) {
+        if (acquireCarpetImage(img) == 0) return 0;
+        bakWepImg[w]   = img;
+        bakWepExp[w]   = bread(WEP_EXPLOSION + w);
+        bakWepInner[w] = wread(WEP_INNER_SPL + w * 2);
+        bakWepMid[w]   = wread(WEP_MID_SPL + w * 2);
+        bakWepOuter[w] = wread(WEP_OUTER_SPL + w * 2);
+        bakWepDmg[w]   = wread(WEP_DAMAGE + w * 2);
+        bakWepSaved[w] = 1;
+    }
+    return 1;
+}
+
+// --- 1) 기존 비행 무기(EMP W33, 인스네어 W58 등) 경로 융단화 ---
+function enableCarpetWeapon(w) {
+    var img = resolveSafeBulletImage(w);
+    if (img == 0xFFFF) return 0;
+    var exp = bread(WEP_EXPLOSION + w);
+    if (isSafeCarpetExplosion(exp) == 0) return 0;
+    return backupAndAttachWeapon(w, img);
+}
+
+// --- 2) 비행 무기의 폭발 분류 및 스플래시를 바꿔 경로 융단화 (예: 뮤탈 W48 -> exp=3) ---
+function enableCarpetSplashWeapon(w, expType, dmg, innerSpl, midSpl, outerSpl) {
+    var img = resolveSafeBulletImage(w);
+    if (img == 0xFFFF) return 0;
+    if (isSafeCarpetExplosion(expType) == 0) return 0;
+    if (backupAndAttachWeapon(w, img) == 0) return 0;
+
+    bwrite(WEP_EXPLOSION + w, expType);
+    if (expType == EXP_RADIAL_SPLASH || expType == EXP_ENEMY_SPLASH || expType == EXP_NUKE_SPLASH || expType == EXP_AIR_SPLASH) {
+        var outR = outerSpl;
+        var midR = midSpl;
+        var inR  = innerSpl;
+        if (outR < 4) { outR = 4; }
+        if (midR > outR) { midR = outR; }
+        if (inR > midR) { inR = midR; }
+        wwrite(WEP_INNER_SPL + w * 2, inR);
+        wwrite(WEP_MID_SPL + w * 2, midR);
+        wwrite(WEP_OUTER_SPL + w * 2, outR);
+        wwrite(WEP_DAMAGE + w * 2, dmg);
+    }
+    return 1;
+}
+
+// --- 3) 보행 가능 지형 지면 잔상(sprite 511) 외형 교체 및 원복 (선택) ---
+// 주의: 반드시 Init 애니메이션이 자동 종료(end)되는 이미지(예: 332 화염, 961 원판 가시)만 지정
+function setCarpetTrailVisual(imgId) {
+    if (imgId > 998) return 0;
+    if (trailSaved == 0) {
+        bakTrailImg = wread(SPRITES_IMG + SPRITE_TRAIL * 2);
+        trailSaved = 1;
+    }
+    wwrite(SPRITES_IMG + SPRITE_TRAIL * 2, imgId);
+    return 1;
+}
+
+function restoreCarpetTrailVisual() {
+    if (trailSaved == 0) return 0;
+    wwrite(SPRITES_IMG + SPRITE_TRAIL * 2, bakTrailImg);
+    trailSaved = 0;
+    return 1;
+}
+
+// --- 4) 단일 무기 및 일괄 원복 ---
+function restoreCarpetWeapon(w) {
+    if (w >= 130 || bakWepSaved[w] == 0) return 0;
+    bwrite(WEP_EXPLOSION + w, bakWepExp[w]);
+    wwrite(WEP_INNER_SPL + w * 2, bakWepInner[w]);
+    wwrite(WEP_MID_SPL + w * 2, bakWepMid[w]);
+    wwrite(WEP_OUTER_SPL + w * 2, bakWepOuter[w]);
+    wwrite(WEP_DAMAGE + w * 2, bakWepDmg[w]);
+    releaseCarpetImage(bakWepImg[w]);
+    bakWepSaved[w] = 0;
+    return 1;
+}
+
+function restoreAllCarpetWeapons() {
+    for (var w = 0; w < 130; w++) {
+        if (bakWepSaved[w] != 0) {
+            restoreCarpetWeapon(w);
+        }
+    }
+    restoreCarpetTrailVisual();
+}

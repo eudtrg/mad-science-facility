@@ -1,0 +1,94 @@
+// shadow-double-hit: 그림자 이미지 공격 스크립트 0틱 박제 영구 2연타 핵심 기법
+// 호출 순서 (반드시 같은 트리거 안에서 연달아 실행해 전역 노출을 0프레임으로 차단):
+//   1) 생성 직전: if (beginShadowDoubleHit(SHADOW_IMG_MARINE)) {
+//   2) 유닛 생성:     CreateUnit(1, "Terran Marine", loc, player);
+//   3) 즉시 원복:     endShadowDoubleHit(); // 생성 실패 여부와 무관하게 무조건 호출
+//                 }
+//   * 아비터 은폐장 등 은폐/해제 전환이 있는 맵은 beginShadowDoubleHitEx(shadowImg, DRAW_INVIS_CLOAK_SAFE) 사용
+//   * 호스트 제약: 마법(CastSpell)·버로우(Burrow)·지뢰(SpecialState1)·채취(IsWorking)·건물 금지,
+//                  원거리(지상 무기 그래픽 != 0) + 지상/공중 동일 무기 비건물 유닛(마린·드라군·뮤탈·가디언) 권장
+const IMAGES_FULL_ISCRIPT   = 0x66D4D8; // images.dat[3] 전체 iscript 사용 (1B x 999)
+const IMAGES_DRAW_FUNC      = 0x669E28; // images.dat[5] 그리기 방식 (1B x 999, 0..17 유효)
+const IMAGES_ISCRIPT        = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999, <411 유효)
+
+const DOUBLE_HIT_ISCRIPT    = 155;      // 인터셉터 스크립트: 지상/공중 공격에 wait 1; attackwith 1 포함, 이동/사망 안전
+const CHILD_SHADOW_IMG      = 117;      // iscript 155 Init이 y=+42에 부착하는 인터셉터 그림자 이미지
+const DRAW_INVIS            = 3;        // 비탐지 은폐 그리기 방식 (그림자 비표시 기본값)
+const DRAW_INVIS_CLOAK_SAFE = 8;        // EMP 충격파 그리기 방식 (은폐/해제 재평가에도 방식 유지)
+
+// 검증된 안전 호스트의 그림자 이미지 번호 프리셋
+const SHADOW_IMG_MARINE     = 240;      // 테란 마린(0), 짐 레이너 마린(20)
+const SHADOW_IMG_DRAGOON    = 123;      // 프로토스 드라군(66), 피닉스 드라군(78)
+const SHADOW_IMG_MUTALISK   = 39;       // 저그 뮤탈리스크(43), 쿠쿨자 뮤탈리스크(55)
+const SHADOW_IMG_GUARDIAN   = 26;       // 저그 가디언(44), 쿠쿨자 가디언(56)
+
+const MAX_IMAGE_ID          = 999;
+const MAX_DRAW_FUNC         = 18;
+const MAX_ISCRIPT_ID        = 411;
+const NO_ACTIVE_SHADOW      = 0xFFFF;
+
+var activeShadowImg = NO_ACTIVE_SHADOW;
+var bakFullIscript  = 0;
+var bakDrawFunc     = 10;
+var bakIscript      = 275;
+var bakChildDraw    = 10;
+
+// --- 내부 안전 가드 ---
+// 이미지 번호 범위(0..998)와 인터셉터 자기 그림자(117) 무한 재귀 차단을 동시 검사
+function isValidShadowTarget(shadowImg) {
+    if (shadowImg >= MAX_IMAGE_ID) return 0;
+    if (shadowImg == CHILD_SHADOW_IMG) return 0; // 117에 155 부여 시 Init의 imgul(117) 무한 재귀로 즉시 종료
+    return 1;
+}
+
+// --- 1) 생성 직전 0틱 박제 준비 (사용자 지정 그리기 방식) ---
+function beginShadowDoubleHitEx(shadowImg, drawFunc) {
+    if (isValidShadowTarget(shadowImg) == 0) return 0;
+    if (drawFunc >= MAX_DRAW_FUNC) return 0;
+    if (activeShadowImg != NO_ACTIVE_SHADOW) return 0; // 중첩 호출로 원본 백업 덮어쓰기 방지
+
+    bakFullIscript  = bread(IMAGES_FULL_ISCRIPT + shadowImg);
+    bakDrawFunc     = bread(IMAGES_DRAW_FUNC + shadowImg);
+    bakIscript      = dwread(IMAGES_ISCRIPT + shadowImg * 4);
+    bakChildDraw    = bread(IMAGES_DRAW_FUNC + CHILD_SHADOW_IMG);
+    activeShadowImg = shadowImg;
+
+    bwrite(IMAGES_FULL_ISCRIPT + shadowImg, 1);
+    bwrite(IMAGES_DRAW_FUNC + shadowImg, drawFunc);
+    dwwrite(IMAGES_ISCRIPT + shadowImg * 4, DOUBLE_HIT_ISCRIPT);
+    // iscript 155 Init이 y=+42에 만드는 보조 그림자(117)도 같은 0틱 구간에서 숨김 박제
+    bwrite(IMAGES_DRAW_FUNC + CHILD_SHADOW_IMG, drawFunc);
+    return 1;
+}
+
+// --- 2) 생성 직전 0틱 박제 준비 (기본 투명 방식 3) ---
+function beginShadowDoubleHit(shadowImg) {
+    return beginShadowDoubleHitEx(shadowImg, DRAW_INVIS);
+}
+
+// --- 3) 생성 직후 같은 틱 즉시 원복 (CreateUnit 실패 시에도 반드시 호출) ---
+function endShadowDoubleHit() {
+    if (activeShadowImg == NO_ACTIVE_SHADOW) return 0;
+    const img = activeShadowImg;
+    bwrite(IMAGES_FULL_ISCRIPT + img, bakFullIscript);
+    bwrite(IMAGES_DRAW_FUNC + img, bakDrawFunc);
+    dwwrite(IMAGES_ISCRIPT + img * 4, bakIscript);
+    bwrite(IMAGES_DRAW_FUNC + CHILD_SHADOW_IMG, bakChildDraw);
+    activeShadowImg = NO_ACTIVE_SHADOW;
+    return 1;
+}
+
+// --- 4) 명시적 원본 수동 복구 (예: 마린 그림자 240 -> 0, 10, 275, 10) ---
+function forceRestoreShadowImage(shadowImg, origFull, origDraw, origIscript, origChildDraw) {
+    if (shadowImg >= MAX_IMAGE_ID) return 0;
+    if (origDraw >= MAX_DRAW_FUNC || origChildDraw >= MAX_DRAW_FUNC) return 0;
+    if (origIscript >= MAX_ISCRIPT_ID) return 0;
+    bwrite(IMAGES_FULL_ISCRIPT + shadowImg, origFull);
+    bwrite(IMAGES_DRAW_FUNC + shadowImg, origDraw);
+    dwwrite(IMAGES_ISCRIPT + shadowImg * 4, origIscript);
+    bwrite(IMAGES_DRAW_FUNC + CHILD_SHADOW_IMG, origChildDraw);
+    if (activeShadowImg == shadowImg) {
+        activeShadowImg = NO_ACTIVE_SHADOW;
+    }
+    return 1;
+}

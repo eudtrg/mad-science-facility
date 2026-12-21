@@ -1,0 +1,112 @@
+// orders15-medic-valkyrie-4salvo-barrage:
+// 전역 DAT 2바이트(orders.dat[15][185], units.dat[19][34])만으로
+// 메딕 옵티컬 플레어를 0-루프 4연발 중화기 포격으로 전환하는 순수 기법 모듈
+
+const DAT_ORDER_ANIM = 0x664D40; // orders.dat[15] iscript 애니메이션 (1B x 189, RW)
+const DAT_AIR_WEAPON = 0x6616E0; // units.dat[19]  공중 무기 번호      (1B x 228, RW)
+const DAT_WEP_BEHAV  = 0x656670; // weapons.dat[8] 탄환 행동 분류      (1B x 130, 가드 읽기 전용)
+
+const TECH_BW_AVAIL = 0x58F050; // Brood War 기술 허용 배열 (12 x 20B)
+const TECH_BW_RES   = 0x58F140; // Brood War 기술 연구 배열 (12 x 20B)
+
+const ORD_OPTICAL_FLARE    = 185; // 메딕 옵티컬 플레어 시전 오더 (단축키 F)
+const UID_MEDIC            = 34;  // 테란 메딕 유닛 종류 ID
+const ANIM_VALKYRIE_4SALVO = 161; // 메딕 원판 스크립트(360) 내 4연발 공중공격 루틴
+const TECH_BW_OPTICAL_OFF  = 6;   // 옵티컬 플레어(Tech 30 - 24 = 6)
+
+const WEP_SHOCK_CANNON = 27;  // 시즈 쇼크 캐논 (70 x 4 = 280, 지상 스플래시, 최소 사거리 64px 무시)
+const WEP_DUKE_CANNON  = 28;  // 듀크 쇼크 캐논 (150 x 4 = 600, 지상 스플래시)
+const WEP_YAMATO       = 30;  // 야마토 포      (260 x 4 = 1040, 지상/공중 겸용, 아군 오폭 없음)
+const WEP_ACID_SPORE   = 46;  // 애시드 스포어  (20 x 4 = 80, 유도)
+const WEP_BROODLING    = 57;  // 브루들링 생성  (유도)
+const WEP_NONE         = 130; // 메딕 원판 공중 무기 없음
+
+const BIT_NOBRKCODE = 0x00002000; // CUnit+0xDC bit 13 (4연발 차단 불가 구간 활성 표시)
+
+var saved         = 0;
+var origOrderAnim = 7;
+var origAirWeapon = 130;
+var active        = 0;
+
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 안전 무기 화이트리스트 가드:
+// behavior == 5(시전자 발밑 자폭형: 인페스티드 테란 W54, 스캐럽 W82 등) 차단 + 검증된 무기만 허용
+function isSafeBarrageWeapon(w) {
+    if (w >= 130) return 0;
+    if (bread(DAT_WEP_BEHAV + w) == 5) return 0;
+    if (
+        w == WEP_SHOCK_CANNON ||
+        w == WEP_DUKE_CANNON ||
+        w == WEP_YAMATO ||
+        w == WEP_ACID_SPORE ||
+        w == WEP_BROODLING
+    ) {
+        return 1;
+    }
+    return 0;
+}
+
+// 지정 플레이어에 옵티컬 플레어(Brood War Tech 30) 연구 및 허용 설정
+function unlockOpticalFlare(player) {
+    if (player >= 12) return;
+    bwrite(TECH_BW_AVAIL + player * 20 + TECH_BW_OPTICAL_OFF, 1);
+    bwrite(TECH_BW_RES + player * 20 + TECH_BW_OPTICAL_OFF, 1);
+}
+
+// 2바이트 전역 DAT 활성화 (원본 2바이트 최초 1회 자동 백업)
+// 주의: 메딕에 Order 10을 트리거로 강제 주입하면 미선언 공중공격 슬롯으로 멈추므로 절대 주입하지 않는다
+function enableMedicBarrage(weaponId) {
+    if (isSafeBarrageWeapon(weaponId) == 0) return 0;
+    if (saved == 0) {
+        origOrderAnim = bread(DAT_ORDER_ANIM + ORD_OPTICAL_FLARE);
+        origAirWeapon = bread(DAT_AIR_WEAPON + UID_MEDIC);
+        saved = 1;
+    }
+    bwrite(DAT_ORDER_ANIM + ORD_OPTICAL_FLARE, ANIM_VALKYRIE_4SALVO);
+    bwrite(DAT_AIR_WEAPON + UID_MEDIC, weaponId);
+    active = 1;
+    return 1;
+}
+
+// 실행 중 포격 무기 교체 (화이트리스트 및 behavior != 5 검사 통과 시에만 기록)
+function setMedicBarrageWeapon(weaponId) {
+    if (isSafeBarrageWeapon(weaponId) == 0) return 0;
+    if (active == 0) return enableMedicBarrage(weaponId);
+    bwrite(DAT_AIR_WEAPON + UID_MEDIC, weaponId);
+    return 1;
+}
+
+// 2바이트 전역 DAT 원본 복원 (원판 옵티컬 플레어 및 메딕 공중 무기 없음 상태 복귀)
+function disableMedicBarrage() {
+    if (saved == 0) return 0;
+    bwrite(DAT_ORDER_ANIM + ORD_OPTICAL_FLARE, origOrderAnim);
+    bwrite(DAT_AIR_WEAPON + UID_MEDIC, origAirWeapon);
+    active = 0;
+    return 1;
+}
+
+function currentBarrageWeapon() {
+    return bread(DAT_AIR_WEAPON + UID_MEDIC);
+}
+
+function isBarrageActive() {
+    return active;
+}
+
+// 41프레임 4연발 구간 종료 후 호버 대기 상태 진입 여부 조회
+function isHoverLooping(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) != ORD_OPTICAL_FLARE) return 0;
+    if (bread(u + 0x4E) != 2) return 0;
+    if ((dwread(u + 0xDC) & BIT_NOBRKCODE) != 0) return 0;
+    return 1;
+}

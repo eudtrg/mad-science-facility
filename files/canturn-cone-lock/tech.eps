@@ -1,0 +1,307 @@
+// canturn-cone-lock: CanTurnAroundToAttack 해제와 이동 상태 잠금 기반 시야 원뿔 및 고정포탑 라이브러리
+// 4대 안전 가드(이중 쓰기, 대공 전용 OOB 및 러커 차단, 포톤 캐논 지상/공중 동시 축소, 오더 22 교착 해소 및 시즈 재잠금)를 내장한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+const DAT_UNIT_GND_WEP = 0x6636B8;  // units.dat[17] 지상 무기 ID (1B x 228, 읽기 전용)
+const DAT_UNIT_AIR_WEP = 0x6616E0;  // units.dat[19] 공중 무기 ID (1B x 228, 읽기 전용)
+const DAT_WEP_ANGLE = 0x656990;     // weapons.dat[18] 허용 공격 각도 (1B x 130, 0..128)
+
+const FLAG_GROUNDED_BLDG = 0x00000002;
+const FLAG_IN_AIR = 0x00000004;
+const FLAG_CAN_TURN = 0x00010000;
+const FLAG_SUB_ALIGNED = 0x02000000;
+const MASK_CLEAR_CAN_TURN = 0xFFFEFFFF;
+
+const WEP_NONE = 130;
+const WEP_CANNON_GND = 80;
+const WEP_CANNON_AIR = 81;
+const WEP_SUNKEN_GND = 53;
+
+const UID_LURKER = 103;
+const ORDER_TURRET_GUARD = 4;
+const ORDER_TOWER_GUARD = 18;
+const ORDER_TOWER_ATTACK = 19;
+const ORDER_TURRET_ATTACK = 22;
+const ORDER_SIEGE_MODE = 98;
+const ORDER_TANK_MODE = 99;
+const ORDER_HOLD_POS = 107;
+const ORDER_PATROL = 152;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 탱크나 골리앗 본체에서 유효한 포탑 보조유닛 포인터(+0x70)를 얻는다
+function getTurretSubunit(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (bread(DAT_UNIT_GND_WEP + uid) != WEP_NONE) return 0;
+    const sub = dwread(u + 0x70);
+    if (isAliveUnit(sub) == 0) return 0;
+    if (dwread(sub + 0x70) != u) return 0;
+    const suid = wread(sub + 0x64);
+    if (suid >= 228) return 0;
+    if (bread(DAT_UNIT_GND_WEP + suid) >= WEP_NONE) return 0;
+    return sub;
+}
+
+// 가드 2: 대공 전용 유닛(지상 무기 130, OOB 0.7도 먹통 대상)과 러커(103, 원뿔 우회 대상)를 사전 거부한다
+function canApplyConeLock(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (uid == UID_LURKER) return 0;
+    if (getTurretSubunit(u) != 0) return 1;
+    if (bread(DAT_UNIT_GND_WEP + uid) >= WEP_NONE) return 0;
+    return 1;
+}
+
+// 256방향 기준 짧은 각도 차 (0..128)
+function shortAngleDiff(a, b) {
+    var d = (a - b) & 0xFF;
+    if (d > 128) d = 256 - d;
+    return d;
+}
+
+function _octAngle(b, a) {
+    if (a == 0) return 0;
+    const q = (b * 100) / a;
+    return (q * (412 - (q * 92) / 100)) / 1000;
+}
+
+// 두 좌표 사이의 256방향 각도 (0 북, 64 동, 128 남, 192 서)
+function dirTo(x1, y1, x2, y2) {
+    if (x1 == x2 && y1 == y2) return 0;
+    var ax = 0;
+    var east = 1;
+    if (x2 >= x1) {
+        ax = x2 - x1;
+        east = 1;
+    } else {
+        ax = x1 - x2;
+        east = 0;
+    }
+    var ay = 0;
+    var south = 1;
+    if (y2 >= y1) {
+        ay = y2 - y1;
+        south = 1;
+    } else {
+        ay = y1 - y2;
+        south = 0;
+    }
+    if (east == 1 && south == 0) {
+        if (ax <= ay) return _octAngle(ax, ay);
+        return 64 - _octAngle(ay, ax);
+    }
+    if (east == 1 && south == 1) {
+        if (ay <= ax) return 64 + _octAngle(ay, ax);
+        return 128 - _octAngle(ax, ay);
+    }
+    if (east == 0 && south == 1) {
+        if (ax <= ay) return 128 + _octAngle(ax, ay);
+        return 192 - _octAngle(ay, ax);
+    }
+    if (ay <= ax) return 192 + _octAngle(ay, ax);
+    return (256 - _octAngle(ax, ay)) & 0xFF;
+}
+
+// 사수 기준으로 표적이 현재 무기의 허용 공격 원뿔 밖에 있는지 판정한다
+function isOutsideCone(shooter, target) {
+    if (isAliveUnit(shooter) == 0 || isAliveUnit(target) == 0) return 1;
+    const uid = wread(shooter + 0x64);
+    if (uid >= 228) return 1;
+    var wep = bread(DAT_UNIT_GND_WEP + uid);
+    if ((dwread(target + 0xDC) & FLAG_IN_AIR) != 0) {
+        wep = bread(DAT_UNIT_AIR_WEP + uid);
+    }
+    if (wep >= WEP_NONE) return 1;
+    const limit = bread(DAT_WEP_ANGLE + wep);
+    const sx = wread(shooter + 0x28);
+    const sy = wread(shooter + 0x2A);
+    const tx = wread(target + 0x28);
+    const ty = wread(target + 0x2A);
+    const ang = dirTo(sx, sy, tx, ty);
+    if (shortAngleDiff(bread(shooter + 0x21), ang) > limit) return 1;
+    return 0;
+}
+
+// 정지 중인 기동 유닛의 논리 방향과 스프라이트를 1틱 안에 지정 4방위(0, 64, 128, 192)로 맞춘다
+function setStaticFacing(u, dir) {
+    if (isAliveUnit(u) == 0) return 0;
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    var wx = x;
+    var wy = y;
+    if (dir == 0 && y >= 32) wy = y - 32;
+    else if (dir == 64) wx = x + 32;
+    else if (dir == 128) wy = y + 32;
+    else if (dir == 192 && x >= 32) wx = x - 32;
+    bwrite(u + 0x21, (dir + 1) & 0xFF);
+    bwrite(u + 0x23, dir);
+    bwrite(u + 0x4A, dir);
+    bwrite(u + 0x4B, dir);
+    wwrite(u + 0x10, x);
+    wwrite(u + 0x12, y);
+    wwrite(u + 0x18, x);
+    wwrite(u + 0x1A, y);
+    wwrite(u + 0x1C, wx);
+    wwrite(u + 0x1E, wy);
+    bwrite(u + 0x97, 9);
+    const sub = getTurretSubunit(u);
+    if (sub != 0) {
+        bwrite(sub + 0x21, dir);
+        bwrite(sub + 0x23, dir);
+        bwrite(sub + 0x4A, dir);
+        bwrite(sub + 0x4B, dir);
+        dwwrite(sub + 0xDC, dwread(sub + 0xDC) | FLAG_SUB_ALIGNED);
+    }
+    return 1;
+}
+
+// 가드 1 (포탑 보조유닛): CanTurn 해제와 CUnit+0x97=0 이중 쓰기로 이동 상태 3 드리프트를 차단하고 차체 정렬 돌격포를 잠근다
+function lockTurretCone(tank) {
+    if (canApplyConeLock(tank) == 0) return 0;
+    const sub = getTurretSubunit(tank);
+    if (sub == 0) return 0;
+    const hullDir = bread(tank + 0x21);
+    const sx = wread(sub + 0x28);
+    const sy = wread(sub + 0x2A);
+    bwrite(sub + 0x21, hullDir);
+    bwrite(sub + 0x23, hullDir);
+    bwrite(sub + 0x4A, hullDir);
+    bwrite(sub + 0x4B, hullDir);
+    wwrite(sub + 0x10, sx);
+    wwrite(sub + 0x12, sy);
+    wwrite(sub + 0x18, sx);
+    wwrite(sub + 0x1A, sy);
+    wwrite(sub + 0x1C, sx);
+    wwrite(sub + 0x1E, sy);
+    dwwrite(sub + 0xDC, (dwread(sub + 0xDC) & MASK_CLEAR_CAN_TURN) | FLAG_SUB_ALIGNED);
+    bwrite(sub + 0x97, 0);
+    return 1;
+}
+
+// 가드 1 (기동 보병/유닛): 0-DAT로 CanTurn 비트만 꺼서 이동과 순찰을 유지한 채 전방 시야 원뿔을 활성화한다
+function lockMobileCone(u) {
+    if (canApplyConeLock(u) == 0) return 0;
+    if (getTurretSubunit(u) != 0) return lockTurretCone(u);
+    if ((dwread(u + 0xDC) & FLAG_GROUNDED_BLDG) != 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_CLEAR_CAN_TURN);
+    return 1;
+}
+
+// 가드 1 (건물 포대): CanTurn 해제와 CUnit+0x97=2 이중 쓰기로 이동 상태 5 선회를 막고 일방향 사격 방향을 고정한다
+function lockTowerCone(bldg, dir) {
+    if (canApplyConeLock(bldg) == 0) return 0;
+    if ((dwread(bldg + 0xDC) & FLAG_GROUNDED_BLDG) == 0) return 0;
+    const bx = wread(bldg + 0x28);
+    const by = wread(bldg + 0x2A);
+    bwrite(bldg + 0x21, dir);
+    bwrite(bldg + 0x23, dir);
+    bwrite(bldg + 0x4A, dir);
+    bwrite(bldg + 0x4B, dir);
+    wwrite(bldg + 0x10, bx);
+    wwrite(bldg + 0x12, by);
+    wwrite(bldg + 0x18, bx);
+    wwrite(bldg + 0x1A, by);
+    wwrite(bldg + 0x1C, bx);
+    wwrite(bldg + 0x1E, by);
+    dwwrite(bldg + 0xDC, dwread(bldg + 0xDC) & MASK_CLEAR_CAN_TURN);
+    bwrite(bldg + 0x97, 2);
+    return 1;
+}
+
+// 가드 3: 포톤 캐논의 지상(80)과 공중(81) weapons.dat[18]을 동시에 축소하고 복원 토큰을 반환한다
+function armCannonConeAngles(angle) {
+    const origG = bread(DAT_WEP_ANGLE + WEP_CANNON_GND);
+    const origA = bread(DAT_WEP_ANGLE + WEP_CANNON_AIR);
+    bwrite(DAT_WEP_ANGLE + WEP_CANNON_GND, angle);
+    bwrite(DAT_WEP_ANGLE + WEP_CANNON_AIR, angle);
+    return (origG + 1) + (origA + 1) * 256;
+}
+
+// armCannonConeAngles가 돌려준 토큰으로 포톤 캐논 지상/공중 각도를 원판으로 복원한다
+function restoreCannonConeAngles(savedToken) {
+    if (savedToken == 0) return 0;
+    const origG = (savedToken & 0xFF) - 1;
+    const origA = ((savedToken / 256) & 0xFF) - 1;
+    bwrite(DAT_WEP_ANGLE + WEP_CANNON_GND, origG);
+    bwrite(DAT_WEP_ANGLE + WEP_CANNON_AIR, origA);
+    return 1;
+}
+
+// 임의 단일 무기(예: 성큰 콜로니 무기 53)의 허용 공격 각도 축소 및 원복
+function armWeaponAngle(wepId, angle) {
+    if (wepId >= WEP_NONE) return 0;
+    const orig = bread(DAT_WEP_ANGLE + wepId);
+    bwrite(DAT_WEP_ANGLE + wepId, angle);
+    return orig + 1;
+}
+
+function restoreWeaponAngle(wepId, savedToken) {
+    if (wepId >= WEP_NONE || savedToken == 0) return 0;
+    bwrite(DAT_WEP_ANGLE + wepId, savedToken - 1);
+    return 1;
+}
+
+// 가드 4: 포탑 오더 22가 원뿔 이탈 표적에 영구 교착되면 즉시 오더 4로 리셋해 전방 재포착을 연다
+function resetStalledTurret(tank) {
+    const sub = getTurretSubunit(tank);
+    if (sub == 0) return 0;
+    if (bread(sub + 0x4D) != ORDER_TURRET_ATTACK) return 0;
+    const tgt = dwread(sub + 0x5C);
+    if (tgt == 0 || isAliveUnit(tgt) == 0 || isOutsideCone(sub, tgt) == 1) {
+        dwwrite(sub + 0x5C, 0);
+        bwrite(sub + 0x4D, ORDER_TURRET_GUARD);
+        bwrite(sub + 0x4E, 0);
+        bwrite(sub + 0x54, 0);
+        bwrite(sub + 0x85, 0);
+        return 1;
+    }
+    return 0;
+}
+
+// 가드 4 확장: 시즈/탱크 변신(오더 98, 99) 중 회전 대기를 막지 않도록 임시 해제하고 완료 직후 1회 재잠금한다
+function maintainSiegeConeLock(tank) {
+    if (isAliveUnit(tank) == 0) return 0;
+    const sub = getTurretSubunit(tank);
+    if (sub == 0) return 0;
+    const ord = bread(tank + 0x4D);
+    if (ord == ORDER_SIEGE_MODE || ord == ORDER_TANK_MODE) {
+        if ((dwread(sub + 0xDC) & FLAG_CAN_TURN) == 0 || bread(sub + 0x97) == 2) {
+            dwwrite(sub + 0xDC, dwread(sub + 0xDC) | FLAG_CAN_TURN);
+            bwrite(sub + 0x97, 0);
+        }
+        return 2;
+    }
+    if ((dwread(sub + 0xDC) & FLAG_CAN_TURN) != 0 || bread(sub + 0x97) == 3) {
+        return lockTurretCone(tank);
+    }
+    return 0;
+}
+
+// 원뿔 잠금을 해제하고 원판 선회 상태로 되돌린다
+function unlockConeLock(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const sub = getTurretSubunit(u);
+    if (sub != 0) {
+        dwwrite(sub + 0xDC, dwread(sub + 0xDC) | FLAG_CAN_TURN);
+        bwrite(sub + 0x97, 0);
+        return 1;
+    }
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_CAN_TURN);
+    if ((dwread(u + 0xDC) & FLAG_GROUNDED_BLDG) != 0) {
+        bwrite(u + 0x97, 0);
+    }
+    return 1;
+}

@@ -1,0 +1,8 @@
+[main]
+input: silo-order37-direct-owner-conduit-base.scx
+output: silo-order37-direct-owner-conduit.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

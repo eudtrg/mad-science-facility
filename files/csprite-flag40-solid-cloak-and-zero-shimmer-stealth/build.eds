@@ -1,0 +1,8 @@
+[main]
+input: csprite-flag40-solid-cloak-and-zero-shimmer-stealth-base.scx
+output: csprite-flag40-solid-cloak-and-zero-shimmer-stealth.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

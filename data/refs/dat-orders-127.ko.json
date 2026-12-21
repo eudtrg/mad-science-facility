@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-127","table":"orders","index":127,"name":"Attack Unit (Nuke)","does":"대상 유닛(CUnit+0x5C)의 자리를 표적 좌표로 삼아 Attack Ground (Nuke)(128)과 같이 핵을 쏨","ends":"대상이 없으면 멈추고 다음 오더로 넘어감. 그 밖은 Attack Ground (Nuke)(128)과 같음","runs":"9프레임마다"}

@@ -1,0 +1,8 @@
+[main]
+input: orders15-declared-slot-phantom-strike-and-living-nova-base.scx
+output: orders15-declared-slot-phantom-strike-and-living-nova.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

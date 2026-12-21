@@ -1,0 +1,8 @@
+[main]
+input: orders11-reactive-flee-dodge-base.scx
+output: orders11-reactive-flee-dodge.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

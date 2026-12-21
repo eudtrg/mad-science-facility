@@ -1,0 +1,40 @@
+// GiveUnits 오더와 생산 대기열 무중단 이전 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const ev = S.nextEvent();
+    const loc = $L("Location 1");
+
+    // [J] 행군하는 마린과 광물을 캐는 SCV를 같은 틱에 P2로 넘긴다
+    //     왼쪽은 일반 GiveUnits, 오른쪽은 수송 중 비트를 같은 틱 동안만 켜서 넘긴다
+    if (ev == S.EV_ACT1_GIVE) {
+        S.giveAct1LeftVanilla(loc);
+        const marineOk = T.seamlessGiveUnit(S.getDummy(), S.getRightMarine(), P2, loc);
+        const scvOk = T.seamlessGiveUnit(S.getDummy(), S.getRightScv(), P2, loc);
+        S.afterStep(marineOk + scvOk);
+    }
+
+    // [K] 마린을 뽑던 배럭 두 채를 넘긴다
+    //     오른쪽은 대기열, 남은 시간, 만들던 숨은 마린까지 그대로 P2 소속이 된다
+    if (ev == S.EV_ACT2_GIVE) {
+        S.giveAct2LeftVanilla(loc);
+        S.afterStep(T.seamlessGiveTrainingBuilding(S.getDummy(), S.getRightRax(), P2, loc));
+    }
+
+    // [L] 함께 행군하는 마린 5기 중 지정한 1기만 걸음을 멈추지 않고 P2로 넘긴다
+    if (ev == S.EV_ACT3_GIVE) {
+        S.afterStep(T.seamlessGiveUnit(S.getDummy(), S.getAct3Target(), P2, loc));
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

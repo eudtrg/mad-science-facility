@@ -1,0 +1,8 @@
+[main]
+input: air-unit-ground-navmesh-bind-base.scx
+output: air-unit-ground-navmesh-bind.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,35 @@
+// warpflash-airburst-timebomb-chain: dual-regime WarpFlash airburst and 48-frame crater EMP time-bomb
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) Arm the 10-address coupled WarpFlash torpedo chain on Vulture W4 (Raynor W5 stays vanilla)
+    T.initWarpFlashTorpedo(T.DEFAULT_SPEED, T.DEFAULT_SPLASH);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    // [J] Top lane: short-range crater time-bomb vs Raynor vanilla control (auto at t=16 or after reset)
+    if (t == 16 || S.isPendingAutoTop() == 1 || S.pressedFireShort() == 1) {
+        S.fireShortRangeVolley();
+    }
+
+    // [K] Bottom lane: long-range mid-air airburst + homing morph chase (auto at t=128 or after reset)
+    if (t == 128 || S.isPendingAutoBot() == 1 || S.pressedFireLong() == 1) {
+        S.fireLongRangeVolley();
+    }
+
+    // [L] Reset arena and replay dual-regime contrast
+    if (S.pressedReset() == 1) {
+        S.resetArena();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

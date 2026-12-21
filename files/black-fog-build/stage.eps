@@ -1,0 +1,331 @@
+// Demo stage: 4 untouched pitch-black fog bays, controls, HUD, P8 telemetry, F12 self-test.
+import tech as T;
+
+const bayCamX = [1408, 1408, 448, 448];
+const bayCamY = [1536, 448, 1536, 448];
+
+const VK_ARRAY = 0x596A18;
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+const CUR_SET = 0x68C14C;
+const SEL_P1 = 0x6284E8;
+const RES_ORE_P1 = 0x57F0F0;
+const NEXT_UNIT = 0x628438;
+const CARD_PLACE = 0xE6;
+const UID_SCV = 7;
+const UID_DEPOT = 109;
+
+const keyPrev = EUDArray(4);
+const bkP1Info = EUDArray(36);
+
+var bkP2Slot = 0;
+var bkP9Slot = 0;
+
+var t = 0;
+var sceneId = 1;
+var flashKey = 0;
+var flashTicks = 0;
+var bayIdx = 0;
+var bayFogMinX = 0;
+var bayOrd30Seen = 0;
+var bayOrd33Seen = 0;
+var bayDepotInFog = 0;
+var needCamPan = 0;
+var scv = 0;
+var resetCount = 0;
+
+var s1BlockedObserved = 0;
+var s2UnlockBuiltEver = 0;
+
+var stressTick = 0;
+var stressMask = 0;
+var stressToggles = 0;
+var stressDone = 0;
+var stCamRet = 0;
+var stCamOk = 0;
+var stTrigTicks = 0;
+
+var hudSlot = 2;
+var hudOre = 500;
+var hudOrd = 0;
+var hudDCnt = 0;
+var hudDHp = 0;
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAliveUnit(u) {
+    if (u < 0x59CCA8) return 0;
+    if (u >= 0x6283E8) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    if (cur == 0) {
+        keyPrev[slot] = 0;
+        return 0;
+    }
+    if (keyPrev[slot] == 0) {
+        keyPrev[slot] = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, VK_F12) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressTick = 0;
+            stressMask = 0;
+            stressToggles = 0;
+            stressDone = 0;
+            stCamRet = 0;
+            stCamOk = 0;
+            stTrigTicks = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function pressedLockFog() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, VK_J);
+}
+
+function pressedUnlockFog() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, VK_K);
+}
+
+function pressedNextBay() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, VK_L);
+}
+
+function onModeLocked() {
+    sceneId = 1;
+    flashKey = 1;
+    flashTicks = 24;
+}
+
+function onModeUnlocked() {
+    sceneId = 2;
+    flashKey = 2;
+    flashTicks = 24;
+}
+
+function setupBay(b) {
+    bayIdx = b;
+    bayFogMinX = bayCamX[b] + 48;
+    sceneId = 1;
+    bayOrd30Seen = 0;
+    bayOrd33Seen = 0;
+    bayDepotInFog = 0;
+    SetResources(P1, SetTo, 500, Ore);
+    setLocBox($L("Location 1"), bayCamX[b] - 208, bayCamY[b], 16);
+    scv = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran SCV", $L("Location 1"), P1);
+    if (dwread(NEXT_UNIT) == scv || isAliveUnit(scv) == 0) {
+        scv = 0;
+    }
+    needCamPan = 2;
+}
+
+function initStage() {
+    for (var i = 0; i < 36; i++) {
+        bkP1Info[i] = bread(T.PLAYER_INFO_BASE + i);
+    }
+    bkP2Slot = bread(T.PLAYER_SLOT_BASE + T.PLAYER_STRIDE);
+    bkP9Slot = bread(T.PLAYER_SLOT_BASE + 8 * T.PLAYER_STRIDE);
+    setupBay(0);
+}
+
+function resetNextBay() {
+    RemoveUnit("Terran SCV", P1);
+    RemoveUnit("Terran Supply Depot", P1);
+    resetCount += 1;
+    flashKey = 3;
+    flashTicks = 24;
+    bayIdx = (bayIdx + 1) % 4;
+    setupBay(bayIdx);
+}
+
+function tickStress() {
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        var g = 0;
+        if (T.slotAddr(8) == 0) g += 1;
+        if (T.slotAddr(12) == 0) g += 1;
+        if (T.getSlotType(8) == 255) g += 1;
+        if (T.enableBlackFogBuild(8) == 0) g += 1;
+        if (T.disableBlackFogBuild(8) == 0) g += 1;
+        if (T.setBlackFogBuild(8, 1) == 0) g += 1;
+        if (T.isBlackFogBuildEnabled(8) == 0) g += 1;
+        if (T.centerViewSafe(8, $L("Location 1")) == 0) g += 1;
+        if (bread(T.PLAYER_SLOT_BASE + 8 * T.PLAYER_STRIDE) == bkP9Slot) g += 1;
+        if (g == 9) stressMask |= 1;
+
+        var good = 0;
+        for (var k = 0; k < 24; k++) {
+            T.enableBlackFogBuild(0);
+            if (T.getSlotType(0) == T.SLOT_NEUTRAL && T.isBlackFogBuildEnabled(0) == 1) good += 1;
+            T.disableBlackFogBuild(0);
+            if (T.getSlotType(0) == T.SLOT_HUMAN && T.isBlackFogBuildEnabled(0) == 0) good += 1;
+            stressToggles += 1;
+        }
+        var same = 0;
+        for (var a = 0; a < 8; a++) {
+            if (bread(T.PLAYER_INFO_BASE + a) == bkP1Info[a]) same += 1;
+        }
+        for (var c = 9; c < 36; c++) {
+            if (bread(T.PLAYER_INFO_BASE + c) == bkP1Info[c]) same += 1;
+        }
+        if (bread(T.PLAYER_SLOT_BASE + T.PLAYER_STRIDE) == bkP2Slot) same += 1;
+        if (good == 48 && stressToggles == 24 && same == 36) stressMask |= 2;
+
+        T.enableBlackFogBuild(0);
+        setLocBox($L("Location 1"), bayCamX[bayIdx], bayCamY[bayIdx], 16);
+        stCamRet = T.centerViewSafe(0, $L("Location 1"));
+        if (stCamRet == 1 && T.getSlotType(0) == T.SLOT_NEUTRAL) stCamOk = 1;
+    }
+
+    if (stressTick >= 2 && stressTick <= 7) {
+        if (T.getSlotType(0) == T.SLOT_NEUTRAL) stTrigTicks += 1;
+    }
+
+    if (stressTick == 7) {
+        if (stCamOk == 1 && stTrigTicks == 6) stressMask |= 4;
+
+        T.disableBlackFogBuild(0);
+        var ok8 = 0;
+        if (T.getSlotType(0) == T.SLOT_HUMAN && T.isBlackFogBuildEnabled(0) == 0) ok8 = 1;
+        var same8 = 0;
+        for (var j = 0; j < 36; j++) {
+            if (bread(T.PLAYER_INFO_BASE + j) == bkP1Info[j]) same8 += 1;
+        }
+        if (bread(T.PLAYER_SLOT_BASE + T.PLAYER_STRIDE) == bkP2Slot) same8 += 1;
+        if (ok8 == 1 && same8 == 37) stressMask |= 8;
+
+        if (stressMask == 15) stressDone = 1;
+    }
+}
+
+function updateStage() {
+    t += 1;
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (needCamPan > 0) {
+        needCamPan -= 1;
+        setLocBox($L("Location 1"), bayCamX[bayIdx], bayCamY[bayIdx], 16);
+        T.centerViewSafe(0, $L("Location 1"));
+    }
+    if (flashTicks > 0) {
+        flashTicks -= 1;
+    }
+}
+
+function observe() {
+    const slot = T.getSlotType(0);
+    var dCnt = 0;
+    var dHp = 0;
+    var sel = 0;
+    var ord = 0;
+    var plc = 0;
+    const ore = dwread(RES_ORE_P1);
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        foreach (u : EUDLoopCUnit()) {
+            if (u.owner == P1 && u.unitType == UID_DEPOT && u.order > 0) {
+                dCnt += 1;
+                var hp = u.hp / 256;
+                if (hp > dHp) dHp = hp;
+                if (u.posX >= bayFogMinX) bayDepotInFog = 1;
+            }
+        }
+        if (isAliveUnit(scv) == 1) {
+            if (dwread(SEL_P1) == scv) sel = 1;
+            ord = bread(scv + 0x4D);
+        }
+        if ((dwread(CUR_SET) & 0xFFFF) == CARD_PLACE) plc = 1;
+
+        if (ord == 30) bayOrd30Seen = 1;
+        if (ord == 33) bayOrd33Seen = 1;
+        if (slot == T.SLOT_HUMAN && plc == 1 && dCnt == 0) {
+            if (ord < 30 || ord > 30) s1BlockedObserved = 1;
+        }
+        if (bayDepotInFog == 1 && bayOrd33Seen == 1 && ore == 400) s2UnlockBuiltEver = 1;
+
+        hudSlot = slot;
+        hudOre = ore;
+        hudOrd = ord;
+        hudDCnt = dCnt;
+        hudDHp = dHp;
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, slot, 201);
+    SetDeaths(P8, SetTo, sceneId, 202);
+    SetDeaths(P8, SetTo, sel, 203);
+    SetDeaths(P8, SetTo, plc, 204);
+    SetDeaths(P8, SetTo, ord, 205);
+    SetDeaths(P8, SetTo, dCnt, 206);
+    SetDeaths(P8, SetTo, bayOrd30Seen, 207);
+    SetDeaths(P8, SetTo, bayOrd33Seen, 208);
+    SetDeaths(P8, SetTo, bayDepotInFog, 209);
+    SetDeaths(P8, SetTo, ore, 210);
+    SetDeaths(P8, SetTo, dHp, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressToggles, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, bayIdx, 216);
+    SetDeaths(P8, SetTo, s1BlockedObserved, 217);
+    SetDeaths(P8, SetTo, s2UnlockBuiltEver, 218);
+}
+
+// Top line avoids lower-center collision with StarCraft's Select Location banner.
+function drawStatus() {
+    const bayNo = bayIdx + 1;
+    if (hudOrd == 33 || hudDCnt > 0) {
+        printAt(0, "\x03[Black Fog Build: BUILDING]  \x04Slot: \x07Neutral(7)  \x04Depot HP: \x07{}/500  \x04Min: \x07{}", hudDHp, hudOre);
+    } else if (hudSlot == T.SLOT_NEUTRAL) {
+        printAt(0, "\x03[Black Fog Build: UNLOCKED]  \x04Slot: \x07Neutral(7)  \x04Bay: \x07{}/4  \x04Min: \x07{}", bayNo, hudOre);
+    } else {
+        printAt(0, "\x03[Black Fog Build: LOCKED]  \x04Slot: \x07Human(2)  \x04Bay: \x07{}/4  \x04Min: \x07{}", bayNo, hudOre);
+    }
+}
+
+function drawLegend() {
+    var hi = sceneId;
+    if (flashTicks > 0) hi = flashKey;
+    if (hi == 3) {
+        printAt(10, "\x04[J] Lock (Slot 2)   \x04[K] Unlock Fog Build (Slot 7)   \x07[L] Next Fog Bay   \x03| SCV: B -> S");
+    } else if (hi == 2) {
+        printAt(10, "\x04[J] Lock (Slot 2)   \x07[K] Unlock Fog Build (Slot 7)   \x04[L] Next Fog Bay   \x03| SCV: B -> S");
+    } else {
+        printAt(10, "\x07[J] Lock (Slot 2)   \x04[K] Unlock Fog Build (Slot 7)   \x04[L] Next Fog Bay   \x03| SCV: B -> S");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawStatus();
+        drawLegend();
+        setcurpl(cp);
+    }
+}

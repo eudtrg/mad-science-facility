@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-159","table":"orders","index":159,"name":"Patrol (Computer)","does":"AI patrol. Each time the order timer reaches 0, picks a region to cover from the AI region list and goes there, or goes to the next patrol position if there is none to cover","ends":"Does not end on its own","runs":"every 9 frames"}

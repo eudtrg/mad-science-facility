@@ -1,0 +1,8 @@
+[main]
+input: p9-p11-full-roster-spells-turrets-lurker-scarab-base.scx
+output: p9-p11-full-roster-spells-turrets-lurker-scarab.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

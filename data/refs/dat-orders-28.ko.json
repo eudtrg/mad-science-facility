@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-28","table":"orders","index":28,"name":"Use Ability (Infest 2)","does":"안개에 가려진 대상을 감염하러 대상 좌표(CUnit+0x58)로 이동함. 그 자리가 보이면 반경 96 안에서 같은 종류 유닛을 찾음","ends":"그 자리가 보이면 끝남. 찾은 유닛이 있으면 그 유닛을 대상으로 orders.dat 가려진 대상 명령 값의 오더(8이면 units.dat 대상 공격 명령)를 예약하고 다음 오더로 넘어감","runs":"9프레임마다"}

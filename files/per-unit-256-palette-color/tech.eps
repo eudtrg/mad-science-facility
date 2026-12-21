@@ -1,0 +1,59 @@
+// 개체별 256색 팔레트 팀색 지정과 로컬 색상 분기.
+// 유닛 소유자(CUnit+0x4C)는 유지하고 CSprite+0x0A만 빈 슬롯(8..11)으로 바꾼 뒤,
+// 해당 슬롯 색 묶음의 첫 바이트(0x581D76 + 8*slot)에 0..255 팔레트 번호를 기록한다.
+// CRGB 맵에서는 0..7 슬롯이 확장색에 가려지므로 8..11(P9..P12) 슬롯을 사용한다.
+
+const COLOR_TABLE  = 0x581D76; // 플레이어별 8바이트 색 묶음 (첫 바이트만 렌더에 사용)
+const LOCAL_PLAYER = 0x512684; // 로컬 인간 플레이어 번호 (0..7)
+const UNITS_FLAGS  = 0x664080; // units.dat[22] 특성 플래그 (0x10 = 보조유닛 판별)
+
+const SLOT_P9  = 8;
+const SLOT_P10 = 9;
+const SLOT_P11 = 10;
+const SLOT_P12 = 11;
+
+// 유닛(시즈 탱크, 골리앗 포탑 보조유닛 포함)의 스프라이트 색 슬롯을 바꾼다.
+// 멀티플레이에서는 모든 클라이언트가 같은 slot을 기록해 동기 상태를 유지한다.
+function setUnitColorSlot(u, slot) {
+    if (u == 0 || slot >= 12) return 0;
+    if (dwread(u + 0x08) == 0 || bread(u + 0x4D) == 0) return 0;
+    const spr = dwread(u + 0x0C);
+    if (spr == 0) return 0;
+    bwrite(spr + 0x0A, slot);
+
+    const sub = dwread(u + 0x70);
+    if (sub != 0) {
+        const subUid = wread(sub + 0x64);
+        if (subUid < 228) {
+            if ((dwread(UNITS_FLAGS + subUid * 4) & 0x10) != 0) {
+                const subSpr = dwread(sub + 0x0C);
+                if (subSpr != 0) bwrite(subSpr + 0x0A, slot);
+            }
+        }
+    }
+    return 1;
+}
+
+// 유닛의 스프라이트 색 슬롯을 원래 소유자(CUnit+0x4C)로 되돌린다.
+function resetUnitColorSlot(u) {
+    if (u == 0) return 0;
+    return setUnitColorSlot(u, bread(u + 0x4C));
+}
+
+// 색 슬롯(0..11)의 팔레트 번호(0..255)를 바꾼다. (원래 값 반환)
+function setSlotPalette(slot, colorIdx) {
+    if (slot >= 12) return 0;
+    const addr = COLOR_TABLE + slot * 8;
+    const orig = bread(addr);
+    bwrite(addr, colorIdx & 0xFF);
+    return orig;
+}
+
+// 로컬 화면에서만 색 슬롯의 팔레트 번호를 분기해 기록한다.
+// 렌더 전용 표만 바꾸므로 P1과 P2 화면에 서로 다른 색을 띄워도 디싱크가 없다.
+function setLocalSlotPalette(slot, targetPlayer, colorIfMatch, colorIfOther) {
+    if (dwread(LOCAL_PLAYER) == targetPlayer) {
+        return setSlotPalette(slot, colorIfMatch);
+    }
+    return setSlotPalette(slot, colorIfOther);
+}

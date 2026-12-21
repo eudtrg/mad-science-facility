@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-45","table":"orders","index":45,"name":"Zerg Build Self","does":"짓는 중인 Zerg 건물. 남은 시간에 따라 그림 단계를 바꾸며 체력을 올림. 변이 건물(Lair · Hive · Greater Spire · Spore Colony · Sunken Colony)은 끝날 때 종류를 바꿈","ends":"시간이 다 되고 동작이 끝나면 완성되어 기본 오더로 넘어감(units.dat 컴퓨터 · 사람 기본 명령, 구출 가능 · 중립 플레이어는 161 · 162)","runs":"프레임마다"}

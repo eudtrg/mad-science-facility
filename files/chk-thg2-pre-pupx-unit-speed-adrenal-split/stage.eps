@@ -1,0 +1,990 @@
+// chk-thg2-pre-pupx-unit-speed-adrenal-split 시연 무대: 대기 구역, 경기장 3막(J K L), F12 추가 점검, 관측, HUD
+// 맵이 깔아 둔 THG2, UNIT 저글링은 MoveUnit으로만 옮긴다. 소유권 이전과 종류 단위 RemoveUnit은 쓰지 않는다.
+// 오더는 CUnit 오더 칸에 직접 넣고, 업그레이드 비트와 인스네어 타이머는 읽기만 한다.
+import tech as T;
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const VK_ARRAY  = 0x596A18; // 로컬 키 상태 (1인 체험 키 감지 전용)
+
+const L_WORK = $L("Beacon"); // base.scx 1번 로케이션: 생성, 정리, MoveUnit 출발점
+const L_DST  = 2;            // 이름 없는 2번 로케이션: MoveUnit 도착점
+
+const UID_ZERGLING = 37;
+const UID_OVERLORD = 42;
+const UID_QUEEN    = 45;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_PYLON    = 156;
+const UID_ZERG_BEACON     = 194;
+const UID_PROTOSS_BEACON  = 196;
+
+const ORDER_MOVE            = 6;
+const ORDER_ATTACK_UNIT     = 10;
+const ORDER_ENTER_TRANSPORT = 92;
+const ORDER_HOLD            = 107;
+const ORDER_UNLOAD          = 111;
+const ORDER_BURROW          = 116;
+const ORDER_UNBURROW        = 118;
+const ORDER_ENSNARE         = 146;
+
+// 대기 구역: 윗줄 THG2 6기, 아랫줄 UNIT 4기 (main.eps가 T.collectPreplacedZerglings에 넘긴다)
+const THG2_COUNT = 6;
+const UNIT_COUNT = 4;
+const SPLIT_Y = 320;
+const HOME_X0 = 256;
+const HOME_DX = 64;
+const THG2_HOME_Y = 256;
+const UNIT_HOME_Y = 384;
+const thg2Zerg = EUDArray(6);
+const unitZerg = EUDArray(4);
+
+// 경기장: 화면 중심 (1024, 1024), 위 레인 THG2, 아래 레인 UNIT
+const CAM_X = 1024;
+const CAM_Y = 1024;
+const TOP_Y = 928;
+const BOT_Y = 1024;
+const MID_Y = 976;
+const ARENA_L = 704;
+const ARENA_T = 832;
+const ARENA_R = 1344;
+const ARENA_B = 1120;
+const RACE_X = 784;
+const FINISH_X = 1232;
+const ARRIVE_X = 1216;
+const DEPOT_X = 1072;
+const ATTACK_X = 1012;
+const BURROW_X = 976;
+const QUEEN_X = 1168;
+const LAP_LEFT_X = 816;
+const LAP_RIGHT_X = 1184;
+const OVERLORD_X = 1100;
+const OVERLORD_DROP_X = 1068;
+const FRESH_X = 1280;
+const FRESH_Y = 1056;
+
+const ATTACK_FRAMES = 108;
+const BURROW_SHOW_FRAMES = 16;
+const ENSNARE_RETRY = 48;
+const RACE_TIMEOUT = 240;
+const STEP_TIMEOUT = 240;
+const HIT_DAMAGE_RAW = 1024; // 저글링 5 - 디포 방어력 1 = 4, x 256
+
+// 진행
+var t = 0;
+var phase = 0;
+var actStep = 0;
+var actTimer = 0;
+var actStartT = 0;
+
+// 프레임 0 기록
+var thg2Found = 0;
+var unitFound = 0;
+var initSplitOk = 0;
+var thg2BaseSpeed = 0;
+var unitUpSpeed = 0;
+
+// main.eps가 매 프레임 넘기는 경기장 짝의 값
+var livePairOk = 0;
+var liveThg2Speed = 0;
+var liveUnitSpeed = 0;
+var liveThg2Flags = 0;
+var liveUnitFlags = 0;
+
+// 1막
+var act1Thg2Frames = 0;
+var act1UnitFrames = 0;
+var act1Done = 0;
+
+// 2막
+var depotTop = 0;
+var depotBot = 0;
+var prevHpTop = 0;
+var prevHpBot = 0;
+var act2Thg2Hits = 0;
+var act2UnitHits = 0;
+var act2Thg2Dmg = 0;
+var act2UnitDmg = 0;
+var act2BurrowOk = 0;
+var act2EnsnareOk = 0;
+var act2Done = 0;
+var queen = 0;
+var ensSeenTop = 0;
+var ensSeenBot = 0;
+var lapDirTop = 0;
+var lapDirBot = 0;
+var lapsTop = 0;
+var lapsBot = 0;
+
+// 3막
+var act3Spawned = 0;
+var act3PairAtSpawn = 0;
+var act3Thg2Frames = 0;
+var act3SpawnFrames = 0;
+var act3SpawnOk = 0;
+var act3Done = 0;
+
+// 키 표시
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+const keyPrev = EUDArray(4);
+
+// 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stStep = 0;
+var stTimer = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stOk = 0;
+var stQueen = 0;
+var stOverlord = 0;
+var stFresh = 0;
+var stVictim = 0;
+var stEnsTop = 0;
+var stEnsBot = 0;
+
+// --- 공용 유틸 ---
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_WORK, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_WORK);
+    setcurpl(cp);
+}
+
+// P1..P8 전용: 생성 실패면 0
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(L_WORK, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 중립 무적 표지: P1으로 만든 뒤 그 자리의 1기만 P12로 넘긴다 (비콘 전용)
+function spawnNeutral(uid, x, y) {
+    const u = spawnPtr(uid, P1, x, y);
+    if (u == 0) return 0;
+    boxLoc(L_WORK, x, y, 48);
+    GiveUnits(1, uid, P1, L_WORK, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+    SetInvincibility(Enable, uid, P12, L_WORK);
+    return u;
+}
+
+function posX(u) {
+    if (T.isUnitPtr(u) == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function posY(u) {
+    if (T.isUnitPtr(u) == 0) return 0;
+    return wread(u + 0x2A);
+}
+
+function isNear(u, x, y, r) {
+    const ux = posX(u);
+    const uy = posY(u);
+    if (ux + r < x || ux > x + r) return 0;
+    if (uy + r < y || uy > y + r) return 0;
+    return 1;
+}
+
+function inArena(u) {
+    const ux = posX(u);
+    const uy = posY(u);
+    if (ux < ARENA_L || ux > ARENA_R || uy < ARENA_T || uy > ARENA_B) return 0;
+    return 1;
+}
+
+// 오더 칸에 직접 넣는다. 다음 프레임에 엔진이 그 오더를 처음 단계부터 돌린다
+function issueOrder(u, order, x, y, target) {
+    if (T.isAliveUnit(u) == 0) return;
+    dwwrite(u + 0x58, x + y * 65536);
+    dwwrite(u + 0x5C, target);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x4D, order);
+}
+
+function holdUnit(u) {
+    if (T.isAliveUnit(u) == 0) return;
+    issueOrder(u, ORDER_HOLD, posX(u), posY(u), 0);
+}
+
+// u 한 기를 (x, y)로 순간 이동한다. 출발 상자는 u 중심의 좁은 칸이라 이웃 저글링은 잡히지 않는다
+function moveTo(u, x, y) {
+    if (T.isAliveUnit(u) == 0) return 0;
+    if (T.isInTransport(u) == 1) return 0;
+    boxLoc(L_WORK, posX(u), posY(u), 2);
+    boxLoc(L_DST, x, y, 2);
+    MoveUnit(1, UID_ZERGLING, P1, L_WORK, L_DST);
+    holdUnit(u);
+    return isNear(u, x, y, 16);
+}
+
+function homeX(i) { return HOME_X0 + i * HOME_DX; }
+
+// 버로우 중이면 언버로우를 걸고 0. 버로우, 언버로우 동작이 끝나 땅 위에 서 있고 인스네어가 풀렸으면 1
+function settleUnit(u) {
+    if (T.isAliveUnit(u) == 0) return 1;
+    if (T.isBurrowed(u) == 1) {
+        if (bread(u + 0x4D) != ORDER_UNBURROW) issueOrder(u, ORDER_UNBURROW, posX(u), posY(u), 0);
+        return 0;
+    }
+    if (bread(u + 0x4D) == ORDER_BURROW || bread(u + 0x4D) == ORDER_UNBURROW) return 0;
+    if (T.getEnsnareTimer(u) > 0) return 0;
+    return 1;
+}
+
+function pairSettled(top, bottom) {
+    var ready = 1;
+    if (settleUnit(top) == 0) ready = 0;
+    if (settleUnit(bottom) == 0) ready = 0;
+    return ready;
+}
+
+// 경기장에 들어온 THG2, UNIT 저글링을 대기 구역 제자리로 돌린다. 하나라도 남으면 0
+function returnTrackedHome() {
+    var ok = 1;
+    for (var i = 0; i < THG2_COUNT; i++) {
+        var a = thg2Zerg[i];
+        if (T.isAliveUnit(a) == 1 && T.isInTransport(a) == 0 && inArena(a) == 1) {
+            moveTo(a, homeX(i), THG2_HOME_Y);
+            if (inArena(a) == 1) ok = 0;
+        }
+    }
+    for (var j = 0; j < UNIT_COUNT; j++) {
+        var b = unitZerg[j];
+        if (T.isAliveUnit(b) == 1 && T.isInTransport(b) == 0 && inArena(b) == 1) {
+            moveTo(b, homeX(j), UNIT_HOME_Y);
+            if (inArena(b) == 1) ok = 0;
+        }
+    }
+    return ok;
+}
+
+// 경기장 정리: P2 디포와 퀸을 지우고, 맵 저글링을 대기 구역으로 돌린 뒤 경기장 안 임시 저글링만 지운다
+function clearArena() {
+    RemoveUnit(UID_DEPOT, P2);
+    RemoveUnit(UID_QUEEN, P2);
+    depotTop = 0;
+    depotBot = 0;
+    queen = 0;
+    if (returnTrackedHome() == 1) {
+        setloc(L_WORK, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+        RemoveUnitAt(All, UID_ZERGLING, L_WORK, P1);
+        act3Spawned = 0;
+    }
+}
+
+// --- main.eps와 주고받는 값 ---
+
+function activeThg2() {
+    return thg2Zerg[0];
+}
+
+function activeUpgraded() {
+    if (phase == 3 && T.isAliveUnit(act3Spawned) == 1) return act3Spawned;
+    return unitZerg[0];
+}
+
+function updateSplitMetrics(pairOk, thg2Speed, unitSpeed, thg2Bits, unitBits) {
+    livePairOk = pairOk;
+    liveThg2Speed = thg2Speed;
+    liveUnitSpeed = unitSpeed;
+    liveThg2Flags = thg2Bits;
+    liveUnitFlags = unitBits;
+}
+
+// --- 1막 [J]: 같은 P1 저글링 속도 경주 ---
+
+function tickAct1() {
+    const top = thg2Zerg[0];
+    const bottom = unitZerg[0];
+    if (actStep == 0) {
+        if (pairSettled(top, bottom) == 0) return;
+        clearArena();
+        actStep = 1;
+    } else if (actStep == 1) {
+        moveTo(top, RACE_X, TOP_Y);
+        moveTo(bottom, RACE_X, BOT_Y);
+        actStep = 2;
+        actTimer = 0;
+    } else if (actStep == 2) {
+        actTimer += 1;
+        if (actTimer < 8) return;
+        issueOrder(top, ORDER_MOVE, FINISH_X, TOP_Y, 0);
+        issueOrder(bottom, ORDER_MOVE, FINISH_X, BOT_Y, 0);
+        actStartT = t;
+        actStep = 3;
+    } else if (actStep == 3) {
+        const elapsed = t - actStartT;
+        if (act1Thg2Frames == 0 && posX(top) >= ARRIVE_X) act1Thg2Frames = elapsed;
+        if (act1UnitFrames == 0 && posX(bottom) >= ARRIVE_X) act1UnitFrames = elapsed;
+        if (elapsed >= RACE_TIMEOUT) {
+            if (act1Thg2Frames == 0) act1Thg2Frames = RACE_TIMEOUT;
+            if (act1UnitFrames == 0) act1UnitFrames = RACE_TIMEOUT;
+        }
+        if (act1Thg2Frames > 0 && act1UnitFrames > 0) {
+            act1Done = 1;
+            actStep = 4;
+        }
+    }
+}
+
+// --- 2막 [K]: 공속 대결 -> 버로우 왕복 -> 인스네어 피격과 자연 만료 ---
+
+function sampleDepots() {
+    if (T.isAliveUnit(depotTop) == 1) {
+        const hpTop = dwread(depotTop + 0x08);
+        if (hpTop < prevHpTop) {
+            act2Thg2Hits += 1;
+            act2Thg2Dmg += prevHpTop - hpTop;
+        }
+        prevHpTop = hpTop;
+    }
+    if (T.isAliveUnit(depotBot) == 1) {
+        const hpBot = dwread(depotBot + 0x08);
+        if (hpBot < prevHpBot) {
+            act2UnitHits += 1;
+            act2UnitDmg += prevHpBot - hpBot;
+        }
+        prevHpBot = hpBot;
+    }
+}
+
+// 인스네어 동안 816 <-> 1184 왕복. 끝에 닿으면 반대쪽으로 다시 보낸다
+function lapUnit(u, y, dir) {
+    if (dir == 1 && posX(u) >= LAP_RIGHT_X - 8) {
+        issueOrder(u, ORDER_MOVE, LAP_LEFT_X, y, 0);
+        return 0;
+    }
+    if (dir == 0 && posX(u) <= LAP_LEFT_X + 8) {
+        issueOrder(u, ORDER_MOVE, LAP_RIGHT_X, y, 0);
+        return 1;
+    }
+    return dir;
+}
+
+function tickAct2() {
+    const top = thg2Zerg[0];
+    const bottom = unitZerg[0];
+    actTimer += 1;
+    if (actStep == 0) {
+        if (pairSettled(top, bottom) == 0) return;
+        clearArena();
+        actStep = 1;
+    } else if (actStep == 1) {
+        // 2A: P2 무반격 디포 2기 앞에 같은 거리로 세운다
+        depotTop = spawnPtr(UID_DEPOT, P2, DEPOT_X, TOP_Y);
+        depotBot = spawnPtr(UID_DEPOT, P2, DEPOT_X, BOT_Y);
+        if (depotTop != 0) prevHpTop = dwread(depotTop + 0x08);
+        if (depotBot != 0) prevHpBot = dwread(depotBot + 0x08);
+        moveTo(top, ATTACK_X, TOP_Y);
+        moveTo(bottom, ATTACK_X, BOT_Y);
+        actStep = 2;
+        actTimer = 0;
+    } else if (actStep == 2) {
+        if (actTimer < 4) return;
+        issueOrder(top, ORDER_ATTACK_UNIT, DEPOT_X, TOP_Y, depotTop);
+        issueOrder(bottom, ORDER_ATTACK_UNIT, DEPOT_X, BOT_Y, depotBot);
+        actStartT = t;
+        actStep = 3;
+    } else if (actStep == 3) {
+        sampleDepots();
+        if (t - actStartT < ATTACK_FRAMES) return;
+        RemoveUnit(UID_DEPOT, P2);
+        depotTop = 0;
+        depotBot = 0;
+        holdUnit(top);
+        holdUnit(bottom);
+        actStep = 4;
+        actTimer = 0;
+    } else if (actStep == 4) {
+        // 2B: 나란히 세워 동시에 버로우
+        moveTo(top, BURROW_X, TOP_Y);
+        moveTo(bottom, BURROW_X, BOT_Y);
+        actStep = 5;
+        actTimer = 0;
+    } else if (actStep == 5) {
+        if (actTimer < 4) return;
+        issueOrder(top, ORDER_BURROW, BURROW_X, TOP_Y, 0);
+        issueOrder(bottom, ORDER_BURROW, BURROW_X, BOT_Y, 0);
+        actStep = 6;
+        actTimer = 0;
+    } else if (actStep == 6) {
+        if (T.isBurrowed(top) == 0 || T.isBurrowed(bottom) == 0) {
+            if (actTimer < STEP_TIMEOUT) return;
+        }
+        actStep = 7;
+        actTimer = 0;
+    } else if (actStep == 7) {
+        // 둘 다 땅속에 들어간 모습을 잠깐 보여 준 뒤 동시에 언버로우
+        if (actTimer < BURROW_SHOW_FRAMES) return;
+        issueOrder(top, ORDER_UNBURROW, BURROW_X, TOP_Y, 0);
+        issueOrder(bottom, ORDER_UNBURROW, BURROW_X, BOT_Y, 0);
+        actStep = 8;
+        actTimer = 0;
+    } else if (actStep == 8) {
+        if (settleUnit(top) == 0 || settleUnit(bottom) == 0) {
+            if (actTimer < STEP_TIMEOUT) return;
+        }
+        if (T.isSplitPair(top, bottom) == 1) act2BurrowOk = 1;
+        actStep = 9;
+        actTimer = 0;
+    } else if (actStep == 9) {
+        // 2C: P2 퀸이 두 레인 가운데에 인스네어
+        holdUnit(top);
+        holdUnit(bottom);
+        queen = spawnPtr(UID_QUEEN, P2, QUEEN_X, MID_Y);
+        if (queen != 0) wwrite(queen + 0xA2, 200 * 256);
+        issueOrder(queen, ORDER_ENSNARE, BURROW_X, MID_Y, 0);
+        ensSeenTop = 0;
+        ensSeenBot = 0;
+        actStep = 10;
+        actTimer = 0;
+    } else if (actStep == 10) {
+        if (T.getEnsnareTimer(top) > 0) ensSeenTop = 1;
+        if (T.getEnsnareTimer(bottom) > 0) ensSeenBot = 1;
+        if (ensSeenTop == 1 && ensSeenBot == 1) {
+            RemoveUnit(UID_QUEEN, P2);
+            queen = 0;
+            issueOrder(top, ORDER_MOVE, LAP_RIGHT_X, TOP_Y, 0);
+            issueOrder(bottom, ORDER_MOVE, LAP_RIGHT_X, BOT_Y, 0);
+            lapDirTop = 1;
+            lapDirBot = 1;
+            lapsTop = 0;
+            lapsBot = 0;
+            actStep = 11;
+            actTimer = 0;
+            return;
+        }
+        // 빗나간 쪽이 있으면 그 저글링 자리에 다시 건다
+        if (actTimer == ENSNARE_RETRY || actTimer == ENSNARE_RETRY * 2) {
+            if (T.isAliveUnit(queen) == 1) {
+                bwrite(queen + 0x57, 0);
+                wwrite(queen + 0xA2, 200 * 256);
+            }
+            if (ensSeenTop == 0) {
+                issueOrder(queen, ORDER_ENSNARE, posX(top), posY(top), 0);
+            } else if (ensSeenBot == 0) {
+                issueOrder(queen, ORDER_ENSNARE, posX(bottom), posY(bottom), 0);
+            }
+        }
+        if (actTimer >= STEP_TIMEOUT) {
+            RemoveUnit(UID_QUEEN, P2);
+            queen = 0;
+            actStep = 11;
+            actTimer = 0;
+        }
+    } else if (actStep == 11) {
+        // 인스네어 타이머는 읽기만 한다. 자연 만료(600프레임)까지 왕복
+        const prevTop = lapDirTop;
+        const prevBot = lapDirBot;
+        lapDirTop = lapUnit(top, TOP_Y, lapDirTop);
+        lapDirBot = lapUnit(bottom, BOT_Y, lapDirBot);
+        if (lapDirTop != prevTop) lapsTop += 1;
+        if (lapDirBot != prevBot) lapsBot += 1;
+        if (T.getEnsnareTimer(top) > 0 || T.getEnsnareTimer(bottom) > 0) return;
+        holdUnit(top);
+        holdUnit(bottom);
+        if (ensSeenTop == 1 && ensSeenBot == 1 && T.isSplitPair(top, bottom) == 1) {
+            if (T.getTopSpeed(top) == thg2BaseSpeed && T.getTopSpeed(bottom) == unitUpSpeed) act2EnsnareOk = 1;
+        }
+        act2Done = 1;
+        actStep = 12;
+    }
+}
+
+// --- 3막 [L]: 게임 중 새로 뽑은 저글링과 대조 ---
+
+function tickAct3() {
+    const top = thg2Zerg[0];
+    if (actStep == 0) {
+        if (pairSettled(top, unitZerg[0]) == 0) return;
+        clearArena();
+        actStep = 1;
+    } else if (actStep == 1) {
+        moveTo(top, RACE_X, TOP_Y);
+        act3Spawned = spawnPtr(UID_ZERGLING, P1, RACE_X, BOT_Y);
+        holdUnit(act3Spawned);
+        act3PairAtSpawn = T.isSplitPair(top, act3Spawned);
+        actStep = 2;
+        actTimer = 0;
+    } else if (actStep == 2) {
+        actTimer += 1;
+        if (actTimer < 8) return;
+        issueOrder(top, ORDER_MOVE, FINISH_X, TOP_Y, 0);
+        issueOrder(act3Spawned, ORDER_MOVE, FINISH_X, BOT_Y, 0);
+        actStartT = t;
+        actStep = 3;
+    } else if (actStep == 3) {
+        const elapsed = t - actStartT;
+        if (act3Thg2Frames == 0 && posX(top) >= ARRIVE_X) act3Thg2Frames = elapsed;
+        if (act3SpawnFrames == 0 && posX(act3Spawned) >= ARRIVE_X) act3SpawnFrames = elapsed;
+        if (elapsed >= RACE_TIMEOUT) {
+            if (act3Thg2Frames == 0) act3Thg2Frames = RACE_TIMEOUT;
+            if (act3SpawnFrames == 0) act3SpawnFrames = RACE_TIMEOUT;
+        }
+        if (act3Thg2Frames > 0 && act3SpawnFrames > 0) {
+            if (act3PairAtSpawn == 1 && act3SpawnFrames < act3Thg2Frames) act3SpawnOk = 1;
+            act3Done = 1;
+            actStep = 4;
+        }
+    }
+}
+
+function startAct(n) {
+    phase = n;
+    actStep = 0;
+    actTimer = 0;
+    lookAt(CAM_X, CAM_Y);
+    if (n == 1) {
+        act1Thg2Frames = 0;
+        act1UnitFrames = 0;
+        act1Done = 0;
+    } else if (n == 2) {
+        act2Thg2Hits = 0;
+        act2UnitHits = 0;
+        act2Thg2Dmg = 0;
+        act2UnitDmg = 0;
+        act2BurrowOk = 0;
+        act2EnsnareOk = 0;
+        act2Done = 0;
+        ensSeenTop = 0;
+        ensSeenBot = 0;
+        lapsTop = 0;
+        lapsBot = 0;
+    } else {
+        act3PairAtSpawn = 0;
+        act3Thg2Frames = 0;
+        act3SpawnFrames = 0;
+        act3SpawnOk = 0;
+        act3Done = 0;
+    }
+}
+
+function tickAct() {
+    if (phase == 1) tickAct1();
+    else if (phase == 2) tickAct2();
+    else if (phase == 3) tickAct3();
+}
+
+// --- 추가 점검 (F12): 예비 THG2 [1], [2..5], UNIT [1] ---
+
+function nextStressStage(n) {
+    stStage = n;
+    stStep = 0;
+    stTimer = 0;
+}
+
+// 비트 1: 살아 있는 THG2 저글링은 전부 0, UNIT 저글링은 전부 3, PUPx 고정
+function stressBits() {
+    var ok = 1;
+    var aliveThg2 = 0;
+    for (var i = 0; i < THG2_COUNT; i++) {
+        var a = thg2Zerg[i];
+        if (T.isAliveUnit(a) == 1) {
+            aliveThg2 += 1;
+            if (T.getUpgradeBitPair(a) != 0) ok = 0;
+        }
+    }
+    for (var j = 0; j < UNIT_COUNT; j++) {
+        var b = unitZerg[j];
+        if (T.isAliveUnit(b) == 0 || T.getUpgradeBitPair(b) != 3) ok = 0;
+    }
+    if (aliveThg2 < 2 || T.isPupxLocked(0) == 0) ok = 0;
+    if (ok == 1) stressMask = stressMask | 1;
+}
+
+// 비트 2: 예비 짝 버로우 -> 언버로우 뒤에도 분리 유지
+function stressBurrow(top, bottom) {
+    if (stStep == 0) {
+        moveTo(top, BURROW_X, TOP_Y);
+        moveTo(bottom, BURROW_X, BOT_Y);
+        stStep = 1;
+        stTimer = 0;
+    } else if (stStep == 1) {
+        if (stTimer < 4) return;
+        issueOrder(top, ORDER_BURROW, BURROW_X, TOP_Y, 0);
+        issueOrder(bottom, ORDER_BURROW, BURROW_X, BOT_Y, 0);
+        stStep = 2;
+        stTimer = 0;
+    } else if (stStep == 2) {
+        if (T.isBurrowed(top) == 0 || T.isBurrowed(bottom) == 0) {
+            if (stTimer < STEP_TIMEOUT) return;
+        } else if (stTimer < 8) {
+            return;
+        }
+        issueOrder(top, ORDER_UNBURROW, BURROW_X, TOP_Y, 0);
+        issueOrder(bottom, ORDER_UNBURROW, BURROW_X, BOT_Y, 0);
+        stStep = 3;
+        stTimer = 0;
+    } else if (stStep == 3) {
+        if (settleUnit(top) == 0 || settleUnit(bottom) == 0) {
+            if (stTimer < STEP_TIMEOUT) return;
+        }
+        if (T.isSplitPair(top, bottom) == 1) stressMask = stressMask | 2;
+        nextStressStage(3);
+    }
+}
+
+// 비트 4: 인스네어 중 위가 반속, 아래가 기본 속도로 내려가고, 자연 만료 뒤 원래 속도로 돌아옴
+function stressEnsnare(top, bottom) {
+    if (stStep == 0) {
+        holdUnit(top);
+        holdUnit(bottom);
+        stQueen = spawnPtr(UID_QUEEN, P2, QUEEN_X, MID_Y);
+        if (stQueen != 0) wwrite(stQueen + 0xA2, 200 * 256);
+        issueOrder(stQueen, ORDER_ENSNARE, BURROW_X, MID_Y, 0);
+        stEnsTop = 0;
+        stEnsBot = 0;
+        stOk = 0;
+        stStep = 1;
+        stTimer = 0;
+    } else if (stStep == 1) {
+        if (T.getEnsnareTimer(top) > 0) stEnsTop = 1;
+        if (T.getEnsnareTimer(bottom) > 0) stEnsBot = 1;
+        if (stEnsTop == 1 && stEnsBot == 1) {
+            const slowTop = T.getTopSpeed(top);
+            const slowBot = T.getTopSpeed(bottom);
+            if (slowTop < thg2BaseSpeed && slowBot < unitUpSpeed && slowBot > slowTop) stOk = 1;
+            RemoveUnit(UID_QUEEN, P2);
+            stQueen = 0;
+            stStep = 2;
+            stTimer = 0;
+            return;
+        }
+        if (stTimer == ENSNARE_RETRY || stTimer == ENSNARE_RETRY * 2) {
+            if (T.isAliveUnit(stQueen) == 1) {
+                bwrite(stQueen + 0x57, 0);
+                wwrite(stQueen + 0xA2, 200 * 256);
+            }
+            if (stEnsTop == 0) {
+                issueOrder(stQueen, ORDER_ENSNARE, posX(top), posY(top), 0);
+            } else if (stEnsBot == 0) {
+                issueOrder(stQueen, ORDER_ENSNARE, posX(bottom), posY(bottom), 0);
+            }
+        }
+        if (stTimer >= STEP_TIMEOUT) {
+            RemoveUnit(UID_QUEEN, P2);
+            stQueen = 0;
+            nextStressStage(4);
+        }
+    } else if (stStep == 2) {
+        if (T.getEnsnareTimer(top) > 0 || T.getEnsnareTimer(bottom) > 0) {
+            if (stTimer < 900) return;
+        }
+        if (stOk == 1 && T.isSplitPair(top, bottom) == 1) {
+            if (T.getTopSpeed(top) == thg2BaseSpeed && T.getTopSpeed(bottom) == unitUpSpeed) stressMask = stressMask | 4;
+        }
+        nextStressStage(4);
+    }
+}
+
+// 비트 8: P1 오버로드에 예비 짝을 태우고 조금 옮긴 뒤 모두 내린다
+function stressTransport(top, bottom) {
+    if (stStep == 0) {
+        stOverlord = spawnPtr(UID_OVERLORD, P1, OVERLORD_X, MID_Y);
+        stStep = 1;
+        stTimer = 0;
+    } else if (stStep == 1) {
+        if (stTimer < 4) return;
+        issueOrder(top, ORDER_ENTER_TRANSPORT, posX(stOverlord), posY(stOverlord), stOverlord);
+        issueOrder(bottom, ORDER_ENTER_TRANSPORT, posX(stOverlord), posY(stOverlord), stOverlord);
+        stStep = 2;
+        stTimer = 0;
+    } else if (stStep == 2) {
+        if (T.isInTransport(top) == 0 || T.isInTransport(bottom) == 0) {
+            if (stTimer < STEP_TIMEOUT) return;
+        }
+        issueOrder(stOverlord, ORDER_MOVE, OVERLORD_DROP_X, MID_Y, 0);
+        stStep = 3;
+        stTimer = 0;
+    } else if (stStep == 3) {
+        if (posX(stOverlord) > OVERLORD_DROP_X + 4 && stTimer < 96) return;
+        issueOrder(stOverlord, ORDER_UNLOAD, posX(stOverlord), posY(stOverlord), 0);
+        stStep = 4;
+        stTimer = 0;
+    } else if (stStep == 4) {
+        if (T.isInTransport(top) == 1 || T.isInTransport(bottom) == 1) {
+            if (stTimer < STEP_TIMEOUT) return;
+            nextStressStage(5);
+            return;
+        }
+        if (T.isSplitPair(top, bottom) == 1) stressMask = stressMask | 8;
+        // 둘 다 내린 뒤에만 오버로드를 지운다 (안에 남은 저글링까지 지워지지 않게)
+        RemoveUnit(UID_OVERLORD, P1);
+        stOverlord = 0;
+        nextStressStage(5);
+    }
+}
+
+// 비트 16: 게임 중 CreateUnit 저글링은 바로 비트 3과 빠른 속도를 받는다
+function stressFresh(top) {
+    stFresh = spawnPtr(UID_ZERGLING, P1, FRESH_X, FRESH_Y);
+    if (T.isSplitPair(top, stFresh) == 1) stressMask = stressMask | 16;
+    if (stFresh != 0) {
+        boxLoc(L_WORK, posX(stFresh), posY(stFresh), 2);
+        RemoveUnitAt(1, UID_ZERGLING, L_WORK, P1);
+    }
+    stFresh = 0;
+    nextStressStage(6);
+}
+
+// 비트 32: 예비 THG2 한 기를 KillUnitAt으로 죽인 뒤 남은 THG2는 그대로 살아 있고 비트 0
+function stressKill() {
+    if (stStep == 0) {
+        stVictim = 0;
+        var pick = THG2_COUNT;
+        for (var i = THG2_COUNT - 1; i >= 2; i--) {
+            if (T.isAliveUnit(thg2Zerg[i]) == 1) pick = i;
+        }
+        if (pick < THG2_COUNT) {
+            stVictim = thg2Zerg[pick];
+            boxLoc(L_WORK, posX(stVictim), posY(stVictim), 2);
+            KillUnitAt(1, UID_ZERGLING, L_WORK, P1);
+        }
+        stStep = 1;
+        stTimer = 0;
+    } else if (stStep == 1) {
+        if (stTimer < 8) return;
+        var ok = 0;
+        if (stVictim != 0 && T.isAliveUnit(stVictim) == 0) ok = 1;
+        if (T.isAliveUnit(thg2Zerg[0]) == 0 || T.getUpgradeBitPair(thg2Zerg[0]) != 0) ok = 0;
+        if (T.isAliveUnit(thg2Zerg[1]) == 0 || T.getUpgradeBitPair(thg2Zerg[1]) != 0) ok = 0;
+        if (ok == 1) stressMask = stressMask | 32;
+        stressDone = 1;
+        nextStressStage(7);
+    }
+}
+
+function tickStress() {
+    stTimer += 1;
+    const top = thg2Zerg[1];
+    const bottom = unitZerg[1];
+    if (stStage == 0) {
+        // 경기장 짝과 예비 짝이 땅 위로 올라온 뒤 경기장을 비운다
+        var ready = pairSettled(thg2Zerg[0], unitZerg[0]);
+        if (settleUnit(top) == 0 || settleUnit(bottom) == 0) ready = 0;
+        if (ready == 0 && stTimer < STEP_TIMEOUT * 3) return;
+        clearArena();
+        lookAt(CAM_X, CAM_Y);
+        nextStressStage(1);
+    } else if (stStage == 1) {
+        stressBits();
+        nextStressStage(2);
+    } else if (stStage == 2) {
+        stressBurrow(top, bottom);
+    } else if (stStage == 3) {
+        stressEnsnare(top, bottom);
+    } else if (stStage == 4) {
+        stressTransport(top, bottom);
+    } else if (stStage == 5) {
+        stressFresh(top);
+    } else if (stStage == 6) {
+        stressKill();
+    }
+}
+
+// --- 키 입력 ---
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0 && keyPrev[slot] == 0) res = 1;
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, 0x7B) == 0) return;
+    if (stressOn == 1 && stressDone == 0) return;
+    SetDeaths(P8, SetTo, 1, 219);
+    stressOn = 1;
+    stressMask = 0;
+    stressDone = 0;
+    nextStressStage(0);
+}
+
+function pollKeys() {
+    const kJ = keyPressed(0, 0x4A);
+    const kK = keyPressed(1, 0x4B);
+    const kL = keyPressed(2, 0x4C);
+    // 점검이 도는 동안에는 장면을 바꾸지 않는다 (예비 짝이 오버로드 안에 있을 수 있다)
+    if (stressOn == 1 && stressDone == 0) return;
+    var pick = 0;
+    if (kJ == 1) pick = 1;
+    else if (kK == 1) pick = 2;
+    else if (kL == 1) pick = 3;
+    if (pick == 0) return;
+    if (stressOn == 1) {
+        stressOn = 0;
+        SetDeaths(P8, SetTo, 0, 219);
+    }
+    startAct(pick);
+    flashKey(pick - 1);
+}
+
+// --- 무대 ---
+
+function initStage(foundCounts, pupxLocked) {
+    thg2Found = foundCounts / 256;
+    unitFound = foundCounts % 256;
+    thg2BaseSpeed = T.getTopSpeed(thg2Zerg[0]);
+    unitUpSpeed = T.getTopSpeed(unitZerg[0]);
+    if (thg2Found == THG2_COUNT && unitFound == UNIT_COUNT && pupxLocked == 1) {
+        if (T.isSplitPair(thg2Zerg[0], unitZerg[0]) == 1) initSplitOk = 1;
+    }
+
+    // P1과 P2 서로 적 (FORC 기본값은 같은 편)
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // P2가 유닛 0기로 시작하지 않게 화면 밖 무적 파일런
+    spawnPtr(UID_PYLON, P2, 1856, 256);
+    boxLoc(L_WORK, 1856, 256, 48);
+    SetInvincibility(Enable, UID_PYLON, P2, L_WORK);
+
+    // 시야: 경기장, 대기 구역
+    spawnPtr(UID_REVEALER, P1, CAM_X, MID_Y);
+    spawnPtr(UID_REVEALER, P1, 384, 320);
+
+    // 결승선 표지 (걸어서 지나갈 수 있는 중립 비콘)
+    spawnNeutral(UID_ZERG_BEACON, FINISH_X, TOP_Y);
+    spawnNeutral(UID_PROTOSS_BEACON, FINISH_X, BOT_Y);
+
+    startAct(1);
+    flashKey(0);
+}
+
+function stepFrame() {
+    t += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollKeys();
+    pollStressKey();
+    if (stressOn == 1) tickStress();
+    else tickAct();
+}
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, phase, 201);
+    SetDeaths(P8, SetTo, initSplitOk, 202);
+    SetDeaths(P8, SetTo, thg2BaseSpeed, 203);
+    SetDeaths(P8, SetTo, unitUpSpeed, 204);
+    SetDeaths(P8, SetTo, act1Thg2Frames, 205);
+    SetDeaths(P8, SetTo, act1UnitFrames, 206);
+    SetDeaths(P8, SetTo, act1Done, 207);
+    SetDeaths(P8, SetTo, act2Thg2Hits, 208);
+    SetDeaths(P8, SetTo, act2UnitHits, 209);
+    SetDeaths(P8, SetTo, act2BurrowOk, 210);
+    SetDeaths(P8, SetTo, act2EnsnareOk, 211);
+    SetDeaths(P8, SetTo, act2Done, 212);
+    SetDeaths(P8, SetTo, act3SpawnOk, 213);
+    SetDeaths(P8, SetTo, act3Done, 214);
+    SetDeaths(P8, SetTo, stressMask, 215);
+    SetDeaths(P8, SetTo, stressDone, 216);
+    SetDeaths(P8, SetTo, liveThg2Flags, 217);
+    SetDeaths(P8, SetTo, liveUnitFlags, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+// --- HUD (하단 3줄) ---
+
+function drawTitle() {
+    if (phase == 1) {
+        if (act1Done == 1) {
+            printAt(8, "\x03[1/3 Speed Race] \x04Same P1 Zergling: \x07Top Base vs Bottom Upgraded  \x04Free Control");
+        } else {
+            printAt(8, "\x03[1/3 Speed Race] \x04Same P1 Zergling: \x07Top Base vs Bottom Upgraded");
+        }
+    } else if (phase == 2) {
+        if (actStep <= 3) {
+            printAt(8, "\x03[2/3 Adrenal] \x04Same P1 Zergling vs Depot: \x07Top Base vs Bottom Upgraded");
+        } else if (actStep <= 8) {
+            printAt(8, "\x03[2/3 Burrow] \x04Burrow and Unburrow: \x07Split Stays");
+        } else if (act2Done == 0) {
+            printAt(8, "\x03[2/3 Ensnare] \x04Queen Ensnare until it wears off: \x07Split Stays");
+        } else {
+            printAt(8, "\x03[2/3 Adrenal + Burrow + Ensnare] \x04Split Kept  \x07Free Control");
+        }
+    } else if (phase == 3) {
+        if (act3Done == 1) {
+            printAt(8, "\x03[3/3 Runtime CreateUnit] \x04Pre-placed Top vs \x07Fresh Bottom  \x04Free Control");
+        } else {
+            printAt(8, "\x03[3/3 Runtime CreateUnit] \x04Pre-placed Top vs \x07Fresh Bottom");
+        }
+    }
+}
+
+function drawStats() {
+    const top = thg2Zerg[0];
+    const bottom = activeUpgraded();
+    if (actStep == 0) {
+        if (T.getEnsnareTimer(top) > 0 || T.getEnsnareTimer(bottom) > 0) {
+            printAt(9, "\x04Getting ready: \x07Ensnare {} \x04and \x07{} \x04left", T.getEnsnareTimer(top), T.getEnsnareTimer(bottom));
+        } else {
+            printAt(9, "\x04Getting ready");
+        }
+        return;
+    }
+    const sTop = liveThg2Speed;
+    const sBot = liveUnitSpeed;
+    if (phase == 1) {
+        printAt(9, "\x04Top Speed \x07{}.{} \x04vs \x07{}.{} px  \x04Bits \x07{} \x04vs \x07{}  \x04Arrive \x07{} \x04vs \x07{} frames", sTop / 256, sTop % 256 * 10 / 256, sBot / 256, sBot % 256 * 10 / 256, liveThg2Flags, liveUnitFlags, act1Thg2Frames, act1UnitFrames);
+    } else if (phase == 2) {
+        if (actStep <= 3) {
+            printAt(9, "\x04Hits \x07{} \x04vs \x07{}  \x04Damage \x07{} \x04vs \x07{}  \x04Cooldown \x07{} \x04vs \x07{}", act2Thg2Hits, act2UnitHits, act2Thg2Dmg / 256, act2UnitDmg / 256, T.getGroundCooldown(top), T.getGroundCooldown(bottom));
+        } else if (actStep <= 8) {
+            printAt(9, "\x04Burrowed \x07{} \x04vs \x07{}  \x04Bits \x07{} \x04vs \x07{}  \x04Top Speed \x07{}.{} \x04vs \x07{}.{} px", T.isBurrowed(top), T.isBurrowed(bottom), liveThg2Flags, liveUnitFlags, sTop / 256, sTop % 256 * 10 / 256, sBot / 256, sBot % 256 * 10 / 256);
+        } else if (act2Done == 0) {
+            printAt(9, "\x04Ensnare \x07{}/75 \x04vs \x07{}/75  \x04Speed \x07{}.{} \x04vs \x07{}.{} px  \x04Laps \x07{} \x04vs \x07{}", T.getEnsnareTimer(top), T.getEnsnareTimer(bottom), sTop / 256, sTop % 256 * 10 / 256, sBot / 256, sBot % 256 * 10 / 256, lapsTop, lapsBot);
+        } else {
+            printAt(9, "\x04Hits \x07{} \x04vs \x07{}  \x04Burrow Kept \x07{}  \x04Ensnare Kept \x07{}  \x04Bits \x07{} \x04vs \x07{}", act2Thg2Hits, act2UnitHits, act2BurrowOk, act2EnsnareOk, liveThg2Flags, liveUnitFlags);
+        }
+    } else if (phase == 3) {
+        printAt(9, "\x04Bits \x07{} \x04vs \x07{}  \x04Top Speed \x07{}.{} \x04vs \x07{}.{} px  \x04Arrive \x07{} \x04vs \x07{} frames", liveThg2Flags, liveUnitFlags, sTop / 256, sTop % 256 * 10 / 256, sBot / 256, sBot % 256 * 10 / 256, act3Thg2Frames, act3SpawnFrames);
+    }
+}
+
+function drawKeyHint() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Speed Race   \x04[K] Adrenal + Burrow/Ensnare   [L] Runtime CreateUnit");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Speed Race   \x07[K] Adrenal + Burrow/Ensnare   \x04[L] Runtime CreateUnit");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Speed Race   [K] Adrenal + Burrow/Ensnare   \x07[L] Runtime CreateUnit");
+    } else {
+        printAt(10, "\x04[J] Speed Race   [K] Adrenal + Burrow/Ensnare   [L] Runtime CreateUnit");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        drawTitle();
+        drawStats();
+        drawKeyHint();
+        setcurpl(cp);
+    }
+}

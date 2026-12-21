@@ -1,0 +1,62 @@
+// Alan Schezar hero-bit isolation + Charon Booster(54) per-player projectile FX split (demo flow; stage & HUD in stage.eps)
+import tech as T;
+import stage as S;
+
+const FX_RECALL = 391; // Charon=0 ground impact: blue Recall vortex (30f)
+const FX_NUKE   = 318; // Charon=1 ground impact: fiery NukeHit blast (52f)
+const FX_SCARAB = 444; // Mode B air trail override: Scarab plasma burst (10f)
+
+function onPluginStart() {
+    // 1) Isolate Alan Schezar(17) from Hero branch and set shared ground weapon W9 to impact-only sprol
+    T.isolateAlanCharon();
+    T.configureImpactWeapon();
+    T.setCharonFx(FX_RECALL, FX_NUKE);
+
+    // 2) Initial per-player split: P1 Charon=0 (Recall) vs P2 Charon=1 (NukeHit)
+    T.setCharonLevel(0, 0);
+    T.setCharonLevel(1, 1);
+
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+    if (t != 0) {
+        // [J] Swap P1 and P2 Charon states: flips Left & Right explosions (or striped air lane)
+        if (S.pressedSwap() == 1) {
+            if (S.isAirMode() == 1) {
+                T.setCharonLevel(0, 0);
+                T.setCharonLevel(1, 0);
+            } else {
+                T.swapCharon(0, 1);
+            }
+        }
+
+        // [K] Mode B: air W10 mid-flight striped plasma/smoke trail (sprites.dat[0][505] = 444)
+        if (S.pressedAirMode() == 1) {
+            T.setCharonFx(FX_RECALL, FX_SCARAB);
+            T.setCharonLevel(0, 0);
+            T.setCharonLevel(1, 1);
+            S.enterAirMode();
+        }
+
+        // [L] Return to Mode A: ground W9 impact split and heal targets
+        if (S.pressedGroundMode() == 1) {
+            T.setCharonFx(FX_RECALL, FX_NUKE);
+            T.setCharonLevel(0, 0);
+            T.setCharonLevel(1, 1);
+            S.enterGroundMode();
+        }
+
+        // Mode B: toggle active air shooter's Charon every 6 frames for mid-flight striped trail
+        if (S.isAirMode() == 1 && (t % 6) == 0) {
+            T.toggleCharon(S.activeStripePlayer());
+        }
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

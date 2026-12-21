@@ -1,0 +1,207 @@
+// 스킬샷 라이브러리
+// 에너지가 없는 일반 유닛에게 지형·유닛·미탐험 안개를 노리는 명령 버튼을 붙이고,
+// 그 명령을 가로채 제자리에서 처리한 뒤 Shift 대기열의 다음 명령으로 넘긴다.
+
+// 유닛 표 범위 (한 칸 336바이트)
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+
+// 버튼 세트 표와 버튼 묶음 자리
+const S_BUTTON = 0x5187E8;
+const ARR_SKILL = 0x517AB8;
+const CUR_BUTTON_SET = 0x68C14C;
+
+// 버튼 조건·동작 함수 번호
+const REQ_ALWAYS = 0x004282D0;
+const REQ_ATK = 0x00428F30;
+const ACT_MOVE = 0x00424440;
+const ACT_STOP = 0x004233F0;
+const ACT_ATK = 0x00424380;
+const ACT_USE_TECH = 0x00423F70;
+
+// 데이터 표 시작 주소
+const TECH_ENERGY = 0x656380;
+const ORD_WEAP_TGT = 0x664B00;
+const ORD_QUEUE = 0x665700;
+const ORD_WEAPON = 0x665880;
+const ORD_TECH = 0x664E00;
+const ORD_HILITE = 0x664EC0;
+const ORD_REQ = 0x665580;
+const ORD_OBSCURED = 0x665400;
+const WPN_MIN = 0x656A18;
+const WPN_MAX = 0x657470;
+
+// 분할 사거리 센티넬 무기와 시연용 오더 3종
+const SENTINEL_W = 0x79;
+const ORD_W = 0x77;
+const ORD_E = 0x7A;
+const ORD_T = 0x8E;
+
+// 균일하게 쓸 수 있는 스킬샷 15슬롯 목록
+const CATALOG_COUNT = 15;
+const CATALOG_TECHS = [1, 2, 7, 13, 14, 15, 16, 17, 18, 19, 22, 24, 25, 30, 31];
+const CATALOG_ORDERS = [0x73, 0x7A, 0x8F, 0x79, 0x77, 0x90, 0x91, 0x92, 0x78, 0x8E, 0x93, 0xB4, 0xB5, 0xB9, 0xBA];
+
+// 마지막으로 수확한 스킬샷 대상
+var lastX = 0;
+var lastY = 0;
+var lastTargetPtr = 0;
+
+// 유닛 표 범위 안의 살아 있는 유닛인지 확인한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) { return 0; }
+    if (u >= CUNIT_END) { return 0; }
+    if ((u - CUNIT_BASE) % 336 != 0) { return 0; }
+    if (dwread(u + 0x0C) == 0) { return 0; }
+    if (dwread(u + 0x08) == 0) { return 0; }
+    if (bread(u + 0x4D) == 0) { return 0; }
+    return 1;
+}
+
+// 목록에서 기술 번호를 꺼낸다 (범위 밖이면 255)
+function getCatalogTech(idx) {
+    if (idx >= CATALOG_COUNT) { return 255; }
+    return CATALOG_TECHS[idx];
+}
+
+// 목록에서 오더 번호를 꺼낸다 (범위 밖이면 255)
+function getCatalogOrder(idx) {
+    if (idx >= CATALOG_COUNT) { return 255; }
+    return CATALOG_ORDERS[idx];
+}
+
+// 분할 사거리 센티넬: 최대 사거리는 전 맵, 최소 사거리는 절대 발사 불가
+function installSplitRangeSentinel() {
+    dwwrite(WPN_MIN + SENTINEL_W * 4, 0x7FFFFFFF);
+    dwwrite(WPN_MAX + SENTINEL_W * 4, 0x7FFF);
+}
+
+// 오더 하나를 0에너지·검은 안개 통과·Shift 예약 가능 상태로 설정한다
+function setupSkillOrder(ord, tech, icon) {
+    if (ord >= 189) { return 0; }
+    if (tech >= 44) { return 0; }
+    wwrite(TECH_ENERGY + tech * 2, 0);
+    bwrite(ORD_WEAP_TGT + ord, 0);
+    bwrite(ORD_QUEUE + ord, 1);
+    bwrite(ORD_WEAPON + ord, SENTINEL_W);
+    bwrite(ORD_TECH + ord, 0x2C);
+    wwrite(ORD_HILITE + ord * 2, icon);
+    wwrite(ORD_REQ + ord * 2, 3);
+    bwrite(ORD_OBSCURED + ord, 0xBD);
+    return 1;
+}
+
+// 지연 초기화가 오더 요구 오프셋을 덮어쓰면 3으로 즉시 복원한다
+function keepOrderReq(ord) {
+    if (ord >= 189) { return 0; }
+    if (wread(ORD_REQ + ord * 2) != 3) {
+        wwrite(ORD_REQ + ord * 2, 3);
+    }
+    return 1;
+}
+
+// 버튼 배열의 한 칸(20바이트)을 정렬 32비트 5회로 기록한다
+function setCardButton(idx, pos, icon, reqFn, actFn, actVar, enaStr) {
+    if (idx >= 9) { return 0; }
+    const p = ARR_SKILL + idx * 20;
+    dwwrite(p + 0,  pos + icon * 65536);
+    dwwrite(p + 4,  reqFn);
+    dwwrite(p + 8,  actFn);
+    dwwrite(p + 12, actVar * 65536);
+    dwwrite(p + 16, enaStr);
+    return 1;
+}
+
+// 유닛 종류에 이동·정지·공격과 [W][E][T] 스킬 버튼을 연결하고 명령 카드를 갱신한다
+function bindHeroSkillCard(unitId) {
+    if (unitId >= 228) { return 0; }
+    setCardButton(0, 1, 228, REQ_ALWAYS, ACT_MOVE,     0,  664);
+    setCardButton(1, 2, 229, REQ_ALWAYS, ACT_STOP,     0,  665);
+    setCardButton(2, 3, 230, REQ_ATK,    ACT_ATK,      0,  666);
+    setCardButton(3, 7, 270, REQ_ALWAYS, ACT_USE_TECH, 14, 376);
+    setCardButton(4, 8, 241, REQ_ALWAYS, ACT_USE_TECH, 2,  341);
+    setCardButton(5, 9, 275, REQ_ALWAYS, ACT_USE_TECH, 19, 400);
+    const sb = S_BUTTON + unitId * 12;
+    dwwrite(sb + 0, 6);
+    dwwrite(sb + 4, ARR_SKILL);
+    dwwrite(sb + 8, 0x0000FFFF);
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 센티넬 무기, 시연용 3종 오더, 해병 커맨드 카드를 한 번에 초기화한다
+function initSkillshotEngine() {
+    installSplitRangeSentinel();
+    setupSkillOrder(ORD_W, 14, 270);
+    setupSkillOrder(ORD_E, 2,  241);
+    setupSkillOrder(ORD_T, 19, 275);
+    bindHeroSkillCard(0);
+    lastX = 0;
+    lastY = 0;
+    lastTargetPtr = 0;
+}
+
+// 시연용 스킬 오더 3종 중 하나인가
+function isSkillOrder(ord) {
+    if (ord == ORD_W) { return 1; }
+    if (ord == ORD_E) { return 1; }
+    if (ord == ORD_T) { return 1; }
+    return 0;
+}
+
+// 균일 15슬롯 목록에 속한 오더인가
+function isCatalogOrder(ord) {
+    for (var i = 0; i < CATALOG_COUNT; i++) {
+        if (CATALOG_ORDERS[i] == ord) { return 1; }
+    }
+    return 0;
+}
+
+// 이동 칸을 현재 좌표로 정리해 검은 안개 클릭 시 1프레임 이동 예약을 지운다
+function stopMoveFields(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    const hx = wread(u + 0x28);
+    const hy = wread(u + 0x2A);
+    wwrite(u + 0x10, hx);
+    wwrite(u + 0x12, hy);
+    wwrite(u + 0x18, hx);
+    wwrite(u + 0x1A, hy);
+    dwwrite(u + 0x14, 0);
+    dwwrite(u + 0x38, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xED);
+    return 1;
+}
+
+// 커스텀 스킬샷 오더를 수확해 좌표·대상을 저장하고 무동작 대기(상태 2)로 전환한다
+function harvestSkillshot(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    if (bread(u + 0x4E) == 2) { return 0; }
+    const ord = bread(u + 0x4D);
+    if (isCatalogOrder(ord) == 0) { return 0; }
+    lastX = wread(u + 0x58);
+    lastY = wread(u + 0x5A);
+    lastTargetPtr = dwread(u + 0x5C);
+    stopMoveFields(u);
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) & 0xFD);
+    dwwrite(u + 0x5C, 0);
+    return ord;
+}
+
+function getLastX() { return lastX; }
+function getLastY() { return lastY; }
+function getLastTargetPtr() { return lastTargetPtr; }
+
+// 대기 상태(2)의 신호 비트 1을 켜 엔진이 Shift 대기열의 다음 오더를 자동 팝하게 한다
+function popNextOrder(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    if (bread(u + 0x4E) != 2) { return 0; }
+    bwrite(u + 0x4F, bread(u + 0x4F) | 2);
+    return 1;
+}
+
+// Shift 대기열에 남은 예약 오더 수
+function getQueueCount(u) {
+    if (isAliveUnit(u) == 0) { return 0; }
+    return bread(u + 0x84);
+}

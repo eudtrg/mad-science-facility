@@ -1,0 +1,172 @@
+// pathingflags-bit1-unit-disarm-silence:
+// 전역 데이터 표를 한 바이트도 바꾸지 않고 개체별 CUnit+0x105(pathingFlags) 비트 1만으로
+// 이동과 카이팅을 자유롭게 유지한 채 평타와 16종 마법을 0-마나로 동시 차단하고
+// 포탑 보조유닛(+0x70), 지상 비트 2 소거 래치, 상태 전환 재무장, 인터셉터 개체 차단 가드를 제공하는 순수 기법 모듈
+
+const PATHING_OFF = 0x105; // 개체별 경로 플래그 (1B, 비트 1 = 평타·16종 마법 차단, 비트 2 = 정지 시 겹침 경로 파기 플래그)
+const SUBUNIT_OFF = 0x70;  // 포탑 보조유닛 포인터 (시즈 탱크·골리앗)
+const MSTATE_OFF  = 0x97;  // 이동 상태 (0일 때 다음 틱 초기화가 비트 1을 소거함)
+
+const FLAG_BIT1_DISARM   = 0x02; // 비트 1: 공격·16종 주문 동시 차단
+const FLAG_BIT2_STOPPED  = 0x04; // 비트 2: 정지 시 자동 점등되어 밀집 겹침에서 경로를 파기함
+const MASK_LATCH_GROUND  = 0xFB; // ~0x04 (비트 2 동시 소거)
+const MASK_RELEASE_CLEAN = 0xF9; // ~(0x02 | 0x04) (비트 1과 비트 2 동시 해제)
+
+const UID_CARRIER     = 72;
+const UID_INTERCEPTOR = 73;
+
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 공중·건물·포탑 포함 개체 무장해제+침묵 1회 적용
+// 가드 1: 포탑 보조유닛(*(u + 0x70)) 양쪽 기록 필수
+// 가드 2: 비트 2 동시 소거((val & 0xFB) | 0x02)
+// 주의: 신규 생성 직후 1틱(CUnit+0x97 == 0)이 지난 뒤 적용해야 0-루프로 영구 유지된다
+function applyDisarmSilence(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var v = bread(u + PATHING_OFF);
+    bwrite(u + PATHING_OFF, (v & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+
+    var sub = dwread(u + SUBUNIT_OFF);
+    if (isAliveUnit(sub) == 1) {
+        var sv = bread(sub + PATHING_OFF);
+        bwrite(sub + PATHING_OFF, (sv & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+    }
+    return 1;
+}
+
+// 지상 유닛 및 상태 전환(잠복·해제·이착륙·탑승·시즈 전환·변태) 유지 래치
+// 가드 2: 정지 시 켜지는 비트 2를 매 틱 소거해 밀집 겹침 경로 파기 떨림을 차단한다
+// 가드 3: 겹침 해소 종료 및 이동 상태 0 초기화로 지워진 비트 1을 즉시 재무장한다
+function maintainGroundDisarmSilence(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var v = bread(u + PATHING_OFF);
+    bwrite(u + PATHING_OFF, (v & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+
+    var sub = dwread(u + SUBUNIT_OFF);
+    if (isAliveUnit(sub) == 1) {
+        var sv = bread(sub + PATHING_OFF);
+        bwrite(sub + PATHING_OFF, (sv & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+    }
+    return 1;
+}
+
+// 1틱 완전 해제: 본체와 포탑 보조유닛의 비트 1과 비트 2를 동시에 소거(& 0xF9)해 즉시 사격·마법 복구
+function releaseDisarmSilence(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var v = bread(u + PATHING_OFF);
+    bwrite(u + PATHING_OFF, v & MASK_RELEASE_CLEAN);
+
+    var sub = dwread(u + SUBUNIT_OFF);
+    if (isAliveUnit(sub) == 1) {
+        var sv = bread(sub + PATHING_OFF);
+        bwrite(sub + PATHING_OFF, sv & MASK_RELEASE_CLEAN);
+    }
+    return 1;
+}
+
+// 상태 점검: 이동 상태가 0으로 초기화되었거나 비트 1이 빠졌는지 확인
+function needsRearm(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + MSTATE_OFF) == 0) return 1;
+    if ((bread(u + PATHING_OFF) & FLAG_BIT1_DISARM) == 0) return 1;
+    var sub = dwread(u + SUBUNIT_OFF);
+    if (isAliveUnit(sub) == 1) {
+        if ((bread(sub + PATHING_OFF) & FLAG_BIT1_DISARM) == 0) return 1;
+    }
+    return 0;
+}
+
+function isDisarmed(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((bread(u + PATHING_OFF) & FLAG_BIT1_DISARM) == 0) return 0;
+    var sub = dwread(u + SUBUNIT_OFF);
+    if (isAliveUnit(sub) == 1) {
+        if ((bread(sub + PATHING_OFF) & FLAG_BIT1_DISARM) == 0) return 0;
+    }
+    return 1;
+}
+
+// 대조용: 본체에만 비트 1을 기록(포탑 보조유닛 +0x70 제외 — 시즈 탱크·골리앗 포탑이 계속 사격함을 확인)
+function applyBodyOnlyBit1(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var v = bread(u + PATHING_OFF);
+    bwrite(u + PATHING_OFF, (v & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+    return 1;
+}
+
+// 대조용: 비트 2를 소거하지 않고 순수 비트 1만 설정(정지 시 비트 2가 자동으로 켜짐을 확인)
+function applyRawBit1(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var v = bread(u + PATHING_OFF);
+    bwrite(u + PATHING_OFF, v | FLAG_BIT1_DISARM);
+    return 1;
+}
+
+// 가드 4 보조: 캐리어 본체는 발진을 막지 못하므로 격납고 안팎 인터셉터 개체(uid 73)에 비트 1을 유지해 공격 차단
+function maintainCarrierInterceptorsDisarm(carrier) {
+    if (isAliveUnit(carrier) == 0) return 0;
+    if (wread(carrier + 0x64) != UID_CARRIER) return 0;
+    var touched = 0;
+
+    var inCnt = bread(carrier + 0xC8);
+    var ic = dwread(carrier + 0xC0);
+    var step = 0;
+    while (ic != 0 && step < 8 && step < inCnt) {
+        if (isAliveUnit(ic) == 1 && wread(ic + 0x64) == UID_INTERCEPTOR) {
+            var iv = bread(ic + PATHING_OFF);
+            bwrite(ic + PATHING_OFF, (iv & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+            touched += 1;
+        }
+        ic = dwread(ic + 0xC4);
+        step += 1;
+    }
+
+    var outCnt = bread(carrier + 0xC9);
+    var oc = dwread(carrier + 0xC4);
+    var ostep = 0;
+    while (oc != 0 && ostep < 8 && ostep < outCnt) {
+        if (isAliveUnit(oc) == 1 && wread(oc + 0x64) == UID_INTERCEPTOR) {
+            var ov = bread(oc + PATHING_OFF);
+            bwrite(oc + PATHING_OFF, (ov & MASK_LATCH_GROUND) | FLAG_BIT1_DISARM);
+            touched += 1;
+        }
+        oc = dwread(oc + 0xC4);
+        ostep += 1;
+    }
+    return touched;
+}
+
+function releaseCarrierInterceptorsDisarm(carrier) {
+    if (isAliveUnit(carrier) == 0) return 0;
+    if (wread(carrier + 0x64) != UID_CARRIER) return 0;
+
+    var inCnt = bread(carrier + 0xC8);
+    var ic = dwread(carrier + 0xC0);
+    var step = 0;
+    while (ic != 0 && step < 8 && step < inCnt) {
+        if (isAliveUnit(ic) == 1 && wread(ic + 0x64) == UID_INTERCEPTOR) {
+            bwrite(ic + PATHING_OFF, bread(ic + PATHING_OFF) & MASK_RELEASE_CLEAN);
+        }
+        ic = dwread(ic + 0xC4);
+        step += 1;
+    }
+
+    var outCnt = bread(carrier + 0xC9);
+    var oc = dwread(carrier + 0xC4);
+    var ostep = 0;
+    while (oc != 0 && ostep < 8 && ostep < outCnt) {
+        if (isAliveUnit(oc) == 1 && wread(oc + 0x64) == UID_INTERCEPTOR) {
+            bwrite(oc + PATHING_OFF, bread(oc + PATHING_OFF) & MASK_RELEASE_CLEAN);
+        }
+        oc = dwread(oc + 0xC4);
+        ostep += 1;
+    }
+    return 1;
+}

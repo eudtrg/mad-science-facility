@@ -1,0 +1,460 @@
+// 시연 무대: 좌·중·우 3개 울트라리스크 분대(각 2x2=4기), 센티널, 키 입력, HUD, P8 관측, F12 자체 점검
+import tech as T;
+
+// 시연 보조 주소 (스폰 포인터·키 입력)
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+// 카메라·분대 중심 좌표 (좌=정상, 중=고스트, 우=스파이; 각 2x2 배치)
+const CAM_X = 1024;
+const CAM_Y = 960;
+const SQUAD_DX = [-24, 24, -24, 24];
+const SQUAD_DY = [-21, -21, 21, 21];
+const LEFT_X = 804;
+const MID_X = 1024;
+const RIGHT_X = 1244;
+const SQUAD_Y = 950;
+
+const normUnit = EUDArray(4);
+const ghostUnit = EUDArray(4);
+const spyUnit = EUDArray(4);
+const keyPrev = EUDArray(4);
+
+// 영구 무적 센티널·앵커·리빌러
+var sentP1 = 0;
+var anchorP2 = 0;
+var rev = 0;
+
+// 진행·화면 상태
+var t = 0;
+var phase = 0;
+var sweepCount = 0;
+var resetCount = 0;
+var leakedCount = 0;
+var normAlive = 0;
+var ghostAlive = 0;
+var spyAlive = 0;
+var keyFlashSlot = 255;
+var keyFlashTimer = 0;
+
+// F12 자체 점검 상태
+var stressTick = 0;
+var stressMask = 0;
+var stressCycles = 0;
+var stressDone = 0;
+var sCycleOk = 0;
+var sNorm = 0;
+var sGhost = 0;
+var sSpy = 0;
+var sSpy2 = 0;
+var sTempP1 = 0;
+
+// 로케이션 1을 (x, y) 중심 반경 r 상자로 이동
+function setLocBox(x, y, r) {
+    setloc($L("Location 1"), x - r, y - r, x + r, y + r);
+}
+
+// 지정 플레이어 유닛 1기를 만들고 포인터를 돌려준다 (실패 시 0)
+function spawnAt(uid, x, y, player) {
+    setLocBox(x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), player);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (T.isAliveUnit(u) == 0) return 0;
+    return u;
+}
+
+// 이번 프레임에 새로 눌렸으면 1
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var ret = 0;
+    if (down >= 1 && keyPrev[slot] == 0) {
+        ret = 1;
+        if (slot <= 2) {
+            keyFlashSlot = slot;
+            keyFlashTimer = 20;
+        }
+    }
+    keyPrev[slot] = down;
+    return ret;
+}
+
+// F12: 점검이 돌고 있지 않을 때만 새로 시작
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressTick = 0;
+            stressMask = 0;
+            stressCycles = 0;
+            stressDone = 0;
+            sCycleOk = 0;
+            sNorm = 0;
+            sGhost = 0;
+            sSpy = 0;
+            sSpy2 = 0;
+            sTempP1 = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+// 플레이어 p의 이중 연결 목록 무결성(머리 prev==0, 양방향 대칭, 순환 없음) 검사
+function isPlayerListHealthy(p) {
+    if (p >= 12) return 0;
+    var cur = dwread(T.FIRST_PLAYER_UNIT + p * 4);
+    if (cur == 0) return 1;
+    if (dwread(cur + 0x68) != 0) return 0;
+    var steps = 0;
+    while (cur != 0 && steps < 1700) {
+        if (cur < T.CUNIT_BASE || cur >= T.CUNIT_END) return 0;
+        const nxt = dwread(cur + 0x6C);
+        if (nxt != 0) {
+            if (nxt < T.CUNIT_BASE || nxt >= T.CUNIT_END) return 0;
+            if (dwread(nxt + 0x68) != cur) return 0;
+        }
+        cur = nxt;
+        steps += 1;
+    }
+    if (cur != 0) return 0;
+    return 1;
+}
+
+// 3개 P2 울트라리스크 분대(각 4기, Hold Position) 생성
+function spawnSquads() {
+    for (var i = 0; i < 4; i++) {
+        const uL = spawnAt(39, LEFT_X + SQUAD_DX[i], SQUAD_Y + SQUAD_DY[i], P2);
+        if (uL != 0) bwrite(uL + 0x4D, 107);
+        normUnit[i] = uL;
+
+        const uM = spawnAt(39, MID_X + SQUAD_DX[i], SQUAD_Y + SQUAD_DY[i], P2);
+        if (uM != 0) bwrite(uM + 0x4D, 107);
+        ghostUnit[i] = uM;
+
+        const uR = spawnAt(39, RIGHT_X + SQUAD_DX[i], SQUAD_Y + SQUAD_DY[i], P2);
+        if (uR != 0) bwrite(uR + 0x4D, 107);
+        spyUnit[i] = uR;
+    }
+}
+
+function initStage() {
+    // 화면 밖 구석 무적 P1 센티널(승패 방지 + firstPlayerUnit[0] 안전 앵커)
+    sentP1 = spawnAt(109, 160, 160, P1);
+    if (sentP1 != 0) dwwrite(sentP1 + 0xDC, dwread(sentP1 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    // 화면 밖 우상단 무적 P2 앵커(승패 방지)
+    anchorP2 = spawnAt(109, 1888, 160, P2);
+    if (anchorP2 != 0) dwwrite(anchorP2 + 0xDC, dwread(anchorP2 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    // 중앙 시야용 무적 맵 리빌러 (main.eps에서 목록 분리해 미니맵 중앙을 비워 둠)
+    rev = spawnAt(101, CAM_X, CAM_Y, P1);
+    if (rev != 0) dwwrite(rev + 0xDC, dwread(rev + 0xDC) | T.FLAG_INVINCIBLE);
+
+    spawnSquads();
+
+    // 카메라 중앙 고정
+    setLocBox(CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+
+    phase = 0;
+    sweepCount = 0;
+    resetCount = 0;
+    leakedCount = 0;
+}
+
+function getSentinel() { return sentP1; }
+function getRevealer() { return rev; }
+function getGhostUnit(i) { return ghostUnit[i]; }
+function getSpyUnit(i) { return spyUnit[i]; }
+
+function pressedSplice() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedSweep() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function onSpliced() {
+    phase = 1;
+}
+
+function onSwept() {
+    sweepCount += 1;
+    phase = 2;
+}
+
+function resetStage() {
+    resetCount += 1;
+    // main.eps가 복원을 끝낸 뒤 글로벌 RemoveUnit으로 모든 잔존 울트라리스크가 빠지는지 확인
+    RemoveUnit("Zerg Ultralisk", P2);
+    var leaked = 0;
+    for (var i = 0; i < 4; i++) {
+        if (T.isAliveUnit(normUnit[i]) == 1) leaked += 1;
+        if (T.isAliveUnit(ghostUnit[i]) == 1) leaked += 1;
+        if (T.isAliveUnit(spyUnit[i]) == 1) leaked += 1;
+        normUnit[i] = 0;
+        ghostUnit[i] = 0;
+        spyUnit[i] = 0;
+    }
+    leakedCount = leaked;
+    phase = 0;
+    spawnSquads();
+}
+
+// F12 자체 점검 단계 (가드 6종 + 복원·제거 3연쇄 + 센티널 뒤 직접 사망 2연쇄 + 최종 무결성)
+function tickStress() {
+    stressTick += 1;
+
+    if (stressTick == 1) {
+        // 기존 무대 유닛을 안전 복원한 뒤 전부 정리
+        for (var i = 0; i < 4; i++) {
+            T.restoreOriginalList(ghostUnit[i]);
+            T.restoreOriginalList(spyUnit[i]);
+            normUnit[i] = 0;
+            ghostUnit[i] = 0;
+            spyUnit[i] = 0;
+        }
+        RemoveUnit("Zerg Ultralisk", P2);
+        RemoveUnit("Terran Marine", P1);
+        return;
+    }
+
+    if (stressTick == 4) {
+        // 1: 경계·금지 호출 가드 6종 검증
+        const sA = spawnAt(39, 940, 950, P2);
+        const sB = spawnAt(39, 1100, 950, P2);
+        if (sA != 0) bwrite(sA + 0x4D, 107);
+        if (sB != 0) bwrite(sB + 0x4D, 107);
+        var bad = 0;
+        bad += T.unlinkFromPlayerList(0);
+        bad += T.spliceBehindSentinel(sentP1, sentP1);
+        bad += T.spliceBehindSentinel(0, sA);
+        bad += T.spliceBehindSentinel(sA, sB);
+        bad += T.restoreOriginalList(sA);
+        bad += T.unlinkFromPlayerList(rev);
+        if (sA != 0 && sB != 0 && bad == 0 && isPlayerListHealthy(0) == 1 && isPlayerListHealthy(1) == 1) {
+            stressMask |= 1;
+        }
+        RemoveUnit("Zerg Ultralisk", P2);
+        return;
+    }
+
+    // 2: 이식 -> KillUnit(P2) & KillUnit(P1) 양측 면역 -> 복원 -> 글로벌 RemoveUnit 3연쇄
+    if (stressTick >= 8 && stressTick <= 31) {
+        const step = (stressTick - 8) % 8;
+        if (step == 0) {
+            sCycleOk = 1;
+            sNorm = spawnAt(39, LEFT_X, SQUAD_Y, P2);
+            sGhost = spawnAt(39, MID_X, SQUAD_Y, P2);
+            sSpy = spawnAt(39, RIGHT_X, SQUAD_Y, P2);
+            if (sNorm != 0) bwrite(sNorm + 0x4D, 107);
+            if (sGhost != 0) bwrite(sGhost + 0x4D, 107);
+            if (sSpy != 0) bwrite(sSpy + 0x4D, 107);
+            if (sNorm == 0 || sGhost == 0 || sSpy == 0) sCycleOk = 0;
+            if (T.unlinkFromPlayerList(sGhost) == 0) sCycleOk = 0;
+            if (T.spliceBehindSentinel(sentP1, sSpy) == 0) sCycleOk = 0;
+        } else if (step == 1) {
+            if (T.isUnlinked(sGhost) == 0) sCycleOk = 0;
+            if (T.isInPlayerList(sSpy, 0) == 0 || T.isInPlayerList(sSpy, 1) == 1) sCycleOk = 0;
+            if (bread(sSpy + 0x4C) != 1 || dwread(sSpy + 0x68) == 0) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            KillUnit("Zerg Ultralisk", P2);
+            KillUnit("Zerg Ultralisk", P1);
+        } else if (step == 3) {
+            if (T.isAliveUnit(sNorm) == 1) sCycleOk = 0;
+            if (T.isAliveUnit(sGhost) == 0 || T.isAliveUnit(sSpy) == 0) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            if (T.restoreOriginalList(sGhost) == 0) sCycleOk = 0;
+            if (T.restoreOriginalList(sSpy) == 0) sCycleOk = 0;
+        } else if (step == 4) {
+            if (T.isInPlayerList(sGhost, 1) == 0 || T.isInPlayerList(sSpy, 1) == 0) sCycleOk = 0;
+            if (T.isInPlayerList(sSpy, 0) == 1) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            RemoveUnit("Zerg Ultralisk", P2);
+        } else if (step == 6) {
+            if (T.isAliveUnit(sGhost) == 1 || T.isAliveUnit(sSpy) == 1) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            if (sCycleOk == 1) stressCycles += 1;
+        }
+        return;
+    }
+
+    if (stressTick == 32) {
+        if (stressCycles == 3) stressMask |= 2;
+        return;
+    }
+
+    // 4: 센티널 뒤 다중 이식 + 앞머리 신규 P1 생성/사망 + 복원 없이 KillUnitAt 직접 처치 2연쇄
+    if (stressTick >= 34 && stressTick <= 49) {
+        const step = (stressTick - 34) % 8;
+        if (step == 0) {
+            sCycleOk = 1;
+            sGhost = spawnAt(39, 940, SQUAD_Y, P2);
+            sSpy = spawnAt(39, 1024, SQUAD_Y, P2);
+            sSpy2 = spawnAt(39, 1108, SQUAD_Y, P2);
+            if (sGhost != 0) bwrite(sGhost + 0x4D, 107);
+            if (sSpy != 0) bwrite(sSpy + 0x4D, 107);
+            if (sSpy2 != 0) bwrite(sSpy2 + 0x4D, 107);
+            if (sGhost == 0 || sSpy == 0 || sSpy2 == 0) sCycleOk = 0;
+            if (T.unlinkFromPlayerList(sGhost) == 0) sCycleOk = 0;
+            if (T.spliceBehindSentinel(sentP1, sSpy) == 0) sCycleOk = 0;
+            if (T.spliceBehindSentinel(sentP1, sSpy2) == 0) sCycleOk = 0;
+            sTempP1 = spawnAt(0, 256, 256, P1);
+            if (sTempP1 != 0) bwrite(sTempP1 + 0x4D, 107);
+            else sCycleOk = 0;
+        } else if (step == 1) {
+            if (dwread(T.FIRST_PLAYER_UNIT) != sTempP1) sCycleOk = 0;
+            if (T.isInPlayerList(sSpy, 0) == 0 || T.isInPlayerList(sSpy2, 0) == 0) sCycleOk = 0;
+            if (dwread(sSpy + 0x68) == 0 || dwread(sSpy2 + 0x68) == 0) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            KillUnit("Terran Marine", P1);
+        } else if (step == 3) {
+            if (T.isAliveUnit(sTempP1) == 1 || T.isInPlayerList(sTempP1, 0) == 1) sCycleOk = 0;
+            if (T.isInPlayerList(sentP1, 0) == 0) sCycleOk = 0;
+            if (T.isAliveUnit(sSpy) == 0 || T.isAliveUnit(sSpy2) == 0) sCycleOk = 0;
+            if (dwread(sSpy + 0x68) == 0 || dwread(sSpy2 + 0x68) == 0) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            setLocBox(CAM_X, SQUAD_Y, 320);
+            KillUnitAt(All, "Zerg Ultralisk", $L("Location 1"), P2);
+        } else if (step == 6) {
+            if (T.isAliveUnit(sGhost) == 1 || T.isAliveUnit(sSpy) == 1 || T.isAliveUnit(sSpy2) == 1) sCycleOk = 0;
+            if (T.isValidSentinel(sentP1) == 0) sCycleOk = 0;
+            if (isPlayerListHealthy(0) == 0 || isPlayerListHealthy(1) == 0) sCycleOk = 0;
+            if (sCycleOk == 1) stressCycles += 1;
+        }
+        return;
+    }
+
+    if (stressTick == 50) {
+        if (stressCycles == 5) stressMask |= 4;
+        return;
+    }
+
+    if (stressTick == 52) {
+        // 8: 센티널·리빌러·양측 목록 최종 건전성 확인
+        if (T.isValidSentinel(sentP1) == 1 && T.isAliveUnit(anchorP2) == 1 && T.isUnlinked(rev) == 1) {
+            if (isPlayerListHealthy(0) == 1 && isPlayerListHealthy(1) == 1 && stressCycles == 5) {
+                stressMask |= 8;
+            }
+        }
+        if (stressMask == 15) stressDone = 1;
+    }
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+    }
+}
+
+// 관측값을 P8 사망 수(200..215)에 기록
+function observe() {
+    t += 1;
+    SetDeaths(P8, SetTo, t, 200);
+
+    const h0 = isPlayerListHealthy(0);
+    const h1 = isPlayerListHealthy(1);
+    var listsOk = 0;
+    if (h0 == 1 && h1 == 1) listsOk = 1;
+
+    var ready = 0;
+    if (T.isValidSentinel(sentP1) == 1 && T.isAliveUnit(anchorP2) == 1 && T.isUnlinked(rev) == 1 && listsOk == 1) {
+        ready = 1;
+    }
+    SetDeaths(P8, SetTo, ready, 201);
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        var nA = 0;
+        var gA = 0;
+        var sA = 0;
+        var gUnlink = 0;
+        var sInP1 = 0;
+        var p2Match = 0;
+        for (var i = 0; i < 4; i++) {
+            const uL = normUnit[i];
+            if (T.isAliveUnit(uL) == 1) {
+                nA += 1;
+                if (T.isInPlayerList(uL, 1) == 1 && bread(uL + 0x4C) == 1) p2Match += 1;
+            }
+            const uM = ghostUnit[i];
+            if (T.isAliveUnit(uM) == 1) {
+                gA += 1;
+                if (T.isUnlinked(uM) == 1 && bread(uM + 0x4C) == 1) gUnlink += 1;
+                if (T.isInPlayerList(uM, 1) == 1 && bread(uM + 0x4C) == 1) p2Match += 1;
+            }
+            const uR = spyUnit[i];
+            if (T.isAliveUnit(uR) == 1) {
+                sA += 1;
+                if (T.isInPlayerList(uR, 0) == 1 && T.isInPlayerList(uR, 1) == 0 && dwread(uR + 0x68) != 0 && bread(uR + 0x4C) == 1) {
+                    sInP1 += 1;
+                }
+                if (T.isInPlayerList(uR, 1) == 1 && bread(uR + 0x4C) == 1) p2Match += 1;
+            }
+        }
+        normAlive = nA;
+        ghostAlive = gA;
+        spyAlive = sA;
+        SetDeaths(P8, SetTo, nA, 202);
+        SetDeaths(P8, SetTo, gA, 203);
+        SetDeaths(P8, SetTo, sA, 204);
+        SetDeaths(P8, SetTo, gUnlink, 205);
+        SetDeaths(P8, SetTo, sInP1, 206);
+        SetDeaths(P8, SetTo, p2Match, 207);
+    }
+
+    SetDeaths(P8, SetTo, listsOk, 208);
+    SetDeaths(P8, SetTo, sweepCount, 209);
+    SetDeaths(P8, SetTo, resetCount, 210);
+    SetDeaths(P8, SetTo, leakedCount, 211);
+    SetDeaths(P8, SetTo, phase, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressCycles, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+}
+
+// 3색 안내 HUD
+function drawHud() {
+    observe();
+
+    if (keyFlashTimer > 0) {
+        keyFlashTimer -= 1;
+        if (keyFlashTimer == 0) keyFlashSlot = 255;
+    }
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (phase == 0) {
+            eprintf("\x03[Minimap Ghost & Spy]   \x04Normal(L): \x07{}/4   \x04Ghost(C): \x04{}/4   \x04Spy(R): \x04{}/4   \x04Minimap: \x03Blue / Blue / Blue", normAlive, ghostAlive, spyAlive);
+        } else if (phase == 1) {
+            eprintf("\x03[Minimap Ghost & Spy]   \x04Normal(L): \x07{}/4   \x04Ghost(C): \x07{}/4 Hidden   \x04Spy(R): \x07{}/4 AllyDot", normAlive, ghostAlive, spyAlive);
+        } else {
+            eprintf("\x03[Minimap Ghost & Spy]   \x04Normal(L): \x03{}/4 Dead   \x04Ghost(C): \x07{}/4 Immune   \x04Spy(R): \x07{}/4 Immune", normAlive, ghostAlive, spyAlive);
+        }
+        if (keyFlashSlot == 0) {
+            printAt(10, "\x07[J] Apply Ghost & Spy   \x04[K] KillUnit(P2) Sweep   [L] Restore & Reset");
+        } else if (keyFlashSlot == 1) {
+            printAt(10, "\x04[J] Apply Ghost & Spy   \x07[K] KillUnit(P2) Sweep   \x04[L] Restore & Reset");
+        } else if (keyFlashSlot == 2) {
+            printAt(10, "\x04[J] Apply Ghost & Spy   [K] KillUnit(P2) Sweep   \x07[L] Restore & Reset");
+        } else {
+            printAt(10, "\x04[J] Apply Ghost & Spy   [K] KillUnit(P2) Sweep   [L] Restore & Reset");
+        }
+        setcurpl(cp);
+    }
+}

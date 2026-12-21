@@ -1,0 +1,329 @@
+// sandevistan 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech;
+
+const FIRST_ACTIVE = 0x628430;
+const NEXT_UNIT    = 0x628438;
+const SHARED_VIS   = 0x57F1EC;
+const FOG_COUNTER  = 0x51CE98;
+
+const Y_CTRL    = 828;
+const Y_ZEALOT  = 900;
+const Y_ULTRA   = 964;
+const Y_DRAGOON = 1028;
+
+var t = 0;
+var ctrlZealot = 0;
+var zUnit = 0;
+var uUnit = 0;
+var dUnit = 0;
+var destX = 1248;
+
+var baseUnitCount = 0;
+var unitDeltaOk = 1;
+var stampCount = 0;
+var restoreOkCount = 0;
+var activeTrail = 0;
+var clearedDone = 0;
+
+var stressTick = 0;
+var enemyUnit = 0;
+var sKillOk = 0;
+var sTrapClean = 1;
+var sIdleGuardOk = 0;
+var rapidCount = 0;
+var stressOk = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function countActiveUnits() {
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    while (u != 0 && cnt < 1700) {
+        cnt += 1;
+        u = dwread(u + 0x04);
+    }
+    return cnt;
+}
+
+// 시연 전용 보정: 4기 동일 보폭 왕복 질주 (잔상 간격 확보)
+function tuneSpeed(fl, topSpd) {
+    bwrite(0x6C9858 + fl, 0);
+    dwwrite(0x6C9EF8 + fl * 4, topSpd);
+    wwrite(0x6C9C78 + fl * 2, 256);
+    dwwrite(0x6C9930 + fl * 4, 256);
+    bwrite(0x6C9E20 + fl, 64);
+}
+
+function orderMoveUnit(u, uid, tx, ty) {
+    if (tech.isAliveUnit(u) == 0) return;
+    const ux = wread(u + 0x28);
+    const uy = wread(u + 0x2A);
+    boxLoc($L("Location 1"), ux, uy, 20);
+    boxLoc($L("Location 2"), tx, ty, 12);
+    if (uid == 65)      Order("Protoss Zealot", P1, $L("Location 1"), Move, $L("Location 2"));
+    else if (uid == 39) Order("Zerg Ultralisk", P1, $L("Location 1"), Move, $L("Location 2"));
+    else if (uid == 66) Order("Protoss Dragoon", P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function sendAll(tx) {
+    orderMoveUnit(ctrlZealot, 65, tx, Y_CTRL);
+    orderMoveUnit(zUnit, 65, tx, Y_ZEALOT);
+    orderMoveUnit(uUnit, 39, tx, Y_ULTRA);
+    orderMoveUnit(dUnit, 66, tx, Y_DRAGOON);
+}
+
+function hasMinimapMoveOrder(u) {
+    if (tech.isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function onPluginStart() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    // P1과 P2 공유 시야 해제 (단독 시연은 P1 전체 시야, 2창 검증 시 P1 시야 vs P2 검은 안개 비대칭 확보)
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(FOG_COUNTER, 1);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Ally);  SetAllianceStatus(P3, Enemy);
+    setcurpl(P3); SetAllianceStatus(P1, Enemy); SetAllianceStatus(P2, Enemy);
+    setcurpl(cp0);
+
+    // 1) 기법 초기화 (tech.eps): 8개 더미 슬롯 배치 크기 0 + 트랩 무기/유휴 오더 차단
+    tech.initSlots();
+
+    // 시연 보정: 질럿(49), 울트라리스크(14), 드라군(40) 동일 질주 속도
+    tuneSpeed(49, 1792);
+    tuneSpeed(14, 1792);
+    tuneSpeed(40, 1792);
+
+    // P1 전용 전장 시야 확보 (P2에는 미배치 -> 2창 비대칭 시야 조건 유지)
+    boxLoc($L("Location 1"), 880, 940, 16);  CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1168, 940, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    // 상단 대조군 1기(일반 질주 질럿) + 하단 실험군 3기(질럿, 울트라리스크, 드라군)
+    ctrlZealot = spawnPtr(65, P1, 800, Y_CTRL);
+    zUnit      = spawnPtr(65, P1, 800, Y_ZEALOT);
+    uUnit      = spawnPtr(39, P1, 800, Y_ULTRA);
+    dUnit      = spawnPtr(66, P1, 800, Y_DRAGOON);
+
+    // 시점 중앙 고정
+    boxLoc($L("Location 1"), 1024, 948, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+// 스트레스 검증: 시연 종료 후 테스트 동기 미니맵 우클릭으로만 진입 (공개 재생 미실행)
+function tickStress() {
+    if (t >= 340 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(ctrlZealot) == 1 || hasMinimapMoveOrder(zUnit) == 1
+            || hasMinimapMoveOrder(uUnit) == 1 || hasMinimapMoveOrder(dUnit) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    stressTick += 1;
+    if (stressTick == 1) {
+        tech.closeAllSlots();
+        if (tech.isAliveUnit(ctrlZealot) == 1) { bwrite(ctrlZealot + 0x4D, 2); bwrite(ctrlZealot + 0x4E, 0); }
+        if (tech.isAliveUnit(zUnit) == 1)      { bwrite(zUnit + 0x4D, 2);      bwrite(zUnit + 0x4E, 0); }
+        if (tech.isAliveUnit(uUnit) == 1)      { bwrite(uUnit + 0x4D, 2);      bwrite(uUnit + 0x4E, 0); }
+        if (tech.isAliveUnit(dUnit) == 1)      { bwrite(dUnit + 0x4D, 2);      bwrite(dUnit + 0x4E, 0); }
+    }
+
+    // 검증 1) 프레임 T 도중 실험군 1기(zUnit) KillUnitAt 즉사 -> T+1 전역 DAT 무조건 원복 및 죽은 슬롯 미오염 확인
+    if (stressTick == 2) {
+        tech.prepareRingSlot(6);
+        tech.stampUnit(zUnit, 151, tech.SHADER_HOLO_BLUE);
+        tech.stampUnit(uUnit, 50, tech.SHADER_GREEN);
+        tech.stampUnitSafeInit(dUnit, 122, tech.SHADER_SHADOW);
+        if (zUnit != 0) {
+            boxLoc($L("Location 1"), wread(zUnit + 0x28), wread(zUnit + 0x2A), 24);
+            KillUnitAt(1, tech.SLOT_BASE, $L("Location 1"), P1);
+        }
+    }
+    if (stressTick == 3) {
+        tech.restoreUnit(zUnit, 65, 151, tech.SHADER_NORMAL);
+        tech.restoreUnit(uUnit, 39, 50, tech.SHADER_NORMAL);
+        tech.restoreUnitSafeInit(dUnit, 66, 122, tech.SHADER_NORMAL, 153);
+        tech.finishRingStep();
+        if (tech.isAliveUnit(zUnit) == 0 && wread(zUnit + 0x64) != 65
+            && bread(tech.IMAGES_DRAW_FUNC + 151) == 0
+            && bread(tech.IMAGES_DRAW_FUNC + 50) == 0
+            && bread(tech.IMAGES_DRAW_FUNC + 122) == 0
+            && dwread(tech.IMAGES_ISCRIPT + 122 * 4) == 153
+            && tech.isAliveUnit(uUnit) == 1 && wread(uUnit + 0x64) == 39
+            && tech.isAliveUnit(dUnit) == 1 && wread(dUnit + 0x64) == 66) {
+            sKillOk = 1;
+        }
+    }
+
+    // 검증 2) 정지(Order 2) + 인접 적 P3 유닛 배치 상태에서 전 슬롯(203..210) 스왑 반복 -> order:167/171/23 미발동 확인
+    if (stressTick == 6 && tech.isAliveUnit(uUnit) == 1) {
+        enemyUnit = spawnPtr(7, P3, wread(uUnit + 0x28) + 80, wread(uUnit + 0x2A));
+        if (enemyUnit != 0) {
+            dwwrite(enemyUnit + 0x08, 2000 * 256);
+            bwrite(enemyUnit + 0x4D, 23);
+        }
+    }
+    if (stressTick >= 8 && stressTick <= 24 && (stressTick & 1) == 0) {
+        if (tech.isAliveUnit(uUnit) == 1) { bwrite(uUnit + 0x4D, 2); bwrite(uUnit + 0x4E, 0); }
+        if (tech.isAliveUnit(dUnit) == 1) { bwrite(dUnit + 0x4D, 2); bwrite(dUnit + 0x4E, 0); }
+        tech.prepareRingSlot(6);
+        tech.stampUnit(uUnit, 50, tech.SHADER_GREEN);
+        tech.stampUnitSafeInit(dUnit, 122, tech.SHADER_SHADOW);
+    }
+    if (stressTick >= 9 && stressTick <= 25 && (stressTick & 1) == 1) {
+        if (tech.isAliveUnit(uUnit) == 1) {
+            const uo = bread(uUnit + 0x4D);
+            if (uo == 167 || uo == 171 || uo == 23) sTrapClean = 0;
+        }
+        if (tech.isAliveUnit(dUnit) == 1) {
+            const dord = bread(dUnit + 0x4D);
+            if (dord == 167 || dord == 171 || dord == 23) sTrapClean = 0;
+        }
+        tech.restoreUnit(uUnit, 39, 50, tech.SHADER_NORMAL);
+        tech.restoreUnitSafeInit(dUnit, 66, 122, tech.SHADER_NORMAL, 153);
+        tech.finishRingStep();
+    }
+    if (stressTick == 26) {
+        if (sTrapClean == 1 && tech.isAliveUnit(uUnit) == 1 && tech.isAliveUnit(dUnit) == 1) {
+            sIdleGuardOk = 1;
+        }
+        KillUnit("Terran SCV", P3);
+    }
+
+    // 검증 3) 2프레임 주기 20회 연속 스탬프 + clearAll() 반복 무크래시 확인
+    if ((stressTick >= 28 && stressTick <= 46 && (stressTick & 1) == 0)
+        || (stressTick >= 50 && stressTick <= 68 && (stressTick & 1) == 0)) {
+        tech.prepareRingSlot(6);
+        tech.stampUnit(uUnit, 50, tech.SHADER_GREEN);
+        tech.stampUnitSafeInit(dUnit, 122, tech.SHADER_SHADOW);
+        rapidCount += 1;
+    }
+    if ((stressTick >= 29 && stressTick <= 47 && (stressTick & 1) == 1)
+        || (stressTick >= 51 && stressTick <= 69 && (stressTick & 1) == 1)) {
+        tech.restoreUnit(uUnit, 39, 50, tech.SHADER_NORMAL);
+        tech.restoreUnitSafeInit(dUnit, 66, 122, tech.SHADER_NORMAL, 153);
+        tech.finishRingStep();
+    }
+    if (stressTick == 48) tech.clearAll();
+    if (stressTick == 49) tech.closeAllSlots();
+    if (stressTick == 70) tech.clearAll();
+
+    if (stressTick == 74) {
+        if (sKillOk == 1 && sIdleGuardOk == 1 && rapidCount == 20
+            && tech.isAliveUnit(uUnit) == 1 && tech.isAliveUnit(dUnit) == 1
+            && bread(tech.IMAGES_DRAW_FUNC + 151) == 0
+            && bread(tech.IMAGES_DRAW_FUNC + 50) == 0
+            && bread(tech.IMAGES_DRAW_FUNC + 122) == 0
+            && dwread(tech.IMAGES_ISCRIPT + 122 * 4) == 153
+            && wread(uUnit + 0x64) == 39 && wread(dUnit + 0x64) == 66) {
+            stressOk = 1;
+        }
+    }
+}
+
+// 맵은 날것 관측 수치만 P8에 기록하고 합격 판정(expect)은 테스트가 담당
+function observe() {
+    SetDeaths(P8, SetTo, stampCount, 200);
+    SetDeaths(P8, SetTo, unitDeltaOk, 201);
+    SetDeaths(P8, SetTo, restoreOkCount, 202);
+    SetDeaths(P8, SetTo, clearedDone, 203);
+    SetDeaths(P8, SetTo, stressOk, 204);
+    SetDeaths(P8, SetTo, t, 205);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+
+    if (t == 1) {
+        baseUnitCount = countActiveUnits();
+        destX = 1248;
+        sendAll(destX);
+    }
+
+    // [1/2] 4기 왕복 질주 + 8프레임 주기 6포즈 잔상 띠 & 꼬리 1프레임 자동 소거
+    if (t >= 8 && t <= 256 && (t % 8 == 0)) {
+        tech.prepareRingSlot(6);
+        tech.stampUnit(zUnit, 151, tech.SHADER_HOLO_BLUE);
+        tech.stampUnit(uUnit, 50, tech.SHADER_GREEN);
+        tech.stampUnitSafeInit(dUnit, 122, tech.SHADER_SHADOW);
+        stampCount += 1;
+        if (activeTrail < 18) activeTrail += 3;
+    } else if (t >= 9 && t <= 257 && (t % 8 == 1)) {
+        tech.restoreUnit(zUnit, 65, 151, tech.SHADER_NORMAL);
+        tech.restoreUnit(uUnit, 39, 50, tech.SHADER_NORMAL);
+        tech.restoreUnitSafeInit(dUnit, 66, 122, tech.SHADER_NORMAL, 153);
+        tech.finishRingStep();
+
+        if (bread(tech.IMAGES_DRAW_FUNC + 151) == 0
+            && bread(tech.IMAGES_DRAW_FUNC + 50) == 0
+            && bread(tech.IMAGES_DRAW_FUNC + 122) == 0
+            && dwread(tech.IMAGES_ISCRIPT + 122 * 4) == 153
+            && tech.isAliveUnit(zUnit) == 1 && wread(zUnit + 0x64) == 65
+            && tech.isAliveUnit(uUnit) == 1 && wread(uUnit + 0x64) == 39
+            && tech.isAliveUnit(dUnit) == 1 && wread(dUnit + 0x64) == 66) {
+            restoreOkCount += 1;
+        }
+
+        if (t == 65)       { destX = 800;  sendAll(destX); }
+        else if (t == 129) { destX = 1248; sendAll(destX); }
+        else if (t == 193) { destX = 800;  sendAll(destX); }
+        else if (t < 257) {
+            if (tech.isAliveUnit(ctrlZealot) == 1 && bread(ctrlZealot + 0x4D) != 6) orderMoveUnit(ctrlZealot, 65, destX, Y_CTRL);
+            if (tech.isAliveUnit(zUnit) == 1 && bread(zUnit + 0x4D) != 6)           orderMoveUnit(zUnit, 65, destX, Y_ZEALOT);
+            if (tech.isAliveUnit(uUnit) == 1 && bread(uUnit + 0x4D) != 6)           orderMoveUnit(uUnit, 39, destX, Y_ULTRA);
+            if (tech.isAliveUnit(dUnit) == 1 && bread(dUnit + 0x4D) != 6)           orderMoveUnit(dUnit, 66, destX, Y_DRAGOON);
+        }
+    }
+
+    // [2/2] 3레인 x 6포즈(18개 잔상) 유지 상태에서 1프레임 일괄 소거
+    if (t == 276) {
+        tech.clearAll();
+        activeTrail = 0;
+        clearedDone = 1;
+    }
+
+    // 활성 CUnit 증가량 0 불변 검증 (공개 구간)
+    var unitDelta = 0;
+    if (Deaths(P8, Exactly, 0, 219) && baseUnitCount > 0) {
+        const curUnits = countActiveUnits();
+        if (curUnits >= baseUnitCount) unitDelta = curUnits - baseUnitCount;
+        else unitDelta = baseUnitCount - curUnits;
+        if (curUnits != baseUnitCount) unitDeltaOk = 0;
+    }
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 335 && Deaths(P8, Exactly, 0, 219)) {
+        const curSlot = (tech.ringSlot & 7) + 1;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (t < 276) {
+            eprintf("\x03[1/2] \x04Pose-Freeze Trail (Top: Normal)  \x07Units Delta: +{}  \x03Active Trail: {}  \x04Slot: {}/8", unitDelta, activeTrail, curSlot);
+        } else {
+            eprintf("\x03[2/2] \x041-Frame Mass Clear  \x07Units Delta: +{}  \x03Active Trail: 0  \x04All 8 Slots Opened", unitDelta);
+        }
+        setcurpl(cp);
+    }
+
+    tickStress();
+    observe();
+}

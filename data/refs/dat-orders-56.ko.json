@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-56","table":"orders","index":56,"name":"Attack Unit (Carrier)","does":"대상(CUnit+0x5C)을 쫓다가 시야 · 사거리 안에서 멈춰 Interceptor를 하나씩 내보냄. 대상이 사라지면 새 표적을 찾음","ends":"대상도 새 표적도 없으면 Idle (Carrier)(50)(Reaver 종류는 58)로 바뀜. 격납고 유닛이 없으면 다음 오더로 넘어감","runs":"9프레임마다"}

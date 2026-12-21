@@ -1,0 +1,222 @@
+// human-ai-terran-pitstop-repair-loop:
+// 순수 인간 테란 슬롯(Player+0x8 == 2)에서 units.dat 수정 없이
+// aiscript 꼬리 바이트코드 2종(04 24 start_areatown, 26 24 move_dt)을
+// 화이트리스트 "PB3F" 0틱 패치로 실행해 개활지 SCV 정비소와 전선 메카닉 자동 정비 회항 폐루프를 구성한다.
+
+const AISCRIPT_PTR     = 0x68C104;
+const FIRST_ACTIVE     = 0x628430;
+const PLAYER_TYPE_BASE = 0x57EEE8; // Player+0x8 (1 = 컴퓨터, 2 = 인간)
+const PLAYER_STRIDE    = 36;
+const DAT_UNIT_FLAGS   = 0x664080; // 읽기 전용 (기계, 건물, 애드온, 일꾼 판별)
+const DAT_UNIT_GROUP   = 0x6637A0; // 읽기 전용 (테란 종족 비트 0x02)
+
+const UID_SCV          = 7;
+const UID_DROPSHIP     = 11;
+const UID_DT           = 61;
+const UID_ZERATUL      = 74;
+
+const ST_INVINCIBLE       = 0x04000000;
+const ST_CLEAR_INVINCIBLE = 0xFBFFFFFF;
+
+const ORDER_ATTACK_MOVE   = 14;
+const ORDER_REPAIR        = 34;
+const ORDER_FOLLOW        = 49;
+const ORDER_UNLOAD        = 111;
+const ORDER_COMPUTER_AI   = 156;
+const ORDER_ATK_MOVE_EP   = 157;
+
+const OP_START_AREATOWN   = 0x04;
+const OP_STOP             = 0x24;
+const OP_MOVE_DT          = 0x26;
+
+var aiBase      = 0;
+var pb3fEntry   = 0;
+var pb3fOrig0   = 0;
+var pb3fOrig1   = 0;
+var pb3fOrig2   = 0;
+var pb3fOrig3   = 0;
+var offAreatown = 0;
+var offMoveDt   = 0;
+var ready       = 0;
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isHumanSlot(player) {
+    if (player >= 8) return 0;
+    if (bread(PLAYER_TYPE_BASE + player * PLAYER_STRIDE) == 2) return 1;
+    return 0;
+}
+
+function isReady() {
+    return ready;
+}
+
+function isPb3fRestored() {
+    if (ready == 0 || aiBase == 0 || pb3fEntry == 0) return 0;
+    const p = aiBase + pb3fEntry + 4;
+    if (bread(p + 0) != pb3fOrig0) return 0;
+    if (bread(p + 1) != pb3fOrig1) return 0;
+    if (bread(p + 2) != pb3fOrig2) return 0;
+    if (bread(p + 3) != pb3fOrig3) return 0;
+    return 1;
+}
+
+// 소유자에게 실제 다크 템플러(61)나 제라툴(74)이 1기라도 있으면 오부착 방지를 위해 1을 반환한다.
+function hasRealDtOrZeratul(player) {
+    if (player >= 8) return 1;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (bread(u + 0x4D) != 0 && dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) {
+            if (bread(u + 0x4C) == player) {
+                const uid = wread(u + 0x64);
+                if (uid == UID_DT || uid == UID_ZERATUL) return 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// 비건물, 비애드온, 비일꾼 테란 기계 유닛인지 판별한다.
+function isEligibleTerranMech(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    if (uid == UID_DT || uid == UID_ZERATUL) return 0;
+    if ((bread(DAT_UNIT_GROUP + uid) & 0x02) == 0) return 0;
+    const fl = dwread(DAT_UNIT_FLAGS + uid * 4);
+    if ((fl & 0x40000000) == 0) return 0;
+    if ((fl & 0x0B) != 0) return 0;
+    return 1;
+}
+
+// *0x68C104 비정렬 헤더에서 "PB3F"와 끝 센티널을 찾아 꼬리에 04 24와 26 24 두 루틴을 설치한다.
+function initPitstopTail() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    const hdrOff = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var off = hdrOff;
+    var foundPb3f = 0;
+    var foundEnd  = 0;
+    for (var i = 0; i < 512; i++) {
+        const lo = wread(aiBase + off);
+        const hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            foundEnd = off;
+            break;
+        }
+        // "PB3F" = 50 42 33 46
+        if (lo == 0x4250 && hi == 0x4633 && foundPb3f == 0) {
+            foundPb3f = off;
+        }
+        off += 16;
+    }
+    if (foundPb3f == 0 || foundEnd == 0) return 0;
+
+    const tail = (foundEnd + 24) & 0xFFFFFFFC;
+    if (tail >= 0xFF00) return 0;
+
+    pb3fEntry = foundPb3f;
+    pb3fOrig0 = bread(aiBase + pb3fEntry + 4);
+    pb3fOrig1 = bread(aiBase + pb3fEntry + 5);
+    pb3fOrig2 = bread(aiBase + pb3fEntry + 6);
+    pb3fOrig3 = bread(aiBase + pb3fEntry + 7);
+
+    // 1) 04 24: start_areatown + stop (정비소 SCV 전용 타운 AI 부착)
+    offAreatown = tail;
+    bwrite(aiBase + offAreatown + 0, OP_START_AREATOWN);
+    bwrite(aiBase + offAreatown + 1, OP_STOP);
+
+    // 2) 26 24: move_dt + stop (1틱 위장 테란 메카닉에 군사 AI 부착 및 전선 리전 바인딩)
+    offMoveDt = tail + 4;
+    bwrite(aiBase + offMoveDt + 0, OP_MOVE_DT);
+    bwrite(aiBase + offMoveDt + 1, OP_STOP);
+
+    ready = 1;
+    return 1;
+}
+
+// player < 8 가드 후 "PB3F" 오프셋 4바이트를 꼬리로 치환해 RunAIScriptAt을 실행하고 같은 흐름에서 원복한다.
+function launchTailAt(player, targetOff, loc) {
+    if (player >= 8) return 0;
+    if (ready == 0 && initPitstopTail() == 0) return 0;
+    if (targetOff == 0 || targetOff >= 0xFFF0) return 0;
+
+    const patchAddr = aiBase + pb3fEntry + 4;
+    bwrite(patchAddr + 0, targetOff & 0xFF);
+    bwrite(patchAddr + 1, (targetOff / 256) & 0xFF);
+    bwrite(patchAddr + 2, (targetOff / 65536) & 0xFF);
+    bwrite(patchAddr + 3, 0);
+
+    var prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScriptAt("PB3F", loc);
+    setcurpl(prevCp);
+
+    bwrite(patchAddr + 0, pb3fOrig0);
+    bwrite(patchAddr + 1, pb3fOrig1);
+    bwrite(patchAddr + 2, pb3fOrig2);
+    bwrite(patchAddr + 3, pb3fOrig3);
+    return 1;
+}
+
+// 개활지 정비소 로케이션(건물 0기, 해안과 절벽에서 4타일 이상 이격)에 독립 타운 AI(04 24)를 개설한다.
+function installRepairBayFor(player, bayLoc) {
+    if (player >= 8) return 0;
+    if (ready == 0 && initPitstopTail() == 0) return 0;
+    return launchTailAt(player, offAreatown, bayLoc);
+}
+
+// 타운 등록 다음 프레임에 정비소 SCV에 오더 156을 1회 부여해 수리 대기 슬롯을 활성화한다.
+function activateRepairScv(scv) {
+    if (isAliveUnit(scv) == 0) return 0;
+    if (wread(scv + 0x64) != UID_SCV) return 0;
+    bwrite(scv + 0x4D, ORDER_COMPUTER_AI);
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x54, 0);
+    bwrite(scv + 0x85, 0);
+    return 1;
+}
+
+// move_dt(26 24) 꼬리만 단독 호출한다 (0틱 대조 검증용 포함).
+function runMoveDtAt(player, frontLoc) {
+    if (player >= 8) return 0;
+    if (ready == 0 && initPitstopTail() == 0) return 0;
+    return launchTailAt(player, offMoveDt, frontLoc);
+}
+
+// 프레임 T: 대상 테란 기계 유닛을 1틱 다크 템플러(61)로 위장하고 frontLoc으로 26 24를 큐잉한다.
+function beginAttachMilitaryAi(u, frontLoc) {
+    if (ready == 0 && initPitstopTail() == 0) return 0;
+    if (isEligibleTerranMech(u) == 0) return 0;
+    var owner = bread(u + 0x4C);
+    if (owner >= 8) return 0;
+    if (hasRealDtOrZeratul(owner) != 0) return 0;
+
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+    bwrite(u + 0x54, 15);
+    bwrite(u + 0x55, 15);
+    bwrite(u + 0x56, 15);
+    wwrite(u + 0x64, UID_DT);
+    return launchTailAt(owner, offMoveDt, frontLoc);
+}
+
+// 프레임 T+1 초입: 군사 AI 부착 직후 원래 유닛 종류로 즉시 복원하고 무적과 보호막 잔여치를 지운다.
+function finishAttachMilitaryAi(u, origUid) {
+    if (isAliveUnit(u) == 0) return 0;
+    wwrite(u + 0x64, origUid);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & ST_CLEAR_INVINCIBLE);
+    dwwrite(u + 0x60, 0);
+    bwrite(u + 0x54, 0);
+    return 1;
+}

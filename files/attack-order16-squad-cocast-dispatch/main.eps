@@ -1,0 +1,52 @@
+// attack-order16-squad-cocast-dispatch:
+// 혼합 부대 7번 코캐스트 버튼 1클릭으로 안개 너머 미연구 광역마법 6종 + 0에너지 스캔 +
+// 미연구 시즈/버로우 + 드랍십 하차 + Shift 2연타 예약과 블랙리스트 우회 자폭·원복을 시연한다
+// 무대 배치, 막 전환, HUD, 관측, 추가 점검은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initCocastDefaults();
+    T.installCocastDispatch();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    // 막 전환에 따른 코캐스트 배정표 교체 및 원복 검증 실행
+    var mode = S.pendingLoadoutMode();
+    if (mode == 1) {
+        T.installCocastDispatch();
+        T.clearAllCocastOrders();
+        T.setCocastOrder(T.UID_TEMPLAR,     T.ORDER_PSI_STORM);
+        T.setCocastOrder(T.UID_VESSEL,      T.ORDER_EMP);
+        T.setCocastOrder(T.UID_ARBITER,     T.ORDER_STASIS);
+        T.setCocastOrder(T.UID_DARK_ARCHON, T.ORDER_MAELSTROM);
+        T.setCocastOrder(T.UID_DEFILER,     T.ORDER_DARK_SWARM);
+        T.setCocastOrder(T.UID_QUEEN,       T.ORDER_ENSNARE);
+        T.setCocastOrder(T.UID_TANK,        T.ORDER_SIEGE_MODE);
+        T.setCocastOrder(T.UID_ZERGLING,    T.ORDER_BURROW);
+        T.setCocastOrder(T.UID_DROPSHIP,    T.ORDER_MOVE_UNLOAD);
+        T.setCocastOrder(T.UID_MARINE,      T.ORDER_SCANNER_SWEEP);
+        T.setTechZeroEnergy(T.TECH_SCAN);
+        S.onLoadoutApplied();
+    } else if (mode == 2) {
+        T.installCocastDispatch();
+        T.clearAllCocastOrders();
+        T.setCocastOrder(T.UID_MARINE,  T.ORDER_DIE);
+        T.setCocastOrder(T.UID_FIREBAT, T.ORDER_NOTHING2);
+        T.restoreTechEnergy(T.TECH_SCAN);
+        S.onLoadoutApplied();
+    } else if (mode == 3) {
+        T.restoreCocastDefaults();
+        S.onLoadoutApplied();
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

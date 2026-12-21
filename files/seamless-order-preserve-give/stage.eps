@@ -1,0 +1,1235 @@
+// 시연 무대: 화면 밖 P8 더미, 장면 J·K·L, 키 입력, HUD, P8 관측, F12 추가 점검
+import tech as T;
+
+// 시연 보조 주소 (스폰 포인터, 1인 체험 키 입력, 마린 생산 시간, 완성 유닛 수)
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const UNIT_BUILD_TIME = 0x660428; // units.dat[42] 생산 시간 2B, 마린(0) 칸만 시연 속도용으로 잠깐 바꾼다
+const COMPLETED_CNT = 0x584DE4;   // 완성 유닛 수 4B, (uid * 12 + 플레이어) * 4
+
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_MARINE = 0;
+const UID_SCV = 7;
+const UID_CARRIER = 72;
+const UID_REAVER = 83;
+const UID_REVEALER = 101;
+const UID_DEPOT = 109;
+const UID_BARRACKS = 111;
+const UID_MINERAL = 176;
+const UID_T_BEACON = 195;
+
+const ST_INVINCIBLE = 0x04000000;
+
+// 640x480 한 화면 구도: 장면 유닛은 모두 y 896..1056 안에 둔다
+const CAM_X = 992;
+const CAM_Y = 1024;
+
+// [K] 마린 생산 시간(약 4초), F12 점검은 더 짧게
+const A2_BUILD_TIME = 96;
+const ST_BUILD_TIME = 48;
+
+// main.eps가 받는 이벤트 번호
+const EV_NONE = 0;
+const EV_ACT1_GIVE = 1;
+const EV_ACT2_GIVE = 2;
+const EV_ACT3_GIVE = 3;
+
+// 화면 밖 P8 더미
+var depotDummy = 0;
+var dummyReady = 0;
+var origMarineBuildTime = 0;
+
+// 장면 공통
+var t = 0;
+var act = 0;
+var actTick = 0;
+var curEvent = 0;
+var linkDirty = 0;
+var flagLeakCnt = 0;
+
+// 장면 J: 왼쪽(일반 이전)과 오른쪽(무중단 이전) 행군 마린, 채취 SCV
+var a1MarL = 0;
+var a1MarR = 0;
+var a1ScvL = 0;
+var a1ScvR = 0;
+var a1MinL = 0;
+var a1MinR = 0;
+var a1MarLX0 = 0;
+var a1MarRX0 = 0;
+var a1MarRMidOk = 0;
+var a1MarRMaxX = 0;
+var a1Fired = 0;
+var a1GiveTick = 0;
+var a1Given = 0;
+var a1CtrlResetOk = 0;
+var a1RightImmOk = 0;
+var a1RightMoveOk = 0;
+var a1RightHarvestOk = 0;
+
+// 장면 K: 마린을 생산하는 배럭 두 채
+var a2RaxL = 0;
+var a2RaxR = 0;
+var a2ChildL = 0;
+var a2ChildR = 0;
+var a2StartTick = 0;
+var a2Fired = 0;
+var a2GiveTick = 0;
+var a2RemBefore = 0;
+var a2P2MarBefore = 0;
+var a2Done = 0;
+var a2DoneTick = 0;
+var a2TrainStarted = 0;
+var a2CtrlCancelImm = 0;
+var a2CtrlCancelOk = 0;
+var a2RightKeepOk = 0;
+var a2SpawnedOk = 0;
+
+// 장면 L: 함께 행군하는 마린 5기, 가운데부터 한 기씩 넘긴다
+const a3M = EUDArray(5);
+const a3SpawnX = [756, 780, 768, 756, 780];
+const a3SpawnY = [976, 976, 992, 1008, 1008];
+const a3Cycle = [2, 0, 4, 1, 3];
+var a3Dir = 1;
+var a3Target = 0;
+var a3ExtractCnt = 0;
+var a3GiveTick = 0;
+var a3MidX0 = 0;
+var a3MidImmOk = 0;
+var a3MiddleKeepOk = 0;
+var a3P2Cnt = 0;
+var a3PendingNext = 0;
+
+// 키 표시
+const keyPrev = EUDArray(4);
+var keyFlashSlot = 0;
+var keyFlashTimer = 0;
+
+// F12 추가 점검
+var stressOn = 0;
+var stStage = 0;
+var stWait = 0;
+var stOk = 0;
+var stFireAt = 0;
+var stXL = 0;
+var stXR = 0;
+var stRMidOk = 0;
+var stRMaxX = 0;
+var stLaneDiag = 0;
+var stRax = 0;
+var stCar = 0;
+var stReav = 0;
+var stMar = 0;
+var stChildL = 0;
+var stChildR = 0;
+var stRemBefore = 0;
+var stP2MarBefore = 0;
+var stEcOk = 0;
+var stressMask = 0;
+var stressDone = 0;
+var stressGuardCnt = 0;
+
+// ---------- 공용 유틸 ----------
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function ownerOf(u) {
+    if (u == 0) return 255;
+    return bread(u + 0x4C);
+}
+
+function orderOf(u) {
+    if (u == 0) return 255;
+    return bread(u + 0x4D);
+}
+
+function flagsOf(u) {
+    if (u == 0) return 0;
+    return dwread(u + 0xDC);
+}
+
+function xOf(u) {
+    if (u == 0) return 0;
+    return wread(u + 0x28);
+}
+
+function isMining(u) {
+    const o = orderOf(u);
+    if (o >= 85 && o <= 87) return 1;
+    return 0;
+}
+
+function isCompleted(u) {
+    if (isAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x01) == 0) return 0;
+    return 1;
+}
+
+function p2Marines() {
+    return dwread(COMPLETED_CNT + (UID_MARINE * 12 + 1) * 4);
+}
+
+function boxLocOn(loc, u, r) {
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    setloc($L("Location 1"), x - 4, y - 4, x + 4, y + 4);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function setInvincible(u) {
+    if (u != 0) dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function lookAt(x, y) {
+    setloc($L("Location 1"), x - 16, y - 16, x + 16, y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function setupAlliances() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P7, Ally);
+    SetAllianceStatus(P8, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P7, Ally);
+    SetAllianceStatus(P8, Ally);
+    setcurpl(P7);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P8, Ally);
+    setcurpl(P8);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P7, Ally);
+    setcurpl(cp);
+}
+
+function giveMinerals() {
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P2, SetTo, 5000, Ore);
+}
+
+// ---------- 오더 지시 ----------
+
+function moveUnit(u, tx, ty) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 6);
+}
+
+// 마린을 그 자리에 세운다 (Order 107 Hold Position)
+function holdMarine(u) {
+    if (isAlive(u) == 1 && orderOf(u) != 107) {
+        bwrite(u + 0x4D, 107);
+        bwrite(u + 0x4E, 0);
+    }
+}
+
+// SCV에게 광물 채취(Order 85)를 직접 건다
+function orderMine(scv, mineral) {
+    if (isAlive(scv) == 0 || mineral == 0) return;
+    dwwrite(scv + 0x5C, mineral);
+    wwrite(scv + 0x58, wread(mineral + 0x28));
+    wwrite(scv + 0x5A, wread(mineral + 0x2A));
+    bwrite(scv + 0x4E, 0);
+    bwrite(scv + 0x4D, 85);
+    bwrite(scv + 0x54, 0);
+    bwrite(scv + 0x85, 0);
+}
+
+// 배럭 대기열 첫 칸에 마린을 넣고 보조 오더 38(Train)을 건다
+function startTrainMarine(b) {
+    if (isAlive(b) == 0) return;
+    wwrite(b + 0x98, UID_MARINE);
+    wwrite(b + 0x9A, 228);
+    wwrite(b + 0x9C, 228);
+    wwrite(b + 0x9E, 228);
+    wwrite(b + 0xA0, 228);
+    bwrite(b + 0xA4, 0);
+    bwrite(b + 0xE2, 0);
+    bwrite(b + 0xA6, 38);
+}
+
+// 첫 칸 숨은 마린이 만들어져 남은 시간이 흐르기 시작했으면 1
+function trainReady(b) {
+    if (isAlive(b) == 0) return 0;
+    if (bread(b + 0xA6) != 38) return 0;
+    if (wread(b + 0x98) != UID_MARINE) return 0;
+    const child = dwread(b + 0xEC);
+    if (child == 0) return 0;
+    if (wread(child + 0xAC) <= 10) return 0;
+    return 1;
+}
+
+function trainPct(child) {
+    if (isAlive(child) == 0) return 0;
+    const rem = wread(child + 0xAC);
+    if (rem >= A2_BUILD_TIME) return 0;
+    return (A2_BUILD_TIME - rem) * 100 / A2_BUILD_TIME;
+}
+
+// ---------- 판정 ----------
+
+function dummyDirty() {
+    if (dummyReady == 0) return 1;
+    if (isAlive(depotDummy) == 0) return 1;
+    if (dwread(depotDummy + 0xC0) != 0) return 1;
+    if (bread(depotDummy + 0x4C) != 7) return 1;
+    if ((dwread(depotDummy + 0xDC) & 0x02) == 0) return 1;
+    return 0;
+}
+
+function noteLinks() {
+    if (dummyDirty() == 1) linkDirty += 1;
+}
+
+// 이전 직후 수송 중 비트가 남아 있으면 누적
+function noteOrderFlag(u) {
+    if ((flagsOf(u) & 0x40) != 0) flagLeakCnt += 1;
+}
+
+// 이전 직후 생산 건물의 지상 건물 비트와 수송 중 비트가 원래대로가 아니면 누적
+function noteTrainFlags(b) {
+    if ((flagsOf(b) & 0x42) != 0x02) flagLeakCnt += 1;
+}
+
+function marchingAs(u, owner) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    if (bread(u + 0x4D) != 6) return 0;
+    if ((dwread(u + 0xDC) & 0x40) != 0) return 0;
+    return 1;
+}
+
+function miningAs(u, owner, mineral) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4C) != owner) return 0;
+    if (isMining(u) == 0) return 0;
+    if (dwread(u + 0x5C) != mineral) return 0;
+    if ((dwread(u + 0xDC) & 0x40) != 0) return 0;
+    return 1;
+}
+
+// 일반 GiveUnits 대조군: P2 소속이 됐고 이동이나 채취 명령에서 벗어났으면 1
+function laneResetAs(mar, scv) {
+    if (ownerOf(mar) != 1 || ownerOf(scv) != 1) return 0;
+    if (orderOf(mar) == 6) return 0;
+    if (isMining(scv) == 1) return 0;
+    return 1;
+}
+
+// 왼쪽 마린이 목적지(944)에 못 미치고 멈췄으며, 오른쪽 마린이 이양 뒤 24px 넘게 더 나아갔으면 1
+function leftStoppedShort(marL, xL0, xR0, maxXR) {
+    const xL = xOf(marL);
+    if (xL >= 900) return 0;
+    if (maxXR < xR0 + 48) return 0;
+    var dxL = 0;
+    if (xL >= xL0) dxL = xL - xL0;
+    if (dxL + 24 > maxXR - xR0) return 0;
+    return 1;
+}
+
+function trainKeptAs(b, child, owner) {
+    if (isAlive(b) == 0 || isAlive(child) == 0) return 0;
+    if (bread(b + 0x4C) != owner) return 0;
+    if (wread(b + 0x98) != UID_MARINE) return 0;
+    if (dwread(b + 0xEC) != child) return 0;
+    if ((dwread(b + 0xDC) & 0x42) != 0x02) return 0;
+    if (bread(child + 0x4C) != owner) return 0;
+    return 1;
+}
+
+// 일반 GiveUnits 대조 배럭: 대기열 첫 칸이 비고 만들던 마린에 즉사 지시가 걸렸으면 1
+function trainCancelledAs(b, child, owner) {
+    if (isAlive(b) == 0 || child == 0) return 0;
+    if (bread(b + 0x4C) != owner) return 0;
+    if (wread(b + 0x98) != 228) return 0;
+    if (bread(child + 0x4D) != 0) return 0;
+    return 1;
+}
+
+function ecCleared(b) {
+    if (isAlive(b) == 0) return 0;
+    if (dwread(b + 0xEC) != 0) return 0;
+    return 1;
+}
+
+// 분대 5기가 모두 이동 중이고, mask 비트가 켜진 칸만 P2이면 1
+function squadMatches(mask) {
+    var bit = 1;
+    for (var i = 0; i < 5; i++) {
+        var want = 0;
+        if ((mask & bit) != 0) want = 1;
+        if (marchingAs(a3M[i], want) == 0) return 0;
+        bit += bit;
+    }
+    return 1;
+}
+
+function countSquadP2() {
+    var n = 0;
+    for (var i = 0; i < 5; i++) {
+        if (ownerOf(a3M[i]) == 1) n += 1;
+    }
+    return n;
+}
+
+// ---------- 장면 유닛 배치 ----------
+
+// 광물은 P1로 만들고, 아직 중립이 아니면 더미 애드온 칸으로 P12에게 넘긴다
+function spawnMineral(x, y) {
+    setloc($L("Location 1"), x - 4, y - 4, x + 4, y + 4);
+    const u = dwread(NEXT_UNIT);
+    CreateUnitWithProperties(1, UID_MINERAL, $L("Location 1"), P1, UnitProperty(resource=1500));
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (bread(u + 0x4C) != 11) {
+        T.seamlessGiveUnit(depotDummy, u, P12, $L("Location 1"));
+        noteLinks();
+    }
+    return u;
+}
+
+// 왼쪽과 오른쪽을 나누는 중립 무적 비컨
+function spawnBeacon(x, y) {
+    const b = spawnPtr(UID_T_BEACON, P1, x, y);
+    if (b == 0) return;
+    setInvincible(b);
+    boxLocOn($L("Location 1"), b, 16);
+    GiveUnits(1, UID_T_BEACON, P1, $L("Location 1"), P12);
+}
+
+function spawnDividers() {
+    spawnBeacon(992, 920);
+    spawnBeacon(992, 1020);
+}
+
+function orderLanes() {
+    if (orderOf(a1MarL) != 6) moveUnit(a1MarL, 944, 896);
+    if (orderOf(a1MarR) != 6) moveUnit(a1MarR, 1272, 896);
+    if (isMining(a1ScvL) == 0) orderMine(a1ScvL, a1MinL);
+    if (isMining(a1ScvR) == 0) orderMine(a1ScvR, a1MinR);
+}
+
+function spawnLaneScene() {
+    a1MarL = spawnPtr(UID_MARINE, P1, 712, 896);
+    a1MarR = spawnPtr(UID_MARINE, P1, 1040, 896);
+    a1MinL = spawnMineral(836, 1016);
+    a1MinR = spawnMineral(1148, 1016);
+    a1ScvL = spawnPtr(UID_SCV, P1, 800, 1052);
+    a1ScvR = spawnPtr(UID_SCV, P1, 1112, 1052);
+    orderLanes();
+}
+
+// 오른쪽 마린이 결승선에 닿으면 세운다 (P2 대기 오더가 왼쪽으로 되걸어가게 두지 않는다)
+function holdAtFinish(u) {
+    if (isAlive(u) == 0) return;
+    const x = xOf(u);
+    if (x >= 1252) holdMarine(u);
+    else if (x >= 1220 && orderOf(u) != 6) holdMarine(u);
+}
+
+function lanesReady() {
+    if (orderOf(a1MarL) != 6 || orderOf(a1MarR) != 6) return 0;
+    if (isMining(a1ScvL) == 0 || isMining(a1ScvR) == 0) return 0;
+    return 1;
+}
+
+function spawnRaxPair() {
+    a2RaxL = spawnPtr(UID_BARRACKS, P1, 848, 960);
+    a2RaxR = spawnPtr(UID_BARRACKS, P1, 1136, 960);
+}
+
+function orderSquad() {
+    var dx = 0;
+    if (a3Dir == 1) dx = 464;
+    for (var i = 0; i < 5; i++) {
+        moveUnit(a3M[i], a3SpawnX[i] + dx, a3SpawnY[i]);
+    }
+}
+
+function reorderSquadIfIdle() {
+    var dx = 0;
+    if (a3Dir == 1) dx = 464;
+    for (var i = 0; i < 5; i++) {
+        if (orderOf(a3M[i]) != 6) moveUnit(a3M[i], a3SpawnX[i] + dx, a3SpawnY[i]);
+    }
+}
+
+function spawnSquad() {
+    for (var i = 0; i < 5; i++) {
+        a3M[i] = spawnPtr(UID_MARINE, P1, a3SpawnX[i], a3SpawnY[i]);
+    }
+    a3Dir = 1;
+    orderSquad();
+}
+
+// 장면 유닛만 지운다 (P8 더미, 화면 밖 디포, 맵 리빌러는 남긴다)
+function clearArenaUnits() {
+    // 생산 중인 배럭을 먼저 지워 만들던 숨은 마린이 건물과 함께 정리되게 한다
+    RemoveUnit(UID_BARRACKS, AllPlayers);
+    RemoveUnit(UID_MARINE, AllPlayers);
+    RemoveUnit(UID_SCV, AllPlayers);
+    RemoveUnit(UID_CARRIER, AllPlayers);
+    RemoveUnit(UID_REAVER, AllPlayers);
+    RemoveUnit(UID_MINERAL, AllPlayers);
+    RemoveUnit(UID_MINERAL, P12);
+    RemoveUnit(UID_T_BEACON, AllPlayers);
+    RemoveUnit(UID_T_BEACON, P12);
+    wwrite(UNIT_BUILD_TIME, origMarineBuildTime);
+    a1MarL = 0;
+    a1MarR = 0;
+    a1ScvL = 0;
+    a1ScvR = 0;
+    a1MinL = 0;
+    a1MinR = 0;
+    a2RaxL = 0;
+    a2RaxR = 0;
+    a2ChildL = 0;
+    a2ChildR = 0;
+    for (var i = 0; i < 5; i++) a3M[i] = 0;
+    a3Target = 0;
+    a3PendingNext = 0;
+    stRax = 0;
+    stCar = 0;
+    stReav = 0;
+    stMar = 0;
+    stChildL = 0;
+    stChildR = 0;
+}
+
+// ---------- 장면 시작 ----------
+
+function startAct1() {
+    clearArenaUnits();
+    act = 1;
+    actTick = 0;
+    a1Fired = 0;
+    a1GiveTick = 0;
+    a1Given = 0;
+    a1CtrlResetOk = 0;
+    a1RightImmOk = 0;
+    a1RightMoveOk = 0;
+    a1RightHarvestOk = 0;
+    a1MarRMidOk = 0;
+    a1MarRMaxX = 0;
+    spawnLaneScene();
+    spawnDividers();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct2() {
+    clearArenaUnits();
+    act = 2;
+    actTick = 0;
+    a2StartTick = 0;
+    a2Fired = 0;
+    a2GiveTick = 0;
+    a2RemBefore = 0;
+    a2P2MarBefore = 0;
+    a2Done = 0;
+    a2DoneTick = 0;
+    a2TrainStarted = 0;
+    a2CtrlCancelImm = 0;
+    a2CtrlCancelOk = 0;
+    a2RightKeepOk = 0;
+    a2SpawnedOk = 0;
+    giveMinerals();
+    wwrite(UNIT_BUILD_TIME, A2_BUILD_TIME);
+    spawnRaxPair();
+    spawnDividers();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct3() {
+    clearArenaUnits();
+    act = 3;
+    actTick = 0;
+    a3ExtractCnt = 0;
+    a3GiveTick = 0;
+    a3MidX0 = 0;
+    a3MidImmOk = 0;
+    a3MiddleKeepOk = 0;
+    a3P2Cnt = 0;
+    spawnSquad();
+    lookAt(CAM_X, CAM_Y);
+}
+
+// ---------- main.eps 공개 API ----------
+
+function initStage() {
+    origMarineBuildTime = wread(UNIT_BUILD_TIME);
+    setupAlliances();
+    giveMinerals();
+
+    // 화면 전체 시야 (배럭, 광물, 행군 경로와 겹치지 않게 장면 아래쪽에 둔다)
+    spawnPtr(UID_REVEALER, P1, 864, 1088);
+    spawnPtr(UID_REVEALER, P1, 1120, 1088);
+
+    // 보급과 패배 방지용 화면 밖 무적 디포 (P8 더미 상자에서 192px 넘게 떨어뜨린다)
+    setInvincible(spawnPtr(UID_DEPOT, P1, 96, 288));
+    setInvincible(spawnPtr(UID_DEPOT, P1, 224, 288));
+    setInvincible(spawnPtr(UID_DEPOT, P2, 352, 288));
+    setInvincible(spawnPtr(UID_DEPOT, P2, 480, 288));
+
+    // 화면 밖 P8 더미 지상 건물
+    depotDummy = spawnPtr(UID_DEPOT, P8, 96, 96);
+    T.initDummyGiveBldg(depotDummy);
+    dummyReady = 0;
+    if (isAlive(depotDummy) == 1) {
+        if ((dwread(depotDummy + 0xDC) & 0x02) != 0) dummyReady = 1;
+    }
+
+    startAct1();
+}
+
+function getDummy() { return depotDummy; }
+function getRightMarine() { return a1MarR; }
+function getRightScv() { return a1ScvR; }
+function getRightRax() { return a2RaxR; }
+function getAct3Target() { return a3Target; }
+
+// [J] 왼쪽 대조군: 마린과 SCV를 각자 딱 맞는 상자로 일반 GiveUnits
+function giveAct1LeftVanilla(loc) {
+    if (isAlive(a1MarL) == 1) {
+        boxLocOn(loc, a1MarL, 12);
+        GiveUnits(1, UID_MARINE, P1, loc, P2);
+    }
+    if (isAlive(a1ScvL) == 1) {
+        boxLocOn(loc, a1ScvL, 12);
+        GiveUnits(1, UID_SCV, P1, loc, P2);
+    }
+}
+
+// [K] 왼쪽 대조군: 생산 중인 배럭을 일반 GiveUnits
+function giveAct2LeftVanilla(loc) {
+    if (isAlive(a2RaxL) == 0) return;
+    boxLocOn(loc, a2RaxL, 16);
+    GiveUnits(1, UID_BARRACKS, P1, loc, P2);
+}
+
+function act1Event() {
+    if (a1Fired == 1 || actTick < 20) return EV_NONE;
+    if (actTick < 48) {
+        if (lanesReady() == 0) return EV_NONE;
+    }
+    a1Fired = 1;
+    a1GiveTick = actTick;
+    a1MarLX0 = xOf(a1MarL);
+    a1MarRX0 = xOf(a1MarR);
+    a1MarRMaxX = a1MarRX0;
+    return EV_ACT1_GIVE;
+}
+
+function act2Event() {
+    if (a2Fired == 1 || a2TrainStarted == 0) return EV_NONE;
+    if (actTick < a2StartTick + 36) return EV_NONE;
+    if (isAlive(a2ChildR) == 0) return EV_NONE;
+    if (wread(a2ChildR + 0xAC) <= 12) return EV_NONE;
+    a2Fired = 1;
+    a2GiveTick = actTick;
+    a2RemBefore = wread(a2ChildR + 0xAC);
+    a2P2MarBefore = p2Marines();
+    return EV_ACT2_GIVE;
+}
+
+function act3Event() {
+    if (a3ExtractCnt == 0) {
+        if (actTick == 22) {
+            a3Target = a3M[2];
+            a3MidX0 = xOf(a3Target);
+            a3GiveTick = actTick;
+            return EV_ACT3_GIVE;
+        }
+        return EV_NONE;
+    }
+    if (a3PendingNext == 1) {
+        a3PendingNext = 0;
+        if (a3ExtractCnt < 5) {
+            a3Target = a3M[a3Cycle[a3ExtractCnt]];
+            return EV_ACT3_GIVE;
+        }
+    }
+    return EV_NONE;
+}
+
+// 이번 프레임에 main.eps가 실행할 기법 이벤트 (F12 점검 중에는 0)
+function nextEvent() {
+    curEvent = EV_NONE;
+    if (stressOn == 1) return EV_NONE;
+    if (act == 1) curEvent = act1Event();
+    else if (act == 2) curEvent = act2Event();
+    else if (act == 3) curEvent = act3Event();
+    return curEvent;
+}
+
+function afterAct1(ret) {
+    if (laneResetAs(a1MarL, a1ScvL) == 1) a1CtrlResetOk = 1;
+    noteOrderFlag(a1MarR);
+    noteOrderFlag(a1ScvR);
+    if (ret == 2) a1Given = 1;
+    a1RightImmOk = 0;
+    if (ret == 2 && dummyDirty() == 0) {
+        if (marchingAs(a1MarR, 1) == 1 && miningAs(a1ScvR, 1, a1MinR) == 1) a1RightImmOk = 1;
+    }
+}
+
+function afterAct2(ret) {
+    if (trainCancelledAs(a2RaxL, a2ChildL, 1) == 1) a2CtrlCancelImm = 1;
+    noteTrainFlags(a2RaxR);
+    if (ret == 1 && dummyDirty() == 0) {
+        if (trainKeptAs(a2RaxR, a2ChildR, 1) == 1) {
+            if (wread(a2ChildR + 0xAC) == a2RemBefore) a2RightKeepOk = 1;
+        }
+    }
+}
+
+function afterAct3(ret) {
+    noteOrderFlag(a3Target);
+    if (ret != 1 || ownerOf(a3Target) != 1) return;
+    if (a3ExtractCnt == 0) {
+        // 가운데 1기만 P2, 둘레 4기는 P1, 다섯 모두 이동 명령 유지
+        if (squadMatches(4) == 1 && dummyDirty() == 0) a3MidImmOk = 1;
+    }
+    a3ExtractCnt += 1;
+}
+
+// 기법 호출 직후 결과를 확인하고 더미 링크를 점검한다
+function afterStep(ret) {
+    noteLinks();
+    if (curEvent == EV_ACT1_GIVE) afterAct1(ret);
+    else if (curEvent == EV_ACT2_GIVE) afterAct2(ret);
+    else if (curEvent == EV_ACT3_GIVE) afterAct3(ret);
+}
+
+// ---------- 장면 진행 ----------
+
+function tickAct1() {
+    if (actTick == 2) orderLanes();
+    if (a1Fired == 0) return;
+    // 이양 뒤 매 틱 오른쪽 마린의 최대 X를 기록하고, 결승선에 닿으면 그 자리에 세운다
+    if (isAlive(a1MarR) == 1) {
+        const rx = xOf(a1MarR);
+        if (rx > a1MarRMaxX) a1MarRMaxX = rx;
+    }
+    holdAtFinish(a1MarR);
+    // +6틱: 결승선까지 한참 남은 구간에서 오른쪽 마린이 P2로 행군 중인지 본다
+    if (actTick == a1GiveTick + 6) {
+        if (marchingAs(a1MarR, 1) == 1) a1MarRMidOk = 1;
+        return;
+    }
+    if (actTick != a1GiveTick + 28) return;
+    if (a1RightImmOk == 0 || a1CtrlResetOk == 0) return;
+    // 일반 이전은 이동 목표와 +0x85(0..8프레임)를 그대로 두고 P2 대기 오더가 몇 px 더 정렬시키므로
+    // 왼쪽 마린은 절대 위치 대신 목적지에 못 미친 채 오른쪽 마린보다 확실히 덜 나아갔는지를 본다
+    // (결승선에서 세울 수 있어 +28틱의 현재 X와 오더 6 대신 이양 뒤 최대 X를 본다)
+    if (orderOf(a1MarL) != 6 && leftStoppedShort(a1MarL, a1MarLX0, a1MarRX0, a1MarRMaxX) == 1) {
+        if (a1MarRMidOk == 1 && ownerOf(a1MarR) == 1 && (flagsOf(a1MarR) & 0x40) == 0) {
+            if (a1MarRMaxX >= a1MarRX0 + 48) a1RightMoveOk = 1;
+        }
+    }
+    // 오른쪽 SCV는 같은 광물을 계속 캔다
+    if (miningAs(a1ScvR, 1, a1MinR) == 1) a1RightHarvestOk = 1;
+}
+
+function checkAct2Spawned() {
+    if (a2RightKeepOk == 0) return;
+    if (ownerOf(a2ChildR) != 1) return;
+    if (wread(a2RaxR + 0x98) != 228) return;
+    if (p2Marines() != a2P2MarBefore + 1) return;
+    a2SpawnedOk = 1;
+}
+
+function tickAct2() {
+    if (actTick == 2) {
+        startTrainMarine(a2RaxL);
+        startTrainMarine(a2RaxR);
+        return;
+    }
+    if (a2TrainStarted == 0) {
+        if (trainReady(a2RaxL) == 1 && trainReady(a2RaxR) == 1) {
+            a2ChildL = dwread(a2RaxL + 0xEC);
+            a2ChildR = dwread(a2RaxR + 0xEC);
+            a2StartTick = actTick;
+            a2TrainStarted = 1;
+        }
+        return;
+    }
+    if (a2Fired == 0) return;
+    // 왼쪽 숨은 마린의 사망 정리로 건물 쪽 칸이 비는지 이양 2..8틱 안에서 본다
+    if (a2CtrlCancelOk == 0 && actTick >= a2GiveTick + 2 && actTick <= a2GiveTick + 8) {
+        if (a2CtrlCancelImm == 1 && ecCleared(a2RaxL) == 1) a2CtrlCancelOk = 1;
+    }
+    // 오른쪽 숨은 마린이 완성되면 P2 마린으로 나왔는지 본다
+    if (a2Done == 0) {
+        if (isCompleted(a2ChildR) == 1) {
+            a2Done = 1;
+            a2DoneTick = actTick;
+            wwrite(UNIT_BUILD_TIME, origMarineBuildTime);
+        }
+    }
+    if (a2Done == 1 && a2SpawnedOk == 0) {
+        if (actTick <= a2DoneTick + 4) checkAct2Spawned();
+    }
+}
+
+function tickAct3() {
+    if (actTick == 2) reorderSquadIfIdle();
+    if (a3ExtractCnt >= 1 && a3MiddleKeepOk == 0 && actTick == a3GiveTick + 12) {
+        // 넘긴 가운데 마린이 P2로 계속 행군해 16px 넘게 나아갔는지 본다
+        if (a3MidImmOk == 1 && marchingAs(a3M[2], 1) == 1) {
+            if (xOf(a3M[2]) >= a3MidX0 + 16) a3MiddleKeepOk = 1;
+        }
+    }
+    // 양 끝에 가까워지면 분대 전체가 방향을 바꿔 계속 행군한다
+    if (actTick < 60) return;
+    const ref = a3M[2];
+    if (isAlive(ref) == 0) return;
+    const x = wread(ref + 0x28);
+    if (a3Dir == 1) {
+        if (x >= 1200) {
+            a3Dir = 0;
+            orderSquad();
+        }
+    } else {
+        if (x <= 784) {
+            a3Dir = 1;
+            orderSquad();
+        }
+    }
+}
+
+// ---------- F12 추가 점검 ----------
+// 단계 0 잘못된 인자 거부 12건, 1 이동과 채취, 2 생산 대기열, 3 분대 1기 추출과 왕복
+
+function finishStress() {
+    stressDone = 1;
+    stStage = 4;
+}
+
+function nextStressStage() {
+    stStage += 1;
+    stWait = 0;
+}
+
+// 거부(0)를 돌려주고, 대상 소유자와 상태 칸이 그대로이고, 더미가 깨끗하면 1
+function guardOk(ret, u, owner, flags) {
+    noteLinks();
+    if (ret != 0) return 0;
+    if (dummyDirty() == 1) return 0;
+    if (u != 0) {
+        if (ownerOf(u) != owner) return 0;
+        if (flagsOf(u) != flags) return 0;
+    }
+    return 1;
+}
+
+// 생산 대기열 보존 대상이 아닌 건물: 시작 함수와 이전 함수 모두 거부해야 1
+function trainRejected(b, flags) {
+    if (isAlive(b) == 0) return 0;
+    const saved = T.beginPreserveTrain(b);
+    if (saved != 0) {
+        T.endPreserveTrain(b, saved);
+        return 0;
+    }
+    const ret = T.seamlessGiveTrainingBuilding(depotDummy, b, P2, $L("Location 1"));
+    return guardOk(ret, b, 0, flags);
+}
+
+function tickStressGuards() {
+    if (stWait == 1) {
+        clearArenaUnits();
+        stRax = spawnPtr(UID_BARRACKS, P1, 848, 960);
+        stCar = spawnPtr(UID_CARRIER, P1, 1136, 960);
+        stReav = spawnPtr(UID_REAVER, P1, 1040, 1040);
+        stMar = spawnPtr(UID_MARINE, P1, 960, 1040);
+        return;
+    }
+    if (stWait < 3) return;
+    const loc = $L("Location 1");
+    const dumF = flagsOf(depotDummy);
+    const marF = flagsOf(stMar);
+    const raxF = flagsOf(stRax);
+    var n = 0;
+    // 빈 대상
+    n += guardOk(T.beginPreserveOrder(0), 0, 0, 0);
+    n += guardOk(T.beginPreserveTrain(0), 0, 0, 0);
+    n += guardOk(T.seamlessGiveUnit(depotDummy, 0, P2, loc), 0, 0, 0);
+    // 더미 자신과 이미 받는 쪽 소유인 대상
+    n += guardOk(T.seamlessGiveUnit(depotDummy, depotDummy, P2, loc), depotDummy, 7, dumF);
+    n += guardOk(T.seamlessGiveUnit(depotDummy, stMar, P1, loc), stMar, 0, marF);
+    n += guardOk(T.seamlessGiveTrainingBuilding(depotDummy, depotDummy, P2, loc), depotDummy, 7, dumF);
+    n += guardOk(T.seamlessGiveTrainingBuilding(depotDummy, stRax, P1, loc), stRax, 0, raxF);
+    // 캐리어와 리버
+    n += trainRejected(stCar, flagsOf(stCar));
+    n += trainRejected(stReav, flagsOf(stReav));
+    // 연구 중, 업그레이드 중, 애드온 건설 중인 배럭 (같은 틱에 원래 값으로 되돌린다)
+    if (isAlive(stRax) == 1) {
+        const origC8 = dwread(stRax + 0xC8);
+        dwwrite(stRax + 0xC8, origC8 & 0xFFFFFF00);
+        if (bread(stRax + 0xC8) == 0) n += trainRejected(stRax, raxF);
+        dwwrite(stRax + 0xC8, origC8);
+        dwwrite(stRax + 0xC8, origC8 & 0xFFFF00FF);
+        if (bread(stRax + 0xC9) == 0) n += trainRejected(stRax, raxF);
+        dwwrite(stRax + 0xC8, origC8);
+        const origA6 = bread(stRax + 0xA6);
+        bwrite(stRax + 0xA6, 37);
+        n += trainRejected(stRax, raxF);
+        bwrite(stRax + 0xA6, origA6);
+    }
+    stressGuardCnt = n;
+    if (n == 12) stressMask |= 1;
+    nextStressStage();
+}
+
+// 왼쪽은 일반 GiveUnits, 오른쪽 마린은 단독 브래킷으로 감싼 GiveUnits, 오른쪽 SCV는 더미 결합
+function fireStressLanes() {
+    const loc = $L("Location 1");
+    stXL = xOf(a1MarL);
+    stXR = xOf(a1MarR);
+    stRMaxX = stXR;
+    giveAct1LeftVanilla(loc);
+    const saved = T.beginPreserveOrder(a1MarR);
+    boxLocOn(loc, a1MarR, 12);
+    GiveUnits(1, UID_MARINE, P1, loc, P2);
+    T.endPreserveOrder(a1MarR, saved);
+    const scvRet = T.seamlessGiveUnit(depotDummy, a1ScvR, P2, loc);
+    noteLinks();
+    noteOrderFlag(a1MarR);
+    noteOrderFlag(a1ScvR);
+    stOk = 0;
+    if (saved == 0 || scvRet != 1 || dummyDirty() == 1) return;
+    if (laneResetAs(a1MarL, a1ScvL) == 0) return;
+    if (marchingAs(a1MarR, 1) == 1 && miningAs(a1ScvR, 1, a1MinR) == 1) stOk = 1;
+}
+
+function tickStressLanes() {
+    // 단계 0 유닛 정리와 장면 배치를 한 프레임 나눈다
+    if (stWait == 1) {
+        clearArenaUnits();
+        stOk = 0;
+        stFireAt = 0;
+        stRMidOk = 0;
+        stRMaxX = 0;
+        stLaneDiag = 0;
+        return;
+    }
+    if (stWait == 2) {
+        spawnLaneScene();
+        return;
+    }
+    if (stWait == 4) orderLanes();
+    if (stFireAt == 0) {
+        if (stWait >= 21) {
+            if (lanesReady() == 1 || stWait >= 49) {
+                fireStressLanes();
+                stFireAt = stWait;
+            }
+        }
+        return;
+    }
+    // [J]와 같이 매 틱 오른쪽 마린 최대 X 기록과 결승선 정지, +6틱 행군, +28틱 판정
+    if (isAlive(a1MarR) == 1) {
+        const rx = xOf(a1MarR);
+        if (rx > stRMaxX) stRMaxX = rx;
+    }
+    holdAtFinish(a1MarR);
+    if (stWait == stFireAt + 6) {
+        if (marchingAs(a1MarR, 1) == 1) stRMidOk = 1;
+        return;
+    }
+    if (stWait != stFireAt + 28) return;
+    // 조건마다 비트를 따로 세워 P8 218로 남긴다 (63이면 통과)
+    var d = 0;
+    if (stOk == 1) d |= 1;
+    if (stRMidOk == 1) d |= 2;
+    if (orderOf(a1MarL) != 6) d |= 4;
+    if (leftStoppedShort(a1MarL, stXL, stXR, stRMaxX) == 1) d |= 8;
+    if (ownerOf(a1MarR) == 1 && (flagsOf(a1MarR) & 0x40) == 0 && stRMaxX >= stXR + 48) d |= 16;
+    if (miningAs(a1ScvR, 1, a1MinR) == 1) d |= 32;
+    stLaneDiag = d;
+    if (d == 63) stressMask |= 2;
+    nextStressStage();
+}
+
+function fireStressTrain() {
+    const loc = $L("Location 1");
+    stChildL = dwread(a2RaxL + 0xEC);
+    stChildR = dwread(a2RaxR + 0xEC);
+    stRemBefore = wread(stChildR + 0xAC);
+    stP2MarBefore = p2Marines();
+    giveAct2LeftVanilla(loc);
+    const ret = T.seamlessGiveTrainingBuilding(depotDummy, a2RaxR, P2, loc);
+    noteLinks();
+    noteTrainFlags(a2RaxR);
+    stOk = 0;
+    if (ret != 1 || dummyDirty() == 1) return;
+    if (trainCancelledAs(a2RaxL, stChildL, 1) == 0) return;
+    if (trainKeptAs(a2RaxR, stChildR, 1) == 0) return;
+    if (wread(stChildR + 0xAC) == stRemBefore) stOk = 1;
+}
+
+function endStressTrain() {
+    wwrite(UNIT_BUILD_TIME, origMarineBuildTime);
+    nextStressStage();
+}
+
+function tickStressTrain() {
+    if (stWait == 1) {
+        clearArenaUnits();
+        giveMinerals();
+        wwrite(UNIT_BUILD_TIME, ST_BUILD_TIME);
+        spawnRaxPair();
+        stOk = 0;
+        stFireAt = 0;
+        stEcOk = 0;
+        return;
+    }
+    if (stWait == 3) {
+        startTrainMarine(a2RaxL);
+        startTrainMarine(a2RaxR);
+        return;
+    }
+    if (stWait >= 240) {
+        endStressTrain();
+        return;
+    }
+    if (stWait < 4) return;
+    if (stFireAt == 0) {
+        if (trainReady(a2RaxL) == 1 && trainReady(a2RaxR) == 1) {
+            fireStressTrain();
+            stFireAt = stWait;
+        }
+        return;
+    }
+    if (stWait >= stFireAt + 2 && stWait <= stFireAt + 8) {
+        if (ecCleared(a2RaxL) == 1) stEcOk = 1;
+    }
+    if (stWait < stFireAt + 2) return;
+    if (isCompleted(stChildR) == 0) return;
+    if (stOk == 1 && stEcOk == 1 && ownerOf(stChildR) == 1 && wread(a2RaxR + 0x98) == 228) {
+        if (p2Marines() == stP2MarBefore + 1) stressMask |= 4;
+    }
+    endStressTrain();
+}
+
+function tickStressSquad() {
+    if (stWait == 1) {
+        clearArenaUnits();
+        spawnSquad();
+        stOk = 1;
+        return;
+    }
+    if (stWait == 3) reorderSquadIfIdle();
+    const loc = $L("Location 1");
+    if (stWait == 14) {
+        // 가운데 1기만 P2로
+        stXR = xOf(a3M[2]);
+        const r1 = T.seamlessGiveUnit(depotDummy, a3M[2], P2, loc);
+        noteLinks();
+        noteOrderFlag(a3M[2]);
+        if (r1 != 1 || squadMatches(4) == 0 || dummyDirty() == 1) stOk = 0;
+    } else if (stWait == 26) {
+        if (marchingAs(a3M[2], 1) == 0 || xOf(a3M[2]) < stXR + 12) stOk = 0;
+    } else if (stWait == 27) {
+        // 같은 프레임에 왼쪽 위 1기는 P2로, 가운데 1기는 다시 P1로
+        const r0 = T.seamlessGiveUnit(depotDummy, a3M[0], P2, loc);
+        const r2 = T.seamlessGiveUnit(depotDummy, a3M[2], P1, loc);
+        noteLinks();
+        noteOrderFlag(a3M[0]);
+        noteOrderFlag(a3M[2]);
+        if (r0 != 1 || r2 != 1 || squadMatches(1) == 0 || dummyDirty() == 1) stOk = 0;
+        if (stOk == 1) stressMask |= 8;
+        finishStress();
+    }
+}
+
+function tickStress() {
+    stWait += 1;
+    if (stStage == 0) tickStressGuards();
+    else if (stStage == 1) tickStressLanes();
+    else if (stStage == 2) tickStressTrain();
+    else if (stStage == 3) tickStressSquad();
+}
+
+// ---------- 키 입력 ----------
+
+// 키가 막 눌린 프레임이면 1
+function keyPressed(slot, vk) {
+    const down = bread(VK_ARRAY + vk);
+    var res = 0;
+    if (down != 0) {
+        if (keyPrev[slot] == 0) res = 1;
+    }
+    keyPrev[slot] = down;
+    return res;
+}
+
+function flashKey(slot) {
+    keyFlashSlot = slot;
+    keyFlashTimer = 24;
+}
+
+function startStress() {
+    clearArenaUnits();
+    stressOn = 1;
+    act = 0;
+    stStage = 0;
+    stWait = 0;
+    stOk = 0;
+    stFireAt = 0;
+    stressMask = 0;
+    stressDone = 0;
+    stressGuardCnt = 0;
+    stLaneDiag = 0;
+    SetDeaths(P8, SetTo, 1, 219);
+    lookAt(CAM_X, CAM_Y);
+}
+
+function stopStress() {
+    stressOn = 0;
+    SetDeaths(P8, SetTo, 0, 219);
+}
+
+function pollStressKey() {
+    if (keyPressed(3, KEY_STRESS) == 1) {
+        if (stressOn == 0) startStress();
+    }
+}
+
+function pollActKeys() {
+    if (keyPressed(0, KEY_J) == 1) {
+        stopStress();
+        startAct1();
+        flashKey(0);
+    }
+    if (keyPressed(1, KEY_K) == 1) {
+        stopStress();
+        startAct2();
+        flashKey(1);
+    }
+    if (keyPressed(2, KEY_L) == 1) {
+        // 장면 L 안에서는 다음 1기를 넘기고, 다섯 모두 넘어갔으면 처음부터 다시 시작한다
+        if (stressOn == 0 && act == 3 && a3ExtractCnt >= 1 && a3ExtractCnt < 5) {
+            a3PendingNext = 1;
+        } else {
+            stopStress();
+            startAct3();
+        }
+        flashKey(2);
+    }
+}
+
+// ---------- 관측과 HUD ----------
+
+// P8 데스 값으로 관측값을 매 프레임 기록한다
+function observe() {
+    if (act == 3) a3P2Cnt = countSquadP2();
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, a1Given, 202);
+    SetDeaths(P8, SetTo, a1CtrlResetOk, 203);
+    SetDeaths(P8, SetTo, a1RightMoveOk, 204);
+    SetDeaths(P8, SetTo, a1RightHarvestOk, 205);
+    SetDeaths(P8, SetTo, a2TrainStarted, 206);
+    SetDeaths(P8, SetTo, a2CtrlCancelOk, 207);
+    SetDeaths(P8, SetTo, a2RightKeepOk, 208);
+    SetDeaths(P8, SetTo, a2SpawnedOk, 209);
+    SetDeaths(P8, SetTo, a3ExtractCnt, 210);
+    SetDeaths(P8, SetTo, a3MiddleKeepOk, 211);
+    SetDeaths(P8, SetTo, a3P2Cnt, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressDone, 214);
+    SetDeaths(P8, SetTo, stressGuardCnt, 215);
+    SetDeaths(P8, SetTo, linkDirty, 216);
+    SetDeaths(P8, SetTo, flagLeakCnt, 217);
+    SetDeaths(P8, SetTo, stLaneDiag, 218);
+    SetDeaths(P8, SetTo, stressOn, 219);
+}
+
+function updateStage() {
+    t += 1;
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+    pollActKeys();
+    pollStressKey();
+    if (stressOn == 1) {
+        tickStress();
+    } else {
+        actTick += 1;
+        if (act == 1) tickAct1();
+        else if (act == 2) tickAct2();
+        else if (act == 3) tickAct3();
+    }
+    observe();
+}
+
+function drawActLine() {
+    if (act == 1) {
+        if (a1Fired == 0) {
+            eprintf("\x03[Move + Harvest] \x04Red Marine marching, Red SCV mining   \x04Left vanilla   Right seamless");
+        } else {
+            eprintf("\x03[Move + Harvest] \x04Left vanilla: \x07stops   \x04Right seamless: \x07keeps moving and mining");
+        }
+    } else if (act == 2) {
+        if (a2TrainStarted == 0) {
+            eprintf("\x03[Barracks Queue] \x04Both Red Barracks start a Marine");
+        } else if (a2Fired == 0) {
+            eprintf("\x03[Barracks Queue] \x04Training \x07{}%   \x04Both Barracks go Blue soon", trainPct(a2ChildR));
+        } else if (a2Done == 0) {
+            eprintf("\x03[Barracks Queue] \x04Left vanilla: \x07cancelled   \x04Right seamless: \x07{}% trained", trainPct(a2ChildR));
+        } else {
+            eprintf("\x03[Barracks Queue] \x04Left vanilla: \x07cancelled   \x04Right seamless: \x07Blue Marine out");
+        }
+    } else if (act == 3) {
+        if (a3ExtractCnt == 0) {
+            eprintf("\x03[Squad Extract] \x04Five Red Marines marching together   \x04Blue: \x07{}/5", a3P2Cnt);
+        } else if (a3ExtractCnt < 5) {
+            eprintf("\x03[Squad Extract] \x04One turns Blue mid-stride, nobody stops   \x04Blue: \x07{}/5", a3P2Cnt);
+        } else {
+            eprintf("\x03[Squad Extract] \x04All five turned Blue without stopping   \x04Blue: \x07{}/5", a3P2Cnt);
+        }
+    }
+}
+
+function drawKeyBar() {
+    if (keyFlashTimer > 0 && keyFlashSlot == 0) {
+        printAt(10, "\x07[J] Move + Harvest   \x04[K] Barracks Queue   [L] Squad 1-of-5 Extract");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 1) {
+        printAt(10, "\x04[J] Move + Harvest   \x07[K] Barracks Queue   \x04[L] Squad 1-of-5 Extract");
+    } else if (keyFlashTimer > 0 && keyFlashSlot == 2) {
+        printAt(10, "\x04[J] Move + Harvest   [K] Barracks Queue   \x07[L] Squad 1-of-5 Extract");
+    } else {
+        printAt(10, "\x04[J] Move + Harvest   [K] Barracks Queue   [L] Squad 1-of-5 Extract");
+    }
+}
+
+function drawHud() {
+    if (stressOn == 1) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    drawActLine();
+    drawKeyBar();
+    setcurpl(cp);
+}

@@ -1,0 +1,154 @@
+// scr-var-250page-button-os-rollback: CImage VAR(0x52F568, 320KB) 250페이지 로컬 UI OS + 센티넬 #249 1-DWORD 원자 롤백/재배포
+// 전역 DAT 0B 수정, 그래픽 훼손 0B, s_button 쓰기 틱마다 0x68C14C=0xFFFF 동시 기록으로 UAF를 0프레임 봉쇄한다.
+
+const CIMAGE_VAR_BASE = 0x52F568; // CImage VAR 320KB(5000 x 64B) 저장 공간 (네이티브 힙 자동 실체화)
+const CIMAGE_VAR_END  = 0x57D768;
+const S_BUTTON_BASE   = 0x5187E8; // s_button[0..249] 12B x 250 = 3000B
+const SENTINEL_IDX    = 249;
+const SENTINEL_ADDR   = 0x519394; // 0x5187E8 + 249 * 12 (count=1, ptr=1<->0 1-DWORD 전체 롤백/재배포)
+const CUR_BUTTON_SET  = 0x68C14C; // 현재 열린 페이지 ID / 0xFFFF 강제 재구축
+
+// 검증된 BW 1.16 논리 버튼 함수 ID (화이트리스트 통과)
+const FN_REQ_ALWAYS   = 0x004282D0; // 항상 참 조건
+const FN_ACT_NOP      = 0x00423180; // 빈 액션 NOP (act_fn==0 금지 규율 준수)
+const FN_ACT_PAGE     = 0x00459AF0; // 0-패킷 250페이지 즉시 전환 (act_var < 250)
+const FN_ACT_MOVE     = 0x00424440; // 표준 Move 패킷
+const FN_ACT_PATROL   = 0x00424140; // 표준 Patrol 패킷 (Page 240 전용, 64B 경계 횡단 버튼 3번)
+const FN_ACT_HOLD     = 0x00423370; // 표준 Hold Position 패킷 (Page 248 고페이지 전용)
+
+const PAGE_ROOT       = 0;   // Marine(0) 기본 커스텀 루트 페이지 (9버튼, 180B -> 64B/128B 경계 횡단)
+const PAGE_OPS        = 240; // 커스텀 페이지 240 (Move + Patrol)
+const PAGE_DECK       = 241; // 커스텀 페이지 241 (전술 덱)
+const PAGE_HIGH       = 248; // 커스텀 고페이지 248 (>= 228, Hold Position)
+const PAGE_DEFAULT    = 250; // 250 이상 인자 -> 유닛 기본 페이지(228) 복귀로 롤백 즉시 반영
+
+// 안전한 stat_txt.tbl 일반 명령 문자열 ID (타입 바이트 0 -> act_var >= 228 OOB 차단)
+const STR_BASIC       = 666;
+const STR_ADV         = 667;
+const STR_BACK        = 693;
+const STR_MOVE        = 228;
+const STR_PATROL      = 254;
+const STR_HOLD        = 255;
+
+var osInstalled       = 0;
+var rolledBackVanilla = 0;
+
+// 20B 버튼 엔트리 1칸을 정렬 32비트 5회로 CImage VAR에 기록한다.
+function writeVarButton(addr, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    if (addr < CIMAGE_VAR_BASE || addr + 20 > CIMAGE_VAR_END) return 0;
+    if (actFn == 0 || reqVar > 255) return 0;
+    dwwrite(addr + 0,  pos + icon * 65536);
+    dwwrite(addr + 4,  reqFn);
+    dwwrite(addr + 8,  actFn);
+    dwwrite(addr + 12, reqVar + actVar * 65536);
+    dwwrite(addr + 16, enaStr + disStr * 65536);
+    return 1;
+}
+
+// s_button[setId]에 CImage VAR 버튼 배열(count <= 9)을 연결한다 (상위 16비트 0 유지).
+function bindButtonSet(setId, count, varPtr) {
+    if (setId >= SENTINEL_IDX || count == 0 || count > 9) return 0;
+    if (varPtr < CIMAGE_VAR_BASE || varPtr + count * 20 > CIMAGE_VAR_END) return 0;
+    const row = S_BUTTON_BASE + setId * 12;
+    dwwrite(row + 0, count);
+    dwwrite(row + 4, varPtr);
+    dwwrite(row + 8, 0x0000FFFF);
+    return 1;
+}
+
+// 0x68C14C = 0xFFFF 강제 재구축 (s_button 변경 틱마다 반드시 동시 호출해 UAF 0프레임 봉쇄)
+function flushCommandCard() {
+    SetMemoryX(CUR_BUTTON_SET, SetTo, 0xFFFF, 0xFFFF);
+}
+
+// CImage VAR에 9버튼 x 4개 커스텀 페이지(0, 240, 241, 248)와 다중 세트(230..247)를 구축하고 센티넬 #249를 준비한다.
+function installLocalUiOs() {
+    const pRoot = CIMAGE_VAR_BASE + 0;    // 0..179   (64B·128B 원소 경계 2회 횡단)
+    const pOps  = CIMAGE_VAR_BASE + 256;  // 256..435 (64B·128B 경계 횡단)
+    const pDeck = CIMAGE_VAR_BASE + 512;  // 512..691
+    const pHigh = CIMAGE_VAR_BASE + 768;  // 768..947
+
+    // Page 0 (루트 페이지): pos 1..6 커스텀 배지(NOP, 바닐라 Stop 제거), pos 7->240, pos 8->248, pos 9->241
+    writeVarButton(pRoot + 0,   1, 0,   FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pRoot + 20,  2, 1,   FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pRoot + 40,  3, 2,   FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pRoot + 60,  4, 3,   FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pRoot + 80,  5, 5,   FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pRoot + 100, 6, 7,   FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pRoot + 120, 7, 64,  FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_OPS,  STR_BASIC, 0);
+    writeVarButton(pRoot + 140, 8, 68,  FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_HIGH, STR_ADV,   0);
+    writeVarButton(pRoot + 160, 9, 39,  FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_DECK, STR_ADV,   0);
+
+    // Page 240 (전투 작전 페이지): pos 1 Move, pos 4 Patrol(64B 경계 횡단 슬롯 3!), pos 7->0, pos 8->248, pos 9->241
+    writeVarButton(pOps + 0,   1, 228, FN_REQ_ALWAYS, FN_ACT_MOVE,   0, 0,         STR_MOVE,   0);
+    writeVarButton(pOps + 20,  2, 65,  FN_REQ_ALWAYS, FN_ACT_NOP,    0, 0,         STR_BASIC,  0);
+    writeVarButton(pOps + 40,  3, 66,  FN_REQ_ALWAYS, FN_ACT_NOP,    0, 0,         STR_BASIC,  0);
+    writeVarButton(pOps + 60,  4, 254, FN_REQ_ALWAYS, FN_ACT_PATROL, 0, 0,         STR_PATROL, 0);
+    writeVarButton(pOps + 80,  5, 67,  FN_REQ_ALWAYS, FN_ACT_NOP,    0, 0,         STR_BASIC,  0);
+    writeVarButton(pOps + 100, 6, 71,  FN_REQ_ALWAYS, FN_ACT_NOP,    0, 0,         STR_BASIC,  0);
+    writeVarButton(pOps + 120, 7, 0,   FN_REQ_ALWAYS, FN_ACT_PAGE,   0, PAGE_DEFAULT, STR_BACK,   0);
+    writeVarButton(pOps + 140, 8, 68,  FN_REQ_ALWAYS, FN_ACT_PAGE,   0, PAGE_HIGH, STR_ADV,    0);
+    writeVarButton(pOps + 160, 9, 39,  FN_REQ_ALWAYS, FN_ACT_PAGE,   0, PAGE_DECK, STR_ADV,    0);
+
+    // Page 241 (전술 덱 페이지): 저그 아이콘 배지 + 0/240/248 순환
+    writeVarButton(pDeck + 0,   1, 37, FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pDeck + 20,  2, 38, FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pDeck + 40,  3, 39, FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pDeck + 60,  4, 42, FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pDeck + 80,  5, 43, FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pDeck + 100, 6, 44, FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_BASIC, 0);
+    writeVarButton(pDeck + 120, 7, 0,  FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_DEFAULT, STR_BACK,  0);
+    writeVarButton(pDeck + 140, 8, 64, FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_OPS,  STR_BASIC, 0);
+    writeVarButton(pDeck + 160, 9, 68, FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_HIGH, STR_ADV,   0);
+
+    // Page 248 (고페이지 #248 >= 228): pos 5 Hold Position(고페이지 전용!), pos 7->0, pos 8->240, pos 9->241
+    writeVarButton(pHigh + 0,   1, 70,  FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_ADV,  0);
+    writeVarButton(pHigh + 20,  2, 72,  FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_ADV,  0);
+    writeVarButton(pHigh + 40,  3, 73,  FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_ADV,  0);
+    writeVarButton(pHigh + 60,  4, 74,  FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_ADV,  0);
+    writeVarButton(pHigh + 80,  5, 255, FN_REQ_ALWAYS, FN_ACT_HOLD, 0, 0,         STR_HOLD, 0);
+    writeVarButton(pHigh + 100, 6, 83,  FN_REQ_ALWAYS, FN_ACT_NOP,  0, 0,         STR_ADV,  0);
+    writeVarButton(pHigh + 120, 7, 0,   FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_DEFAULT, STR_BACK, 0);
+    writeVarButton(pHigh + 140, 8, 64,  FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_OPS,  STR_BASIC, 0);
+    writeVarButton(pHigh + 160, 9, 39,  FN_REQ_ALWAYS, FN_ACT_PAGE, 0, PAGE_DECK, STR_ADV,  0);
+
+    // 핵심 4페이지 + 예비 페이지(230..247)를 일괄 연결
+    bindButtonSet(PAGE_ROOT, 9, pRoot);
+    bindButtonSet(PAGE_OPS,  9, pOps);
+    bindButtonSet(PAGE_DECK, 9, pDeck);
+    bindButtonSet(PAGE_HIGH, 9, pHigh);
+    for (var pg = 230; pg < 248; pg++) {
+        if (pg != PAGE_OPS && pg != PAGE_DECK) {
+            bindButtonSet(pg, 9, pDeck);
+        }
+    }
+
+    // 센티넬 #249 준비 (count=1, ptr=0: 정상 배포 상태)
+    dwwrite(SENTINEL_ADDR + 0, 1);
+    dwwrite(SENTINEL_ADDR + 4, 0);
+    dwwrite(SENTINEL_ADDR + 8, 0x0000FFFF);
+
+    flushCommandCard();
+    osInstalled = 1;
+    rolledBackVanilla = 0;
+    return 1;
+}
+
+// 센티넬 #249의 단일 DWORD(buttons_ptr: 1 <-> 0)만으로 249개 커스텀 세트를 바닐라 UI로 1프레임 롤백/재배포한다.
+function setSentinelVanillaRollback(enableVanilla) {
+    if (osInstalled == 0) return 0;
+    if (enableVanilla != 0) {
+        dwwrite(SENTINEL_ADDR + 4, 1); // 미매핑 주소 1 -> 부팅 바닐라 스냅샷 복원(섀도우 온전 보존)
+        rolledBackVanilla = 1;
+    } else {
+        dwwrite(SENTINEL_ADDR + 4, 0); // 정상 0 -> 보존된 섀도우로 249셋 전체 1프레임 즉시 재배포
+        rolledBackVanilla = 0;
+    }
+    flushCommandCard(); // UAF 0프레임 봉쇄
+    return 1;
+}
+
+// 로컬 전용 현재 열린 페이지 ID 조회 (동기 게임 상태 분기에 사용 금지!)
+function getLocalCurrentPage() {
+    return wread(CUR_BUTTON_SET);
+}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-57","table":"orders","index":57,"name":"Hold Position (Carrier)","does":"Stands in place and launches Interceptors only at targets within sight · range. Does not chase","ends":"Goes on to the next order if it has no hangar units, and AI units go on to Script (Computer)(156). Otherwise stays","runs":"every 9 frames"}

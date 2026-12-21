@@ -1,0 +1,48 @@
+// AI 대공·대지 강도표 실시간 변조와 어그로 반전 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const UID_TANK     = 5;
+const UID_SCV      = 7;
+const UID_BATTLE   = 12;
+const UID_OVERLORD = 42;
+
+const STR_HIGH = 30000;
+const STR_LOW  = 1;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // [J] 약체 도발: SCV 대지 강도와 오버로드 대공 강도를 30000으로 올려 좌측으로 어그로를 반전한다.
+    if (S.pressedTauntWeak() == 1) {
+        T.setGroundStrength(UID_SCV, STR_HIGH);
+        T.setGroundStrength(UID_TANK, STR_LOW);
+        T.setAirStrength(UID_OVERLORD, STR_HIGH);
+        T.setAirStrength(UID_BATTLE, STR_LOW);
+        S.refreshAiScan(1);
+    }
+
+    // [K] 강체 집중: 시즈탱크 대지 강도와 배틀크루저 대공 강도를 30000으로 올려 우측 강체로 전환한다.
+    if (S.pressedFocusStrong() == 1) {
+        T.setGroundStrength(UID_SCV, STR_LOW);
+        T.setGroundStrength(UID_TANK, STR_HIGH);
+        T.setAirStrength(UID_OVERLORD, STR_LOW);
+        T.setAirStrength(UID_BATTLE, STR_HIGH);
+        S.refreshAiScan(2);
+    }
+
+    // [L] 원판 강도표 복원: 백업된 원판 값으로 되돌려 AI 본래 우선순위(우측 강체)로 복귀한다.
+    if (S.pressedRestoreVanilla() == 1) {
+        T.restoreAllStrengths();
+        S.refreshAiScan(3);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,8 @@
+[main]
+input: order15-universal-overlay-stack-base.scx
+output: order15-universal-overlay-stack.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

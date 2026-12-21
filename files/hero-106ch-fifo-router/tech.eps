@@ -1,0 +1,164 @@
+// 106채널 영웅 스킬 라우터와 5단 선입력 FIFO 공용 라이브러리
+// 상수와 재사용 함수만 둔다. 배치, 화면 출력, 시험 코드는 stage.eps에서 한다.
+
+// 유닛 테이블 범위
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+
+// 명령 카드
+const S_BUTTON = 0x5187E8;
+const CUR_SET = 0x68C14C;
+const ARR_HERO = 0x517AB8;
+
+// 요구 조건 테이블과 빈 종결 칸
+const UNIT_REQ_TABLE = 0x514178;
+const REQ_SENTINEL_IDX = 0x220;
+
+// 플레이어별 유닛 사용 가능 표 [12][228]
+const UNIT_AVAIL = 0x57F27C;
+
+// units.dat 열
+const DAT_MIN_COST = 0x663888;
+const DAT_GAS_COST = 0x65FD00;
+const DAT_REQ_IDX = 0x660A70;
+const DAT_GROUP_FLAGS = 0x6637A0;
+const DAT_SUPPLY_REQ = 0x663CE8;
+
+// 대기열과 보조 명령
+const QUEUE_EMPTY = 0xE4;
+const MAX_CHANNEL = 105;
+const HATCHERY_UID = 130;
+const SEC_ORD_TRAIN = 0x26;
+const SEC_ORD_NOTHING = 0x17;
+
+// 버튼 조건과 동작 함수
+const COND_TRAIN_BTN = 0x00428960;
+const ACT_TRAIN_PKT = 0x004234B0;
+const COND_MOVE = 0x004282D0;
+const ACT_MOVE = 0x00424440;
+const ACT_STOP = 0x004233F0;
+const COND_ATTACK = 0x00428F30;
+const ACT_ATTACK = 0x00424380;
+
+// 살아 있는 유닛 포인터인지 확인한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 저그 플래그를 켜서 훈련 틱 보조 명령이 아무 일도 하지 않게 한다
+function enableNoOpTrain(heroType) {
+    if (heroType >= 228 || heroType == HATCHERY_UID) return 0;
+    bwrite(DAT_GROUP_FLAGS + heroType, bread(DAT_GROUP_FLAGS + heroType) | 0x01);
+    return 1;
+}
+
+// 빈 요구 조건 칸을 만들고, 0xFFFF 칸을 0으로 바꿔 지연 해석에 덮이지 않게 한다
+function initReqSentinel() {
+    wwrite(UNIT_REQ_TABLE + REQ_SENTINEL_IDX * 2, 0xFFFF);
+    for (var u = 0; u < 228; u += 1) {
+        if (wread(DAT_REQ_IDX + u * 2) == 0xFFFF) wwrite(DAT_REQ_IDX + u * 2, 0);
+    }
+    return 1;
+}
+
+// 채널 하나의 비용, 사용 가능 여부, 요구 조건을 설정한다
+function configureChannel(playerId, ch, minCost, gasCost, supplyCost) {
+    if (playerId >= 12 || ch > MAX_CHANNEL) return 0;
+    wwrite(DAT_MIN_COST + ch * 2, minCost);
+    wwrite(DAT_GAS_COST + ch * 2, gasCost);
+    bwrite(DAT_SUPPLY_REQ + ch, supplyCost);
+    bwrite(UNIT_AVAIL + playerId * 228 + ch, 1);
+    wwrite(DAT_REQ_IDX + ch * 2, REQ_SENTINEL_IDX);
+    return 1;
+}
+
+// 명령 카드 캐시를 비워 다음 프레임에 다시 그리게 한다
+function refreshCommandCard() {
+    SetMemoryX(CUR_SET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 버튼 하나(20바이트)를 쓴다
+function setRawButton(arrBase, idx, pos, icon, condFn, actFn, reqVar, actVar, enaStr) {
+    if (idx >= 9) return 0;
+    const b = arrBase + idx * 20;
+    dwwrite(b + 0, pos + icon * 65536);
+    dwwrite(b + 4, condFn);
+    dwwrite(b + 8, actFn);
+    dwwrite(b + 12, reqVar + actVar * 65536);
+    dwwrite(b + 16, enaStr);
+    return 1;
+}
+
+// 채널 스킬 버튼 하나를 쓴다
+function setSkillButton(arrBase, idx, pos, icon, ch, enaStr) {
+    if (idx >= 9 || ch > MAX_CHANNEL) return 0;
+    setRawButton(arrBase, idx, pos, icon, COND_TRAIN_BTN, ACT_TRAIN_PKT, ch, ch, enaStr);
+    return 1;
+}
+
+// 유닛 종류에 버튼 묶음을 건다
+function installCommandCard(heroType, arrBase, btnCount) {
+    if (heroType >= 228 || btnCount == 0 || btnCount > 9) return 0;
+    const s = S_BUTTON + heroType * 12;
+    dwwrite(s + 0, btnCount);
+    dwwrite(s + 4, arrBase);
+    dwwrite(s + 8, 0x0000FFFF);
+    refreshCommandCard();
+    return 1;
+}
+
+// 대기열 5칸 중 찬 칸 수
+function getQueueCount(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var n = 0;
+    for (var i = 0; i < 5; i += 1) {
+        if (wread(u + 0x98 + i * 2) != QUEUE_EMPTY) n += 1;
+    }
+    return n;
+}
+
+// 맨 앞 채널을 꺼내지 않고 본다
+function peekFrontChannel(u) {
+    if (isAliveUnit(u) == 0) return QUEUE_EMPTY;
+    return wread(u + 0x98);
+}
+
+// 맨 앞 채널을 꺼내고 나머지를 한 칸씩 당긴다
+function popFrontChannel(u, idleSecOrder) {
+    if (isAliveUnit(u) == 0) return QUEUE_EMPTY;
+    var ch = wread(u + 0x98);
+    if (ch == QUEUE_EMPTY) return QUEUE_EMPTY;
+    var wasFull = 0;
+    if (wread(u + 0xA0) != QUEUE_EMPTY) wasFull = 1;
+    wwrite(u + 0x98, wread(u + 0x9A));
+    wwrite(u + 0x9A, wread(u + 0x9C));
+    wwrite(u + 0x9C, wread(u + 0x9E));
+    wwrite(u + 0x9E, wread(u + 0xA0));
+    wwrite(u + 0xA0, QUEUE_EMPTY);
+    bwrite(u + 0xA4, 0);
+    if (wread(u + 0x98) == QUEUE_EMPTY && bread(u + 0xA6) == SEC_ORD_TRAIN) {
+        bwrite(u + 0xA6, idleSecOrder);
+    }
+    // 5칸이 꽉 차서 숨었던 스킬 버튼을 바로 다시 보이게 한다
+    if (wasFull == 1) refreshCommandCard();
+    return ch;
+}
+
+// 대기열을 모두 비운다
+function clearQueue(u, idleSecOrder) {
+    if (isAliveUnit(u) == 0) return 0;
+    var wasFull = 0;
+    if (wread(u + 0xA0) != QUEUE_EMPTY) wasFull = 1;
+    for (var i = 0; i < 5; i += 1) {
+        wwrite(u + 0x98 + i * 2, QUEUE_EMPTY);
+    }
+    bwrite(u + 0xA4, 0);
+    if (bread(u + 0xA6) == SEC_ORD_TRAIN) bwrite(u + 0xA6, idleSecOrder);
+    if (wasFull == 1) refreshCommandCard();
+    return 1;
+}

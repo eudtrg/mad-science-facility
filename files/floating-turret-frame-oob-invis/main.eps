@@ -1,0 +1,43 @@
+// 프레임 범위 밖 0틱 브래킷 시연 진입점 (무대, 주행 경로, 적 표적, 키 입력, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 화면 밖 앵커, 시야, 적대 관계를 세우고 1막을 자동으로 시작한다
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 장면 진행, 주행 경로, 적 표적, J K L 입력
+    S.stepFrame();
+
+    // 이번 프레임에 무대가 요청한 0틱 브래킷 생성을 같은 프레임에 모두 실행한다
+    for (var i = 0; i < 4; i++) {
+        if (S.pollBracketRequest() == 0) break;
+        var opened = 0;
+        if (S.getReqMode() == 1) {
+            // 비보조유닛 120프레임 이상(마린 229f): 스프라이트 주 이미지를 1프레임 이미지 290으로 바꾼다
+            opened = T.beginUniversalOobBracket(S.getReqSpr());
+        } else if (S.getReqMode() == 2) {
+            // 포탑 보조유닛 기체(시즈 모드 .lol 6f, 골리앗 170f): .lol 170프레임인 이미지 250으로 바꾼다
+            opened = T.beginSubunitOobBracket(S.getReqSpr());
+        } else {
+            opened = T.beginOobBracket(S.getReqImg(), S.getReqScript());
+        }
+        if (opened == 1) {
+            // 바뀐 DAT로 유닛 1기를 만들고 같은 트리거에서 원래 값으로 되돌린다
+            var u = S.createBracketUnit();
+            T.endOobBracket();
+            // iscript로 걷던 유닛은 그 1기만 엔진 물리 이동으로 바꾼다
+            if (u != 0 && S.getReqSpeed() > 0) {
+                T.enableFlingyPhysics(u, S.getReqSpeed(), S.getReqAccel(), S.getReqTurn());
+            }
+            S.onBracketDone();
+        }
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

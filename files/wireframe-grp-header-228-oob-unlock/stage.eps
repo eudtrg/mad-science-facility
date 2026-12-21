@@ -1,0 +1,530 @@
+// wireframe-grp-header-228-oob-unlock: 6구역 무대, 셔틀 적재, 키 입력, 로컬 선택 판독, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const LOCAL_SEL  = 0x6284B8; // 로컬 선택 배열 12칸 (창마다 다름)
+const RNG_SEED   = 0x51CA14; // 공유 난수 시드 (동기 관측 전용)
+const UNIT_FLAGS  = 0x664080; // units.dat[22] 특수 능력 플래그, 4B x 228 (무대 준비용)
+const UNIT_FLINGY = 0x6644F8; // units.dat[0] 플링이 번호, 1B x 228
+const FLINGY_SPR  = 0x6CA318; // flingy.dat[0] 스프라이트 번호, 2B x 209
+const SPR_IMG     = 0x666160; // sprites.dat[0] 주 이미지 번호, 2B x 517
+const IMG_FULL    = 0x66D4D8; // images.dat[3] 전체 스크립트 사용, 1B x 999
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (stage.eps 시연 전용, tech.eps 금지)
+const KEY_J = 0x4A;
+const KEY_K = 0x4B;
+const KEY_L = 0x4C;
+const KEY_STRESS = 0x7B; // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+
+const UID_MARINE   = 0;
+const UID_GHOST    = 1;
+const UID_SHUTTLE  = 69;
+const UID_HATCHERY = 131;
+const UID_NEXUS    = 154;
+const UID_PYLON    = 156;
+const UID_GATEWAY  = 160;
+const UID_CRYSTAL  = 219;
+
+// 구역 카메라 중심. P1 x = 512, P2 x = 1536 / 1막 y = 448, 2막 y = 1024, 3막 y = 1600
+// screen_x = world_x - (CAM_X - 320), screen_y = world_y - (CAM_Y - 191)
+const CAM_X_P1   = 512;
+const CAM_X_P2   = 1536;
+const CAM_Y_ACT1 = 448;
+const CAM_Y_ACT2 = 1024;
+const CAM_Y_ACT3 = 1600;
+
+const LOAD_DEADLINE   = 480; // 적재 재시도 마감 프레임
+const STRESS_SWITCHES = 20;  // 테마 10회 왕복
+
+var t = 0;
+
+// 동기: 무대 유닛과 셔틀 적재 (모든 창이 같은 값)
+const pinned = EUDArray(48);
+var pinnedCount = 0;
+const shuttles = EUDArray(2);     // [플레이어]
+const passengers = EUDArray(8);   // [플레이어 * 4 + 순번], 탑승 완료한 개체
+const loadIndex = EUDArray(2);    // 다음에 태울 순번 0..4
+const loadCurrent = EUDArray(2);  // 탑승 대기 중인 개체
+var syncP1LoadedCount = 0;
+var syncP1SpaceUsed = 0;
+var syncP2LoadedCount = 0;
+var syncP2SpaceUsed = 0;
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+
+// 로컬 전용 (창마다 다른 값, 동기 분기에 쓰지 않음)
+var locAct = 1;
+var locTheme = 0;
+var locThemePending = 0;
+var locThemeChanges = 0;
+var locSelCount = 0;
+var locSelHighCount = 0;
+var locSelEvacCount = 0;
+var locSelIsShuttle = 0;
+var locMaxSel12 = 0;
+var locUnlocked = 0;
+var locEvacMask = 0;
+var locEvacSumOk = 0;
+var locStressSwitches = 0;
+var locStressProbeFail = 0;
+var locStressFail = 0;
+var locStressPassed = 0;
+
+// 1인 체험 키 눌림 에지 감지 (eps_kit key_edge)
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function localPlayer() {
+    return dwread_epd(EPD(T.LOCAL_PLAYER_ID)) & 0xFF;
+}
+
+function myCamX() {
+    if (localPlayer() == 1) return CAM_X_P2;
+    return CAM_X_P1;
+}
+
+function lookAtAct(act) {
+    var y = CAM_Y_ACT1;
+    if (act == 2) {
+        y = CAM_Y_ACT2;
+    } else if (act == 3) {
+        y = CAM_Y_ACT3;
+    }
+    lookAt($L("Location 1"), myCamX(), y);
+}
+
+// 유닛 생성 전에 동기 1회. 건물, 공중 판정을 꺼야 끌어 선택과 수송선 탑승이 된다.
+function clearUnitFlags(uid, mask) {
+    const addr = UNIT_FLAGS + uid * 4;
+    dwwrite(addr, dwread(addr) & (0xFFFFFFFF - mask));
+}
+
+// 오더와 보조 오더를 Nothing(23)으로, 완성 + 무적, 이동 가능 비트 해제
+function pinUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4D, 23);
+    bwrite(u + 0xA6, 23);
+    dwwrite(u + 0xDC, (dwread(u + 0xDC) | 0x04000001) & 0xFFFDFFFF);
+    if (pinnedCount < 48) {
+        pinned[pinnedCount] = u;
+        pinnedCount += 1;
+    }
+}
+
+function keepPinned() {
+    for (var i = 0 ; i < pinnedCount ; i++) {
+        const u = pinned[i];
+        if (bread(u + 0x4D) != 23) {
+            if (isAlive(u) == 1) {
+                bwrite(u + 0x4D, 23);
+                bwrite(u + 0xA6, 23);
+            }
+        }
+    }
+}
+
+function placeRevealer(x, y) {
+    boxLoc($L("Location 1"), x, y, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    CreateUnit(1, "Map Revealer", $L("Location 1"), P2);
+}
+
+// 1막: 4열 x 3행 12기 (screen_x = 125, 255, 385, 515 / screen_y = 71, 166, 236, HUD 3줄 위로 분리)
+function spawnAct1(p) {
+    const cx = CAM_X_P1 + p * 1024;
+    pinUnit(spawnPtr(UID_HATCHERY, p, cx - 195, CAM_Y_ACT1 - 120));
+    pinUnit(spawnPtr(UID_HATCHERY, p, cx - 65, CAM_Y_ACT1 - 120));
+    pinUnit(spawnPtr(UID_GATEWAY, p, cx + 65, CAM_Y_ACT1 - 120));
+    pinUnit(spawnPtr(UID_GATEWAY, p, cx + 195, CAM_Y_ACT1 - 120));
+    for (var i = 0 ; i < 4 ; i++) {
+        const x = cx - 195 + i * 130;
+        pinUnit(spawnPtr(UID_PYLON, p, x, CAM_Y_ACT1 - 25));
+        pinUnit(spawnPtr(UID_CRYSTAL, p, x, CAM_Y_ACT1 + 45));
+    }
+}
+
+// 3막: 한 줄 6기 (screen_x = 120, 200, 280, 360, 440, 520 / screen_y = 191)
+function spawnAct3(p) {
+    const cx = CAM_X_P1 + p * 1024;
+    pinUnit(spawnPtr(UID_MARINE, p, cx - 200, CAM_Y_ACT3));
+    pinUnit(spawnPtr(UID_MARINE, p, cx - 120, CAM_Y_ACT3));
+    pinUnit(spawnPtr(UID_GHOST, p, cx - 40, CAM_Y_ACT3));
+    pinUnit(spawnPtr(UID_GHOST, p, cx + 40, CAM_Y_ACT3));
+    pinUnit(spawnPtr(UID_PYLON, p, cx + 120, CAM_Y_ACT3));
+    pinUnit(spawnPtr(UID_CRYSTAL, p, cx + 200, CAM_Y_ACT3));
+}
+
+// 2막: 화면 중앙 셔틀 1기. 탑승 4기는 stepLoading이 한 기씩 같은 자리에 만들어 태운다.
+function spawnShuttle(p) {
+    const s = spawnPtr(UID_SHUTTLE, p, CAM_X_P1 + p * 1024, CAM_Y_ACT2);
+    shuttles[p] = s;
+    pinUnit(s);
+}
+
+function passengerUid(k) {
+    if (k == 0) return UID_NEXUS;
+    if (k == 1) return UID_GATEWAY;
+    if (k == 2) return UID_PYLON;
+    return UID_CRYSTAL;
+}
+
+function orderEnterShuttle(u, shuttle) {
+    dwwrite(u + 0x5C, shuttle);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 92);
+}
+
+// 건물 이미지의 Walking 미선언 고인돌을 막으려고 0틱 브래킷으로 전체 스크립트를 끄고 생성한다.
+function spawnBoardingPtr(uid, owner, x, y) {
+    const fl = bread(UNIT_FLINGY + uid);
+    const sp = wread(FLINGY_SPR + fl * 2);
+    const im = wread(SPR_IMG + sp * 2);
+    const oldFull = bread(IMG_FULL + im);
+    bwrite(IMG_FULL + im, 0);
+    const u = spawnPtr(uid, owner, x, y);
+    bwrite(IMG_FULL + im, oldFull);
+    return u;
+}
+
+// 동기. 앞 개체가 타서 자리가 비면 다음 개체를 셔틀과 같은 좌표에 만들어 EnterTransport(92)를 준다.
+function stepLoading(p) {
+    const k = loadIndex[p];
+    if (k >= 4) return;
+    const shuttle = shuttles[p];
+    if (isAlive(shuttle) == 0) return;
+    const u = loadCurrent[p];
+    if (u == 0) {
+        const nu = spawnBoardingPtr(passengerUid(k), p, CAM_X_P1 + p * 1024, CAM_Y_ACT2);
+        if (nu == 0) return;
+        dwwrite(nu + 0xDC, (dwread(nu + 0xDC) | 0x04000001) & 0xFFFDFFFF);
+        orderEnterShuttle(nu, shuttle);
+        loadCurrent[p] = nu;
+        return;
+    }
+    if (dwread(u + 0x80) == shuttle) {
+        passengers[p * 4 + k] = u;
+        loadIndex[p] = k + 1;
+        loadCurrent[p] = 0;
+        return;
+    }
+    if (bread(u + 0x4D) != 92) orderEnterShuttle(u, shuttle);
+}
+
+function loadedCountOf(p) {
+    const shuttle = shuttles[p];
+    var cnt = 0;
+    for (var k = 0 ; k < 4 ; k++) {
+        const u = passengers[p * 4 + k];
+        if (u != 0) {
+            if (dwread(u + 0x80) == shuttle) cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+function loadedSpaceOf(p) {
+    const shuttle = shuttles[p];
+    var space = 0;
+    for (var k = 0 ; k < 4 ; k++) {
+        const u = passengers[p * 4 + k];
+        if (u != 0) {
+            if (dwread(u + 0x80) == shuttle) space += bread(T.SPACE_REQUIRED + wread(u + 0x64));
+        }
+    }
+    return space;
+}
+
+function latchSyncRng() {
+    const seed = dwread(RNG_SEED);
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed >> 16) & 0xFFFF;
+}
+
+// 로컬: 선택 배열 12칸 판독
+function readSelection() {
+    var cnt = 0;
+    var high = 0;
+    var evac = 0;
+    for (var i = 0 ; i < 12 ; i++) {
+        const u = dwread(LOCAL_SEL + i * 4);
+        if (u != 0) {
+            cnt += 1;
+            const uid = wread(u + 0x64);
+            if (uid >= UID_HATCHERY) high += 1;
+            if (uid <= UID_GHOST) evac += 1;
+        }
+    }
+    locSelCount = cnt;
+    locSelHighCount = high;
+    locSelEvacCount = evac;
+    if (cnt == 12 && high == 12) locMaxSel12 = 1;
+
+    locSelIsShuttle = 0;
+    const me = localPlayer();
+    if (me <= 1) {
+        const s0 = dwread(LOCAL_SEL);
+        if (s0 != 0 && s0 == shuttles[me]) locSelIsShuttle = 1;
+    }
+}
+
+// 로컬: 무결성 검사 결과를 64프레임마다, 테마를 다시 쓸 때마다 갱신 (버퍼 전수 읽기라 매 프레임 하지 않는다)
+function refreshIntegrity() {
+    locUnlocked = T.isWireframeUnlocked();
+    locEvacMask = T.verifyEvacuatedBlocks();
+    locEvacSumOk = T.verifyEvacuatedChecksum();
+}
+
+// 로컬: [J] 1막, [K] 2막, [L] 3막 이동, 3막에서 한 번 더 누르면 이 창만 테마 전환 예약
+function pollKeys() {
+    if (keyPressed(0, KEY_J) == 1) {
+        locAct = 1;
+        lookAtAct(1);
+    }
+    if (keyPressed(1, KEY_K) == 1) {
+        locAct = 2;
+        lookAtAct(2);
+    }
+    if (keyPressed(2, KEY_L) == 1) {
+        if (locAct != 3) {
+            locAct = 3;
+            lookAtAct(3);
+        } else {
+            locTheme = 1 - locTheme;
+            locThemePending = 1;
+        }
+    }
+}
+
+// 로컬: Deaths P8 219 == 1일 때만 테마 10회 왕복 후 무결성 전수 확인 (공개 재생 미실행)
+function tickStress() {
+    if (Deaths(P8, Exactly, 0, 219)) return;
+    if (locStressPassed == 1 || locStressFail == 1) return;
+    if (locThemePending == 1) return;
+    if (locStressSwitches < STRESS_SWITCHES) {
+        locTheme = 1 - locTheme;
+        locThemePending = 1;
+        locStressSwitches += 1;
+        return;
+    }
+    var ok = 1;
+    if (T.isWireframeUnlocked() != 1) ok = 0;
+    if (T.verifyEvacuatedBlocks() != 63) ok = 0;
+    if (T.verifyEvacuatedChecksum() != 1) ok = 0;
+    if (T.verifyAllHighEntries() != 1) ok = 0;
+    if (locStressProbeFail != 0) ok = 0;
+    if (ok == 1) {
+        locStressPassed = 1;
+    } else {
+        locStressFail = 1;
+    }
+}
+
+// 스트레스 중 매 전환마다 대표 슬롯이 고른 테마의 원본 엔트리와 같은지 확인
+function probeThemeSlots() {
+    const gw = dwread(T.GRPWIRE_PTR);
+    const tw = dwread(T.TRANWIRE_PTR);
+    if (T.entriesEqual(gw, UID_HATCHERY, T.grpWireSource(UID_HATCHERY, locTheme)) != 1) locStressProbeFail += 1;
+    if (T.entriesEqual(tw, UID_NEXUS, T.tranWireSource(UID_NEXUS, locTheme)) != 1) locStressProbeFail += 1;
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    // P1과 P2 상호 동맹 및 시야 공유
+    const cp0 = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp0);
+
+    // 무대 유닛 생성 전 동기 1회: 건물(1), 공중(4) 해제, 관문은 사이오닉 필요(0x80000), 크리스탈은 단일 개체(0x800)도 해제
+    clearUnitFlags(UID_HATCHERY, 0x00000005);
+    clearUnitFlags(UID_NEXUS, 0x00000005);
+    clearUnitFlags(UID_PYLON, 0x00000005);
+    clearUnitFlags(UID_GATEWAY, 0x00080005);
+    clearUnitFlags(UID_CRYSTAL, 0x00000805);
+
+    // 6구역 시야. 2막은 셔틀 아래 탑승 자리를 비우려고 좌우에 둔다
+    placeRevealer(CAM_X_P1, CAM_Y_ACT1);
+    placeRevealer(CAM_X_P2, CAM_Y_ACT1);
+    placeRevealer(CAM_X_P1 - 200, CAM_Y_ACT2);
+    placeRevealer(CAM_X_P1 + 200, CAM_Y_ACT2);
+    placeRevealer(CAM_X_P2 - 200, CAM_Y_ACT2);
+    placeRevealer(CAM_X_P2 + 200, CAM_Y_ACT2);
+    placeRevealer(CAM_X_P1, CAM_Y_ACT3);
+    placeRevealer(CAM_X_P2, CAM_Y_ACT3);
+
+    spawnAct1(0);
+    spawnAct1(1);
+    spawnAct3(0);
+    spawnAct3(1);
+    spawnShuttle(0);
+    spawnShuttle(1);
+
+    lookAtAct(1);
+}
+
+function nextTick() {
+    t += 1;
+    tickKeyFlash();
+    pollKeys();
+    pollStressKey();
+    return t;
+}
+
+function updateStage() {
+    // 동기 부분: 모든 창이 같은 값으로 진행
+    keepPinned();
+    if (t <= LOAD_DEADLINE) {
+        stepLoading(0);
+        stepLoading(1);
+    }
+    syncP1LoadedCount = loadedCountOf(0);
+    syncP1SpaceUsed = loadedSpaceOf(0);
+    syncP2LoadedCount = loadedCountOf(1);
+    syncP2SpaceUsed = loadedSpaceOf(1);
+    if (t == 1 || (t & 15) == 0) latchSyncRng();
+
+    // 로컬 부분: loc* 변수만 바꾼다
+    readSelection();
+    if (t == 1 || (t & 63) == 0) refreshIntegrity();
+    tickStress();
+}
+
+function hasThemeRequest() {
+    return locThemePending;
+}
+
+function getLocalTheme() {
+    return locTheme;
+}
+
+function onThemeCommitted(ok) {
+    locThemePending = 0;
+    if (ok == 1) locThemeChanges += 1;
+    if (Deaths(P8, AtLeast, 1, 219)) probeThemeSlots();
+    refreshIntegrity();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                       200);
+    SetDeaths(P8, SetTo, T.isWireframeUnlocked(), 201);
+    SetDeaths(P8, SetTo, locEvacMask,             202);
+    SetDeaths(P8, SetTo, locEvacSumOk,            203);
+    SetDeaths(P8, SetTo, locAct,                  204);
+    SetDeaths(P8, SetTo, locTheme,                205);
+    SetDeaths(P8, SetTo, locThemeChanges,         206);
+    SetDeaths(P8, SetTo, locSelCount,             207);
+    SetDeaths(P8, SetTo, locSelHighCount,         208);
+    SetDeaths(P8, SetTo, locSelEvacCount,         209);
+    SetDeaths(P8, SetTo, locSelIsShuttle,         210);
+    SetDeaths(P8, SetTo, syncP1LoadedCount,       211);
+    SetDeaths(P8, SetTo, syncP1SpaceUsed,         212);
+    SetDeaths(P8, SetTo, syncP2LoadedCount,       213);
+    SetDeaths(P8, SetTo, syncP2SpaceUsed,         214);
+    SetDeaths(P8, SetTo, locMaxSel12,             215);
+    SetDeaths(P8, SetTo, syncRngLo16,             216);
+    SetDeaths(P8, SetTo, syncRngHi16,             217);
+    SetDeaths(P8, SetTo, locStressPassed,         218);
+    SetDeaths(P8, SetTo, localPlayer(),           220);
+}
+
+// 세 줄 모두 양 창이 매 프레임 printAt을 한 번씩 부른다 (분기마다 호출 수 동일)
+function drawTitleLine() {
+    if (locAct == 1) {
+        printAt(8, "\x03Multi-Select  \x04Hatchery, Gateway, Pylon, Khaydarin Crystal x12");
+    } else if (locAct == 2) {
+        printAt(8, "\x03Transport  \x04Nexus 4, Gateway 2, Pylon 1, Crystal 1 in one Shuttle");
+    } else {
+        printAt(8, "\x03Mixed  \x04Marine, Ghost on moved blocks with Pylon, Crystal");
+    }
+}
+
+function drawStateLine() {
+    if (locUnlocked == 0) {
+        printAt(9, "\x04Wireframe Frames \x07Original  \x04Selected \x07{}", locSelCount);
+    } else if (locTheme == 0) {
+        printAt(9, "\x04Wireframe Frames \x07228  \x04High ID Theme \x07A Terran  \x04Selected \x07{}", locSelCount);
+    } else {
+        printAt(9, "\x04Wireframe Frames \x07228  \x04High ID Theme \x07B Protoss, Zerg  \x04Selected \x07{}", locSelCount);
+    }
+}
+
+function drawKeyLine() {
+    if (locAct == 1) {
+        printAt(10, "\x07[J] Multi-Select  \x04[K] Transport  [L] Mixed  [F5] SD, HD");
+    } else if (locAct == 2) {
+        printAt(10, "\x04[J] Multi-Select  \x07[K] Transport  \x04[L] Mixed  [F5] SD, HD");
+    } else {
+        printAt(10, "\x04[J] Multi-Select  [K] Transport  \x07[L] Swap Theme  \x04[F5] SD, HD");
+    }
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    drawTitleLine();
+    drawStateLine();
+    drawKeyLine();
+    setcurpl(cp);
+    observe();
+}

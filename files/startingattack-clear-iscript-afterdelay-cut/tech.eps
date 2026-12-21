@@ -1,0 +1,119 @@
+// startingattack-clear-iscript-afterdelay-cut: Pure core technique module
+// Per-unit 4-field clear (zero global DAT writes) + mandatory nobrkcode unstick
+// Enables 1f Marine / 2f Valkyrie rapid fire and Dragoon/Zealot pre-delay sync
+
+const CUNIT_BASE           = 0x59CCA8;
+const CUNIT_END            = 0x6283E8;
+const MOV_START_ATK        = 0x08;       // CUnit+0x20 bit 3: StartingAttack
+const MASK_CLEAR_START_ATK = 0xF7;       // ~0x08
+const ST_NOBRKCODE         = 0x00002000; // CUnit+0xDC bit 13: nobrkcode order lock
+const MASK_CLEAR_NOBRK     = 0xFFFFDFFF; // ~0x2000
+const UID_VALKYRIE         = 58;
+const MAX_SLOTS            = 16;
+
+const phaseCnt = EUDArray(MAX_SLOTS);
+
+// 4-way CUnit bounds and liveness guard
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Query whether StartingAttack (CUnit+0x20 bit 3) is currently active
+function isStartingAttack(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((bread(u + 0x20) & MOV_START_ATK) != 0) ? 1 : 0;
+}
+
+// Query whether nobrkcode (CUnit+0xDC bit 13) is currently latching user orders
+function isNoBrkLocked(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return ((dwread(u + 0xDC) & ST_NOBRKCODE) != 0) ? 1 : 0;
+}
+
+// Enforce safe minimum cut period by unit type (Valkyrie >= 2f bullet-pool guard)
+function safePeriodForType(uid, period) {
+    var p = period;
+    if (p < 1) p = 1;
+    if (uid == UID_VALKYRIE && p < 2) p = 2;
+    return p;
+}
+
+// Resolve safe minimum cut period for a live CUnit pointer
+function safePeriodFor(u, period) {
+    if (isUnitAlive(u) == 0) return safePeriodForType(0, period);
+    var uid = wread(u + 0x64);
+    return safePeriodForType(uid, period);
+}
+
+// Canonical safe 4-field cut: clears StartingAttack, ground/air cooldown,
+// order timer throttle, and nobrkcode (prevents permanent move-cancel lock)
+function cutAfterdelay(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    var mv = bread(u + 0x20);
+    var fl = dwread(u + 0xDC);
+    bwrite(u + 0x20, mv & MASK_CLEAR_START_ATK);
+    bwrite(u + 0x55, 0);
+    bwrite(u + 0x56, 0);
+    bwrite(u + 0x85, 0);
+    dwwrite(u + 0xDC, fl & MASK_CLEAR_NOBRK);
+    return 1;
+}
+
+// Act 1 comparison only: omits CUnit+0xDC nobrkcode clear
+// Leaves user Move/Stop/Hold orders permanently locked while rapid firing
+function cutAfterdelayNoUnstick(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    var mv = bread(u + 0x20);
+    bwrite(u + 0x20, mv & MASK_CLEAR_START_ATK);
+    bwrite(u + 0x55, 0);
+    bwrite(u + 0x56, 0);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+// Phase-locked periodic cut synchronized to StartingAttack / active cooldown
+// period=1: Marine 1f rapid fire / Dragoon 0-dmg fake swing lock
+// period=2: Valkyrie 2f safe rockets / Dragoon 2f rapid / Zealot 0-dmg fake lock
+// period=3: Zealot 3f rapid 1st-strike melee
+function cutAfterdelayPeriodic(u, period, slot) {
+    if (isUnitAlive(u) == 0 || slot >= MAX_SLOTS) return 0;
+    var p = safePeriodFor(u, period);
+    var mv = bread(u + 0x20);
+    var gCd = bread(u + 0x55);
+    var aCd = bread(u + 0x56);
+    if ((mv & MOV_START_ATK) == 0 && gCd == 0 && aCd == 0) {
+        phaseCnt[slot] = 0;
+        return 0;
+    }
+    var nextPhase = phaseCnt[slot] + 1;
+    if (nextPhase >= p) {
+        phaseCnt[slot] = 0;
+        return cutAfterdelay(u);
+    }
+    phaseCnt[slot] = nextPhase;
+    return 0;
+}
+
+// Clear a single periodic tracking slot
+function resetPhase(slot) {
+    if (slot < MAX_SLOTS) phaseCnt[slot] = 0;
+}
+
+// Clear all periodic tracking slots
+function resetAllPhases() {
+    for (var i = 0; i < MAX_SLOTS; i++) {
+        phaseCnt[i] = 0;
+    }
+}
+
+// Clean release: clears nobrkcode latch and phase slot so remaining iscript
+// finishes naturally within 6 ticks and restores vanilla cadence safely
+function releaseUnit(u, slot) {
+    if (slot < MAX_SLOTS) phaseCnt[slot] = 0;
+    if (isUnitAlive(u) == 0) return 0;
+    var fl = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, fl & MASK_CLEAR_NOBRK);
+    return 1;
+}

@@ -1,0 +1,553 @@
+// turn-weight-packet-recalc 무대 배치, 러너 트랙, 비콘 패드 판정, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const L_CAM = 1;
+const L_WORK = 2;
+const L_DST = 3;
+
+const LOC_TABLE = 0x58DC60;
+const NEXT_UNIT = 0x628438;
+const PLAYER_TYPE = 0x57EEE8;     // 플레이어 정보표 type 바이트 (36B 간격, 2 = 사람)
+const RNG_SEED = 0x51CA14;        // 공유 난수 시드 (동기)
+const VK_ARRAY = 0x596A18;        // 로컬 가상 키 배열 (solo F12 전용, 2창에서는 읽지 않음)
+const VK_F12 = 0x7B;
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x59CCA8 + 1700 * 336;
+const CUNIT_STRIDE = 336;
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const MARINE = 0;
+const VULTURE = 2;
+const REVEALER = 101;
+const ZERG_BEACON = 194;
+const TERRAN_BEACON = 195;
+const PROTOSS_BEACON = 196;
+
+const INVINCIBLE = 0x04000000;
+const ORDER_STOP = 1;             // 엔진 Stop 오더가 이동과 표적을 함께 정리한다
+const ORDER_MOVE = 6;
+const ORDER_ATTACK_MOVE = 14;
+const ORDER_FOLLOW = 49;          // 중립 비콘 우클릭 시 엔진이 주는 Follow 오더
+
+const RUNNER_NEAR = 24;
+const RUNNER_HOLD = 4;            // 오더 발행 뒤 다시 판정하기까지 쉬는 프레임
+const SEQ_GAP = 180;
+
+// 러너 2기 (0 = P1 외곽 트랙, 1 = P2 내곽 트랙), 트랙마다 시계방향 웨이포인트 4개
+const runner = EUDArray(2);
+const runnerWp = EUDArray(2);
+const runnerHold = EUDArray(2);
+const wpX = EUDArray(8);
+const wpY = EUDArray(8);
+
+// 비콘 패드 3기 (1 = Normal 42ms, 2 = Turbo 10ms, 3 = Slow 120ms)
+const padUnit = EUDArray(3);
+
+// 동기 무대 상태 (모든 창이 같은 값)
+var t = 0;
+var isWin2 = 0;
+var ctrlUnit = 0;
+var activeMode = 0;
+var lastPad = 0;
+var padSwitchCount = 0;
+var padVisitedMask = 0;
+var seqStep = 0;
+var seqLastT = 0;
+var pendingModeReq = 0;
+var syncRngLo16 = 0;
+var syncRngHi16 = 0;
+var syncStateHash = 0;
+
+// 스트레스 (solo F12 또는 2창 숨김 패드 시퀀스, 고정 프레임 카운터로만 진행)
+var stressMode = 0;
+var stressArmTicks = 0;           // 숨김 시퀀스 완성 뒤 스트레스 진입까지 남은 프레임 (동기)
+var stressPhase = 0;
+var stressPhaseTicks = 0;
+var stressDone = 0;
+
+// 관측 전용 (창마다 다를 수 있음, 동기 분기 금지)
+var guardMask = 0;
+var locInitW6 = 0;
+var locLastUsed = 0;
+var locStressSendCount = 0;
+var locPhase1W6 = 0;
+var locPhase2W6 = 0;
+var locPhase3W6 = 0;
+var locPhase4W6 = 0;
+var locPhase4TR = 0;
+var locPhase5W6 = 0;
+var keyPrevF12 = 0;
+
+// --- 공용 유틸 ---
+
+function rectLoc(loc, l, tp, r, b) {
+    const a = LOC_TABLE + (loc - 1) * 20;
+    dwwrite(a, l);
+    dwwrite(a + 4, tp);
+    dwwrite(a + 8, r);
+    dwwrite(a + 12, b);
+}
+
+function boxLoc(loc, x, y, r) {
+    rectLoc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(x, y) {
+    boxLoc(L_CAM, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(L_CAM);
+    setcurpl(cp);
+}
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    var before = dwread(NEXT_UNIT);
+    boxLoc(L_WORK, x, y, 8);
+    CreateUnit(1, uid, L_WORK, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function setInvincible(u) {
+    if (isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | INVINCIBLE);
+}
+
+// P1로 만든 비콘 1기만 중립(P12)으로 넘긴다. 3x2 비콘은 가로 타일 정렬로 중심이 16px 밀릴 수 있어 48px 상자로 잡는다(패드 간격 160px).
+function spawnPad(uid, x, y) {
+    var u = spawnPtr(uid, P1, x, y);
+    if (u == 0) return 0;
+    boxLoc(L_WORK, x, y, 48);
+    GiveUnits(1, uid, P1, L_WORK, P12);
+    setInvincible(u);
+    return u;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function setWaypoint(k, x, y) {
+    wpX[k] = x;
+    wpY[k] = y;
+}
+
+function latchSyncRng() {
+    var seed = dwread(RNG_SEED);
+    syncRngLo16 = seed & 0xFFFF;
+    syncRngHi16 = (seed >> 16) & 0xFFFF;
+}
+
+function foldHash(h, v) {
+    return (h * 31 + v) & 0xFFFF;
+}
+
+// 동기 값만 접는다. 턴 가중치와 턴 레이트 칸은 리플레이에서 달라지므로 넣지 않는다.
+function computeSyncStateHash() {
+    var h = 13;
+    h = foldHash(h, T.readFastestFrameMs());
+    var u0 = runner[0];
+    var u1 = runner[1];
+    if (isAliveUnit(u0) == 1) {
+        h = foldHash(h, wread(u0 + 0x28));
+        h = foldHash(h, wread(u0 + 0x2A));
+    }
+    if (isAliveUnit(u1) == 1) {
+        h = foldHash(h, wread(u1 + 0x28));
+        h = foldHash(h, wread(u1 + 0x2A));
+    }
+    if (isAliveUnit(ctrlUnit) == 1) {
+        h = foldHash(h, wread(ctrlUnit + 0x28));
+        h = foldHash(h, wread(ctrlUnit + 0x2A));
+    }
+    h = foldHash(h, activeMode);
+    h = foldHash(h, padSwitchCount);
+    if (h == 0) h = 1;
+    return h;
+}
+
+// --- 러너 트랙 (표준 Move 오더, 동기) ---
+
+function issueRunnerMove(r) {
+    var u = runner[r];
+    var k = r * 4 + runnerWp[r];
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    boxLoc(L_WORK, ux, uy, 24);
+    boxLoc(L_DST, wpX[k], wpY[k], 4);
+    if (r == 0) {
+        Order(VULTURE, P1, L_WORK, Move, L_DST);
+    } else {
+        Order(VULTURE, P2, L_WORK, Move, L_DST);
+    }
+    runnerHold[r] = RUNNER_HOLD;
+}
+
+// 목표 웨이포인트 24px 안에 들어왔거나 Move 오더가 끝났으면 다음 웨이포인트로 보낸다.
+function driveRunner(r) {
+    var u = runner[r];
+    if (isAliveUnit(u) == 0) return;
+    var hold = runnerHold[r];
+    if (hold != 0) {
+        runnerHold[r] = hold - 1;
+        return;
+    }
+    var k = r * 4 + runnerWp[r];
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+    var near = 0;
+    if (absDiff(ux, wpX[k]) <= RUNNER_NEAR && absDiff(uy, wpY[k]) <= RUNNER_NEAR) near = 1;
+    if (near == 1 || bread(u + 0x4D) != ORDER_MOVE) {
+        runnerWp[r] = (runnerWp[r] + 1) & 3;
+        issueRunnerMove(r);
+    }
+}
+
+// --- 스트레스 ---
+
+function enterStress() {
+    if (stressMode != 0) return;
+    stressMode = 1;
+    stressPhase = 0;
+    stressPhaseTicks = 0;
+    stressDone = 0;
+    pendingModeReq = 0;
+    locStressSendCount = 0;
+    guardMask = 0;
+
+    // Phase 0: 범위 밖 호출은 모두 0을 돌려주고 프레임 주기와 송신 버퍼 길이를 그대로 둬야 한다.
+    var curL6 = T.readFastestFrameMs();
+    var usedBefore = dwread(T.NET_SEND_USED);
+    if (T.setFastestFrameMs(0) == 0 && T.readFastestFrameMs() == curL6) guardMask |= 1;
+    if (T.applySpeedAndRecalc(0, 12, P1) == 0 && T.readFastestFrameMs() == curL6) guardMask |= 2;
+    if (T.sendTurnRatePacket(P1, 0) == 0 && dwread(T.NET_SEND_USED) == usedBefore) guardMask |= 4;
+    if (T.sendTurnRatePacket(P1, 25) == 0 && dwread(T.NET_SEND_USED) == usedBefore) guardMask |= 8;
+    if (T.applySpeedAndRecalc(10, 0, P1) == 0 && T.readFastestFrameMs() == curL6) guardMask |= 16;
+    if (T.applySpeedAndRecalc(10, 25, P1) == 0 && T.readFastestFrameMs() == curL6) guardMask |= 32;
+    if (T.sendTurnRatePacket(8, 12) == 0 && dwread(T.NET_SEND_USED) == usedBefore) guardMask |= 64;
+    if (T.setFastestFrameMs(127) == 0 && T.readFastestFrameMs() == curL6) guardMask |= 128;
+    if (T.applySpeedAndRecalc(127, 12, P1) == 0 && T.readFastestFrameMs() == curL6) guardMask |= 256;
+}
+
+// Phase 1(42ms, 턴 레이트 24)은 24프레임(약 1.0초)이다. 1000000 / (42 × 24) = 992라 턴 가중치는 하한 1000으로 클램프된다.
+// Phase 4는 진입 턴 가중치 4167(약 4프레임마다 1턴)에서 최악 3턴 지연보다 넉넉하게 둔다.
+function stressPhaseLength(phase) {
+    if (phase == 1) return 24;
+    if (phase == 4) return 40;
+    return 48;
+}
+
+// 단계 전환은 고정 프레임 수로만 한다. 턴 가중치와 턴 레이트 칸은 마지막 프레임에 관측 변수로만 옮긴다.
+function tickStress() {
+    if (stressDone != 0) return;
+    if (stressPhase == 0) {
+        stressPhase = 1;
+        stressPhaseTicks = 0;
+    }
+    var last = stressPhaseLength(stressPhase) - 1;
+
+    if (stressPhase == 1) {
+        // 42ms, 턴 레이트 24 (992 -> 1000 하한 클램프). 모든 단계가 초당 약 24프레임 이상이라 턴 레이트가 강등되지 않고, 매 단계 직전과 다른 턴 레이트를 보내 강등 판단을 새로 시작한다.
+        if (stressPhaseTicks == 0) {
+            locLastUsed = dwread(T.NET_SEND_USED);
+            T.setFastestFrameMs(42);
+            locStressSendCount += T.sendTurnRatePacket(P1, 24);
+            activeMode = 3;
+        } else if (stressPhaseTicks == last) {
+            locPhase1W6 = T.readFastestTurnWeight();
+        }
+    } else if (stressPhase == 2) {
+        if (stressPhaseTicks == 0) {
+            T.setFastestFrameMs(10);
+            locStressSendCount += T.sendTurnRatePacket(P1, 12);
+            activeMode = 2;
+        } else if (stressPhaseTicks == last) {
+            locPhase2W6 = T.readFastestTurnWeight();
+        }
+    } else if (stressPhase == 3) {
+        // 턴 레이트 24로 턴 가중치를 4167까지 낮춰 둔다. 42ms로 돌아가는 Phase 5에서도 턴 간격이 짧게 유지된다.
+        if (stressPhaseTicks == 0) {
+            T.setFastestFrameMs(10);
+            locStressSendCount += T.sendTurnRatePacket(P1, 24);
+            activeMode = 2;
+        } else if (stressPhaseTicks == last) {
+            locPhase3W6 = T.readFastestTurnWeight();
+        }
+    } else if (stressPhase == 4) {
+        // 비호스트 P2 송신: P2 창만 실제로 쓰고, 수신 결과는 모든 창에 들어와야 한다. 턴 레이트 20으로 Phase 3 값과 구분한다.
+        if (stressPhaseTicks == 0) {
+            T.setFastestFrameMs(10);
+            locStressSendCount += T.sendTurnRatePacket(P2, 20);
+            activeMode = 2;
+        } else if (stressPhaseTicks == last) {
+            locPhase4W6 = T.readFastestTurnWeight();
+            locPhase4TR = T.readTurnRate();
+        }
+    } else {
+        if (stressPhaseTicks == 0) {
+            T.setFastestFrameMs(42);
+            locStressSendCount += T.sendTurnRatePacket(P1, 12);
+            activeMode = 1;
+        } else if (stressPhaseTicks == last) {
+            locPhase5W6 = T.readFastestTurnWeight();
+            latchSyncRng();
+            syncStateHash = computeSyncStateHash();
+            stressDone = 1;
+            return;
+        }
+    }
+
+    stressPhaseTicks += 1;
+    if (stressPhaseTicks > last) {
+        stressPhase += 1;
+        stressPhaseTicks = 0;
+    }
+}
+
+// solo 전용. 2창에서는 이 함수를 부르지 않는다.
+function pollStressKey() {
+    if (bread(VK_ARRAY + VK_F12) != 0) {
+        if (keyPrevF12 == 0) {
+            keyPrevF12 = 1;
+            enterStress();
+        }
+        return;
+    }
+    keyPrevF12 = 0;
+}
+
+// --- 비콘 패드 판정 (마린 컨트롤러의 동기 칸만 읽음) ---
+
+function padFromX(x) {
+    if (x >= 800 && x <= 928) return 1;
+    if (x >= 960 && x <= 1088) return 2;
+    if (x >= 1120 && x <= 1248) return 3;
+    return 0;
+}
+
+function pollControllerPad() {
+    if (stressArmTicks != 0) return;
+    var u = ctrlUnit;
+    if (isAliveUnit(u) == 0) return;
+    var ord = bread(u + 0x4D);
+    var tx = wread(u + 0x58);
+    var ty = wread(u + 0x5A);
+    var tu = dwread(u + 0x5C);
+    var ux = wread(u + 0x28);
+    var uy = wread(u + 0x2A);
+
+    // 목표 유닛과 목표 좌표는 이동 계열 오더일 때만 본다. 오더가 끝난 뒤 남은 목표 칸은 현재 좌표로만 판정한다.
+    var hitPad = 0;
+    if (ord == ORDER_MOVE || ord == ORDER_ATTACK_MOVE || ord == ORDER_FOLLOW) {
+        if (tu != 0 && tu == padUnit[0]) hitPad = 1;
+        else if (tu != 0 && tu == padUnit[1]) hitPad = 2;
+        else if (tu != 0 && tu == padUnit[2]) hitPad = 3;
+        else if (ty >= 984 && ty <= 1064) hitPad = padFromX(tx);
+    } else if (uy >= 992 && uy <= 1056) hitPad = padFromX(ux);
+    if (hitPad == 0) return;
+
+    // 패드에 닿으면 같은 패드여도 마린을 제자리에 세워 중앙 자리를 지키고 패드 위를 덮지 않게 한다.
+    // 오더 상태(+0x4E)와 느린 오더 타이머(+0x85)를 0으로 비워, Stop 오더가 타이머를 기다리지 않고 다음 프레임에 즉시 정지한 뒤 대기 오더로 돌아오게 한다.
+    bwrite(u + 0x4D, ORDER_STOP);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    if (hitPad == lastPad) return;
+
+    lastPad = hitPad;
+    activeMode = hitPad;
+    padSwitchCount += 1;
+    if (hitPad == 1) padVisitedMask |= 1;
+    else if (hitPad == 2) padVisitedMask |= 2;
+    else padVisitedMask |= 4;
+
+    // 숨김 시퀀스: 수동 3패드(padSwitchCount <= 3) 이후 180프레임 간격 안에 Pad 2 -> 1 -> 2 -> 1
+    // 마지막 Pad 1도 평소처럼 42ms 명령을 보내고, 턴 가중치가 8333에서 1984로 자리 잡는 40프레임 뒤 모든 창이 같은 프레임에 스트레스에 들어간다.
+    if (padSwitchCount <= 3) {
+        seqStep = 0;
+    } else {
+        if (t - seqLastT > SEQ_GAP) seqStep = 0;
+        if (seqStep == 0 && hitPad == 2) {
+            seqStep = 1;
+        } else if (seqStep == 1 && hitPad == 1) {
+            seqStep = 2;
+        } else if (seqStep == 2 && hitPad == 2) {
+            seqStep = 3;
+        } else if (seqStep == 3 && hitPad == 1) {
+            seqStep = 0;
+            seqLastT = t;
+            pendingModeReq = 1;
+            stressArmTicks = 40;
+            return;
+        } else if (hitPad == 2) {
+            seqStep = 1;
+        } else {
+            seqStep = 0;
+        }
+    }
+    seqLastT = t;
+    pendingModeReq = hitPad;
+}
+
+// --- main.eps 호출 API ---
+
+function initStage() {
+    isWin2 = 0;
+    if (bread(PLAYER_TYPE + 36) == 2) isWin2 = 1;
+
+    // P1과 P2 상호 동맹 및 시야 공유
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(cp);
+
+    // 양 창 무대 전체 시야
+    spawnPtr(REVEALER, P1, 864, 880);
+    spawnPtr(REVEALER, P1, 1184, 880);
+    spawnPtr(REVEALER, P2, 864, 880);
+    spawnPtr(REVEALER, P2, 1184, 880);
+
+    // P1 외곽 트랙 (시계방향, 시작 (848, 800), 화면 y 32..152, 상단 자원바 아래)
+    setWaypoint(0, 848, 800);
+    setWaypoint(1, 1200, 800);
+    setWaypoint(2, 1200, 920);
+    setWaypoint(3, 848, 920);
+    // P2 내곽 트랙 (시계방향, 반대편 (1152, 880)에서 시작, 화면 y 72..112, 외곽과 상하 40px 간격)
+    setWaypoint(4, 896, 840);
+    setWaypoint(5, 1152, 840);
+    setWaypoint(6, 1152, 880);
+    setWaypoint(7, 896, 880);
+
+    runner[0] = spawnPtr(VULTURE, P1, 848, 800);
+    runner[1] = spawnPtr(VULTURE, P2, 1152, 880);
+    runnerWp[0] = 0;
+    runnerWp[1] = 2;
+    setInvincible(runner[0]);
+    setInvincible(runner[1]);
+
+    // 비콘 패드 3기를 마린보다 먼저 만든다 (화면 y = 256, x = 160, 320, 480, 세로 y 992..1056, 하단 HUD 두 줄과 겹치지 않음)
+    padUnit[0] = spawnPad(TERRAN_BEACON, 864, 1024);
+    padUnit[1] = spawnPad(PROTOSS_BEACON, 1024, 1024);
+    padUnit[2] = spawnPad(ZERG_BEACON, 1184, 1024);
+
+    // P1 마린 컨트롤러 (화면 (320, 192), 외곽 트랙 아래 40px, 비콘 상단 위 32px)
+    ctrlUnit = spawnPtr(MARINE, P1, 1024, 960);
+    setInvincible(ctrlUnit);
+
+    lookAt(CAM_X, CAM_Y);
+    latchSyncRng();
+    syncStateHash = computeSyncStateHash();
+}
+
+function stepFrame() {
+    t += 1;
+    driveRunner(0);
+    driveRunner(1);
+
+    if (t == 4) {
+        locInitW6 = T.readFastestTurnWeight();
+        locLastUsed = dwread(T.NET_SEND_USED);
+    }
+
+    if (stressMode == 0) {
+        if (stressArmTicks != 0) {
+            stressArmTicks -= 1;
+            if (stressArmTicks == 0) enterStress();
+        } else {
+            pollControllerPad();
+            if (isWin2 == 0 && stressMode == 0) pollStressKey();
+        }
+    } else {
+        tickStress();
+    }
+
+    if (t == 1 || (t & 31) == 0) {
+        latchSyncRng();
+        syncStateHash = computeSyncStateHash();
+    }
+}
+
+function pollModeCommand() {
+    if (stressMode != 0) {
+        pendingModeReq = 0;
+        return 0;
+    }
+    var req = pendingModeReq;
+    pendingModeReq = 0;
+    return req;
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, activeMode, 201);
+    SetDeaths(P8, SetTo, T.readFastestFrameMs(), 202);
+    SetDeaths(P8, SetTo, T.readFastestTurnWeight(), 203);
+    SetDeaths(P8, SetTo, T.readTurnRate(), 204);
+    SetDeaths(P8, SetTo, locInitW6, 205);
+    SetDeaths(P8, SetTo, padSwitchCount, 206);
+    SetDeaths(P8, SetTo, padVisitedMask, 207);
+    SetDeaths(P8, SetTo, guardMask, 208);
+    SetDeaths(P8, SetTo, locPhase1W6, 209);
+    SetDeaths(P8, SetTo, locPhase2W6, 210);
+    SetDeaths(P8, SetTo, locPhase3W6, 211);
+    SetDeaths(P8, SetTo, locPhase4W6, 212);
+    SetDeaths(P8, SetTo, locPhase4TR, 213);
+    SetDeaths(P8, SetTo, locPhase5W6, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, syncRngLo16, 216);
+    SetDeaths(P8, SetTo, syncRngHi16, 217);
+    SetDeaths(P8, SetTo, syncStateHash, 218);
+    SetDeaths(P8, SetTo, stressMode, 219);
+    SetDeaths(P8, SetTo, isWin2, 220);
+    SetDeaths(P8, SetTo, locStressSendCount, 221);
+    SetDeaths(P8, SetTo, locLastUsed, 222);
+    setcurpl(0);
+}
+
+// 모든 창이 매 프레임 같은 순서로 eprintf 1회, printAt 1회를 호출하고 관측을 남긴다.
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    var pno = getuserplayerid() + 1;
+    var curL6 = T.readFastestFrameMs();
+    var curW6 = T.readFastestTurnWeight();
+    var curTR = T.readTurnRate();
+
+    if (stressMode != 0) {
+        eprintf("\x03[P{}] \x04Mode: \x07Verify   \x04L[6]: \x07{}ms   \x04W[6]: \x07{}   \x04TR: \x07{}", pno, curL6, curW6, curTR);
+    } else if (activeMode == 2) {
+        eprintf("\x03[P{}] \x04Mode: \x07Turbo   \x04L[6]: \x07{}ms   \x04W[6]: \x07{}   \x04TR: \x07{}", pno, curL6, curW6, curTR);
+    } else if (activeMode == 3) {
+        eprintf("\x03[P{}] \x04Mode: \x07Slow   \x04L[6]: \x07{}ms   \x04W[6]: \x07{}   \x04TR: \x07{}", pno, curL6, curW6, curTR);
+    } else {
+        eprintf("\x03[P{}] \x04Mode: \x07Normal   \x04L[6]: \x07{}ms   \x04W[6]: \x07{}   \x04TR: \x07{}", pno, curL6, curW6, curTR);
+    }
+
+    if (activeMode == 2) {
+        printAt(10, "\x04Marine Right-Click Pad: [1] Normal 42ms   \x07[2] Turbo 10ms   \x04[3] Slow 120ms");
+    } else if (activeMode == 3) {
+        printAt(10, "\x04Marine Right-Click Pad: [1] Normal 42ms   [2] Turbo 10ms   \x07[3] Slow 120ms");
+    } else {
+        printAt(10, "\x04Marine Right-Click Pad: \x07[1] Normal 42ms   \x04[2] Turbo 10ms   [3] Slow 120ms");
+    }
+
+    setcurpl(cp);
+    observe();
+}

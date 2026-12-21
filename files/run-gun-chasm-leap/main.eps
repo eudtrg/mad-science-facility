@@ -1,0 +1,12 @@
+// run-gun-chasm-leap 진입점
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function afterTriggerExec() {
+    S.stepFrame();
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

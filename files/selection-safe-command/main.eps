@@ -1,0 +1,26 @@
+// 숨김 17번 부대칸 선택 무간섭 원격 명령 시연 진입점
+import tech as T;
+import stage as S;
+
+// 트리거 실행 전: 입력 받고 장면 진행
+function beforeTriggerExec() {
+    S.tickInit();
+    S.pollLocalControl();
+    const cmd = S.consumeSyncCommand();
+    if (cmd == 1) {
+        S.startSafeScene();
+    } else if (cmd == 2) {
+        S.startCompareScene();
+    } else if (cmd == 3) {
+        S.resetStage();
+    } else if (cmd == 4) {
+        S.enterStressMode();
+    }
+    S.stepScene();
+}
+
+// 트리거 실행 후: 화면 표시, 현재 플레이어 되돌림
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

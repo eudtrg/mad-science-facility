@@ -1,0 +1,957 @@
+// universal-squad-stimpack:
+// 무대 배치, 순차 3막 연출, 샌드박스, 체험 키 입력, 상단 HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const CUNIT_BASE    = 0x59CCA8;
+const CUNIT_END     = 0x6283E8;
+const NEXT_UNIT     = 0x628438;
+const ALLIANCE_BASE = 0x58D634; // u8[12][12] 플레이어 동맹 행렬
+const SHARED_VIS    = 0x57F1EC;
+const FOG_TICK      = 0x51CE98;
+const VK_ARRAY      = 0x596A18;
+const SYNC_RNG_ADDR = 0x51CA14;
+const PLAYER_TYPE   = 0x57EEE8; // Player+0x8 (stride 36: 2=사람)
+
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_BATTLECRUISER = 12;
+const UID_OVERLORD      = 42;
+const UID_ZEALOT        = 65;
+const UID_ARCHON        = 68;
+const UID_REAVER        = 83;
+const UID_REVEALER      = 101;
+const UID_DEPOT         = 109;
+const UID_PYLON         = 156;
+const UID_CANNON        = 162;
+
+const ST_DISABLED     = 0x00000400;
+const ST_CAN_MOVE     = 0x00020000;
+const ST_INVINCIBLE   = 0x04000000;
+const ST_HALLUCINATED = 0x40000000;
+
+const ORDER_HOLD = 107;
+
+const OVL_BASE_SPEED = 213;
+const OVL_STIM_SPEED = 853;
+const STIM_INIT_TICK = 37;
+
+// 64x64 Badlands 평지 카메라 기준 (CAM_X=1024, CAM_Y=918 -> screen_x = x-704, screen_y = y-727)
+// 모든 무대 유닛을 world_y = 896..1024 (screen_y = 169..297px) 안에 배치해 상하단 UI 비겹침 보장
+const CAM_X = 1024;
+const CAM_Y = 918;
+
+const _keyPrev = EUDArray(4);
+const a1Squad  = EUDArray(11);
+const a1StimOk = EUDArray(11);
+
+// ---- 전역 무대 상태 ----
+var t          = 0;
+var act        = 0; // 0 준비, 1..3 막, 4 샌드박스
+var actT       = 0;
+var replay     = 0;
+var isMulti    = 0;
+var syncRng    = 0;
+var reqTech    = 0; // 0 없음, 1 ModeA+TechON, 2 ModeA+TechOFF, 3 ModeB+TechOFF
+var inputReady = 0; // 1: Act1, 2: Act2A, 3: Act2B, 4: Act3A(OFF), 5: Act3B(ON)
+
+// ---- 막 1 상태 및 관측 (혼합 12기 부대, 환영 질럿 대표 장애물 포함) ----
+var a1Step        = 0;
+var a1WaitT       = 0;
+var a1Hallu       = 0;
+var a1Ovl0        = 0;
+var a1Ovl1        = 0;
+var a1Bc0         = 0;
+var a1Bc1         = 0;
+var a1Bc0PrevCd   = 0;
+var a1Bc1PrevCd   = 0;
+var a1TargetBc    = 0;
+var act1StimCount = 0;
+var act1OvlSpeed  = 0;
+var act1BcMinCd   = 0;
+
+// ---- 막 2 상태 및 관측 (포톤 캐논 2배 연사 + 실드 100% + HP 10 하한 차단) ----
+var a2Step            = 0;
+var a2WaitT           = 0;
+var a2Pylon           = 0;
+var a2CtrlCan         = 0;
+var a2ExpCan          = 0;
+var a2Target0         = 0;
+var a2Target1         = 0;
+var a2CtrlPrevCd      = 0;
+var a2ExpPrevCd       = 0;
+var a2CtrlPeakCd      = 0;
+var a2ExpPeakCd       = 0;
+var a2CtrlShots       = 0;
+var a2ExpShots        = 0;
+var a2ExpHpDisp       = 100;
+var a2ExpShDisp       = 100;
+var act2CannonRapidOk = 0;
+var act2CannonFloorOk = 0;
+
+// ---- 막 3 상태 및 관측 (Tech 0 ON/OFF 연동 + 296f 자연 만료 원속도 복구) ----
+var a3Step           = 0;
+var a3WaitT          = 0;
+var a3Ovl            = 0;
+var a3OffBlockedOk   = 0;
+var a3OnStimmedOk    = 0;
+var a3StimStartT     = 0;
+var a3DirRight       = 1;
+var a3CurSpdDisp     = 213;
+var act3TechGateOk   = 0;
+var act3ExpiryOk     = 0;
+var act3ExpiryFrames = 0;
+var allActsComplete  = 0;
+
+// ---- [F12] 추가 점검 상태 (Bit 1, 2, 4, 8) ----
+var stressStep       = 0; // 0 꺼짐, 1 시작, 2 H1A, 3 H1B, 4 H2, 5 H3, 6 H4
+var stressMask       = 0;
+var stressDone       = 0;
+var stPhase          = 0;
+var stWaitT          = 0;
+var stBit1Ok         = 0;
+var stBit2Ok         = 0;
+var stBit4Ok         = 0;
+var stBit8Ok         = 0;
+var h1CondContrastOk = 0;
+var h2CannonArchonOk = 0;
+var h3ExpiryFrames   = 0;
+
+var stH1Hallu        = 0;
+var stH1Ovl          = 0;
+var stH1AOk          = 0;
+var stH1BOk          = 0;
+
+var stH2Pylon        = 0;
+var stH2Can          = 0;
+var stH2Archon       = 0;
+
+var stH3Ovl          = 0;
+var stH3Stimmed      = 0;
+var stH3StartT       = 0;
+
+// ---- 공용 유틸 ----
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = (x > r) ? (x - r) : 0;
+    var y1 = (y > r) ? (y - r) : 0;
+    var x2 = (x + r < 2047) ? (x + r) : 2047;
+    var y2 = (y + r < 2047) ? (y + r) : 2047;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 8);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnExactBldg(uid, owner, x, y) {
+    boxLoc(LOC_SRC, x, y, 32);
+    var u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function makeInvincible(u) {
+    if (u == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+// 고정 적 샌드백: CanMove 해제 + Hold Position(107) + 무장해제 1비트
+function spawnSandbagBc(x, y) {
+    var u = spawnPtr(UID_BATTLECRUISER, P3, x, y);
+    if (u != 0) {
+        var fl = dwread(u + 0xDC);
+        dwwrite(u + 0xDC, fl & (0xFFFFFFFF - ST_CAN_MOVE));
+        bwrite(u + 0x4D, ORDER_HOLD);
+        bwrite(u + 0x105, bread(u + 0x105) | 2);
+        bwrite(u + 0x55, 24);
+        bwrite(u + 0x56, 24);
+    }
+    return u;
+}
+
+function holdSandbagPacifist(u) {
+    if (isAliveUnit(u) == 0) return;
+    if (bread(u + 0x55) < 12) bwrite(u + 0x55, 24);
+    if (bread(u + 0x56) < 12) bwrite(u + 0x56, 24);
+}
+
+// 환영 장애물 질럿: 환상 플래그 + 계급 +20 (배틀크루저 15보다 높아 항상 대표 유닛 선정)
+function spawnHalluObstacle(x, y) {
+    var u = spawnPtr(UID_ZEALOT, P1, x, y);
+    if (u != 0) {
+        dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_HALLUCINATED);
+        bwrite(u + 0x8E, 20);
+    }
+    return u;
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_DST, x, y, 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function pollStressKey() {
+    if (isMulti != 0) return;
+    if (stressStep == 0 && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        stressStep = 1;
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function isHumanSlot(player) {
+    return (bread(PLAYER_TYPE + player * 36) == 2) ? 1 : 0;
+}
+
+function checkInvariants() {
+    if (isHumanSlot(P1) == 0) return 0;
+    if (T.isBoundaryAndProbeIntact() == 0) return 0;
+    return 1;
+}
+
+// ---- 무대 정리 ----
+function clearStageUnits() {
+    RemoveUnit(UID_BATTLECRUISER, P1);
+    RemoveUnit(UID_OVERLORD,      P1);
+    RemoveUnit(UID_ZEALOT,        P1);
+    RemoveUnit(UID_ARCHON,        P1);
+    RemoveUnit(UID_REAVER,        P1);
+    RemoveUnit(UID_PYLON,         P1);
+    RemoveUnit(UID_CANNON,        P1);
+    RemoveUnit(UID_BATTLECRUISER, P3);
+
+    a1Hallu = 0;
+    a1Ovl0 = 0;
+    a1Ovl1 = 0;
+    a1Bc0 = 0;
+    a1Bc1 = 0;
+    a1TargetBc = 0;
+    for (var i = 0; i < 11; i++) {
+        a1Squad[i] = 0;
+        a1StimOk[i] = 0;
+    }
+    a2Pylon = 0;
+    a2CtrlCan = 0;
+    a2ExpCan = 0;
+    a2Target0 = 0;
+    a2Target1 = 0;
+    a3Ovl = 0;
+    stH1Hallu = 0;
+    stH1Ovl = 0;
+    stH2Pylon = 0;
+    stH2Can = 0;
+    stH2Archon = 0;
+    stH3Ovl = 0;
+}
+
+function spawnSandboxLineup() {
+    makeInvincible(spawnExactBldg(UID_PYLON, P1, 800, 960));
+    spawnExactBldg(UID_CANNON, P1, 896, 992);
+    spawnPtr(UID_OVERLORD,      P1, 864, 912);
+    spawnPtr(UID_BATTLECRUISER, P1, 936, 912);
+    spawnPtr(UID_ZEALOT,        P1, 832, 1024);
+    spawnPtr(UID_REAVER,        P1, 880, 1024);
+    spawnPtr(UID_ARCHON,        P1, 960, 1024);
+    spawnSandbagBc(1168, 960);
+}
+
+function enterSandbox() {
+    act = 4;
+    actT = 0;
+    inputReady = 0;
+    clearStageUnits();
+    reqTech = 1;
+    spawnSandboxLineup();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startAct(n) {
+    act = n;
+    actT = 0;
+    inputReady = 0;
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    clearStageUnits();
+
+    if (n == 1) {
+        a1Step = 0;
+        a1WaitT = 0;
+        a1Bc0PrevCd = 0;
+        a1Bc1PrevCd = 0;
+        if (replay == 1) {
+            act1StimCount = 0;
+            act1OvlSpeed = 0;
+            act1BcMinCd = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 2) {
+        a2Step = 0;
+        a2WaitT = 0;
+        a2CtrlPrevCd = 0;
+        a2ExpPrevCd = 0;
+        a2CtrlPeakCd = 0;
+        a2ExpPeakCd = 0;
+        a2CtrlShots = 0;
+        a2ExpShots = 0;
+        a2ExpHpDisp = 100;
+        a2ExpShDisp = 100;
+        if (replay == 1) {
+            act2CannonRapidOk = 0;
+            act2CannonFloorOk = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    } else if (n == 3) {
+        a3Step = 0;
+        a3WaitT = 0;
+        a3OffBlockedOk = 0;
+        a3OnStimmedOk = 0;
+        a3StimStartT = 0;
+        a3DirRight = 1;
+        a3CurSpdDisp = OVL_BASE_SPEED;
+        if (replay == 1) {
+            act3TechGateOk = 0;
+            act3ExpiryOk = 0;
+            act3ExpiryFrames = 0;
+        }
+        lookAt(CAM_X, CAM_Y);
+    }
+}
+
+// ---- 초기화 ----
+function initStage() {
+    if (bread(PLAYER_TYPE + 36) == 2) isMulti = 1;
+
+    // 비대칭 동맹: P1/P2는 P3를 적으로 공격하고, P3는 P1/P2를 아군으로 두어 반격 0회(DAT 무수정)
+    bwrite(ALLIANCE_BASE + 0 * 12 + 1, 1);
+    bwrite(ALLIANCE_BASE + 0 * 12 + 2, 0);
+    bwrite(ALLIANCE_BASE + 1 * 12 + 0, 1);
+    bwrite(ALLIANCE_BASE + 1 * 12 + 2, 0);
+    bwrite(ALLIANCE_BASE + 2 * 12 + 0, 1);
+    bwrite(ALLIANCE_BASE + 2 * 12 + 1, 1);
+
+    dwwrite(SHARED_VIS + 0, 3);
+    dwwrite(SHARED_VIS + 4, 3);
+    dwwrite(FOG_TICK, 1);
+    SetResources(P1, SetTo, 5000, OreAndGas);
+    SetResources(P2, SetTo, 5000, OreAndGas);
+
+    T.setPlayerStimTech(0, 1, 1);
+    T.setPlayerStimTech(1, 1, 1);
+
+    // 승패 방지 원거리 무적 보급고
+    makeInvincible(spawnExactBldg(UID_DEPOT, P1, 160, 160));
+    makeInvincible(spawnExactBldg(UID_DEPOT, P2, 288, 160));
+    makeInvincible(spawnExactBldg(UID_DEPOT, P3, 416, 160));
+
+    // P1/P2 무대 전역 시야 확보
+    spawnPtr(UID_REVEALER, P1, 800, 864);
+    spawnPtr(UID_REVEALER, P1, 1024, 864);
+    spawnPtr(UID_REVEALER, P1, 1248, 864);
+    spawnPtr(UID_REVEALER, P1, 800, 1056);
+    spawnPtr(UID_REVEALER, P1, 1024, 1056);
+    spawnPtr(UID_REVEALER, P1, 1248, 1056);
+
+    spawnPtr(UID_REVEALER, P2, 800, 864);
+    spawnPtr(UID_REVEALER, P2, 1024, 864);
+    spawnPtr(UID_REVEALER, P2, 1248, 864);
+    spawnPtr(UID_REVEALER, P2, 800, 1056);
+    spawnPtr(UID_REVEALER, P2, 1024, 1056);
+    spawnPtr(UID_REVEALER, P2, 1248, 1056);
+
+    act = 0;
+    actT = 0;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function runSetup() {
+    if (actT >= 4) startAct(1);
+}
+
+// ---- 막 1 ([J]): 혼합 12기 부대(환영 질럿 대표 장애물 포함) 원클릭 정품 동기 스팀팩 ----
+function runAct1() {
+    holdSandbagPacifist(a1TargetBc);
+    if (a1Step == 0) {
+        reqTech = 1;
+        // 좌상단 환영 질럿(계급 +20 -> 대표 유닛 고정) + 실유닛 11기 (총 12기, Hold로 드래그 전 위치 고정)
+        a1Hallu    = spawnHalluObstacle(784, 896);
+        if (a1Hallu != 0) bwrite(a1Hallu + 0x4D, ORDER_HOLD);
+        a1Bc0      = spawnPtr(UID_BATTLECRUISER, P1, 824, 912);
+        a1Bc1      = spawnPtr(UID_BATTLECRUISER, P1, 824, 976);
+        a1Ovl0     = spawnPtr(UID_OVERLORD,      P1, 904, 904);
+        a1Ovl1     = spawnPtr(UID_OVERLORD,      P1, 904, 960);
+        a1Squad[0] = a1Bc0;
+        a1Squad[1] = a1Bc1;
+        a1Squad[2] = a1Ovl0;
+        a1Squad[3] = a1Ovl1;
+        a1Squad[4] = spawnPtr(UID_ZEALOT, P1, 784, 932);
+        a1Squad[5] = spawnPtr(UID_ZEALOT, P1, 784, 968);
+        a1Squad[6] = spawnPtr(UID_ZEALOT, P1, 784, 1004);
+        a1Squad[7] = spawnPtr(UID_ZEALOT, P1, 820, 1004);
+        a1Squad[8] = spawnPtr(UID_REAVER, P1, 864, 1004);
+        a1Squad[9] = spawnPtr(UID_REAVER, P1, 908, 1004);
+        a1Squad[10]= spawnPtr(UID_REAVER, P1, 908, 964);
+
+        for (var i = 0; i < 11; i++) {
+            a1StimOk[i] = 0;
+            if (a1Squad[i] != 0) bwrite(a1Squad[i] + 0x4D, ORDER_HOLD);
+        }
+        a1TargetBc = spawnSandbagBc(1184, 944);
+        a1WaitT = 0;
+        a1Step = 1;
+        return;
+    }
+    if (a1Step == 1) {
+        if (reqTech == 0) {
+            inputReady = 1;
+            a1WaitT = 0;
+            a1Step = 2;
+        }
+        return;
+    }
+    if (a1Step == 2) {
+        a1WaitT += 1;
+
+        var stimCnt = 0;
+        for (var i = 0; i < 11; i++) {
+            var u = a1Squad[i];
+            if (isAliveUnit(u) == 1 && bread(u + 0x115) > 0) {
+                a1StimOk[i] = 1;
+            }
+            if (a1StimOk[i] == 1) stimCnt += 1;
+        }
+        if (stimCnt > act1StimCount) act1StimCount = stimCnt;
+
+        if (isAliveUnit(a1Ovl0) == 1) {
+            var sp0 = dwread(a1Ovl0 + 0x34);
+            if (sp0 > act1OvlSpeed) act1OvlSpeed = sp0;
+        }
+        if (isAliveUnit(a1Ovl1) == 1) {
+            var sp1 = dwread(a1Ovl1 + 0x34);
+            if (sp1 > act1OvlSpeed) act1OvlSpeed = sp1;
+        }
+
+        // 배틀크루저 스팀 사격 쿨다운 상승 스파이크 측정 (바닐라 30 -> 스팀 15)
+        if (isAliveUnit(a1Bc0) == 1 && bread(a1Bc0 + 0x115) > 0) {
+            var cd0 = bread(a1Bc0 + 0x56);
+            if (cd0 > a1Bc0PrevCd && cd0 > 0) {
+                if (act1BcMinCd == 0 || cd0 < act1BcMinCd) act1BcMinCd = cd0;
+            }
+            a1Bc0PrevCd = cd0;
+        }
+        if (isAliveUnit(a1Bc1) == 1 && bread(a1Bc1 + 0x115) > 0) {
+            var cd1 = bread(a1Bc1 + 0x56);
+            if (cd1 > a1Bc1PrevCd && cd1 > 0) {
+                if (act1BcMinCd == 0 || cd1 < act1BcMinCd) act1BcMinCd = cd1;
+            }
+            a1Bc1PrevCd = cd1;
+        }
+
+        var halluClean = (isAliveUnit(a1Hallu) == 1 && bread(a1Hallu + 0x115) == 0) ? 1 : 0;
+        if (act1StimCount == 11 && halluClean == 1 && act1OvlSpeed == OVL_STIM_SPEED && act1BcMinCd > 0 && act1BcMinCd <= 18) {
+            a1WaitT = 0;
+            a1Step = 3;
+        }
+        return;
+    }
+    if (a1Step == 3) {
+        a1WaitT += 1;
+        if (isMulti != 0 && a1WaitT >= 64) {
+            startAct(2);
+        }
+    }
+}
+
+// ---- 막 2 ([K]): 포톤 캐논(s_button[162]) 2배 연사 + 실드 100% 보존 + 체력 10 하한 차단 ----
+function runAct2() {
+    holdSandbagPacifist(a2Target0);
+    holdSandbagPacifist(a2Target1);
+    if (a2Step == 0) {
+        reqTech = 1;
+        a2Pylon   = spawnExactBldg(UID_PYLON,  P1, 832, 960);
+        makeInvincible(a2Pylon);
+        a2CtrlCan = spawnExactBldg(UID_CANNON, P1, 928, 896);
+        a2ExpCan  = spawnExactBldg(UID_CANNON, P1, 928, 1024);
+        a2Target0 = spawnSandbagBc(1120, 896);
+        a2Target1 = spawnSandbagBc(1120, 1024);
+        a2WaitT = 0;
+        a2Step = 1;
+        return;
+    }
+    if (a2Step == 1) {
+        a2WaitT += 1;
+        // 파일론 전력 공급 완료 확인 후 입력 신호 발신
+        if (reqTech == 0 && a2WaitT >= 4 && isAliveUnit(a2ExpCan) == 1 && (dwread(a2ExpCan + 0xDC) & ST_DISABLED) == 0) {
+            inputReady = 2;
+            a2WaitT = 0;
+            a2Step = 2;
+        }
+        return;
+    }
+    if (a2Step == 2) {
+        // 실험군 캐논 첫 스팀 발동 대기
+        if (isAliveUnit(a2ExpCan) == 1 && bread(a2ExpCan + 0x115) > 0) {
+            a2CtrlPrevCd = bread(a2CtrlCan + 0x56);
+            a2ExpPrevCd  = bread(a2ExpCan + 0x56);
+            a2CtrlShots = 0;
+            a2ExpShots  = 0;
+            a2CtrlPeakCd = 0;
+            a2ExpPeakCd  = 0;
+            a2WaitT = 0;
+            a2Step = 3;
+        }
+        return;
+    }
+    if (a2Step == 3) {
+        a2WaitT += 1;
+        if (isAliveUnit(a2CtrlCan) == 1) {
+            var cc = bread(a2CtrlCan + 0x56);
+            if (cc > a2CtrlPrevCd) {
+                a2CtrlShots += 1;
+                if (cc > a2CtrlPeakCd) a2CtrlPeakCd = cc;
+            }
+            a2CtrlPrevCd = cc;
+        }
+        if (isAliveUnit(a2ExpCan) == 1) {
+            var ec = bread(a2ExpCan + 0x56);
+            if (ec > a2ExpPrevCd) {
+                a2ExpShots += 1;
+                if (ec > a2ExpPeakCd) a2ExpPeakCd = ec;
+            }
+            a2ExpPrevCd = ec;
+            a2ExpHpDisp = dwread(a2ExpCan + 0x08) / 256;
+            a2ExpShDisp = dwread(a2ExpCan + 0x60) / 256;
+        }
+        // 약 72프레임 동안 바닐라(22f) vs 스팀(11f) 2배 연사 차이 관측
+        if (a2WaitT >= 72) {
+            if (a2ExpPeakCd > 0 && a2ExpPeakCd <= 14 && a2CtrlPeakCd >= 19 && a2ExpShots > a2CtrlShots) {
+                act2CannonRapidOk = 1;
+            }
+            inputReady = 3; // 연속 9회 클릭 -> HP 10 하한 차단 시연 신호
+            a2WaitT = 0;
+            a2Step = 4;
+        }
+        return;
+    }
+    if (a2Step == 4) {
+        a2WaitT += 1;
+        if (isAliveUnit(a2ExpCan) == 1) {
+            var hp2 = dwread(a2ExpCan + 0x08);
+            var sh2 = dwread(a2ExpCan + 0x60);
+            a2ExpHpDisp = hp2 / 256;
+            a2ExpShDisp = sh2 / 256;
+            if (a2WaitT >= 76 && hp2 == 10 * 256 && sh2 == 100 * 256 && bread(a2ExpCan + 0x115) > 0) {
+                act2CannonFloorOk = 1;
+                a2WaitT = 0;
+                a2Step = 5;
+            }
+        }
+        return;
+    }
+    if (a2Step == 5) {
+        a2WaitT += 1;
+        if (isMulti != 0 && a2WaitT >= 28) {
+            startAct(3);
+        }
+    }
+}
+
+// ---- 막 3 ([L]): Tech 0 연구 ON/OFF 연동 및 296프레임 자연 만료 원속도 복구 ----
+function runAct3() {
+    if (a3Step == 0) {
+        reqTech = 2; // Mode A(0xFF0FFF0F) + Tech 0 연구 OFF (TechAvail=1, TechRes=0)
+        a3Ovl = spawnPtr(UID_OVERLORD, P1, 864, 960);
+        a3WaitT = 0;
+        a3Step = 1;
+        return;
+    }
+    if (a3Step == 1) {
+        if (reqTech == 0) {
+            inputReady = 4; // Tech 0 OFF 상태 클릭 시도 신호
+            a3WaitT = 0;
+            a3Step = 2;
+        }
+        return;
+    }
+    if (a3Step == 2) {
+        a3WaitT += 1;
+        if (isAliveUnit(a3Ovl) == 1) {
+            a3CurSpdDisp = dwread(a3Ovl + 0x34);
+        }
+        // 48프레임 동안 비활성 클릭이 완전히 차단되었는지 확인
+        if (a3WaitT >= 48) {
+            if (isAliveUnit(a3Ovl) == 1 && bread(a3Ovl + 0x115) == 0 && dwread(a3Ovl + 0x34) == OVL_BASE_SPEED) {
+                a3OffBlockedOk = 1;
+            }
+            reqTech = 1; // Mode A + Tech 0 연구 ON
+            a3WaitT = 0;
+            a3Step = 3;
+        }
+        return;
+    }
+    if (a3Step == 3) {
+        if (reqTech == 0) {
+            inputReady = 5; // Tech 0 ON 상태 스팀 발동 신호
+            a3WaitT = 0;
+            a3Step = 4;
+        }
+        return;
+    }
+    if (a3Step == 4) {
+        a3WaitT += 1;
+        if (isAliveUnit(a3Ovl) == 1) {
+            var st3 = bread(a3Ovl + 0x115);
+            var sp3 = dwread(a3Ovl + 0x34);
+            a3CurSpdDisp = sp3;
+            if (st3 >= 35 && sp3 == OVL_STIM_SPEED) {
+                a3OnStimmedOk = 1;
+                if (a3OffBlockedOk == 1) act3TechGateOk = 1;
+                a3StimStartT = t;
+                a3DirRight = 1;
+                a3WaitT = 0;
+                a3Step = 5;
+            }
+        }
+        return;
+    }
+    if (a3Step == 5) {
+        a3WaitT += 1;
+        if (isAliveUnit(a3Ovl) == 1) {
+            var ux = wread(a3Ovl + 0x28);
+            var st3 = bread(a3Ovl + 0x115);
+            var sp3 = dwread(a3Ovl + 0x34);
+            a3CurSpdDisp = sp3;
+
+            // 4배속 비행과 만료 직후 감속을 선명히 보이도록 좌우 왕복 이동만 표준 트리거로 발령
+            if (a3DirRight == 1 && ux >= 1184) {
+                a3DirRight = 0;
+                boxLoc(LOC_SRC, ux, wread(a3Ovl + 0x2A), 48);
+                boxLoc(LOC_DST, 816, 960, 16);
+                Order(UID_OVERLORD, P1, LOC_SRC, Move, LOC_DST);
+            } else if (a3DirRight == 0 && ux <= 848) {
+                a3DirRight = 1;
+                boxLoc(LOC_SRC, ux, wread(a3Ovl + 0x2A), 48);
+                boxLoc(LOC_DST, 1216, 960, 16);
+                Order(UID_OVERLORD, P1, LOC_SRC, Move, LOC_DST);
+            }
+
+            // 인위적 타이머 조작 없이 296프레임 자연 만료 및 원속도(213) 자동 복구 확인
+            if (st3 == 0 && sp3 == OVL_BASE_SPEED) {
+                var dt = t - a3StimStartT;
+                act3ExpiryFrames = dt;
+                if (dt >= 270 && dt <= 320) {
+                    act3ExpiryOk = 1;
+                }
+                a3WaitT = 0;
+                a3Step = 6;
+            }
+        }
+        return;
+    }
+    if (a3Step == 6) {
+        a3WaitT += 1;
+        if (a3WaitT >= 32) {
+            allActsComplete = 1;
+            a3Step = 7;
+            if (isMulti != 0) {
+                enterSandbox();
+            }
+        }
+    }
+}
+
+// ---- [J]/[K]/[L] 체험 키 (1인 전용 게이트) ----
+function pollReplayKeys() {
+    if (isMulti != 0) return;
+    if (act == 0) return;
+    if (keyPressed(0, KEY_J) == 1) { replay = 1; startAct(1); }
+    else if (keyPressed(1, KEY_K) == 1) { replay = 1; startAct(2); }
+    else if (keyPressed(2, KEY_L) == 1) { replay = 1; startAct(3); }
+}
+
+// ---- [F12] 추가 점검 (Bit 1, 2, 4, 8, 테스트 전용) ----
+function finalizeStress() {
+    T.installUniversalStim(T.MODE_RESEARCH_GATED);
+    T.setPlayerStimTech(0, 1, 1);
+    T.setPlayerStimTech(1, 1, 1);
+    stressMask = stBit1Ok | (stBit2Ok * 2) | (stBit4Ok * 4) | (stBit8Ok * 8);
+    if (stressMask == 15 && checkInvariants() == 1) {
+        stressDone = 1;
+    } else {
+        stressDone = 2;
+    }
+    clearStageUnits();
+    spawnSandboxLineup();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function tickStress() {
+    if (stressDone != 0) return;
+
+    // Bit 1A (H1A): 환영 질럿(대표) + 오버로드 혼합 선택에서 cond=0x004294E0 실패 확인
+    if (stPhase == 0) {
+        clearStageUnits();
+        T.installUniversalStim(T.MODE_RESEARCH_GATED);
+        T.setPlayerStimTech(0, 1, 1);
+        T.setMixedStimCondFn(T.COND_STIM_ONE);
+        stH1Hallu = spawnHalluObstacle(816, 960);
+        stH1Ovl   = spawnPtr(UID_OVERLORD, P1, 880, 960);
+        if (stH1Hallu != 0) bwrite(stH1Hallu + 0x4D, ORDER_HOLD);
+        if (stH1Ovl != 0)   bwrite(stH1Ovl + 0x4D, ORDER_HOLD);
+        stH1AOk = 0;
+        stH1BOk = 0;
+        stWaitT = 0;
+        lookAt(CAM_X, CAM_Y);
+        stressStep = 2;
+        SetDeaths(P8, SetTo, 2, 219);
+        stPhase = 10;
+        return;
+    }
+
+    if (stPhase == 10) {
+        stWaitT += 1;
+        if (stWaitT >= 48) {
+            if (isAliveUnit(stH1Ovl) == 1 && bread(stH1Ovl + 0x115) == 0 && dwread(stH1Ovl + 0x34) == OVL_BASE_SPEED) {
+                stH1AOk = 1;
+            }
+            // Bit 1B (H1B): 동일 부대에서 cond=0x00429470 (12슬롯 OR) 복원 -> 즉시 발동 대조
+            T.setMixedStimCondFn(T.COND_STIM_OR12);
+            stWaitT = 0;
+            stressStep = 3;
+            SetDeaths(P8, SetTo, 3, 219);
+            stPhase = 12;
+        }
+        return;
+    }
+
+    if (stPhase == 12) {
+        stWaitT += 1;
+        var done1B = 0;
+        if (isAliveUnit(stH1Ovl) == 1 && bread(stH1Ovl + 0x115) > 0 && dwread(stH1Ovl + 0x34) == OVL_STIM_SPEED) {
+            if (isAliveUnit(stH1Hallu) == 1 && bread(stH1Hallu + 0x115) == 0) {
+                stH1BOk = 1;
+            }
+            done1B = 1;
+        }
+        if (done1B == 1 || stWaitT >= 96) {
+            if (stH1AOk == 1 && stH1BOk == 1) {
+                h1CondContrastOk = 1;
+                stBit1Ok = 1;
+            }
+            // Bit 2 (H2): 모드 B(0xFF1EFF1E, TechRes=0, TechAvail=1)에서 캐논 10연클릭 + 아콘 차단
+            clearStageUnits();
+            T.setTechReqMode(T.MODE_ALWAYS_OPEN);
+            T.setPlayerStimTech(0, 1, 0);
+            stH2Pylon  = spawnExactBldg(UID_PYLON,  P1, 800, 960);
+            makeInvincible(stH2Pylon);
+            stH2Can    = spawnExactBldg(UID_CANNON, P1, 896, 960);
+            stH2Archon = spawnPtr(UID_ARCHON,       P1, 992, 960);
+            stWaitT = 0;
+            stPhase = 18;
+        }
+        return;
+    }
+
+    if (stPhase == 18) {
+        stWaitT += 1;
+        if (stWaitT >= 4 && isAliveUnit(stH2Can) == 1 && (dwread(stH2Can + 0xDC) & ST_DISABLED) == 0) {
+            stWaitT = 0;
+            stressStep = 4;
+            SetDeaths(P8, SetTo, 4, 219);
+            stPhase = 20;
+        }
+        return;
+    }
+
+    if (stPhase == 20) {
+        stWaitT += 1;
+        if (stWaitT >= 104) {
+            var canOk = 0;
+            var arcOk = 0;
+            if (
+                isAliveUnit(stH2Can) == 1 &&
+                dwread(stH2Can + 0x08) == 10 * 256 &&
+                dwread(stH2Can + 0x60) == 100 * 256 &&
+                bread(stH2Can + 0x115) > 0
+            ) {
+                canOk = 1;
+            }
+            if (
+                isAliveUnit(stH2Archon) == 1 &&
+                dwread(stH2Archon + 0x08) == 10 * 256 &&
+                dwread(stH2Archon + 0x60) == 350 * 256 &&
+                bread(stH2Archon + 0x115) == 0
+            ) {
+                arcOk = 1;
+            }
+            if (canOk == 1 && arcOk == 1) {
+                h2CannonArchonOk = 1;
+                stBit2Ok = 1;
+            }
+            // Bit 4 (H3): 296프레임 자연 만료 원속도(853 -> 213) 복구 실측
+            clearStageUnits();
+            T.setTechReqMode(T.MODE_RESEARCH_GATED);
+            T.setPlayerStimTech(0, 1, 1);
+            stH3Ovl = spawnPtr(UID_OVERLORD, P1, 880, 960);
+            stH3Stimmed = 0;
+            stH3StartT = 0;
+            stWaitT = 0;
+            stressStep = 5;
+            SetDeaths(P8, SetTo, 5, 219);
+            stPhase = 30;
+        }
+        return;
+    }
+
+    if (stPhase == 30) {
+        stWaitT += 1;
+        var done3 = 0;
+        if (isAliveUnit(stH3Ovl) == 1) {
+            var stH = bread(stH3Ovl + 0x115);
+            var spH = dwread(stH3Ovl + 0x34);
+            if (stH3Stimmed == 0) {
+                if (stH >= 35 && spH == OVL_STIM_SPEED) {
+                    stH3Stimmed = 1;
+                    stH3StartT = t;
+                    stWaitT = 0;
+                }
+            } else {
+                if (stH == 0 && spH == OVL_BASE_SPEED) {
+                    var dt3 = t - stH3StartT;
+                    h3ExpiryFrames = dt3;
+                    if (dt3 >= 270 && dt3 <= 320) {
+                        stBit4Ok = 1;
+                    }
+                    done3 = 1;
+                }
+            }
+        }
+        if (done3 == 1 || stWaitT >= 360) {
+            stressStep = 6;
+            SetDeaths(P8, SetTo, 6, 219);
+            stPhase = 40;
+        }
+        return;
+    }
+
+    // Bit 8 (H4): 0x514A68==0xFFFF 경계 + 0x516D08 프로브 메뉴 무손상 + restoreOriginals() 전체 원복
+    if (stPhase == 40) {
+        clearStageUnits();
+        var preIntact = T.isBoundaryAndProbeIntact();
+        T.restoreOriginals();
+        var postRestored = T.isOriginalsRestored();
+        if (preIntact == 1 && postRestored == 1) {
+            stBit8Ok = 1;
+        }
+        finalizeStress();
+        stPhase = 50;
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingTechReq() { return reqTech; }
+function onTechReqApplied() { reqTech = 0; }
+
+function nextTick() {
+    t += 1;
+    if (stressStep == 0) actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollStressKey();
+    if (stressStep != 0) {
+        tickStress();
+        return;
+    }
+    pollReplayKeys();
+    if (act == 0) runSetup();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, act1StimCount, 202);
+    SetDeaths(P8, SetTo, act1OvlSpeed, 203);
+    SetDeaths(P8, SetTo, act2CannonRapidOk, 204);
+    SetDeaths(P8, SetTo, act2CannonFloorOk, 205);
+    SetDeaths(P8, SetTo, act3TechGateOk, 206);
+    SetDeaths(P8, SetTo, act3ExpiryOk, 207);
+    SetDeaths(P8, SetTo, inputReady, 208);
+    SetDeaths(P8, SetTo, act1BcMinCd, 209);
+    SetDeaths(P8, SetTo, act3ExpiryFrames, 210);
+    SetDeaths(P8, SetTo, h1CondContrastOk, 211);
+    SetDeaths(P8, SetTo, checkInvariants(), 212);
+    SetDeaths(P8, SetTo, h2CannonArchonOk, 213);
+    SetDeaths(P8, SetTo, h3ExpiryFrames, 214);
+    SetDeaths(P8, SetTo, allActsComplete, 215);
+    SetDeaths(P8, SetTo, stressMask, 216);
+    SetDeaths(P8, SetTo, stressDone, 217);
+    if ((act >= 4 || allActsComplete == 1) && syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+    SetDeaths(P8, SetTo, (syncRng != 0) ? syncRng : dwread(SYNC_RNG_ADDR), 218);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (stressStep != 0) {
+        printAt(0, "\x03[Check] \x04OR-Scan, Cannon/Archon, Natural Expiry, Boundary Restore  \x07Mask: {}", stressMask);
+        printAt(1, "\x04Verifying 12-slot OR condition, HP 10 floor, 296-frame expiry, and restore");
+        printAt(2, "\x04Results go to death counters only");
+    } else if (act == 0) {
+        printAt(0, "\x03[Setup] \x04Opening Universal Synced Stimpack on Mixed Squads & Buildings");
+        printAt(1, "\x04Official Stim Packs button (slot 6) sends standard synced command");
+        printAt(2, "\x07[J] Mixed 12-Unit   \x04[K] Photon Cannon   [L] Tech Gate & Expiry");
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1/3] \x04Mixed 12-Unit Squad Stimpack  \x07Stimmed:{}/11  OvlSpd:{}  BcCd:{}", act1StimCount, act1OvlSpeed, act1BcMinCd);
+        printAt(1, "\x04Hallucination lead bypassed via 12-slot OR; Overlord 4x speed, BC 2x fire");
+        printAt(2, "\x07[J] Mixed 12-Unit   \x04[K] Photon Cannon   [L] Tech Gate & Expiry");
+    } else if (act == 2) {
+        printAt(0, "\x03[Act 2/3] \x04Photon Cannon 2x Rapid Fire  \x07Ctrl:{}  Stim:{}  HP:{}  Sh:{}", a2CtrlShots, a2ExpShots, a2ExpHpDisp, a2ExpShDisp);
+        printAt(1, "\x04Bottom Cannon fires 2x faster (11 vs 22), keeps 100 Shield, stops at 10 HP");
+        printAt(2, "\x04[J] Mixed 12-Unit   \x07[K] Photon Cannon   \x04[L] Tech Gate & Expiry");
+    } else if (act == 3) {
+        printAt(0, "\x03[Act 3/3] \x04Tech 0 Gate & 296-Frame Expiry  \x07Gate:{}  Restore:{}  Spd:{}", act3TechGateOk, act3ExpiryOk, a3CurSpdDisp);
+        printAt(1, "\x04Tech OFF blocks click -> Tech ON boosts 213 to 853 -> Auto-restores to 213");
+        printAt(2, "\x04[J] Mixed 12-Unit   [K] Photon Cannon   \x07[L] Tech Gate & Expiry");
+    } else {
+        printAt(0, "\x03[Sandbox] \x04All 3 acts complete  \x07Select any unit or squad and click Stim (slot 6)");
+        printAt(1, "\x04Press J, K, or L to replay any act, or test Cannon, Overlord, and Archon");
+        printAt(2, "\x07[J] Mixed 12-Unit   [K] Photon Cannon   [L] Tech Gate & Expiry");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,8 @@
+[main]
+input: cimage-uaf-2ndslot-cross-sprite-mirror-base.scx
+output: cimage-uaf-2ndslot-cross-sprite-mirror.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

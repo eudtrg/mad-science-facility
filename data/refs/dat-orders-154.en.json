@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-154","table":"orders","index":154,"name":"Idle (CTF COP)","does":"Checks its own area and collects Flags. Removes Flags brought in by workers of the same owner and Flags of other owners placed in the area, and calls the handling for that Flag's owner","ends":"Does not end on its own","runs":"every 9 frames"}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-79","table":"orders","index":79,"name":"Move to Harvest","does":"일꾼이 대상 가스 건물(CUnit+0x5C)로 감. 처음에 충돌 무시를 켜고 Reset Collision (Harvester&Mine)(151)을 대기열에 넣음. 파워업을 들고 있으면 그만둠","ends":"닿으면 가스를 들고 있으면 Return Gas(84), 아니면 Can Enter Gas Mine(82)로 넘어감. 대상이 광물이면 Move to Harvest Minerals(85), 같은 소유자의 완성된 가스 건물이 아니면 다음 오더로 넘어감","runs":"9프레임마다"}

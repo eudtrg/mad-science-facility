@@ -1,0 +1,24 @@
+// scr-var-250page-button-os-rollback: CImage VAR 320KB 250페이지 로컬 UI OS 시연 진입점
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function afterTriggerExec() {
+    const tick = S.nextTick();
+    if (tick == 0) {
+        S.tickStress();
+        S.drawHud();
+        SetMemory(0x6509A0, SetTo, 0);
+        return;
+    }
+
+    const cmd = S.pollCommand();
+    if (cmd == 1) S.toggleRollback();
+    if (cmd == 2) S.recenterMarines();
+    if (cmd == 3) S.resetStage();
+
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,168 @@
+// CSprite+0x0E bit 0x40 indirect Order 20 stamp, 0px zero-shimmer stealth, and 1-tick synced materialize library
+// Never accesses CSprite+0x0D or CSprite+0x0E directly; uses Order 20 3-tick sequence and images.dat[4].
+
+const IMAGES_DRAW_CLOAKED = 0x667718; // images.dat[4] (1B x 999, DrawIfCloaked)
+const UNITS_FLINGY        = 0x6644F8; // units.dat[0]  (1B x 228, Flingy ID)
+const FLINGY_SPRITE       = 0x6CA318; // flingy.dat[0] (2B x 209, Sprite ID)
+const SPRITES_IMAGE       = 0x666160; // sprites.dat[0](2B x 517, Main Image ID)
+
+const ORDER_STAMP_20, SEC_NOTHING, SEC_CLOAK, SEC_DECLOAK = 20, 23, 109, 110;
+const FLAG_BURROWED, MASK_CLEAR_BURROWED, FLAG_CLOAK_ANY  = 0x10, 0xFFFFFFEF, 0x300;
+const VIS_FORCE_REFRESH                                   = 0x80000000;
+const IMAGE_LIMIT, UNIT_LIMIT, FLINGY_LIMIT, SPRITE_LIMIT = 999, 228, 209, 517;
+const NO_IMG                                              = 0xFFFF;
+
+const UID_WRAITH, UID_VESSEL, UID_ZEALOT, UID_ARCHON = 8, 9, 65, 68;
+const IMG_VESSEL_BODY, IMG_VESSEL_DOME               = 260, 261;
+
+const _savedImgs = EUDArray(8);
+const _savedVals = EUDArray(8);
+var _savedCnt    = 0;
+
+function isAliveTarget(u) {
+    if (u == 0) return 0;
+    return (bread(u + 0x4D) != 0 && dwread(u + 0x08) != 0 && dwread(u + 0x0C) != 0) ? 1 : 0;
+}
+
+// Dynamically resolves a unit's main CImage ID via units.dat[0] -> flingy.dat[0] -> sprites.dat[0].
+function getUnitMainImage(uid) {
+    if (uid >= UNIT_LIMIT) return NO_IMG;
+    const fid = bread(UNITS_FLINGY + uid);
+    if (fid >= FLINGY_LIMIT) return NO_IMG;
+    const sid = wread(FLINGY_SPRITE + fid * 2);
+    if (sid >= SPRITE_LIMIT) return NO_IMG;
+    const img = wread(SPRITES_IMAGE + sid * 2);
+    return (img < IMAGE_LIMIT) ? img : NO_IMG;
+}
+
+function readDrawIfCloaked(imgId) {
+    return (imgId < IMAGE_LIMIT) ? bread(IMAGES_DRAW_CLOAKED + imgId) : 0xFF;
+}
+
+// Writes images.dat[4][imgId] while saving its original byte once for restoreImages4().
+function setDrawIfCloaked(imgId, val) {
+    if (imgId >= IMAGE_LIMIT) return 0;
+    var found = 0;
+    for (var i = 0; i < _savedCnt; i++) {
+        if (_savedImgs[i] == imgId) { found = 1; break; }
+    }
+    if (found == 0) {
+        if (_savedCnt >= 8) return 0;
+        _savedImgs[_savedCnt] = imgId;
+        _savedVals[_savedCnt] = bread(IMAGES_DRAW_CLOAKED + imgId);
+        _savedCnt += 1;
+    }
+    bwrite(IMAGES_DRAW_CLOAKED + imgId, val & 1);
+    return 1;
+}
+
+function restoreImages4() {
+    while (_savedCnt > 0) {
+        _savedCnt -= 1;
+        bwrite(IMAGES_DRAW_CLOAKED + _savedImgs[_savedCnt], _savedVals[_savedCnt]);
+    }
+    return 1;
+}
+
+// Guards 3-tick Order 20 stamp: alive, completed, active, and main images.dat[4] == 1.
+function canStampFlag40(u) {
+    if (isAliveTarget(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= UNIT_LIMIT || (dwread(u + 0xDC) & 0x461) != 0x001) return 0;
+    const img = getUnitMainImage(uid);
+    return (img < IMAGE_LIMIT && readDrawIfCloaked(img) == 1) ? 1 : 0;
+}
+
+// Guards Mode C part-split stealth: blocks Siege Tank and any unit with a separate turret subunit.
+function canSplitPartStealth(u) {
+    if (isAliveTarget(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid == 5 || uid == 6 || uid == 30 || uid == 31) return 0;
+    return (dwread(u + 0x70) == 0) ? 1 : 0;
+}
+
+function stampTick0(u) {
+    if (canStampFlag40(u) == 0) return 0;
+    bwrite(u + 0x4E, 2);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORDER_STAMP_20);
+    return 1;
+}
+
+function stampTick1(u) {
+    if (isAliveTarget(u) == 0 || bread(u + 0x4D) != ORDER_STAMP_20) return 0;
+    bwrite(u + 0x4E, 4);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 4);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+function stampTick2(u) {
+    if (isAliveTarget(u) == 0 || bread(u + 0x4D) != ORDER_STAMP_20) return 0;
+    bwrite(u + 0x4E, 5);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+// Exits Order 20 on T+3 BEFORE Order 20 state 1 runs Burrow anim (prevents full-iscript CTD on Vessel).
+function finishStamp(u) {
+    if (isAliveTarget(u) == 0) return 0;
+    if (bread(u + 0x4D) == ORDER_STAMP_20) {
+        dwwrite(u + 0x5C, 0);
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x85, 0);
+        bwrite(u + 0x4D, SEC_NOTHING);
+    }
+    return 1;
+}
+
+// Registers into the engine cloak list via Secondary Order 109 while images.dat[4] == 1.
+function beginCloakRegister(u) {
+    if (isAliveTarget(u) == 0) return 0;
+    const img = getUnitMainImage(wread(u + 0x64));
+    if (img >= IMAGE_LIMIT || readDrawIfCloaked(img) != 1) return 0;
+    bwrite(u + 0xA6, SEC_CLOAK);
+    return 1;
+}
+
+function refreshCloakView(u) {
+    if (isAliveTarget(u) == 0 || bread(u + 0xA6) != SEC_CLOAK) return 0;
+    dwwrite(u + 0xE4, VIS_FORCE_REFRESH);
+    bwrite(u + 0x91, 0);
+    return 1;
+}
+
+// Next tick after beginCloakRegister: sets images.dat[4][bodyImg] = 0 and forces 0px vanish (Mode B).
+function triggerZeroShimmer(u, bodyImg) {
+    if (isAliveTarget(u) == 0 || bread(u + 0xA6) != SEC_CLOAK) return 0;
+    if (setDrawIfCloaked(bodyImg, 0) == 0) return 0;
+    dwwrite(u + 0xE4, VIS_FORCE_REFRESH);
+    bwrite(u + 0x91, 0);
+    return 1;
+}
+
+// Mode C Science Vessel preset: hides main hull (260) while keeping central rotating dome (261).
+function triggerVesselDomeSplit(u) {
+    if (canSplitPartStealth(u) == 0 || wread(u + 0x64) != UID_VESSEL) return 0;
+    if (bread(u + 0xA6) != SEC_CLOAK) return 0;
+    setDrawIfCloaked(IMG_VESSEL_DOME, 1);
+    return triggerZeroShimmer(u, IMG_VESSEL_BODY);
+}
+
+// 1-tick synced materialize step 0 (images.dat[4] == 0 kept) and step 1 cleanup.
+function beginSyncedMaterialize(u) {
+    if (isAliveTarget(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & FLAG_CLOAK_ANY) == 0 && bread(u + 0xA6) != SEC_CLOAK) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_BURROWED);
+    bwrite(u + 0xA6, SEC_DECLOAK);
+    return 1;
+}
+
+function finishSyncedMaterialize(u) {
+    if (isAliveTarget(u) == 0) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & MASK_CLEAR_BURROWED);
+    return 1;
+}

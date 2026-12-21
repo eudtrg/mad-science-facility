@@ -1,0 +1,47 @@
+// Order 169 기반 기존 유닛 32층 Z고도 실시간 전환 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const LAYER_UNDER = 1;  // 지상 건물(4층) 아래 지하층
+const LAYER_GRND  = 4;  // 원판 지상 유닛, 건물층
+const LAYER_AIR   = 16; // 원판 대형 공중(배틀크루저, 캐리어)층
+const LAYER_MID   = 17; // 공중(16층) 위, 다크스웜(19층) 아래 중간 샌드위치층
+const LAYER_TOP   = 24; // 다크스웜(19층) 위 미개척 최상공층
+const LAYER_APEX  = 25; // 배틀크루저 최상공층 (다크스웜 위)
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 1) 직전 틱에 예약된 Order 169의 units.dat[9] 원판 복원과 150프레임 재분배 보정을 확정한다.
+    T.flushElevationRestores();
+
+    // 2) [J] 고도 역전: 배틀크루저 1층(지하) / 울트라 24층(최상공) / 탱크 24+포탑 25층
+    if (S.pressedInvertLayers() == 1) {
+        T.setUnitElevation(S.heroBc,    LAYER_UNDER);
+        T.setUnitElevation(S.heroUltra, LAYER_TOP);
+        T.setUnitElevation(S.heroTank,  LAYER_TOP);
+    }
+
+    // 3) [K] 중간 교차: 배틀크루저 25층(다크스웜 위) / 울트라 17층 & 탱크 17+18층(16층 위, 19층 아래)
+    if (S.pressedCrossLayers() == 1) {
+        T.setUnitElevation(S.heroBc,    LAYER_APEX);
+        T.setUnitElevation(S.heroUltra, LAYER_MID);
+        T.setUnitElevation(S.heroTank,  LAYER_MID);
+    }
+
+    // 4) [L] 원판 고도 복원: 배틀크루저 16층 / 울트라 4층 / 탱크 4+5층
+    if (S.pressedRestoreVanilla() == 1) {
+        T.setUnitElevation(S.heroBc,    LAYER_AIR);
+        T.setUnitElevation(S.heroUltra, LAYER_GRND);
+        T.setUnitElevation(S.heroTank,  LAYER_GRND);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

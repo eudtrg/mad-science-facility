@@ -1,0 +1,8 @@
+[main]
+input: installation-beacon-build-base.scx
+output: installation-beacon-build.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,61 @@
+// oob-custom-armor-upgrades: 방어력 업그레이드 3중 배열 정합 커스텀 아이콘과 라벨 및 510 방어 (시연 흐름 / 무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const UID_MARINE  = 0;
+const CUSTOM_UPG  = 136;  // 6인 무충돌 대역 136..149의 첫 커스텀 방어 슬롯
+
+const ICON_CHITIN = 379;  // Chitinous Plating
+const LBL_CHITIN  = 1278;
+const ICON_PROTO  = 303;  // Protoss Armor
+const LBL_PROTO   = 416;
+const ICON_TERRAN = 293;  // Terran Vehicle Plating
+const LBL_TERRAN  = 412;
+
+function onPluginStart() {
+    S.initStage();
+
+    // 아이콘과 라벨을 선기록한 뒤 마린의 방어 업그레이드 번호를 136으로 연결한다.
+    T.initCustomArmor(UID_MARINE, CUSTOM_UPG, ICON_CHITIN, LBL_CHITIN);
+    T.setCustomArmorLv(0, CUSTOM_UPG, 25); // P1 마린: 방어 0+25
+    T.setCustomArmorLv(1, CUSTOM_UPG, 0);  // P2 마린: 방어 0+0 (플레이어별 독립 대조)
+}
+
+function beforeTriggerExec() {
+    const t = S.nextTick();
+
+    if (t > 0) {
+        // [J] P1 마린 커스텀 방어 단계 순환 (25 -> 100 -> 255 -> 0)
+        if (S.pressedCycleArmor() == 1) {
+            const nextLv = S.advanceArmorLv();
+            T.setUnitCustomArmorLv(UID_MARINE, 0, CUSTOM_UPG, nextLv);
+        }
+
+        // [K] 표적 3기 체력 200 복구 및 동시 일제 사격 재정렬
+        if (S.pressedResetVolley() == 1) {
+            S.resetTargetsAndVolley();
+        }
+
+        // [L] 커스텀 방어 아이콘과 라벨 실시간 교체 (379 -> 303 -> 293)
+        if (S.pressedCycleIcon() == 1) {
+            const style = S.advanceIconStyle();
+            if (style == 0) {
+                T.setCustomArmorIcon(CUSTOM_UPG, ICON_CHITIN);
+                T.setCustomArmorLabel(CUSTOM_UPG, LBL_CHITIN);
+            } else if (style == 1) {
+                T.setCustomArmorIcon(CUSTOM_UPG, ICON_PROTO);
+                T.setCustomArmorLabel(CUSTOM_UPG, LBL_PROTO);
+            } else {
+                T.setCustomArmorIcon(CUSTOM_UPG, ICON_TERRAN);
+                T.setCustomArmorLabel(CUSTOM_UPG, LBL_TERRAN);
+            }
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0); // 매 프레임 실행 (하이퍼 트리거)
+}

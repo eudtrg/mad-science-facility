@@ -1,0 +1,8 @@
+[main]
+input: pylon-shader2a-psifield-morph-base.scx
+output: pylon-shader2a-psifield-morph.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

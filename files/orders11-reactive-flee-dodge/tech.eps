@@ -1,0 +1,66 @@
+// 전투 오더 6종(Stop, Move, Attack Unit, Attack Fixed Range, Attack Move, Hold Position)의
+// 피격 자동 회피 플래그(orders.dat[11])를 해금하고 원복한다.
+// 대공 불가 공중 공격이나 미탐지 은폐 공격에 피격된 이동 가능 비건물 지상 유닛이
+// 공격자 180도 반대 통행 가능 지형(192/128/64/32/16px)으로 자동 산개 회피한다.
+// 전역 DAT 수정이므로 전 플레이어(아군·적군 AI 포함)의 해당 오더에 동시 적용된다.
+
+var fleeSaved = 0;
+var origFleeStop = 0;
+var origFleeMove = 0;
+var origFleeAttackUnit = 0;
+var origFleeAttackFixed = 0;
+var origFleeAttackMove = 0;
+var origFleeHold = 0;
+
+// 단일 오더의 피격 자동 회피 플래그를 설정한다.
+// 오더 번호 범위 밖(>=189)이거나 중단 불가 오더(Die, Burrowed, 채취 잠금 등)는 차단한다.
+function setOrderReactiveFlee(orderId, enable) {
+    if (orderId >= 189) return 0;
+    if (enable != 0 && bread(0x665040 + orderId) == 0) return 0;
+    if (enable != 0) {
+        bwrite(0x664C80 + orderId, 1);
+    } else {
+        bwrite(0x664C80 + orderId, 0);
+    }
+    return 1;
+}
+
+// 핵심 전투 오더 6종의 원판 값을 백업한 뒤 orders.dat[11]을 1로 해금한다.
+// 플레이어 수동 Move(6) 우선권이 필요하면 호출 뒤 setOrderReactiveFlee(6, 0)으로 Move만 끌 수 있다.
+function enableCombatReactiveFlee() {
+    if (fleeSaved == 0) {
+        origFleeStop = bread(0x664C80 + 1);
+        origFleeMove = bread(0x664C80 + 6);
+        origFleeAttackUnit = bread(0x664C80 + 10);
+        origFleeAttackFixed = bread(0x664C80 + 11);
+        origFleeAttackMove = bread(0x664C80 + 14);
+        origFleeHold = bread(0x664C80 + 107);
+        fleeSaved = 1;
+    }
+    bwrite(0x664C80 + 1, 1);    // Order 1: Stop
+    bwrite(0x664C80 + 6, 1);    // Order 6: Move (행군 중 기습 회피 및 추격 연쇄 산개)
+    bwrite(0x664C80 + 10, 1);   // Order 10: Attack Unit
+    bwrite(0x664C80 + 11, 1);   // Order 11: Attack Fixed Range
+    bwrite(0x664C80 + 14, 1);   // Order 14: Attack Move
+    bwrite(0x664C80 + 107, 1);  // Order 107: Hold Position
+}
+
+// 핵심 전투 오더 6종의 orders.dat[11]을 백업한 원판 값으로 원복한다.
+function restoreCombatReactiveFlee() {
+    if (fleeSaved == 0) return;
+    bwrite(0x664C80 + 1, origFleeStop);
+    bwrite(0x664C80 + 6, origFleeMove);
+    bwrite(0x664C80 + 10, origFleeAttackUnit);
+    bwrite(0x664C80 + 11, origFleeAttackFixed);
+    bwrite(0x664C80 + 14, origFleeAttackMove);
+    bwrite(0x664C80 + 107, origFleeHold);
+}
+
+// 밀집 분대 주변 전파나 원판 구간 피격으로 CUnit+0x7C(autoTargetUnit)에 공격자가 고착되어
+// Hold Position(107)·Move(6) 상태에서 후속 피격 회피가 차단되는 현상을 해제한다.
+// 지상 반격 교전 중인 유닛의 타겟 유지를 깨지 않으려면 모드 전환 시 1회 호출하거나 +0x5C == 0일 때 사용한다.
+function clearReactiveFleeLock(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    dwwrite(u + 0x7C, 0);
+    return 1;
+}

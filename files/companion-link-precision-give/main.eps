@@ -1,0 +1,46 @@
+// GiveUnits 동반 링크 정밀 이전 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const ev = S.nextEvent();
+    const loc = $L("Location 1");
+
+    // [J] 디포 애드온 칸으로 1기, 나이더스 출구 칸으로 1기, 나이더스 두 칸으로 2기를 넘긴다
+    //     남은 마린도 같은 더미 둘을 번갈아 써서 한 기씩 넘긴다
+    if (ev == S.EV_DEPOT_ONE) {
+        S.afterStep(T.giveViaBuildingAddon(S.getDepot(), loc, P8, P7, S.pick(0), P2));
+    }
+    if (ev == S.EV_NYDUS_ONE) {
+        S.afterStep(T.giveViaNydus(S.getNydus(), loc, P8, P7, S.pick(0), P2));
+    }
+    if (ev == S.EV_NYDUS_PAIR) {
+        S.afterStep(T.giveViaNydusPair(S.getNydus(), loc, P8, P7, S.pick(0), S.pick(1), P2));
+    }
+
+    // [K] 마린 5기와 SCV 1기를 캐리어 격납고 체인 하나에 엮어 GiveUnits 1회로 넘긴다
+    //     다시 누르면 같은 6기를 반대쪽 플레이어에게 되돌린다
+    if (ev == S.EV_CARRIER_BATCH) {
+        S.afterStep(T.giveBatchViaCarrier(S.getCarrier(), loc, P8, P7, S.batchTargets, 6, S.batchDst()));
+    }
+
+    // [L] 마린 8기를 태운 드랍십을 넘기면 승객도 함께 넘어간다. 넘긴 즉시 제자리에 내린다
+    if (ev == S.EV_DROPSHIP_GIVE) {
+        S.afterStep(T.giveLoadedTransport(S.getDropship(), 11, loc, P1, P2));
+        T.unloadTransport(S.getDropship());
+    }
+    if (ev == S.EV_DROPSHIP_UNLOAD) {
+        T.unloadTransport(S.getDropship());
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,8 @@
+[main]
+input: shield-gate-overkill-base.scx
+output: shield-gate-overkill.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

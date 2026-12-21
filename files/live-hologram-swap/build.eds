@@ -1,0 +1,8 @@
+[main]
+input: live-hologram-swap-base.scx
+output: live-hologram-swap.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

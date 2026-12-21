@@ -1,0 +1,33 @@
+// infantry-mc0-slide-gunfu:
+// 보병 개체 CUnit+0x27(0), +0x48(16..64), 선택 +0x34(1536)을 생성 1틱 뒤 1회 기록해
+// 사격 포즈 활주 연사(Sliding Gun-Fu), 장애물 무끼임 정지, 곡선 드리프트 U턴을 수행한다.
+// 3막 연출, 샌드박스([J]/[K]/[L]), HUD, 관측은 stage.eps에 분리되어 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+    S.updateStage();
+
+    const req = S.takeTechReq();
+    const target = S.reqTarget();
+    const accel = S.reqAccel();
+    const spd = S.reqSpeed();
+    if (req == 1) {
+        T.enableSlideGunfu(target, accel);
+    } else if (req == 2) {
+        T.enableSlideGunfuSpeed(target, accel, spd);
+    } else if (req == 3) {
+        T.restoreInfantryControl(target);
+    }
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

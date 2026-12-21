@@ -1,0 +1,300 @@
+// chk-trig-flag02-silent-outcome4-lock: 2창(P1 vs P2) 및 1인 무대, 영문 HUD, P8 관측 모듈
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const KEY_J = 0x4A;
+const KEY_L = 0x4C;
+
+const LOC_SPAWN = $L("Location 1");
+const LOC_CAM = $L("Location 2");
+
+const CAM_X = 1024;
+const CAM_Y = 960;
+
+const UID_MARINE = 0;
+const UID_REVEALER = 101;
+const UID_BARRACKS = 111;
+const UID_BEACON = 195;
+
+const ACT1_FIRE_TICK = 40;
+const ACT2_START_TICK = 140;
+const ACT3_START_TICK = 250;
+const ACT3_DEFEAT_TICK = 260;
+
+const _keyPrev = EUDArray(4);
+const hud = StringBuffer(1024);
+
+var tick = 0;
+var act = 1;
+var soloMode = 0;
+var oppPlayer = 1;
+var drawMode = 0;
+var trigAArmed = 0;
+var trigBArmed = 0;
+var defeatFired = 0;
+var postDefeatTicks = 0;
+
+var p1Hero = 0;
+var p1Bldg = 0;
+var oppHero = 0;
+var oppBldg = 0;
+
+var p1Out = 0;
+var p2Out = 0;
+var p3Out = 0;
+var oppOut = 0;
+var trigAFired = 0;
+var trigBFired = 0;
+var p1HeroOwner = 0;
+var oppHeroOwner = 1;
+var p1Slot = 2;
+var oppSlot = 2;
+var p1HeroX = 880;
+var p1HeroOrder = 0;
+var showComp = 1;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function spawnNeutral(loc, uid, x, y) {
+    const u = spawnPtr(loc, uid, P1, x, y);
+    if (u == 0) return 0;
+    GiveUnits(1, uid, P1, loc, P12);
+    if (T.readUnitOwner(u) != 11) return 0;
+    SetInvincibility(Enable, uid, P12, loc);
+    return u;
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function setupAlliances() {
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(AllPlayers, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(AllPlayers, Ally);
+    setcurpl(P3);
+    SetAllianceStatus(AllPlayers, Ally);
+    setcurpl(cp);
+}
+
+function setupVision() {
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 864, 912);
+    spawnPtr(LOC_SPAWN, UID_REVEALER, P1, 1168, 912);
+    if (oppPlayer == 1) {
+        spawnPtr(LOC_SPAWN, UID_REVEALER, P2, 864, 912);
+        spawnPtr(LOC_SPAWN, UID_REVEALER, P2, 1168, 912);
+    }
+}
+
+function spawnArena() {
+    // 중앙 경계 중립 비콘 2개 (HUD 위쪽 배치)
+    spawnNeutral(LOC_SPAWN, UID_BEACON, 1024, 864);
+    spawnNeutral(LOC_SPAWN, UID_BEACON, 1024, 944);
+
+    // 좌측 P1 진영 (붉은색: 무음 결과값 4 영구 잠금 대상)
+    p1Bldg = spawnPtr(LOC_SPAWN, UID_BARRACKS, P1, 848, 848);
+    p1Hero = spawnPtr(LOC_SPAWN, UID_MARINE, P1, 880, 936);
+    spawnPtr(LOC_SPAWN, UID_MARINE, P1, 832, 952);
+    spawnPtr(LOC_SPAWN, UID_MARINE, P1, 920, 952);
+
+    // 우측 상대 진영 (2창에서는 P2 인간, 1인에서는 P3 컴퓨터)
+    if (oppPlayer == 1) {
+        oppBldg = spawnPtr(LOC_SPAWN, UID_BARRACKS, P2, 1168, 848);
+        oppHero = spawnPtr(LOC_SPAWN, UID_MARINE, P2, 1168, 936);
+        spawnPtr(LOC_SPAWN, UID_MARINE, P2, 1128, 952);
+        spawnPtr(LOC_SPAWN, UID_MARINE, P2, 1208, 952);
+    } else {
+        oppBldg = spawnPtr(LOC_SPAWN, UID_BARRACKS, P3, 1168, 848);
+        oppHero = spawnPtr(LOC_SPAWN, UID_MARINE, P3, 1168, 936);
+        spawnPtr(LOC_SPAWN, UID_MARINE, P3, 1128, 952);
+        spawnPtr(LOC_SPAWN, UID_MARINE, P3, 1208, 952);
+    }
+}
+
+function sampleState() {
+    p1Out = T.readOutcome(0);
+    p2Out = T.readOutcome(1);
+    p3Out = T.readOutcome(2);
+    oppOut = T.readOutcome(oppPlayer);
+    trigAFired = T.isTriggerAFired();
+    trigBFired = T.isTriggerBFired();
+    p1HeroOwner = T.readUnitOwner(p1Hero);
+    oppHeroOwner = T.readUnitOwner(oppHero);
+    p1Slot = T.readPlayerType(0);
+    oppSlot = T.readPlayerType(oppPlayer);
+    p1HeroX = T.readUnitX(p1Hero);
+    p1HeroOrder = T.readUnitOrder(p1Hero);
+    showComp = T.readShowComputers();
+}
+
+function initStage() {
+    tick = 0;
+    act = 1;
+    drawMode = 0;
+    trigAArmed = 0;
+    trigBArmed = 0;
+    defeatFired = 0;
+    postDefeatTicks = 0;
+
+    if (T.countActiveHumans() <= 1) {
+        soloMode = 1;
+    } else {
+        soloMode = 0;
+    }
+
+    if (T.isPlayerActive(1) != 0) {
+        oppPlayer = 1;
+    } else {
+        oppPlayer = 2;
+    }
+
+    setupAlliances();
+    setupVision();
+    spawnArena();
+    lookAt(LOC_CAM, CAM_X, CAM_Y);
+    sampleState();
+}
+
+function nextTick() {
+    tick += 1;
+    if (tick == 1) {
+        lookAt(LOC_CAM, CAM_X, CAM_Y);
+    }
+
+    // 1인 체험 전용 키 입력 (2창 멀티에서는 0x596A18 미참조로 완전 동기 보장)
+    if (soloMode != 0) {
+        if (keyPressed(0, KEY_L) != 0 && trigBArmed == 0) {
+            trigBArmed = 1;
+            if (trigAArmed == 0) {
+                drawMode = 1;
+                act = 4;
+            }
+            return 3;
+        }
+        if (act == 3 && keyPressed(1, KEY_J) != 0) {
+            return 2;
+        }
+    }
+
+    if (drawMode != 0) {
+        return 0;
+    }
+
+    // Act 1: t=40에 순수 CHK TRIG(flag02, P1 단독) 발동
+    if (tick == ACT1_FIRE_TICK && trigAArmed == 0) {
+        trigAArmed = 1;
+        return 1;
+    }
+
+    // Act 2: t=140 전환 (Outcome 4 영구 잠금 + 트리거/유닛 조종 생존 실증)
+    if (tick == ACT2_START_TICK) {
+        act = 2;
+    }
+
+    // Act 3: t=250 전환, t=260 표준 Defeat() 발동 (팝업/중립화 면역 + 멀티 트리거 목록 정리)
+    if (tick == ACT3_START_TICK) {
+        act = 3;
+    }
+    if (tick == ACT3_DEFEAT_TICK && defeatFired == 0) {
+        defeatFired = 1;
+        return 2;
+    }
+
+    return 0;
+}
+
+function updateStage() {
+    if (trigAArmed != 0 && drawMode == 0) {
+        postDefeatTicks += 1;
+    }
+    sampleState();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    SetDeaths(P8, SetTo, p1Out, 202);
+    SetDeaths(P8, SetTo, p2Out, 203);
+    SetDeaths(P8, SetTo, p3Out, 204);
+    SetDeaths(P8, SetTo, trigAFired, 205);
+    SetDeaths(P8, SetTo, p1HeroOwner, 206);
+    SetDeaths(P8, SetTo, oppHeroOwner, 207);
+    SetDeaths(P8, SetTo, p1Slot, 208);
+    SetDeaths(P8, SetTo, oppSlot, 209);
+    SetDeaths(P8, SetTo, defeatFired, 210);
+    SetDeaths(P8, SetTo, postDefeatTicks, 211);
+    SetDeaths(P8, SetTo, p1HeroX, 212);
+    SetDeaths(P8, SetTo, p1HeroOrder, 213);
+    SetDeaths(P8, SetTo, trigBFired, 214);
+    SetDeaths(P8, SetTo, showComp, 215);
+}
+
+function drawHud() {
+    sampleState();
+    observe();
+
+    const p1OwnerNum = p1HeroOwner + 1;
+    const oppOwnerNum = oppHeroOwner + 1;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (act == 4) {
+        hud.printAt(8, "\x03[DRAW] All-Players CHK Flag02: Zero-Action Draw");
+        hud.printfAt(9, "\x04P1 Outcome: {}   Opp Outcome: {}   Trigger B Fired: {}", p1Out, oppOut, trigBFired);
+        hud.printAt(10, "\x07All active players hit pending 4 -> Draw (5)");
+    } else if (act == 1) {
+        if (trigAArmed == 0) {
+            hud.printAt(8, "\x03[ACT 1/3] CHK Flag02: Silent Outcome 4 Lock (Zero Outcome Acts)");
+            hud.printfAt(9, "\x04P1 Outcome: {} (Active)   Opp Outcome: {} (Active)", p1Out, oppOut);
+            hud.printAt(10, "\x07Left: P1 Red Squad   Right: Opp Squad");
+        } else {
+            hud.printAt(8, "\x03[ACT 1/3] CHK Flag02 Fired: P1 Silent Lock vs Opp Defeat");
+            hud.printfAt(9, "\x04P1 Outcome: {} (No Popup)   Opp: {} (Defeated)   Owner P{}/P{}", p1Out, oppOut, p1OwnerNum, oppOwnerNum);
+            hud.printAt(10, "\x07P1 keeps control & triggers while Opp turns neutral");
+        }
+    } else if (act == 2) {
+        hud.printfAt(8, "\x03[ACT 2/3] Live Control & Triggers under Outcome {}", p1Out);
+        hud.printfAt(9, "\x04P1 Owner: P{}   Post-Lock Ticks: +{}   Marine X: {}", p1OwnerNum, postDefeatTicks, p1HeroX);
+        hud.printAt(10, "\x07No popup after 45f; P1 triggers & Marine movement stay live");
+    } else {
+        if (defeatFired == 0) {
+            hud.printAt(8, "\x03[ACT 3/3] Standard Defeat Immunity Test on Outcome 4");
+            hud.printfAt(9, "\x04P1 Outcome: {} (Locked)   Opp Outcome: {}   Firing Defeat...", p1Out, oppOut);
+            hud.printAt(10, "\x07Testing standard Defeat() against locked Outcome 4");
+        } else {
+            hud.printfAt(8, "\x03[ACT 3/3] Standard Defeat Blocked: P1 Locked at {}", p1Out);
+            hud.printfAt(9, "\x04P1 Owner: P{} (No Popup)   MP Trigger List Cleared at t={}", p1OwnerNum, tick);
+            hud.printAt(10, "\x07Defeat cannot raise popup or neutralize; Marine control stays live");
+        }
+    }
+    setcurpl(cp);
+}

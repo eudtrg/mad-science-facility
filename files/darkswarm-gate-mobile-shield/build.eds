@@ -1,0 +1,8 @@
+[main]
+input: darkswarm-gate-mobile-shield-base.scx
+output: darkswarm-gate-mobile-shield.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

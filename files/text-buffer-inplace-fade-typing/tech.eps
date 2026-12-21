@@ -1,0 +1,64 @@
+// 0x640B60(13줄 x 218B) 텍스트 버퍼 인플레이스 색 교체와 0x14 무진동 정렬 타이핑.
+// 0x640B60과 0x640B58은 로컬 렌더 버퍼이므로 읽은 값을 동기 게임 상태나 분기에 쓰면 안 된다.
+
+// 링 커서(0x640B58)를 0..10 범위로 맞춘다. 11 이상은 첫 줄 렌더에서 배열 밖을 읽는다.
+function setTextCursor(slot) {
+    if (slot >= 11) return 0;
+    bwrite(0x640B58, slot);
+    return 1;
+}
+
+// 이미 출력된 줄(0..12)의 색 코드 바이트 1칸을 재출력 없이 제자리에서 바꾼다.
+// 0x05(회색 잠금)는 뒤쪽 모든 색 코드를 잠그고, 비색 제어 코드는 줄을 끊거나 숨기므로 거른다.
+function setLineColorByte(line, offset, color) {
+    if (line >= 13 || offset >= 217) return 0;
+    const base = 0x640B60 + line * 218;
+    if (bread(base) == 0) return 0;                  // 만료된 빈 줄 부활 깜빡임 방지
+    if (color < 0x02 || color > 0x1F || color == 0x05) return 0;
+    if (color >= 0x09 && color <= 0x0D) return 0;
+    if (color >= 0x12 && color <= 0x14) return 0;
+    if (color == 0x1A) return 0;
+    bwrite(base + offset, color);
+    return 1;
+}
+
+// 줄 버퍼 pos 자리에 둔 0x14(폭 0, 그리기 중단)를 다음 UTF-8 1글자 뒤로 밀어
+// 가운데(0x13) 또는 오른쪽(0x12) 정렬 문장을 1px 흔들림 없이 한 글자씩 드러낸다.
+// 반환값: 다음 0x14 오프셋(>= 1), 완료 또는 만료/범위 밖이면 0.
+function advanceRevealCursor(line, pos) {
+    if (line >= 13 || pos >= 217) return 0;
+    const base = 0x640B60 + line * 218;
+    if (bread(base) == 0 || bread(base + pos) != 0x14) return 0;
+
+    var cur = pos;
+    while (cur < 217) {
+        const lead = bread(base + cur + 1);
+        if (lead == 0 || lead == 0x0A || lead == 0x0C) {
+            bwrite(base + cur, 0);                   // 문장 끝: 꼬리 0x14 제거
+            return 0;
+        }
+        var step = 1;
+        if (lead >= 0xF0 && lead < 0xF5) step = 4;
+        else if (lead >= 0xE0 && lead < 0xF0) step = 3;
+        else if (lead >= 0xC2 && lead < 0xE0) step = 2;
+
+        if (cur + step >= 217) {                     // 217번 NUL 종단 침범 차단
+            bwrite(base + cur, 0);
+            return 0;
+        }
+        var i = 0;
+        while (i < step) {
+            const ch = bread(base + cur + 1 + i);
+            if (ch == 0) {                           // 잘린 멀티바이트 UTF-8 방어
+                bwrite(base + cur + i, 0);
+                return 0;
+            }
+            bwrite(base + cur + i, ch);
+            i += 1;
+        }
+        cur += step;
+        bwrite(base + cur, 0x14);
+        if (lead >= 0x20 || lead == 0x09) return cur;
+    }
+    return 0;
+}

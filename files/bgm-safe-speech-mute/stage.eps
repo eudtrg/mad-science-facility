@@ -1,0 +1,926 @@
+// bgm-safe-speech-mute 무대 배치, 3막 순차 연출, 배럭 빠른 생산, 샌드박스 키 입력, HUD, 관측, 추가 점검 모듈
+import tech as T;
+
+const LOC_SRC = $L("Location 1");
+const LOC_DST = $L("Location 2");
+
+const CUNIT_BASE     = 0x59CCA8;
+const CUNIT_STRIDE   = 336;
+const CUNIT_END      = 0x59CCA8 + 1700 * 336;
+const NEXT_UNIT      = 0x628438;
+const SYNC_RNG_ADDR  = 0x51CA14;
+const PLAYER_TYPE_P1 = 0x57EEE8; // 플레이어 정보 36B 간격, 종류 2 = 사람
+
+// 로컬 UI 마지막 이벤트 좌표 (스페이스바 이동 좌표, 1인 관측 표식 프로브 전용)
+const EVENT_X        = 0x57FD34;
+const EVENT_Y        = 0x57FD38;
+const EVENT_SENTINEL = 0x7777;
+const EVENT_MAX_PX   = 2048;
+
+// 1인 전용 키 입력 폴링 (isMulti == 0 게이트)
+const VK_ARRAY = 0x596A18;
+const KEY_J    = 0x4A;
+const KEY_K    = 0x4B;
+const KEY_L    = 0x4C;
+const KEY_F12  = 0x7B;
+
+// 유닛 종류 및 오더 상수
+const UID_MARINE   = 0;
+const UID_SCV      = 7;
+const UID_BC       = 12;
+const UID_PROBE    = 64;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_BARRACKS = 111;
+
+const ORD_PLAYER_GUARD = 3;
+const ORD_MOVE         = 6;
+const ORD_NOTHING      = 23;
+const ORD_TRAIN        = 38;
+const ST_INVINCIBLE    = 0x04000000;
+
+// 64x64 Badlands 기준 주 무대 카메라 (1024, 960): screen_x = x - 704, screen_y = y - 768
+const CAM_X     = 1024;
+const CAM_Y     = 960;
+const P1_BC_X   = 880;
+const P1_BC_Y   = 960;
+const P1_RAX_X  = 1152;
+const P1_RAX_Y  = 1008;
+const P2_BC_X   = 880;
+const P2_BC_Y   = 864;
+const P2_RAX_X  = 1152;
+const P2_RAX_Y  = 864;
+const TGT_X     = 1264;
+const TGT_Y     = 960;
+
+const _keyPrev = EUDArray(4);
+
+// ---- 동기 무대 상태 (전 창 동일) ----
+var t               = 0;
+var act             = 0; // 0 준비, 1 1A(바닐라 OFF), 2 1B(클래식 덕킹/비대칭), 3 2막(덕킹 해제+0x64086C=1+PlayWAV), 4 3막(복구), 5 샌드박스
+var actT            = 0;
+var isMulti         = 0;
+var reqAudio        = 0; // 0 없음, 1 해제(0), 2 클래식 덕킹, 3 덕킹해제+유지(1), 4 P1만=1, 5 P1만 덕킹해제+유지(1)
+var sandboxMode     = 0; // 0 OFF(BGM 100%), 1 클래식 덕킹(BGM 75%), 2 직접 음소거(BGM 100%)
+var syncRng         = 0;
+var allActsComplete = 0;
+
+// 핵심 무대 유닛 포인터 (동기)
+var p1Bc     = 0;
+var p1Scv    = 0;
+var p1Rax    = 0;
+var p2Bc     = 0;
+var p2Rax    = 0;
+var p3Target = 0;
+
+// 배럭 마린 빠른 생산 상태 머신 (동기)
+var p1TrainWant = 0;
+var trainState1 = 0; // 0 유휴, 1 자식 할당 대기, 2 완료 대기, 3 보조오더 유휴 대기
+var trainGuard1 = 0;
+var trainedP1   = 0;
+
+var p2TrainWant = 0;
+var trainState2 = 0;
+var trainGuard2 = 0;
+var trainedP2   = 0;
+
+// 2창(win2) 전용 동기 진행 관측
+var p1BcMoved          = 0;
+var p2BcMoved          = 0;
+var asymTicks          = 0;
+var asymPlayWavReached = 0;
+var targetSpawned      = 0;
+var act3Reached        = 0;
+var combatCleared      = 0;
+
+// ---- 1인(solo) 로컬 관측 전용 상태 (isMulti == 0에서만 Deaths 기록, 동기 분기 금지) ----
+var initFlagOk       = 0;
+var act1aMuteZero    = 0;
+var act1aEventOk     = 0;
+var act1aReady       = 0;
+var act1bMuted       = 0;
+var act2DuckRel      = 0;
+var act2EventBlk     = 0;
+var act2PlayWavOk    = 0;
+var act3MuteZero     = 0;
+var act3EventResumed = 0;
+var act3Restored     = 0;
+
+var locNextProbeMode = 0; // 0 없음, 1 OFF 갱신 기대, 2 ON 차단 기대
+var locProbePending  = 0;
+var locPreEventX     = 0;
+var locPreEventY     = 0;
+var locEventUpdCnt   = 0;
+var locEventBlkCnt   = 0;
+
+// ---- [F12] 내부 4비트 경계 점검 상태 (isMulti == 0 전용) ----
+var stressStep   = 0; // 0 꺼짐, 1 Bit0..1, 2 Bit2(100프레임 유지), 3 완료
+var stPhase      = 0;
+var stWait       = 0;
+var stPreBlk     = 0;
+var stPreUpd     = 0;
+var stBit1a      = 0;
+var stBit1b      = 0;
+var stHoldFrames = 0;
+var stHoldDrop   = 0;
+var stressMask   = 0;
+var stressDone   = 0;
+
+// ---- 공용 유틸 ----
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function boxLoc(loc, x, y, r) {
+    var x1 = 0;
+    var y1 = 0;
+    var x2 = 2047;
+    var y2 = 2047;
+    if (x > r) x1 = x - r;
+    if (y > r) y1 = y - r;
+    if (x + r < 2047) x2 = x + r;
+    if (y + r < 2047) y2 = y + r;
+    setloc(loc, x1, y1, x2, y2);
+}
+
+function lookAt(x, y) {
+    boxLoc(LOC_SRC, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_SRC);
+    setcurpl(cp);
+}
+
+function makeInvincible(u) {
+    if (isAliveUnit(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | ST_INVINCIBLE);
+}
+
+function spawnPtr(uid, owner, x, y, rad) {
+    boxLoc(LOC_SRC, x, y, rad);
+    const before = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, LOC_SRC, owner);
+    if (dwread(NEXT_UNIT) == before) return 0;
+    if (isAliveUnit(before) == 0) return 0;
+    return before;
+}
+
+function resetUnitPos(u, uid, owner, x, y) {
+    if (isAliveUnit(u) == 0) return;
+    boxLoc(LOC_SRC, wread(u + 0x28), wread(u + 0x2A), 24);
+    boxLoc(LOC_DST, x, y, 16);
+    MoveUnit(1, uid, owner, LOC_SRC, LOC_DST);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_PLAYER_GUARD);
+}
+
+function orderMoveUnit(u, x, y) {
+    if (isAliveUnit(u) == 0) return;
+    wwrite(u + 0x58, x);
+    wwrite(u + 0x5A, y);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_MOVE);
+}
+
+// ---- 로컬 오디오 보조 호출 (클래식 액션 / PlayWAV) ----
+function applyClassicMute() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    MuteUnitSpeech();
+    setcurpl(cp);
+}
+
+function applyClassicUnmute() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    UnMuteUnitSpeech();
+    setcurpl(cp);
+}
+
+function playLocalWavAlert() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    PlayWAV("sound\\Terran\\Advisor\\TAdUpd07.WAV");
+    setcurpl(cp);
+}
+
+function playLocalWavBeep() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    PlayWAV("sound\\Misc\\Transmission.wav");
+    setcurpl(cp);
+}
+
+// ---- 무대 초기화 ----
+function initStage() {
+    if (bread(PLAYER_TYPE_P1 + 36) == 2) isMulti = 1;
+
+    // 1인 모드에서만 초기 0x64086C == 0 자동 초기화 확인
+    if (isMulti == 0) {
+        if (T.isSpeechMuted() == 0) initFlagOk = 1;
+    } else {
+        initFlagOk = 1;
+    }
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    SetAllianceStatus(P3, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 2");
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    SetAllianceStatus(P3, Enemy);
+    RunAIScript("Turn ON Shared Vision for Player 1");
+    setcurpl(P3);
+    SetAllianceStatus(P1, Enemy);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(cp);
+
+    // 화면 밖 승패 방지 및 인구수(32) 확보용 무적 보급고
+    for (var i = 0; i < 4; i++) {
+        makeInvincible(spawnPtr(UID_DEPOT, P1, 128 + i * 96, 128, 32));
+    }
+    if (isMulti == 1) {
+        for (var j = 0; j < 4; j++) {
+            makeInvincible(spawnPtr(UID_DEPOT, P2, 128 + j * 96, 224, 32));
+        }
+    } else {
+        makeInvincible(spawnPtr(UID_DEPOT, P2, 128, 224, 32));
+    }
+    makeInvincible(spawnPtr(UID_DEPOT, P3, 512, 128, 32));
+
+    SetResources(P1, SetTo, 5000, Ore);
+    SetResources(P2, SetTo, 5000, Ore);
+
+    // 중앙 무대 시야
+    spawnPtr(UID_REVEALER, P1, 912, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P1, 1152, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P2, 912, CAM_Y, 16);
+    spawnPtr(UID_REVEALER, P2, 1152, CAM_Y, 16);
+
+    // 중앙 왼쪽: P1 대사·초상화 주연 부대 (배틀크루저 1 + 마린 3 + SCV 1)
+    p1Bc = spawnPtr(UID_BC, P1, P1_BC_X, P1_BC_Y, 16);
+    makeInvincible(p1Bc);
+    makeInvincible(spawnPtr(UID_MARINE, P1, 848, 1040, 12));
+    makeInvincible(spawnPtr(UID_MARINE, P1, 880, 1040, 12));
+    makeInvincible(spawnPtr(UID_MARINE, P1, 912, 1040, 12));
+    p1Scv = spawnPtr(UID_SCV, P1, 944, 1040, 12);
+    makeInvincible(p1Scv);
+
+    // 중앙 오른쪽: P1 배럭 1채 (마린 빠른 생산 Ready 대사 + 미니맵 핑 + 0x57FD34 대조)
+    p1Rax = spawnPtr(UID_BARRACKS, P1, P1_RAX_X, P1_RAX_Y, 48);
+    makeInvincible(p1Rax);
+
+    // 2창(win2) 전용 P2 무대 부대 (P1과 동시 클릭/이동/배럭 생산/전투)
+    if (isMulti == 1) {
+        p2Bc = spawnPtr(UID_BC, P2, P2_BC_X, P2_BC_Y, 16);
+        makeInvincible(p2Bc);
+        makeInvincible(spawnPtr(UID_MARINE, P2, 848, 864, 12));
+        makeInvincible(spawnPtr(UID_MARINE, P2, 912, 864, 12));
+        p2Rax = spawnPtr(UID_BARRACKS, P2, P2_RAX_X, P2_RAX_Y, 48);
+        makeInvincible(p2Rax);
+    }
+
+    lookAt(CAM_X, CAM_Y);
+    reqAudio = 1;
+}
+
+// ---- 배럭 마린 빠른 생산 및 1인 전용 0x57FD34 표식 프로브 ----
+function requestP1Train(probeMode) {
+    p1TrainWant = 1;
+    if (isMulti == 0) {
+        locNextProbeMode = probeMode;
+    }
+}
+
+function requestP2Train() {
+    if (isMulti == 1) {
+        p2TrainWant = 1;
+    }
+}
+
+function trimBarracksAreaMarines() {
+    setloc(LOC_SRC, 1056, 1024, 1264, 1168);
+    RemoveUnitAt(1, UID_MARINE, LOC_SRC, P1);
+}
+
+function tickBarracksTrain() {
+    // P1 배럭 상태 머신
+    if (trainState1 == 0) {
+        if (p1TrainWant == 1 && isAliveUnit(p1Rax) == 1) {
+            if (bread(p1Rax + 0xA6) == ORD_NOTHING && dwread(p1Rax + 0xEC) == 0) {
+                if (isMulti == 0 && trainedP1 >= 4) {
+                    trimBarracksAreaMarines();
+                }
+                SetResources(P1, SetTo, 5000, Ore);
+                const slot1 = bread(p1Rax + 0xA4);
+                wwrite(p1Rax + 0x98 + slot1 * 2, UID_MARINE);
+                bwrite(p1Rax + 0xA6, ORD_TRAIN);
+                p1TrainWant = 0;
+                trainState1 = 1;
+                trainGuard1 = 0;
+            }
+        }
+    } else if (trainState1 == 1) {
+        if (isAliveUnit(p1Rax) == 1) {
+            const child1 = dwread(p1Rax + 0xEC);
+            if (child1 != 0) {
+                wwrite(child1 + 0xAC, 0);
+                trainState1 = 2;
+                trainGuard1 = 0;
+                if (isMulti == 0 && locNextProbeMode != 0) {
+                    locPreEventX = dwread(EVENT_X);
+                    locPreEventY = dwread(EVENT_Y);
+                    dwwrite(EVENT_X, EVENT_SENTINEL);
+                    dwwrite(EVENT_Y, EVENT_SENTINEL);
+                    locProbePending = locNextProbeMode;
+                    locNextProbeMode = 0;
+                }
+            } else {
+                trainGuard1 += 1;
+                if (trainGuard1 > 40) trainState1 = 0;
+            }
+        } else {
+            trainState1 = 0;
+        }
+    } else if (trainState1 == 2) {
+        if (isAliveUnit(p1Rax) == 1 && dwread(p1Rax + 0xEC) == 0) {
+            trainedP1 += 1;
+            ModifyUnitHitPoints(All, UID_MARINE, P1, "Anywhere", 100);
+            trainState1 = 3;
+            trainGuard1 = 0;
+            if (isMulti == 0 && locProbePending != 0) {
+                const curX = dwread(EVENT_X);
+                const curY = dwread(EVENT_Y);
+                if (locProbePending == 1) {
+                    if (curX != EVENT_SENTINEL && curY != EVENT_SENTINEL && curX <= EVENT_MAX_PX && curY <= EVENT_MAX_PX) {
+                        locEventUpdCnt += 1;
+                        if (act == 1) act1aEventOk = 1;
+                        if (act == 4) act3EventResumed = 1;
+                    } else {
+                        dwwrite(EVENT_X, locPreEventX);
+                        dwwrite(EVENT_Y, locPreEventY);
+                    }
+                } else if (locProbePending == 2) {
+                    if (curX == EVENT_SENTINEL && curY == EVENT_SENTINEL) {
+                        locEventBlkCnt += 1;
+                        if (act == 3) act2EventBlk = 1;
+                        dwwrite(EVENT_X, locPreEventX);
+                        dwwrite(EVENT_Y, locPreEventY);
+                    }
+                }
+                locProbePending = 0;
+            }
+        } else {
+            trainGuard1 += 1;
+            if (trainGuard1 > 40) trainState1 = 0;
+        }
+    } else if (trainState1 == 3) {
+        if (isAliveUnit(p1Rax) == 0 || bread(p1Rax + 0xA6) == ORD_NOTHING) {
+            trainState1 = 0;
+        } else {
+            trainGuard1 += 1;
+            if (trainGuard1 > 20) trainState1 = 0;
+        }
+    }
+
+    // P2 배럭 상태 머신 (2창 win2 전용, 순수 동기)
+    if (isMulti == 1) {
+        if (trainState2 == 0) {
+            if (p2TrainWant == 1 && isAliveUnit(p2Rax) == 1) {
+                if (bread(p2Rax + 0xA6) == ORD_NOTHING && dwread(p2Rax + 0xEC) == 0) {
+                    SetResources(P2, SetTo, 5000, Ore);
+                    const slot2 = bread(p2Rax + 0xA4);
+                    wwrite(p2Rax + 0x98 + slot2 * 2, UID_MARINE);
+                    bwrite(p2Rax + 0xA6, ORD_TRAIN);
+                    p2TrainWant = 0;
+                    trainState2 = 1;
+                    trainGuard2 = 0;
+                }
+            }
+        } else if (trainState2 == 1) {
+            if (isAliveUnit(p2Rax) == 1) {
+                const child2 = dwread(p2Rax + 0xEC);
+                if (child2 != 0) {
+                    wwrite(child2 + 0xAC, 0);
+                    trainState2 = 2;
+                    trainGuard2 = 0;
+                } else {
+                    trainGuard2 += 1;
+                    if (trainGuard2 > 40) trainState2 = 0;
+                }
+            } else {
+                trainState2 = 0;
+            }
+        } else if (trainState2 == 2) {
+            if (isAliveUnit(p2Rax) == 1 && dwread(p2Rax + 0xEC) == 0) {
+                trainedP2 += 1;
+                ModifyUnitHitPoints(All, UID_MARINE, P2, "Anywhere", 100);
+                trainState2 = 3;
+                trainGuard2 = 0;
+            } else {
+                trainGuard2 += 1;
+                if (trainGuard2 > 40) trainState2 = 0;
+            }
+        } else if (trainState2 == 3) {
+            if (isAliveUnit(p2Rax) == 0 || bread(p2Rax + 0xA6) == ORD_NOTHING) {
+                trainState2 = 0;
+            } else {
+                trainGuard2 += 1;
+                if (trainGuard2 > 20) trainState2 = 0;
+            }
+        }
+    }
+}
+
+// ---- 2창 동기 전투 표적 스폰 및 일제 사격 ----
+function spawnWin2CombatTarget() {
+    if (isMulti == 0 || targetSpawned != 0) return;
+    p3Target = spawnPtr(UID_PROBE, P3, TGT_X, TGT_Y, 16);
+    if (p3Target != 0) {
+        bwrite(p3Target + 0x4D, ORD_NOTHING);
+        bwrite(p3Target + 0x4E, 0);
+        boxLoc(LOC_SRC, TGT_X, TGT_Y, 48);
+        setloc(LOC_DST, 1024, 784, 1344, 1184);
+        Order(UID_MARINE, P1, LOC_DST, Attack, LOC_SRC);
+        Order(UID_MARINE, P2, LOC_DST, Attack, LOC_SRC);
+        targetSpawned = 1;
+    }
+}
+
+// ---- 불변식 확인 ----
+function checkInvariants() {
+    if (isAliveUnit(p1Bc) == 0) return 0;
+    if (isAliveUnit(p1Rax) == 0) return 0;
+    if (isMulti == 1) {
+        if (isAliveUnit(p2Bc) == 0) return 0;
+        if (isAliveUnit(p2Rax) == 0) return 0;
+    }
+    return 1;
+}
+
+// ---- 막 전환 ----
+function enterAct(nextAct) {
+    act = nextAct;
+    actT = 0;
+    if (nextAct == 1) {
+        reqAudio = 1;
+        sandboxMode = 0;
+        resetUnitPos(p1Bc, UID_BC, P1, P1_BC_X, P1_BC_Y);
+        if (isMulti == 1) resetUnitPos(p2Bc, UID_BC, P2, P2_BC_X, P2_BC_Y);
+    } else if (nextAct == 2) {
+        if (isMulti == 0) {
+            reqAudio = 2;
+            sandboxMode = 1;
+        } else {
+            // 2창 비대칭: P1 창만 0x64086C=1 적용, P2 창은 0 유지
+            reqAudio = 4;
+        }
+        resetUnitPos(p1Bc, UID_BC, P1, P1_BC_X, P1_BC_Y);
+        if (isMulti == 1) resetUnitPos(p2Bc, UID_BC, P2, P2_BC_X, P2_BC_Y);
+    } else if (nextAct == 3) {
+        if (isMulti == 0) {
+            reqAudio = 3;
+            sandboxMode = 2;
+        } else {
+            // 2창 비대칭 유지: P1 창만 덕킹 해제 + 0x64086C=1 유지, P2 창은 0 유지
+            reqAudio = 5;
+        }
+        resetUnitPos(p1Bc, UID_BC, P1, P1_BC_X, P1_BC_Y);
+        if (isMulti == 1) resetUnitPos(p2Bc, UID_BC, P2, P2_BC_X, P2_BC_Y);
+    } else if (nextAct == 4) {
+        reqAudio = 1;
+        sandboxMode = 0;
+        act3Reached = 1;
+        resetUnitPos(p1Bc, UID_BC, P1, P1_BC_X, P1_BC_Y);
+        if (isMulti == 1) resetUnitPos(p2Bc, UID_BC, P2, P2_BC_X, P2_BC_Y);
+    } else if (nextAct == 5) {
+        if (syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+        if (isMulti == 0) {
+            allActsComplete = 1;
+        } else {
+            if (combatCleared == 1 && trainedP1 >= 3 && trainedP2 >= 3) {
+                allActsComplete = 1;
+            }
+        }
+    }
+}
+
+// ---- 1인 전용 키 입력 폴링 (isMulti == 0 게이트) ----
+function keyPressed(slot, vk) {
+    const cur = bread(VK_ARRAY + vk);
+    const prev = _keyPrev[slot];
+    _keyPrev[slot] = cur;
+    if (cur >= 1 && prev == 0) return 1;
+    return 0;
+}
+
+function enterStressMode() {
+    if (isMulti != 0 || stressStep != 0) return;
+    stressStep = 1;
+    stPhase = 1;
+    stWait = 0;
+    stressMask = 0;
+    stressDone = 0;
+    stBit1a = 0;
+    stBit1b = 0;
+    stHoldFrames = 0;
+    stHoldDrop = 0;
+    p1TrainWant = 0;
+    locNextProbeMode = 0;
+    locProbePending = 0;
+    reqAudio = 0;
+    SetDeaths(P8, SetTo, 1, 219);
+}
+
+function pollSoloKeys() {
+    if (isMulti != 0) return;
+    if (t < 6) return;
+    const kJ = keyPressed(0, KEY_J);
+    const kK = keyPressed(1, KEY_K);
+    const kL = keyPressed(2, KEY_L);
+    const kF12 = keyPressed(3, KEY_F12);
+    if (stressStep == 0 && kF12 == 1) {
+        enterStressMode();
+        return;
+    }
+    if (stressStep != 0) return;
+    if (act == 0) return;
+    if (kJ == 1) {
+        enterAct(2);
+    } else if (kK == 1) {
+        enterAct(3);
+        if (allActsComplete == 1) playLocalWavBeep();
+    } else if (kL == 1) {
+        enterAct(4);
+    }
+}
+
+// ---- [F12] 내부 4비트 경계·파괴 가설 검증 (isMulti == 0 전용) ----
+function tickStress() {
+    tickBarracksTrain();
+
+    // Bit 0 (1): 초기값 0 확인 + MuteUnitSpeech() -> 1 + releaseBgmDuckKeepMute() -> 1 유지
+    if (stPhase == 1) {
+        applyClassicMute();
+        const m1 = T.isSpeechMuted();
+        T.releaseBgmDuckKeepMute();
+        const m2 = T.isSpeechMuted();
+        if (initFlagOk == 1 && m1 == 1 && m2 == 1) {
+            stressMask |= 1;
+        }
+        stPhase = 10;
+        stWait = 0;
+        return;
+    }
+
+    // Bit 1A: setSpeechMute(1) 배럭 마린 완료 시 0x57FD34/0x57FD38 표식 무갱신 검증
+    if (stPhase == 10) {
+        stWait += 1;
+        if ((trainState1 == 0 && bread(p1Rax + 0xA6) == ORD_NOTHING) || stWait > 40) {
+            T.setSpeechMute(1);
+            stPreBlk = locEventBlkCnt;
+            requestP1Train(2);
+            stPhase = 11;
+            stWait = 0;
+        }
+        return;
+    }
+    if (stPhase == 11) {
+        stWait += 1;
+        if ((p1TrainWant == 0 && trainState1 == 0 && locProbePending == 0) || stWait > 80) {
+            if (locEventBlkCnt == stPreBlk + 1) stBit1a = 1;
+            T.setSpeechMute(0);
+            stPreUpd = locEventUpdCnt;
+            requestP1Train(1);
+            stPhase = 12;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // Bit 1B: setSpeechMute(0) 배럭 마린 완료 시 0x57FD34/0x57FD38 배럭 위치 갱신 대조
+    if (stPhase == 12) {
+        stWait += 1;
+        if ((p1TrainWant == 0 && trainState1 == 0 && locProbePending == 0) || stWait > 80) {
+            if (locEventUpdCnt == stPreUpd + 1) stBit1b = 1;
+            if (stBit1a == 1 && stBit1b == 1) {
+                stressMask |= 2;
+            }
+            stPhase = 20;
+            stWait = 0;
+        }
+        return;
+    }
+
+    // Bit 2 (4): setSpeechMute(1) + PlayWAV + 유닛 클릭/이동 + 100프레임 자동 리셋 없음 확인
+    if (stPhase == 20) {
+        T.setSpeechMute(1);
+        resetUnitPos(p1Bc, UID_BC, P1, P1_BC_X, P1_BC_Y);
+        playLocalWavAlert();
+        playLocalWavBeep();
+        stHoldFrames = 0;
+        stHoldDrop = 0;
+        stressStep = 2;
+        SetDeaths(P8, SetTo, 2, 219);
+        stPhase = 21;
+        return;
+    }
+    if (stPhase == 21) {
+        if (T.isSpeechMuted() != 1) stHoldDrop = 1;
+        stHoldFrames += 1;
+        if (stHoldFrames == 40) {
+            playLocalWavBeep();
+            orderMoveUnit(p1Bc, 960, 960);
+        } else if (stHoldFrames == 75) {
+            orderMoveUnit(p1Bc, P1_BC_X, P1_BC_Y);
+        }
+        if (stHoldFrames >= 100) {
+            if (stHoldDrop == 0 && T.isSpeechMuted() == 1) {
+                stressMask |= 4;
+            }
+            stPhase = 30;
+        }
+        return;
+    }
+
+    // Bit 3 (8): setSpeechMute(0/1) 100회 연속 왕복 토글 무크래시 + 최종 0 원복 + 불변식/난수 무오염
+    if (stPhase == 30) {
+        var togOk = 1;
+        for (var k = 0; k < 100; k++) {
+            T.setSpeechMute(1);
+            if (T.isSpeechMuted() != 1) togOk = 0;
+            if ((k & 15) == 0) {
+                applyClassicMute();
+                T.releaseBgmDuckKeepMute();
+                if (T.isSpeechMuted() != 1) togOk = 0;
+            }
+            T.setSpeechMute(0);
+            if (T.isSpeechMuted() != 0) togOk = 0;
+        }
+        applyClassicUnmute();
+        T.setSpeechMute(0);
+        if (togOk == 1 && T.isSpeechMuted() == 0 && checkInvariants() == 1 && dwread(SYNC_RNG_ADDR) != 0) {
+            stressMask |= 8;
+        }
+        if (stressMask == 15) {
+            stressDone = 1;
+        }
+        stressStep = 3;
+        SetDeaths(P8, SetTo, 3, 219);
+        stPhase = 40;
+    }
+}
+
+// ---- 막별 진행 ----
+function runAct0() {
+    if (actT >= 48) {
+        enterAct(1);
+    }
+}
+
+function runAct1() {
+    if (isMulti == 0 && actT == 2) {
+        if (T.isSpeechMuted() == 0) act1aMuteZero = 1;
+    }
+    if (actT == 56) {
+        requestP1Train(1);
+        requestP2Train();
+    }
+    if (isMulti == 0 && act1aMuteZero == 1 && act1aEventOk == 1) {
+        act1aReady = 1;
+    }
+    if (isMulti != 0 && actT >= 112) {
+        enterAct(2);
+    }
+}
+
+function runAct2() {
+    if (isMulti == 0 && actT == 2) {
+        if (T.isSpeechMuted() == 1) act1bMuted = 1;
+    }
+    if (isMulti == 1) {
+        asymTicks += 1;
+    }
+    if (isMulti != 0 && actT >= 96) {
+        enterAct(3);
+    }
+}
+
+function runAct3() {
+    if (isMulti == 0 && actT == 2) {
+        if (T.isSpeechMuted() == 1) act2DuckRel = 1;
+    }
+    if (isMulti == 1) {
+        asymTicks += 1;
+    }
+    if (actT == 52) {
+        requestP1Train(2);
+        requestP2Train();
+    }
+    if (actT == 84) {
+        playLocalWavAlert();
+        if (isMulti == 1) {
+            asymPlayWavReached = 1;
+            spawnWin2CombatTarget();
+        }
+    }
+    if (isMulti == 0 && actT == 92) {
+        if (T.isSpeechMuted() == 1) act2PlayWavOk = 1;
+    }
+    if (isMulti != 0 && actT >= 128) {
+        enterAct(4);
+    }
+}
+
+function runAct4() {
+    if (isMulti == 0 && actT == 2) {
+        if (T.isSpeechMuted() == 0) act3MuteZero = 1;
+    }
+    if (actT == 48) {
+        requestP1Train(1);
+        requestP2Train();
+    }
+    if (isMulti == 0 && act3MuteZero == 1 && act3EventResumed == 1) {
+        act3Restored = 1;
+        if (syncRng == 0) syncRng = dwread(SYNC_RNG_ADDR);
+        allActsComplete = 1;
+    }
+    if (isMulti == 1 && targetSpawned == 1 && combatCleared == 0 && actT == 64) {
+        boxLoc(LOC_SRC, TGT_X, TGT_Y, 48);
+        setloc(LOC_DST, 1024, 784, 1344, 1184);
+        Order(UID_MARINE, P1, LOC_DST, Attack, LOC_SRC);
+        Order(UID_MARINE, P2, LOC_DST, Attack, LOC_SRC);
+    }
+    if (isMulti != 0) {
+        if ((actT >= 96 && combatCleared == 1) || actT >= 168) {
+            enterAct(5);
+        }
+    }
+}
+
+function trackSyncMovement() {
+    if (isAliveUnit(p1Bc) == 1 && wread(p1Bc + 0x28) != P1_BC_X) {
+        p1BcMoved = 1;
+    }
+    if (isMulti == 1 && isAliveUnit(p2Bc) == 1 && wread(p2Bc + 0x28) != P2_BC_X) {
+        p2BcMoved = 1;
+    }
+    if (isMulti == 1 && targetSpawned == 1 && combatCleared == 0) {
+        if (isAliveUnit(p3Target) == 0 || wread(p3Target + 0x64) != UID_PROBE) {
+            combatCleared = 1;
+        }
+    }
+}
+
+// ---- main.eps 공개 인터페이스 ----
+function pendingAudioAction() {
+    return reqAudio;
+}
+
+function onAudioActionApplied() {
+    reqAudio = 0;
+}
+
+function nextTick() {
+    t += 1;
+    if (stressStep == 0) actT += 1;
+    return t;
+}
+
+function updateStage() {
+    if (isMulti == 0) pollSoloKeys();
+    if (stressStep != 0) {
+        tickStress();
+        return;
+    }
+    tickBarracksTrain();
+    trackSyncMovement();
+    if (act == 0) runAct0();
+    else if (act == 1) runAct1();
+    else if (act == 2) runAct2();
+    else if (act == 3) runAct3();
+    else if (act == 4) runAct4();
+}
+
+// ---- P8 200..219 관측 기록 (2창 win2에서는 로컬 오디오 값을 Deaths에 절대 기록하지 않음) ----
+function observe() {
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, act, 201);
+    if (isMulti == 0) {
+        SetDeaths(P8, SetTo, initFlagOk, 202);
+        SetDeaths(P8, SetTo, act1aReady, 203);
+        SetDeaths(P8, SetTo, act1bMuted, 204);
+        SetDeaths(P8, SetTo, act2DuckRel, 205);
+        SetDeaths(P8, SetTo, act2EventBlk, 206);
+        SetDeaths(P8, SetTo, act2PlayWavOk, 207);
+        SetDeaths(P8, SetTo, act3Restored, 208);
+        SetDeaths(P8, SetTo, T.isSpeechMuted(), 209);
+        SetDeaths(P8, SetTo, locEventUpdCnt, 210);
+        SetDeaths(P8, SetTo, locEventBlkCnt, 211);
+        SetDeaths(P8, SetTo, checkInvariants(), 212);
+        SetDeaths(P8, SetTo, trainedP1, 213);
+        SetDeaths(P8, SetTo, 0, 214);
+        SetDeaths(P8, SetTo, allActsComplete, 215);
+        SetDeaths(P8, SetTo, stressMask, 216);
+        SetDeaths(P8, SetTo, stressDone, 217);
+    } else {
+        SetDeaths(P8, SetTo, 1, 202);
+        SetDeaths(P8, SetTo, p1BcMoved, 203);
+        SetDeaths(P8, SetTo, p2BcMoved, 204);
+        SetDeaths(P8, SetTo, asymTicks, 205);
+        SetDeaths(P8, SetTo, asymPlayWavReached, 206);
+        SetDeaths(P8, SetTo, targetSpawned, 207);
+        SetDeaths(P8, SetTo, act3Reached, 208);
+        SetDeaths(P8, SetTo, 0, 209);
+        SetDeaths(P8, SetTo, 0, 210);
+        SetDeaths(P8, SetTo, 0, 211);
+        SetDeaths(P8, SetTo, checkInvariants(), 212);
+        SetDeaths(P8, SetTo, trainedP1, 213);
+        SetDeaths(P8, SetTo, trainedP2, 214);
+        SetDeaths(P8, SetTo, allActsComplete, 215);
+        SetDeaths(P8, SetTo, 0, 216);
+        SetDeaths(P8, SetTo, 0, 217);
+    }
+    var outRng = dwread(SYNC_RNG_ADDR);
+    if (syncRng != 0) outRng = syncRng;
+    SetDeaths(P8, SetTo, outRng, 218);
+    SetDeaths(P8, SetTo, stressStep, 219);
+}
+
+// ---- 상단 3줄 HUD (모든 분기에서 정확히 3줄 printAt 호출, 비대칭 스킵 없음) ----
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    const me = getuserplayerid();
+    setcurpl(me);
+    const mf = T.isSpeechMuted();
+
+    if (stressStep != 0) {
+        printAt(0, "\x03[Check] \x04Direct 0x64086C Boundary & Persistence  \x07Mask: {}/15", stressMask);
+        printAt(1, "\x04Verifying duck release, Barracks Ready block, 100f hold, and 100x toggle");
+        printAt(2, "\x04Flag 0x64086C: \x07{}   \x04Results recorded to death counters", mf);
+    } else if (act == 0) {
+        printAt(0, "\x03[Setup] \x04BGM-Safe Unit Speech Mute (0x64086C)  \x07Flag: {}", mf);
+        printAt(1, "\x04Warming up Terran BGM before comparing Vanilla Duck vs Direct 0x64086C");
+        printAt(2, "\x04[J] Classic Mute (BGM 75%)   [K] Direct 0x64086C (BGM 100%)   [L] OFF");
+    } else if (act == 1) {
+        printAt(0, "\x03[Act 1A/3] \x04Vanilla OFF  |  \x07BGM: 100%   Speech: ON   Portrait: TALKING");
+        printAt(1, "\x04Click BC & move -> full voice + portrait; Barracks Marine -> Ready ping");
+        printAt(2, "\x07[J] Classic Mute (BGM 75%)   \x04[K] Direct 0x64086C (BGM 100%)   [L] OFF");
+    } else if (act == 2) {
+        if (isMulti == 0) {
+            printAt(0, "\x08[Act 1B/3] \x04Classic MuteUnitSpeech()  |  \x08BGM: 75% (Ducked)   Speech: 0%");
+            printAt(1, "\x04Speech & portrait blocked, but classic action drops BGM by -2.5 dB");
+            printAt(2, "\x07[J] Classic Mute (BGM 75%)   \x04[K] Direct 0x64086C (BGM 100%)   [L] OFF");
+        } else if (me == P1) {
+            printAt(0, "\x03[Act 1B/3] \x04P1 Local Mute ON (Flag: {})  |  \x07BGM: 100%   Speech: 0%", mf);
+            printAt(1, "\x04Asymmetric local_only: P1 muted while P2 keeps speech ON with 0 desync");
+            printAt(2, "\x04Move BC & train Marines on both clients simultaneously");
+        } else {
+            printAt(0, "\x07[Act 1B/3] \x04P2 Local Mute OFF (Flag: {})  |  \x07BGM: 100%   Speech: ON", mf);
+            printAt(1, "\x04Asymmetric local_only: P2 stays unmuted while P1 is muted with 0 desync");
+            printAt(2, "\x04Move BC & train Marines on both clients simultaneously");
+        }
+    } else if (act == 3) {
+        if (isMulti == 0) {
+            printAt(0, "\x07[Act 2/3] \x04Direct 0x64086C = 1  |  \x07BGM: 100% Restored   Speech: 0%   PlayWAV: 100%");
+            printAt(1, "\x04releaseBgmDuckKeepMute() lifts BGM duck; Ready ping off, PlayWAV plays full");
+            printAt(2, "\x04[J] Classic Mute (BGM 75%)   \x07[K] Direct 0x64086C (BGM 100%)   \x04[L] OFF");
+        } else if (me == P1) {
+            printAt(0, "\x07[Act 2/3] \x04P1 Direct 0x64086C = {}  |  \x07BGM: 100%   Speech: 0%   PlayWAV: 100%", mf);
+            printAt(1, "\x04P1 stays muted during shared training & combat; P2 stays unmuted");
+            printAt(2, "\x04Verifying asymmetric audio flag keeps shared simulation bit-identical");
+        } else {
+            printAt(0, "\x07[Act 2/3] \x04P2 Direct 0x64086C = {}  |  \x07BGM: 100%   Speech: ON   PlayWAV: 100%", mf);
+            printAt(1, "\x04P2 hears full speech during shared training & combat; P1 stays muted");
+            printAt(2, "\x04Verifying asymmetric audio flag keeps shared simulation bit-identical");
+        }
+    } else if (act == 4) {
+        printAt(0, "\x03[Act 3/3] \x04setSpeechMute(0) Restored  |  \x07BGM: 100%   Speech: ON   Portrait: TALKING");
+        printAt(1, "\x04Flag 0x64086C = {} -> unit voice, portrait & Ready ping return immediately", mf);
+        printAt(2, "\x04[J] Classic Mute (BGM 75%)   [K] Direct 0x64086C (BGM 100%)   \x07[L] OFF");
+    } else {
+        if (sandboxMode == 1) {
+            printAt(0, "\x08[Sandbox] \x04Mode: Classic Mute  |  \x08BGM: 75% (Ducked)   Speech: 0%   Flag: {}", mf);
+            printAt(1, "\x04Click BC / Marines / SCV and toggle J, K, L to compare BGM & speech live");
+            printAt(2, "\x07[J] Classic Mute (BGM 75%)   \x04[K] Direct 0x64086C (BGM 100%)   [L] OFF");
+        } else if (sandboxMode == 2) {
+            printAt(0, "\x07[Sandbox] \x04Mode: Direct 0x64086C = 1  |  \x07BGM: 100%   Speech: 0%   Flag: {}", mf);
+            printAt(1, "\x04Click BC / Marines / SCV and toggle J, K, L to compare BGM & speech live");
+            printAt(2, "\x04[J] Classic Mute (BGM 75%)   \x07[K] Direct 0x64086C (BGM 100%)   \x04[L] OFF");
+        } else {
+            printAt(0, "\x03[Sandbox] \x04Mode: Normal OFF  |  \x07BGM: 100%   Speech: ON   Flag: {}", mf);
+            printAt(1, "\x04Click BC / Marines / SCV and toggle J, K, L to compare BGM & speech live");
+            printAt(2, "\x04[J] Classic Mute (BGM 75%)   [K] Direct 0x64086C (BGM 100%)   \x07[L] OFF");
+        }
+    }
+
+    setcurpl(cp);
+}

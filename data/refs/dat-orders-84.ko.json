@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-84","table":"orders","index":84,"name":"Return Gas","does":"일꾼이 들고 있는 자원을 소유자의 자원 반납 건물로 가져감. 닿으면 자원을 소유자에게 더하고 든 것을 비움. 든 것이 없거나 파워업이면 그만둠","ends":"반납하면 가스는 Move to Harvest Gas(81), 광물은 Move to Harvest Minerals(85)로 직전 채집 대상에게 돌아감(AI 유닛은 Script (Computer)(156)). 반납할 건물이 없으면 머묾(AI는 156)","runs":"9프레임마다"}

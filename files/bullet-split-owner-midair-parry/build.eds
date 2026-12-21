@@ -1,0 +1,8 @@
+[main]
+input: bullet-split-owner-midair-parry-base.scx
+output: bullet-split-owner-midair-parry.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

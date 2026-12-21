@@ -1,0 +1,470 @@
+// observer-techreq-building-mindcontrol: 2창(P1 은폐 옵저버 | P2 적 요새) 무대, 동기 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const SHARED_VIS = 0x57F1EC; // 플레이어별 공유 시야 마스크 (P1=+0, P2=+4)
+const FOG_TICK   = 0x51CE98; // 전장 안개 즉시 재계산 카운터
+
+// build.eds [MSQC] 동기 키 수신 데스 채널 (P1 기준, 전 클라이언트 완전 동기)
+const KEY_D_J   = 220;
+const KEY_D_K   = 221;
+const KEY_D_L   = 222;
+const KEY_D_F12 = 223;
+
+const UID_MARINE   = 0;
+const UID_OBSERVER = 84;
+const UID_REVEALER = 101;
+const UID_CC       = 106;
+const UID_COMSAT   = 107;
+const UID_BUNKER   = 125;
+
+// 640x480 기준 CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 797
+const CAM_X      = 1024;
+const CAM_Y      = 988;
+const OBS_MAIN_X = 880;   // screen (176, 171) - 벙커(104px)와 사령부(193px) 모두 사거리(288px) 내부
+const OBS_MAIN_Y = 968;
+const OBS_CTRL_X = 792;   // screen (88, 75)   - 0x800 미적용 대조 옵저버
+const OBS_CTRL_Y = 872;
+const BUNKER_X   = 976;   // screen (272, 195) - 타일 정렬 3x2 (928..1024, 960..1024)
+const BUNKER_Y   = 992;
+const CC_X       = 1152;  // screen (448, 147) - 타일 정렬 4x3 (1088..1216, 896..992)
+const CC_Y       = 944;
+const COMSAT_X   = 1248;  // screen (544, 163) - 사령부 우측 정밀 도킹 (+96, +16)
+const COMSAT_Y   = 960;
+const STBUNK_X   = 976;   // 스트레스 전용 테스트 벙커 (기존 벙커 아래 32px 이격)
+const STBUNK_Y   = 1088;
+
+const ENERGY_START = 37888; // 148 * 256 (약 64프레임 뒤 은폐 상태로 자연 150 도달)
+const ENERGY_READY = 38400; // 150 * 256 (마인드 컨트롤 시전 요구치)
+const ENERGY_MAX   = 51200; // 200 * 256
+
+var t = 0;
+
+// 주 시연 개체 (main.eps에서 S.obsMain 직접 참조)
+var obsMain = 0;
+var obsCtrl = 0;
+var bunker  = 0;
+var cc      = 0;
+var comsat  = 0;
+var mar0    = 0;
+var mar1    = 0;
+var mar2    = 0;
+var mar3    = 0;
+
+var buildingsUnlocked = 0;
+var fortressSpawnTick = 0;
+var cmdCool           = 0;
+var keyFlashSlot      = 0;
+var keyFlashTick      = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick     = 0;
+var stGuardsOk = 0;
+var stBlockOk  = 0;
+var stMask     = 0;
+var stDone     = 0;
+var stBunk     = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isMarineAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function isInsideBunker(u) {
+    if (isMarineAlive(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x60) == 0x40) return 1;
+    return 0;
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function boardBunker(u, bk) {
+    if (isMarineAlive(u) == 0 || isAlive(bk) == 0) return;
+    if ((dwread(u + 0xDC) & 0x60) == 0x40) return;
+    if (bread(u + 0x4D) == 92 && dwread(u + 0x5C) == bk) return;
+    wwrite(u + 0x58, wread(bk + 0x28));
+    wwrite(u + 0x5A, wread(bk + 0x2A));
+    dwwrite(u + 0x5C, bk);
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 92);
+}
+
+function issueMindControl(caster, target) {
+    if (isAlive(caster) == 0 || isAlive(target) == 0) return;
+    wwrite(caster + 0x58, wread(target + 0x28));
+    wwrite(caster + 0x5A, wread(target + 0x2A));
+    dwwrite(caster + 0x5C, target);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x54, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4D, 182);
+}
+
+function clearFortressUnits() {
+    // MSQC 보조 유닛(발키리 58)을 보존하기 위해 시연 유닛 종류만 정확히 제거한다.
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_MARINE, P2);
+    RemoveUnit(UID_BUNKER, P1);
+    RemoveUnit(UID_BUNKER, P2);
+    RemoveUnit(UID_CC,     P1);
+    RemoveUnit(UID_CC,     P2);
+    RemoveUnit(UID_COMSAT, P1);
+    RemoveUnit(UID_COMSAT, P2);
+    bunker = 0;
+    cc     = 0;
+    comsat = 0;
+    mar0   = 0;
+    mar1   = 0;
+    mar2   = 0;
+    mar3   = 0;
+}
+
+function spawnFortress() {
+    bunker = spawnPtr(UID_BUNKER, P2, BUNKER_X, BUNKER_Y);
+    mar0   = spawnPtr(UID_MARINE, P2, BUNKER_X - 24, BUNKER_Y + 42);
+    mar1   = spawnPtr(UID_MARINE, P2, BUNKER_X,      BUNKER_Y + 42);
+    mar2   = spawnPtr(UID_MARINE, P2, BUNKER_X + 24, BUNKER_Y + 42);
+    mar3   = spawnPtr(UID_MARINE, P2, BUNKER_X,      BUNKER_Y - 42);
+
+    boardBunker(mar0, bunker);
+    boardBunker(mar1, bunker);
+    boardBunker(mar2, bunker);
+    boardBunker(mar3, bunker);
+
+    cc     = spawnPtr(UID_CC,     P2, CC_X,     CC_Y);
+    comsat = spawnPtr(UID_COMSAT, P2, COMSAT_X, COMSAT_Y);
+    if (isAlive(comsat) == 1) {
+        wwrite(comsat + 0xA2, 0);
+    }
+    if (isAlive(cc) == 1 && isAlive(comsat) == 1) {
+        dwwrite(cc + 0xC0, comsat);
+    }
+
+    buildingsUnlocked = 0;
+    fortressSpawnTick = t;
+}
+
+function countLoadedMarines() {
+    var cnt = 0;
+    cnt += isInsideBunker(mar0);
+    cnt += isInsideBunker(mar1);
+    cnt += isInsideBunker(mar2);
+    cnt += isInsideBunker(mar3);
+    return cnt;
+}
+
+function countP1Bunkers() {
+    if (isAlive(bunker) == 1 && bread(bunker + 0x4C) == 0) return 1;
+    return 0;
+}
+
+function countP1Marines() {
+    var cnt = 0;
+    if (isMarineAlive(mar0) == 1 && bread(mar0 + 0x4C) == 0) cnt += 1;
+    if (isMarineAlive(mar1) == 1 && bread(mar1 + 0x4C) == 0) cnt += 1;
+    if (isMarineAlive(mar2) == 1 && bread(mar2 + 0x4C) == 0) cnt += 1;
+    if (isMarineAlive(mar3) == 1 && bread(mar3 + 0x4C) == 0) cnt += 1;
+    return cnt;
+}
+
+function countP1CcAndAddon() {
+    var cnt = 0;
+    if (isAlive(cc) == 1 && bread(cc + 0x4C) == 0)     cnt += 1;
+    if (isAlive(comsat) == 1 && bread(comsat + 0x4C) == 0) cnt += 1;
+    return cnt;
+}
+
+function getObsEnergyWhole(u) {
+    if (isAlive(u) == 0) return 0;
+    return wread(u + 0xA2) / 256;
+}
+
+function isMainObsCloaked() {
+    if (isAlive(obsMain) == 0) return 0;
+    if ((dwread(obsMain + 0xDC) & T.STATUS_CLOAKED) != 0) return 1;
+    return 0;
+}
+
+// --- main.eps 호출 무대 제어 API ---
+
+function initStage() {
+    clearFortressUnits();
+    RemoveUnit(UID_OBSERVER, P1);
+    RemoveUnit(UID_REVEALER, P1);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // P1/P2 공유 시야 완전 해제 (P2는 탐지기가 없어 은폐 옵저버를 볼 수 없음)
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(FOG_TICK, 1);
+
+    // P1 전용 전장 시야 확보 (P2에는 맵 리빌러 및 탐지기 미배치)
+    boxLoc($L("Location 1"), 864,  960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1184, 960, 16); CreateUnit(1, UID_REVEALER, $L("Location 1"), P1);
+
+    // P1 영구 은폐 옵저버 2기 배치 (obsMain: 0x800 적용, obsCtrl: 0x800 미적용 대조군)
+    obsMain = spawnPtr(UID_OBSERVER, P1, OBS_MAIN_X, OBS_MAIN_Y);
+    obsCtrl = spawnPtr(UID_OBSERVER, P1, OBS_CTRL_X, OBS_CTRL_Y);
+    if (isAlive(obsMain) == 1) wwrite(obsMain + 0xA2, ENERGY_START);
+    if (isAlive(obsCtrl) == 1) wwrite(obsCtrl + 0xA2, ENERGY_START);
+
+    spawnFortress();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, Exactly, 0, 219) && Deaths(P1, AtLeast, 1, KEY_D_F12)) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function shouldUnlockBuildings(curT) {
+    if (curT == 0 || buildingsUnlocked != 0) return 0;
+    if (countLoadedMarines() >= 4) return 1;
+    if (curT >= fortressSpawnTick + 45) return 1;
+    return 0;
+}
+
+function finishUnlock() {
+    buildingsUnlocked = 1;
+}
+
+function pollCommand() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (cmdCool > 0) {
+        cmdCool -= 1;
+        return 0;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_J)) {
+        cmdCool      = 8;
+        keyFlashSlot = 1;
+        keyFlashTick = 18;
+        return 1;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_K)) {
+        cmdCool      = 8;
+        keyFlashSlot = 2;
+        keyFlashTick = 18;
+        return 2;
+    }
+    if (Deaths(P1, AtLeast, 1, KEY_D_L)) {
+        cmdCool      = 8;
+        keyFlashSlot = 3;
+        keyFlashTick = 18;
+        return 3;
+    }
+    return 0;
+}
+
+function refillObserverEnergy() {
+    if (isAlive(obsMain) == 1) {
+        wwrite(obsMain + 0xA2, ENERGY_START);
+    }
+}
+
+function resetFortress() {
+    clearFortressUnits();
+    spawnFortress();
+    if (isAlive(obsMain) == 1) {
+        wwrite(obsMain + 0xA2, ENERGY_START);
+    }
+    if (isAlive(obsCtrl) == 1) {
+        wwrite(obsCtrl + 0xA2, ENERGY_START);
+    }
+}
+
+function checkTechReqTable() {
+    if (wread(T.TECH_REQ_OFFSET + T.TECH_MIND_CTRL * 2) != T.MISALIGN_MC_IDX) return 0;
+    for (var i = 0; i < 44; i++) {
+        if (wread(T.TECH_REQ_OFFSET + i * 2) == 0xFFFF) return 0;
+    }
+    if (dwread(T.S_BUTTON + T.UID_OBSERVER * 12)     != dwread(T.S_BUTTON + T.UID_DARK_ARCHON * 12))     return 0;
+    if (dwread(T.S_BUTTON + T.UID_OBSERVER * 12 + 4) != dwread(T.S_BUTTON + T.UID_DARK_ARCHON * 12 + 4)) return 0;
+    if (bread(T.BW_TECH_RES + 3) != 1) return 0;
+    return 1;
+}
+
+// 스트레스 및 실기 절제 검증 (Deaths P8 219 == 1 전용, 기본 시연 미실행)
+function tickStress() {
+    t      += 1;
+    stTick += 1;
+
+    if (stTick == 1) {
+        const g1 = T.initObserverMindControl(12);
+        const g2 = T.setPsionicLicense(12, 1);
+        const g3 = T.enableCloakedEnergyRegen(0);
+        const g4 = T.unlockBuildingMindControl(228);
+        if (g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0) {
+            stGuardsOk = 1;
+        }
+
+        // 1~4단계 정합성 및 라이선스 토글 검증 (bit 1 = 2)
+        var chainOk = checkTechReqTable();
+        T.setPsionicLicense(0, 0);
+        const licOff = T.getPsionicLicense(0);
+        T.setPsionicLicense(0, 1);
+        const licOn  = T.getPsionicLicense(0);
+        if (chainOk == 1 && licOff == 0 && licOn == 1) {
+            stMask = stMask | 2;
+        }
+
+        // 5~6단계 영구 은폐 중 0x800 유무 에너지 재생 대조 시작
+        if (isAlive(obsMain) == 1) wwrite(obsMain + 0xA2, ENERGY_START);
+        if (isAlive(obsCtrl) == 1) wwrite(obsCtrl + 0xA2, ENERGY_START);
+    }
+
+    if (stTick == 68) {
+        if (stGuardsOk == 1 && isAlive(obsMain) == 1 && isAlive(obsCtrl) == 1) {
+            const mMp = wread(obsMain + 0xA2);
+            const cMp = wread(obsCtrl + 0xA2);
+            if (mMp >= ENERGY_READY && cMp == ENERGY_START && isMainObsCloaked() == 1) {
+                stMask = stMask | 1;
+            }
+        }
+    }
+
+    // 7단계 실기 절제 검증: units.dat[22] 건물 비트(0x01) ON 차단 -> OFF 탈취 성공 (bit 2 = 4)
+    if (stTick == 70) {
+        T.restoreBuildingFlag(UID_BUNKER);
+        stBunk = spawnPtr(UID_BUNKER, P2, STBUNK_X, STBUNK_Y);
+        if (isAlive(obsMain) == 1) wwrite(obsMain + 0xA2, ENERGY_MAX);
+        issueMindControl(obsMain, stBunk);
+    }
+
+    if (stTick == 80) {
+        if (isAlive(stBunk) == 1 && bread(stBunk + 0x4C) == 1 && isAlive(obsMain) == 1 && wread(obsMain + 0xA2) >= 50000) {
+            stBlockOk = 1;
+        }
+        T.unlockBuildingMindControl(UID_BUNKER);
+        issueMindControl(obsMain, stBunk);
+    }
+
+    if (stTick == 90) {
+        if (stBlockOk == 1 && isAlive(stBunk) == 1 && bread(stBunk + 0x4C) == 0 && isAlive(obsMain) == 1 && wread(obsMain + 0xA2) < 20000 && isMainObsCloaked() == 1) {
+            stMask = stMask | 4;
+        }
+        boxLoc($L("Location 1"), STBUNK_X, STBUNK_Y, 64);
+        RemoveUnitAt(1, UID_BUNKER, $L("Location 1"), P1);
+        RemoveUnitAt(1, UID_BUNKER, $L("Location 1"), P2);
+        stBunk = 0;
+        if (isAlive(obsMain) == 1) wwrite(obsMain + 0xA2, ENERGY_READY);
+        stDone = 1;
+    }
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = 0;
+    }
+
+    // 영구 은폐 점화 완료(t=2) 직후 두 옵저버 에너지를 148로 동일 정렬하고 컴샛 에너지 0 유지
+    if (t == 2) {
+        dwwrite(SHARED_VIS + 0, 1);
+        dwwrite(SHARED_VIS + 4, 2);
+        dwwrite(FOG_TICK, 1);
+        if (isAlive(obsMain) == 1) wwrite(obsMain + 0xA2, ENERGY_START);
+        if (isAlive(obsCtrl) == 1) wwrite(obsCtrl + 0xA2, ENERGY_START);
+        if (isAlive(comsat) == 1)  wwrite(comsat + 0xA2, 0);
+    }
+
+    // 벙커 마린 4기 탑승 완료까지 보조 탑승 명령 유지
+    if (buildingsUnlocked == 0) {
+        boardBunker(mar0, bunker);
+        boardBunker(mar1, bunker);
+        boardBunker(mar2, bunker);
+        boardBunker(mar3, bunker);
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,                         200);
+    SetDeaths(P8, SetTo, getObsEnergyWhole(obsMain), 201);
+    SetDeaths(P8, SetTo, getObsEnergyWhole(obsCtrl), 202);
+    SetDeaths(P8, SetTo, T.getPsionicLicense(0),    203);
+    SetDeaths(P8, SetTo, countP1Bunkers(),          204);
+    SetDeaths(P8, SetTo, countP1Marines(),          205);
+    SetDeaths(P8, SetTo, countP1CcAndAddon(),       206);
+    SetDeaths(P8, SetTo, isMainObsCloaked(),        207);
+    SetDeaths(P8, SetTo, stMask,                    208);
+    SetDeaths(P8, SetTo, stDone,                    215);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const mpMain = getObsEnergyWhole(obsMain);
+        const mpCtrl = getObsEnergyWhole(obsCtrl);
+        const lic    = T.getPsionicLicense(0);
+        const capBk  = countP1Bunkers();
+        const capMr  = countP1Marines();
+        const capCc  = countP1CcAndAddon();
+
+        const cp = getcurpl();
+        setcurpl(P1);
+        if (lic != 0) {
+            if (keyFlashSlot == 1) {
+                eprintf("\x03[P1 Stealth] \x04MP:{} (Ctrl:{})  \x07Link:ON  \x04Bnk:{} Mar:{}/4 CC:{}/2  \x07[J]Link\x04 [K]MP [L]Rst", mpMain, mpCtrl, capBk, capMr, capCc);
+            } else if (keyFlashSlot == 2) {
+                eprintf("\x03[P1 Stealth] \x04MP:{} (Ctrl:{})  \x07Link:ON  \x04Bnk:{} Mar:{}/4 CC:{}/2  [J]Link \x07[K]MP\x04 [L]Rst", mpMain, mpCtrl, capBk, capMr, capCc);
+            } else if (keyFlashSlot == 3) {
+                eprintf("\x03[P1 Stealth] \x04MP:{} (Ctrl:{})  \x07Link:ON  \x04Bnk:{} Mar:{}/4 CC:{}/2  [J]Link [K]MP \x07[L]Rst", mpMain, mpCtrl, capBk, capMr, capCc);
+            } else {
+                eprintf("\x03[P1 Stealth] \x04MP:{} (Ctrl:{})  \x07Link:ON  \x04Bnk:{} Mar:{}/4 CC:{}/2  \x03[J]Link [K]MP [L]Rst", mpMain, mpCtrl, capBk, capMr, capCc);
+            }
+        } else {
+            if (keyFlashSlot == 1) {
+                eprintf("\x03[P1 Stealth] \x04MP:{} (Ctrl:{})  \x06Link:OFF \x04Bnk:{} Mar:{}/4 CC:{}/2  \x07[J]Link\x04 [K]MP [L]Rst", mpMain, mpCtrl, capBk, capMr, capCc);
+            } else {
+                eprintf("\x03[P1 Stealth] \x04MP:{} (Ctrl:{})  \x06Link:OFF \x04Bnk:{} Mar:{}/4 CC:{}/2  \x03[J]Link [K]MP [L]Rst", mpMain, mpCtrl, capBk, capMr, capCc);
+            }
+        }
+
+        setcurpl(P2);
+        eprintf("\x03[P2 Fortress] \x04Cloaked Attacker Hidden  |  \x07Defected Bnk:{}  Mar:{}/4  CC+Com:{}/2", capBk, capMr, capCc);
+        setcurpl(cp);
+    }
+    observe();
+}

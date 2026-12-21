@@ -1,0 +1,27 @@
+// e4-phase-cloak-detector-immunity-and-selective-truesight: 2P 선택적 트루사이트 · 디텍터 면역 시연
+// 무대 배치, 3막 흐름, 영문 HUD, 관측은 stage.eps에 있다
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    T.tickPhaseCloak();
+    const cmd = S.nextTick();
+    if (cmd == 1) {
+        T.requestPhaseCloak(S.getTargetDt(), 0x01);
+    } else if (cmd == 2) {
+        T.requestPhaseCloak(S.getTargetDt(), 0x02);
+    } else if (cmd == 3) {
+        T.unlockPhaseCloak(S.getTargetDt());
+    }
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

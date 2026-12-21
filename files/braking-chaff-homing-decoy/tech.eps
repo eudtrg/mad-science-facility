@@ -1,0 +1,155 @@
+// braking-chaff-homing-decoy: Pure target-side chaff decoy module
+// Zero enemy writes, zero global DAT writes, zero per-frame loop required.
+// Sets target CUnit+0x20 (bit 1 + bit 2 Braking), CUnit+0x10/+0x12 (decoy pos != curPos),
+// and CUnit+0x97 = 6 (parked) so Spider Mine (<=576px), Scarab, Scourge, and
+// Infested Terran (<=256px with bit 1 ON) hijack directly onto the decoy coordinates.
+
+const CUNIT_BASE            = 0x59CCA8;
+const CUNIT_END             = 0x6283E8;
+const CUNIT_STRIDE          = 336;
+const FIRST_ACTIVE_UNIT     = 0x628430;
+
+const FLAG_MOVING           = 0x02; // CUnit+0x20 bit 1 (required by Scarab, Scourge, Infested)
+const FLAG_BRAKING          = 0x04; // CUnit+0x20 bit 2 (Braking decoy gate)
+const FLAG_CHAFF_PAIR       = 0x06; // bit 1 | bit 2
+const MASK_CLEAR_MOVING     = 0xFD; // ~0x02
+const MASK_CLEAR_CHAFF      = 0xF9; // ~0x06
+
+const MSTATE_RESET          = 0;    // Re-classify normal ground/air movement on restore
+const MSTATE_PARKED         = 6;    // Park target in place (note: target own sight becomes 0)
+
+const MAX_HOMING_DECOY_DIST = 256;  // 8-tile safe ceiling for Scarab, Scourge, Infested
+const MAX_MINE_DECOY_DIST   = 576;  // 18-tile ceiling for Spider Mine
+const MAX_HOMING_DIST_SQ    = 65536;
+const MAX_MINE_DIST_SQ      = 331776;
+const MAP_MIN_COORD         = 32;
+const MAP_MAX_COORD         = 2016;
+
+function absDiff(a, b) {
+    return (a >= b) ? (a - b) : (b - a);
+}
+
+// Bounds, stride alignment, and liveness guard for CUnit pointer
+function isUnitAlive(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Check Euclidean distance <= 256px (safe for all 4 homing suicide types)
+function isWithinHomingRange(x0, y0, x1, y1) {
+    var dx = absDiff(x0, x1);
+    var dy = absDiff(y0, y1);
+    if (dx > MAX_HOMING_DECOY_DIST || dy > MAX_HOMING_DECOY_DIST) return 0;
+    return (dx * dx + dy * dy <= MAX_HOMING_DIST_SQ) ? 1 : 0;
+}
+
+// Check Euclidean distance <= 576px (Spider Mine ceiling)
+function isWithinMineRange(x0, y0, x1, y1) {
+    var dx = absDiff(x0, x1);
+    var dy = absDiff(y0, y1);
+    if (dx > MAX_MINE_DECOY_DIST || dy > MAX_MINE_DECOY_DIST) return 0;
+    return (dx * dx + dy * dy <= MAX_MINE_DIST_SQ) ? 1 : 0;
+}
+
+// Validate live target, safe map bounds, and non-zero decoy offset (moveTarget != curPos)
+function isDecoyCoordValid(u, decoyX, decoyY) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (decoyX < MAP_MIN_COORD || decoyX > MAP_MAX_COORD) return 0;
+    if (decoyY < MAP_MIN_COORD || decoyY > MAP_MAX_COORD) return 0;
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    if (decoyX == cx && decoyY == cy) return 0;
+    return 1;
+}
+
+// Enable target-side braking chaff up to 576px (Spider Mine ceiling)
+// Caller must supply external friendly vision while target is parked in mstate 6.
+function enableBrakingChaff(u, decoyX, decoyY) {
+    if (isDecoyCoordValid(u, decoyX, decoyY) == 0) return 0;
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    if (isWithinMineRange(cx, cy, decoyX, decoyY) == 0) return 0;
+    wwrite(u + 0x10, decoyX);
+    wwrite(u + 0x12, decoyY);
+    bwrite(u + 0x20, bread(u + 0x20) | FLAG_CHAFF_PAIR);
+    bwrite(u + 0x97, MSTATE_PARKED);
+    return 1;
+}
+
+// Strict 4-type safe chaff activator: rejects decoys beyond 256px (8 tiles)
+// so Scarab, Scourge, and Infested Terran never bounce back to the target body.
+function enableHomingChaffSafe(u, decoyX, decoyY) {
+    if (isDecoyCoordValid(u, decoyX, decoyY) == 0) return 0;
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    if (isWithinHomingRange(cx, cy, decoyX, decoyY) == 0) return 0;
+    return enableBrakingChaff(u, decoyX, decoyY);
+}
+
+// Toggle bit 1 (0x02) while preserving bit 2 (Braking) and parked mstate 6
+// Useful to contrast Spider Mine (ignores bit 1) vs Scarab/Scourge/Infested (requires bit 1).
+function setChaffMovingBit(u, enabled) {
+    if (isUnitAlive(u) == 0) return 0;
+    var mv = bread(u + 0x20);
+    if (enabled != 0) bwrite(u + 0x20, mv | FLAG_CHAFF_PAIR);
+    else              bwrite(u + 0x20, (mv & MASK_CLEAR_MOVING) | FLAG_BRAKING);
+    return 1;
+}
+
+// Clean release: clears bits 1 & 2, snaps moveTarget back to current pos, and resets mstate to 0
+function disableBrakingChaff(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    var cx = wread(u + 0x28);
+    var cy = wread(u + 0x2A);
+    bwrite(u + 0x20, bread(u + 0x20) & MASK_CLEAR_CHAFF);
+    wwrite(u + 0x10, cx);
+    wwrite(u + 0x12, cy);
+    bwrite(u + 0x97, MSTATE_RESET);
+    return 1;
+}
+
+// Query whether full 4-type chaff (bit 1 + bit 2 + mstate 6 + decoy != pos) is latched
+function isBrakingChaffActive(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x97) != MSTATE_PARKED) return 0;
+    if ((bread(u + 0x20) & FLAG_CHAFF_PAIR) != FLAG_CHAFF_PAIR) return 0;
+    if (wread(u + 0x10) == wread(u + 0x28) && wread(u + 0x12) == wread(u + 0x2A)) return 0;
+    return 1;
+}
+
+// Query whether Braking-only mode (bit 2 ON, bit 1 OFF, mstate 6) is active
+function isBrakingOnlyActive(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    if (bread(u + 0x97) != MSTATE_PARKED) return 0;
+    if ((bread(u + 0x20) & FLAG_CHAFF_PAIR) != FLAG_BRAKING) return 0;
+    return 1;
+}
+
+function getDecoyX(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return wread(u + 0x10);
+}
+
+function getDecoyY(u) {
+    if (isUnitAlive(u) == 0) return 0;
+    return wread(u + 0x12);
+}
+
+// Batch cleanup: disable braking chaff on all parked units of owner (>=12 means all players)
+function disableAllBrakingChaff(owner) {
+    var u = dwread(FIRST_ACTIVE_UNIT);
+    var step = 0;
+    var cnt = 0;
+    while (u != 0 && step < 1700) {
+        if (bread(u + 0x4D) != 0 && bread(u + 0x97) == MSTATE_PARKED) {
+            if (owner >= 12 || bread(u + 0x4C) == owner) {
+                if (disableBrakingChaff(u) != 0) cnt += 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        step += 1;
+    }
+    return cnt;
+}

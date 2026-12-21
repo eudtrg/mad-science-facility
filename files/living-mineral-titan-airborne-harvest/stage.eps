@@ -1,0 +1,536 @@
+// living-mineral-titan-airborne-harvest: 무대 배치, 키 입력, HUD, P8 관측, F12 스트레스 격리 모듈
+import tech as T;
+
+const NEXT_UNIT  = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const ALL_CNT    = 0x582324; // All Unit Counts Table: (uid * 12 + p) * 4
+const ORE_BASE   = 0x57F0F0; // 플레이어 광물 (p * 4)
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+// 무대 구도 (64x64-badlands-water.scx, CenterView(1024, 988) -> screen_x = x - 704, screen_y = y - 796)
+// 강 수역: y = 928..1055 (screen_y = 132..259), 북안: y <= 927, 남안: y >= 1056
+//   - P2 광물 타이탄(176):      (1024, 880)  -> screen (320, 84)   [북안, 우클릭 채굴 대상]
+//   - P1 미끼 마린(0):          (1024, 844)  -> screen (320, 48)   [타이탄 사거리 안, 타이탄은 제자리 공격]
+//   - P1 셔틀 기지(69):         (848, 1072)  -> screen (144, 276)  [남안 상공]
+//   - P1 배틀크루저(12) 2기:    (944, 992), (1088, 992) -> screen (240, 196), (384, 196)
+//   - 셔틀 동쪽 비행 지점:      (1200, 1072) -> screen (496, 276)
+//   - 맵 리빌러 6기:            y = 720 / 1250 줄 (화면 밖). 클릭 지점 위에 두면 우클릭 대상을 가로챈다
+//   - 화면 밖 보급고/파일런:    (176, 176), (304, 176), (176, 288) [인구 표시 전용, 지휘 본부류 0기]
+const CAM_X          = 1024;
+const CAM_Y          = 988;
+
+const MARINE_UID     = 0;
+const SUPPLY_UID     = 109;
+const PYLON_UID      = 156;
+
+const TITAN_X        = 1024;
+const TITAN_Y        = 880;
+const MARINE_X       = 1024;
+const MARINE_Y       = 844;
+const DEPOT_X        = 848;
+const DEPOT_Y        = 1072;
+const DEPOT_EAST_X   = 1200;
+const BC_A_X         = 944;
+const BC_B_X         = 1088;
+const BC_Y           = 992;
+const STRESS_AMOUNT  = 16;
+const STRESS_CUT_AMOUNT = 64;
+
+const ORD_HARVEST1   = 79;
+const ORD_MOVE_TO_MINERALS = 85;
+const ST_GATHERING   = 0x800000;
+const ORD_MINING     = 87;
+const ORD_RETURN     = 90;
+
+var t              = 0;
+var titan          = 0;
+var titanHp0       = 0;
+var hpIntact       = 1;
+var depot          = 0;
+var bcA            = 0;
+var bcATarget0     = 999;
+var harvestSeen    = 0;
+var depotMaxDx     = 0;
+var steerEast      = 0;
+var carrySeen      = 0;
+var resetPending   = 0;
+
+// 실시간 HUD 및 관측 스냅샷
+var curAmount      = 0;
+var curTitanAlive  = 0;
+var curOre         = 0;
+var curBcCount     = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용)
+var stTick         = 0;
+var stPhase        = 0;
+var stSub          = 0;
+var stWait         = 0;
+var stMask         = 0;
+var stDone         = 0;
+var stOre0         = 0;
+var stBcOk         = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function isType(u, uid) {
+    if (isAlive(u) == 0) return 0;
+    if (wread(u + 0x64) != uid) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+function countAll(uid, p) {
+    return dwread(ALL_CNT + (uid * 12 + p) * 4);
+}
+
+function oreP1() {
+    return dwread(ORE_BASE);
+}
+
+// 스트레스 전용: 일꾼에게 Gather(Order 79) 직접 발령
+function orderHarvest(w, target) {
+    if (isType(w, T.BC_UID) == 0 || isType(target, T.TITAN_UID) == 0) return;
+    dwwrite(w + 0x5C, target);
+    wwrite(w + 0x58, wread(target + 0x28));
+    wwrite(w + 0x5A, wread(target + 0x2A));
+    bwrite(w + 0x4E, 0);
+    bwrite(w + 0x4D, ORD_HARVEST1);
+}
+
+function orderAllHarvest() {
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.BC_UID) orderHarvest(u, titan);
+    }
+}
+
+function anyBcInOrder(ord) {
+    var hit = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.BC_UID && bread(u + 0x4D) == ord) hit = 1;
+    }
+    return hit;
+}
+
+function bcCount() {
+    var n = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.BC_UID && bread(u + 0x4D) != 0) n += 1;
+    }
+    return n;
+}
+
+function depotOk() {
+    if (isType(depot, T.DEPOT_UID) == 0) return 0;
+    if ((dwread(depot + 0xDC) & (T.ST_GROUNDED | T.ST_INAIR)) != (T.ST_GROUNDED | T.ST_INAIR)) return 0;
+    return 1;
+}
+
+// 12주소 무결성 개수 (개체 칸 4, 11은 해당 개체가 없으면 통과로 센다)
+function integrityCount() {
+    var n = 0;
+    if (bread(T.UNITS_FLINGY + T.TITAN_UID) == T.FIREBAT_FLINGY) n += 1;
+    if (dwread(T.UNITS_FLAGS + T.TITAN_UID * 4) == T.TITAN_FLAGS) n += 1;
+    if (bread(T.UNITS_HUMAN_IDLE + T.TITAN_UID) == T.ORDER_GUARD
+        && bread(T.UNITS_COMP_IDLE + T.TITAN_UID) == T.ORDER_GUARD
+        && bread(T.UNITS_RET_IDLE + T.TITAN_UID) == T.ORDER_GUARD
+        && bread(T.UNITS_ATK_UNIT + T.TITAN_UID) == T.ORDER_ATTACK_UNIT
+        && bread(T.UNITS_GND_WEAPON + T.TITAN_UID) == T.FLAME_THROWER
+        && bread(T.UNITS_ACQ_RANGE + T.TITAN_UID) == 8) n += 1;
+    if (isType(titan, T.TITAN_UID) == 0) n += 1;
+    else if (bread(titan + 0xD2) == T.LOCK_ANIM_0D) n += 1;
+    if ((dwread(T.UNITS_FLAGS + T.BC_UID * 4) & T.FLAG_WORKER) != 0) n += 1;
+    if (bread(T.UNITS_RCLICK + T.BC_UID) == T.RCLICK_HARVEST) n += 1;
+    if (dwread(T.IMAGES_ISCRIPT + T.IMG_BC * 4) == T.SCR_PROBE) n += 1;
+    if (bread(T.UNITS_AIR_WEAPON + T.BC_UID) == T.WEAPON_NONE) n += 1;
+    if (dwread(T.S_BUTTON_BASE + T.BC_UID * 12) == 5
+        && dwread(T.S_BUTTON_BASE + T.BC_UID * 12 + 4) == dwread(T.S_BUTTON_BASE + T.PROBE_UID * 12 + 4)) n += 1;
+    if ((dwread(T.UNITS_FLAGS + T.DEPOT_UID * 4) & T.FLAG_DEPOT) != 0) n += 1;
+    if (isType(depot, T.DEPOT_UID) == 0) n += 1;
+    else if ((dwread(depot + 0xDC) & T.ST_GROUNDED) != 0) n += 1;
+    if (dwread(T.DONE_CNT + (T.CC_UID * 12 + 0) * 4) >= 1
+        && T.moveReqOp != 0 && T.patrolReqOp != 0
+        && wread(T.moveReqOp) == T.OP_PASS && wread(T.patrolReqOp) == T.OP_PASS) n += 1;
+    return n;
+}
+
+function clearUnits() {
+    RemoveUnit(T.TITAN_UID, P2);
+    RemoveUnit(T.DEPOT_UID, P1);
+    RemoveUnit(T.BC_UID,    P1);
+    RemoveUnit(MARINE_UID,  P1);
+    titan = 0;
+    depot = 0;
+    bcA = 0;
+}
+
+// --- main.eps 호출 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // 맵 리빌러는 클릭 가능 이미지(고도 18, 배치 상자 27x31)라 타이탄(고도 4, 64x32) 위에 겹치면
+    // 우클릭 대상 선택이 리빌러를 고른다. 시야 반경 320px 안에서 클릭 지점과 떨어진 화면 밖 줄에 둔다.
+    boxLoc($L("Location 1"), 784,  720,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 720,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 720,  16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 784,  1250, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, 1250, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1264, 1250, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    dwwrite(0x51CE98, 1);
+
+    // 인구 표시용 화면 밖 보급고 2채 + 파일런 1채 (지휘 본부, 넥서스, 해처리는 0기)
+    spawnPtr(SUPPLY_UID, P1, 176, 176);
+    spawnPtr(SUPPLY_UID, P1, 304, 176);
+    spawnPtr(PYLON_UID,  P1, 176, 288);
+
+    SetResources(P1, SetTo, 0, Ore);
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function spawnTitan() {
+    RemoveUnit(T.TITAN_UID, P2);
+    titan = spawnPtr(T.TITAN_UID, P2, TITAN_X, TITAN_Y);
+    titanHp0 = 0;
+    hpIntact = 1;
+    if (titan != 0) titanHp0 = dwread(titan + 0x08);
+    if (Command(P1, Exactly, 0, MARINE_UID)) {
+        spawnPtr(MARINE_UID, P1, MARINE_X, MARINE_Y);
+    }
+    return titan;
+}
+
+function spawnDepot() {
+    RemoveUnit(T.DEPOT_UID, P1);
+    depot = spawnPtr(T.DEPOT_UID, P1, DEPOT_X, DEPOT_Y);
+    depotMaxDx = 0;
+    steerEast = 0;
+    return depot;
+}
+
+function spawnHarvesters() {
+    RemoveUnit(T.BC_UID, P1);
+    bcA = spawnPtr(T.BC_UID, P1, BC_A_X, BC_Y);
+    bcATarget0 = 999;
+    spawnPtr(T.BC_UID, P1, BC_B_X, BC_Y);
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function pressedRespawnTitan() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedSteerDepot() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+// 셔틀 기지를 현재 위치와 반대편 지점 사이로 순찰(Order 152) 비행시킨다.
+function steerDepot() {
+    if (isType(depot, T.DEPOT_UID) == 0) return;
+    var tx = DEPOT_X;
+    if (steerEast == 1) tx = DEPOT_EAST_X;
+    boxLoc($L("Location 2"), tx, DEPOT_Y, 16);
+    Order(T.DEPOT_UID, P1, $L("Anywhere"), Patrol, $L("Location 2"));
+    steerEast = 1 - steerEast;
+}
+
+function clearArena() {
+    clearUnits();
+    carrySeen = 0;
+    harvestSeen = 0;
+    SetResources(P1, SetTo, 0, Ore);
+    resetPending = 2;
+}
+
+function respawnDue() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (resetPending > 0) {
+        resetPending -= 1;
+        if (resetPending == 0) return 1;
+    }
+    return 0;
+}
+
+// 스트레스 + 실시간 절제 검증 (Deaths P8 219 == 1 전용)
+// Bit 1: 12주소 무결성 + tech 가드 거부
+// Bit 2: 장갑량 16 타이탄을 스크립트 채굴로 2회 만에 엔진 처리, 광물 +16 반환, 배틀크루저 2기 생존
+// Bit 4: 채굴 중(Order 87) 타이탄 RemoveUnit -> 일꾼 연결 정리 후 배틀크루저 2기 생존
+// Bit 8: 반환 중(Order 90) 셔틀 기지 KillUnit -> 배틀크루저 생존 -> 기지 재생성 후 무결성 12
+function tickStress() {
+    stTick += 1;
+
+    if (stPhase == 0) {
+        if (stTick == 1) {
+            var guardOk = 1;
+            if (T.initLivingTitan(8) != 0) guardOk = 0;
+            if (T.armMineralTitan(0, 80) != 0) guardOk = 0;
+            if (T.armAirborneDepot(0) != 0) guardOk = 0;
+            foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+                if (wread(u + 0x64) == T.BC_UID) {
+                    if (T.armMineralTitan(u, 80) != 0) guardOk = 0;
+                    if (T.armAirborneDepot(u) != 0) guardOk = 0;
+                }
+            }
+            if (isType(titan, T.TITAN_UID) == 1) {
+                if (T.armMineralTitan(titan, 81) != 0) guardOk = 0;
+                if (T.armMineralTitan(titan, 256) != 0) guardOk = 0;
+            }
+            if (guardOk == 1 && integrityCount() == 12) stMask |= 1;
+            clearUnits();
+        } else if (stTick == 4) {
+            T.armAirborneDepot(spawnDepot());
+            spawnHarvesters();
+            T.armMineralTitan(spawnTitan(), STRESS_AMOUNT);
+            stOre0 = oreP1();
+            stPhase = 1;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 1) {
+        stWait += 1;
+        if (stWait == 2) orderAllHarvest();
+        if (stWait > 2 && countAll(T.TITAN_UID, 1) == 0 && oreP1() >= stOre0 + STRESS_AMOUNT) {
+            if (bcCount() == 2) stMask |= 2;
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        } else if (stWait >= 1440) {
+            stPhase = 2;
+            stSub = 0;
+            stWait = 0;
+        }
+        return;
+    }
+
+    if (stPhase == 2) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stWait == 2) {
+                T.armMineralTitan(spawnTitan(), STRESS_CUT_AMOUNT);
+            } else if (stWait == 4) {
+                orderAllHarvest();
+            } else if (stWait > 4 && anyBcInOrder(ORD_MINING) == 1) {
+                RemoveUnit(T.TITAN_UID, P2);
+                titan = 0;
+                stSub = 1;
+                stWait = 0;
+            } else if (stWait >= 720) {
+                stPhase = 3;
+                stSub = 0;
+                stWait = 0;
+            }
+        } else if (stSub == 1) {
+            if (stWait == 48) {
+                if (bcCount() == 2 && countAll(T.TITAN_UID, 1) == 0) stMask |= 4;
+                stPhase = 3;
+                stSub = 0;
+                stWait = 0;
+            }
+        }
+        return;
+    }
+
+    if (stPhase == 3) {
+        stWait += 1;
+        if (stSub == 0) {
+            if (stWait == 2) {
+                T.armMineralTitan(spawnTitan(), STRESS_CUT_AMOUNT);
+            } else if (stWait == 4) {
+                orderAllHarvest();
+            } else if (stWait > 4 && anyBcInOrder(ORD_RETURN) == 1) {
+                boxLoc($L("Location 1"), 1024, 1024, 640);
+                KillUnitAt(1, T.DEPOT_UID, $L("Location 1"), P1);
+                depot = 0;
+                stSub = 1;
+                stWait = 0;
+            } else if (stWait >= 960) {
+                stDone = 1;
+                stPhase = 4;
+            }
+        } else if (stSub == 1) {
+            if (stWait == 32) {
+                stBcOk = 0;
+                if (bcCount() == 2) stBcOk = 1;
+                T.armAirborneDepot(spawnDepot());
+                stSub = 2;
+                stWait = 0;
+            }
+        } else if (stSub == 2) {
+            if (stWait == 8) {
+                if (stBcOk == 1 && depotOk() == 1 && integrityCount() == 12) stMask |= 8;
+                stDone = 1;
+                stPhase = 4;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+}
+
+function observe() {
+    var alive = 0;
+    var amount = 0;
+    if (isType(titan, T.TITAN_UID) == 1) {
+        alive = 1;
+        amount = wread(titan + 0xD0);
+        if (dwread(titan + 0x08) < titanHp0) hpIntact = 0;
+    }
+
+    var bcs = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == T.BC_UID && bread(u + 0x4D) != 0) {
+            bcs += 1;
+            const ord = bread(u + 0x4D);
+            if (ord == ORD_MINING || ord == ORD_RETURN) carrySeen = 1;
+            // Order 85 첫 실행이 켜는 채굴 이동 비트(+0xDC & 0x800000) = 채굴 오더 진입
+            if (ord >= ORD_MOVE_TO_MINERALS && ord <= ORD_RETURN) harvestSeen = 1;
+            if ((dwread(u + 0xDC) & ST_GATHERING) != 0) harvestSeen = 1;
+        }
+    }
+
+    // 배틀크루저 1호기 오더 진단: 현재 오더, 처음 받은 오더 대상 종류(999 = 아직 없음)
+    var bcAOrder = 0;
+    if (isType(bcA, T.BC_UID) == 1) {
+        bcAOrder = bread(bcA + 0x4D);
+        const tgt = dwread(bcA + 0x5C);
+        if (bcATarget0 == 999 && tgt != 0) bcATarget0 = wread(tgt + 0x64);
+    }
+
+    var depotX = 0;
+    if (isType(depot, T.DEPOT_UID) == 1) {
+        depotX = wread(depot + 0x28);
+        var dx = 0;
+        if (depotX >= DEPOT_X) dx = depotX - DEPOT_X;
+        else dx = DEPOT_X - depotX;
+        if (dx > depotMaxDx) depotMaxDx = dx;
+    }
+
+    const ore = oreP1();
+    curAmount     = amount;
+    curTitanAlive = alive;
+    curOre        = ore;
+    curBcCount    = bcs;
+
+    SetDeaths(P8, SetTo, t,                 200);
+    SetDeaths(P8, SetTo, amount,            201);
+    SetDeaths(P8, SetTo, alive,             202);
+    SetDeaths(P8, SetTo, ore,               203);
+    SetDeaths(P8, SetTo, carrySeen,         204);
+    SetDeaths(P8, SetTo, depotMaxDx,        205);
+    SetDeaths(P8, SetTo, hpIntact,          206);
+    SetDeaths(P8, SetTo, integrityCount(),  207);
+    SetDeaths(P8, SetTo, stMask,            208);
+    SetDeaths(P8, SetTo, bcs,               209);
+    SetDeaths(P8, SetTo, depotOk(),         210);
+    SetDeaths(P8, SetTo, depotX,            211);
+    SetDeaths(P8, SetTo, bcAOrder,          212);
+    SetDeaths(P8, SetTo, bcATarget0,        213);
+    SetDeaths(P8, SetTo, harvestSeen,       214);
+    SetDeaths(P8, SetTo, stDone,            215);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (curTitanAlive == 1) {
+            printAt(0, "\x03[Mineral Titan] \x04Armor \x07{}  \x04|  Minerals \x07{}  \x04|  Select Battlecruisers -> Right-click Titan", curAmount, curOre);
+        } else {
+            printAt(0, "\x03[Mineral Titan] \x07Depleted  \x04|  Minerals \x07{}  \x04|  Press [J] to Respawn", curOre);
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Respawn Titan\x04   [K] Fly Depot   [L] Full Reset   [M] Move Depot");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Respawn Titan   \x07[K] Fly Depot\x04   [L] Full Reset   [M] Move Depot");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Respawn Titan   [K] Fly Depot   \x07[L] Full Reset\x04   [M] Move Depot");
+        else                        printAt(10, "\x04[J] Respawn Titan   [K] Fly Depot   [L] Full Reset   [M] Move Depot");
+        setcurpl(cp);
+    }
+}

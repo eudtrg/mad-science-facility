@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-179","table":"orders","index":179,"name":"Return To Idle After Heal","does":"움직이고 있지 않으면 대기로 돌아가는 동작을 걺","ends":"곧바로 다음 오더로 넘어감","runs":"프레임마다"}

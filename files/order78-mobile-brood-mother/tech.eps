@@ -1,0 +1,224 @@
+// order78-mobile-brood-mother: 보조 오더 78을 단 1바이트만 써 임의 유닛을 이동식 유충 모체로 전환하는 라이브러리
+// 전역 DAT는 수정하지 않으며, 3대 안전 가드(공용체/종류 필터 및 0틱 안전 초기화, 비크립 정지 규칙, 비저그 오버로드 선변태)를 내장한다.
+
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+const FIRST_ACTIVE = 0x628430;
+
+const DAT_SUPPLY_USED = 0x663CE8;       // units.dat[46] 보급 소모량 (읽기 전용, 1B x 228)
+const ZERG_SUPPLY_AVAIL = 0x582144;     // 플레이어별 저그 제공 보급 (읽기 전용, 4B x 12)
+const ZERG_SUPPLY_USED = 0x582174;      // 플레이어별 저그 사용 보급 (읽기 전용, 4B x 12)
+
+const FLAG_COMPLETED = 0x00000001;
+const FLAG_REJECT_MASK = 0x00000770;    // 잠복(0x10), 탑승(0x60), 은폐(0x300), 비활성(0x400)
+
+const UID_SCV = 7;
+const UID_NUKE = 14;
+const UID_LARVA = 35;
+const UID_EGG = 36;
+const UID_ZERGLING = 37;
+const UID_DRONE = 41;
+const UID_OVERLORD = 42;
+const UID_SCOURGE = 47;
+const UID_COCOON = 59;
+const UID_PROBE = 64;
+const UID_CARRIER = 72;
+const UID_INTERCEPTOR = 73;
+const UID_HERO_REAVER = 81;
+const UID_HERO_CARRIER = 82;
+const UID_REAVER = 83;
+const UID_SCARAB = 85;
+const UID_LURKER_EGG = 97;
+const UID_SILO = 108;
+const UID_BUNKER = 125;
+const UID_HATCHERY = 131;
+const UID_NYDUS = 134;
+const UID_PYLON = 156;
+
+const ORDER_NOTHING = 23;
+const ORDER_MORPH = 42;
+const ORDER_LARVA_IDLE = 77;
+const ORDER_SPAWN_LARVA = 78;
+
+// 살아 있는 CUnit 슬롯 포인터인지 검사한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 생산 및 랠리 건물(보조 오더 38 충돌 및 랠리 공용체 보유) 판별
+function isProductionBuildingUid(uid) {
+    if (uid == 106 || uid == 111 || uid == 113 || uid == 114) return 1;
+    if (uid == 130 || uid == 131 || uid == 132 || uid == 133) return 1;
+    if (uid == 154 || uid == 155 || uid == 160 || uid == 167) return 1;
+    return 0;
+}
+
+// 가드 1-A: 공용체(+0xC8..+0xCB, +0xD0..+0xD7) 충돌 및 비적합 유닛 종류를 차단한다
+// 일꾼(7, 41, 64), 격납고 본체/자식, 생산 건물, 특수 포인터 건물(사일로/나이더스/파일런), 자원/파워업, 유충/알을 거부한다
+function isBlockedMotherUid(uid) {
+    if (uid >= 228) return 1;
+    if (uid == UID_SCV || uid == UID_DRONE || uid == UID_PROBE) return 1;
+    if (uid == UID_CARRIER || uid == UID_INTERCEPTOR || uid == UID_HERO_REAVER) return 1;
+    if (uid == UID_HERO_CARRIER || uid == UID_REAVER || uid == UID_SCARAB) return 1;
+    if (isProductionBuildingUid(uid) == 1) return 1;
+    if (uid == UID_SILO || uid == UID_NYDUS || uid == UID_PYLON) return 1;
+    if (uid == 110 || uid == 149 || uid == 157 || uid == 188) return 1;
+    if (uid >= 176 && uid <= 178) return 1;
+    if (uid >= 216 && uid <= 227) return 1;
+    if (uid == UID_NUKE || uid == UID_LARVA || uid == UID_EGG || uid == UID_COCOON || uid == UID_LURKER_EGG) return 1;
+    return 0;
+}
+
+// 가드 1: 유충 모체 부착 가능 여부를 판정한다 (P1..P8 완성 비은폐 비탑승 허용 종류만 통과, 벙커 125 허용)
+function canAttachBroodMother(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (bread(u + 0x4C) >= 8) return 0;
+    const flags = dwread(u + 0xDC);
+    if ((flags & FLAG_COMPLETED) == 0) return 0;
+    if ((flags & FLAG_REJECT_MASK) != 0) return 0;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    if (isBlockedMotherUid(wread(u + 0x64)) != 0) return 0;
+    return 1;
+}
+
+// 0틱 해처리(131) 종류 스왑으로 비건물과 비해처리 모체의 +0xCA(쿨타임)와 +0xD0..+0xD7(4방향 가중치)을 안전 초기화한다
+function resetMotherUnion(u) {
+    if (isAliveUnit(u) == 0) return;
+    const origUid = wread(u + 0x64);
+    wwrite(u + 0x64, UID_HATCHERY);
+    bwrite(u + 0xCA, 0);
+    dwwrite(u + 0xD0, 0);
+    dwwrite(u + 0xD4, 0);
+    wwrite(u + 0x64, origUid);
+}
+
+// 0틱 해처리 스왑으로 모체의 유충 산란 타이머(+0xCA) 상한을 조절한다 (시연 속도 제어용)
+function clampMotherCooldown(u, maxTicks) {
+    if (isAliveUnit(u) == 0) return 0;
+    const origUid = wread(u + 0x64);
+    wwrite(u + 0x64, UID_HATCHERY);
+    const cur = bread(u + 0xCA);
+    if (cur > maxTicks) bwrite(u + 0xCA, maxTicks);
+    wwrite(u + 0x64, origUid);
+    return 1;
+}
+
+// 유충 모체 부착 진입점: 가드 통과 -> 0틱 공용체 초기화 -> 보조 오더 78 1바이트 쓰기 (지속 트리거 0줄)
+function attachBroodMother(u) {
+    if (canAttachBroodMother(u) == 0) return 0;
+    resetMotherUnion(u);
+    bwrite(u + 0xA6, ORDER_SPAWN_LARVA);
+    return 1;
+}
+
+// 유충 모체 해제: 보조 오더를 23(Nothing)으로 되돌려 추가 산란을 즉시 정지한다
+function detachBroodMother(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0xA6, ORDER_NOTHING);
+    return 1;
+}
+
+// 가드 3: 비저그 플레이어(저그 보급 0) 변태 가능 판정
+// 오버로드(42)는 보급 소모가 0이므로 저그 보급이 0이어도 선변태해 저그 보급 +8을 열 수 있다
+function canMorphZergUnit(owner, targetUid) {
+    if (owner >= 8 || targetUid >= 228) return 0;
+    if (targetUid == UID_OVERLORD) return 1;
+    var need = bread(DAT_SUPPLY_USED + targetUid);
+    if (targetUid == UID_ZERGLING || targetUid == UID_SCOURGE) need = need * 2;
+    if (need == 0) return 1;
+    const avail = dwread(ZERG_SUPPLY_AVAIL + owner * 4);
+    const used = dwread(ZERG_SUPPLY_USED + owner * 4);
+    if (avail >= used + need) return 1;
+    return 0;
+}
+
+// 유충에 직접 변태 오더(42)를 넣는다 (가드 없이 엔진 보급 검사 대조용)
+function orderLarvaMorphRaw(larva, targetUid) {
+    if (isAliveUnit(larva) == 0) return 0;
+    if (wread(larva + 0x64) != UID_LARVA) return 0;
+    wwrite(larva + 0x98, targetUid);
+    bwrite(larva + 0xA4, 0);
+    bwrite(larva + 0x4E, 0);
+    bwrite(larva + 0x4D, ORDER_MORPH);
+    return 1;
+}
+
+// 가드 3을 적용한 유충 변태 진입점 (저그 보급 부족 시 0 반환, 오버로드 선변태는 보급 0에서도 허용)
+function orderLarvaMorph(larva, targetUid) {
+    if (isAliveUnit(larva) == 0) return 0;
+    if (wread(larva + 0x64) != UID_LARVA) return 0;
+    if (canMorphZergUnit(bread(larva + 0x4C), targetUid) == 0) return 0;
+    return orderLarvaMorphRaw(larva, targetUid);
+}
+
+// 특정 모체(+0x80)에 연결된 살아 있는 유충(35) 수를 센다
+function countMotherLarvae(mother) {
+    if (mother == 0) return 0;
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == UID_LARVA && bread(u + 0x4D) != 0 && dwread(u + 0x80) == mother) {
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+// 특정 모체에 연결된 첫 번째 살아 있는 유충 포인터를 찾는다
+function findMotherLarva(mother) {
+    if (mother == 0) return 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == UID_LARVA && bread(u + 0x4D) != 0 && dwread(u + 0x80) == mother) {
+            return u;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return 0;
+}
+
+// 모체 추격 상태(+0x14 == +0x80)를 유지하며 지정 좌표 경계(비크립 또는 물가)에 도달한 연결 유충 수를 센다
+function countChasingBorderLarvae(mother, minX, minY) {
+    if (mother == 0) return 0;
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == UID_LARVA && bread(u + 0x4D) != 0 && dwread(u + 0x80) == mother) {
+            if (dwread(u + 0x14) == mother) {
+                const lx = wread(u + 0x28);
+                const ly = wread(u + 0x2A);
+                if (lx >= minX || ly >= minY) cnt += 1;
+            }
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}
+
+// 특정 소유자의 지정 종류 살아 있는 유닛 수를 센다
+function countLiveUnits(owner, uid) {
+    var cnt = 0;
+    var u = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (u != 0 && guard < 1700) {
+        if (wread(u + 0x64) == uid && bread(u + 0x4C) == owner && bread(u + 0x4D) != 0) {
+            cnt += 1;
+        }
+        u = dwread(u + 0x04);
+        guard += 1;
+    }
+    return cnt;
+}

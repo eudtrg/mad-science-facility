@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-182","table":"orders","index":182,"name":"Use Ability (Mind Control)","does":"대상(CUnit+0x5C)에게 다가가 에너지를 쓰고 대상을 자기 소유자 것으로 빼앗음. 시전자 실드는 0이 되고, 빼앗은 Dark Archon의 에너지도 0이 됨. 대상이 환상이면 대신 대상에 Die(0)을 줌","ends":"시전을 마치면 다음 오더로 넘어감. 대상이 없거나 같은 소유자거나 에너지가 모자라면 바로 다음 오더로 넘어감","runs":"9프레임마다"}

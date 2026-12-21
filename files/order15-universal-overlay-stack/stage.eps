@@ -1,0 +1,647 @@
+// order15-universal-overlay-stack: 무대 배치, 키 입력, HUD, P8 관측, 스트레스 격리 모듈
+import tech as T;
+
+// --- 공용 조각 (eps_kit: box_loc, spawn, alive, camera, key_edge) ---
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT      = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const SUPPLY_TERRAN  = 0x582204; // P1 테란 사용 보급 (반보급 단위)
+const SUPPLY_PROTOSS = 0x582294; // P1 프로토스 사용 보급 (반보급 단위)
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY   = 0x596A18; // 로컬 가상 키 배열 (1인 체험 stage.eps 전용, tech.eps 금지)
+// J/K/L은 표준, 커스텀(Q=Move, W=Waypoints), 그리드 단축키 및 유닛 명령 카드와 충돌하지 않음
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;     // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev   = EUDArray(8);
+var keyFlashSlot = -1;
+var keyFlashTick = 0;
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) {
+        SetDeaths(P8, SetTo, 1, 219);
+    }
+}
+
+// --- 무대 구도 (640x480 기준 CenterView(1024, 992) -> screen_x = x - 704, screen_y = y - 801) ---
+// 상단 배틀크루저 y=936 (screen_y=135, 124px 위=11 화면 안 확인 가능)
+// 하단 마린/질럿 y=1020 (screen_y=219, 하단 HUD 상단 ~297 대비 40px+ 여백)
+const UID_MAR    = 0;
+const UID_VULT   = 2;
+const UID_TANK   = 5;
+const UID_TURRET = 6;
+const UID_BC     = 12;
+const UID_OVL    = 42;
+const UID_ZEA    = 65;
+const UID_BUNK   = 125;
+const UID_PYLON  = 156;
+
+const CAM_X      = 1024;
+const CAM_Y      = 992;
+const Y_AIR      = 936;
+const Y_GND      = 1020;
+
+const X_L_MAR    = 812;
+const X_L_BC     = 856;
+const X_L_ZEA    = 900;
+
+const X_R_MAR    = 1104;
+const X_R_BC     = 1148;
+const X_R_ZEA    = 1192;
+
+const X_TGT      = 1004;
+const Y_TGT_AIR  = 876;
+const Y_TGT_GND  = 1036;
+
+const R_MAR_HP   = 25 * 256;   // 6400: 원래 감산 체력 유지 실증용
+const R_BC_HP    = 500 * 256;  // 128000: 고체력 배틀크루저 유지 확인
+const ST_BC_HP   = 1000 * 256; // 256000: 50% CC 임계(750 HP) 초과 통과 실증
+
+// 누적 4겹 오버레이 순서: 983 적홍 소용돌이 -> 371 청록 방어막 -> 450 주황 화염 -> 261 32방향 레이더 포탑
+const LAYER_IMGS = [983, 371, 450, 261];
+
+var t = 0;
+
+// 좌측 바닐라 대조군 3기, 우측 다중 중첩 체험군 3기, 중앙 교전 표적 2기
+var lMarine     = 0;
+var lZealot     = 0;
+var lBc         = 0;
+var rMarine     = 0;
+var rZealot     = 0;
+var rBc         = 0;
+var tgtOverlord = 0;
+var tgtPylon    = 0;
+
+// 오버레이 1프레임 1기 부착 큐 상태
+var layerCount      = 0;
+var activeImg       = 0;
+var queueStep       = 0; // 0=유휴, 1=rMarine, 2=rZealot, 3=rBc
+var layerCompleting = 0; // 마지막 1기 finishAttachOverlay 완료 대기 플래그
+var attachOk        = 0;
+var resetCount      = 0;
+var jPressCount     = 0;
+
+// [K] 이동, 선회, 사격 연출 상태
+var combatPhase     = 0; // 0=대기, 1=북쪽 선회 기동, 2=중앙 적 표적 교전
+var combatTick      = 0;
+var combatWitness   = 0; // bit0=공중(오버로드) 피격, bit1=지상(파일런) 피격
+var origOvlHp       = 0;
+var origPylonHp     = 0;
+var origPylonShield = 0;
+
+// 전역 DAT 3종 및 보급 원본 스냅샷
+var origInfest        = 0;
+var origConstrMar     = 0;
+var origConstrZea     = 0;
+var origConstrBc      = 0;
+var origUfi983        = 0;
+var origUfi371        = 0;
+var origUfi450        = 0;
+var origUfi261        = 0;
+var origTerranSupply  = 0;
+var origProtossSupply = 0;
+
+// 스트레스 검증 상태 (F12 -> Deaths P8 219 == 1 전용)
+var stPhase        = 0;
+var stStep         = 0;
+var stMask1        = 0;
+var stMask2        = 0;
+var stMassOk       = 0;
+var stMask3        = 0;
+var stDone         = 0;
+
+var stBc           = 0;
+var stBcSupBefore  = 0;
+var stVult         = 0;
+var stBunk         = 0;
+var stTank         = 0;
+var stTurret       = 0;
+var stMarValid     = 0;
+const stMarines    = EUDArray(10);
+var stMassLayer    = 0;
+var stMassUnit     = 0;
+var stWait         = 0;
+
+function setP1P2Alliance(status) {
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, status);
+    setcurpl(P2); SetAllianceStatus(P1, status);
+    setcurpl(cp0);
+}
+
+function checkAllDatRestored() {
+    if (T.isPending() != 0) return 0;
+    if (origInfest != 130 || origUfi261 != 1) return 0;
+    if (wread(0x664980) != origInfest) return 0;
+    if (dwread(0x6610B0 + UID_MAR * 4) != origConstrMar) return 0;
+    if (dwread(0x6610B0 + UID_ZEA * 4) != origConstrZea) return 0;
+    if (dwread(0x6610B0 + UID_BC  * 4) != origConstrBc) return 0;
+    if (bread(0x66D4D8 + 983) != origUfi983) return 0;
+    if (bread(0x66D4D8 + 371) != origUfi371) return 0;
+    if (bread(0x66D4D8 + 450) != origUfi450) return 0;
+    if (bread(0x66D4D8 + 261) != origUfi261) return 0;
+    return 1;
+}
+
+function orderUnitMove(u, uid, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    boxLoc($L("Location 2"), tx, ty, 16);
+    Order(uid, P1, $L("Location 1"), Move, $L("Location 2"));
+}
+
+function orderUnitAttack(u, uid, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    boxLoc($L("Location 2"), tx, ty, 16);
+    Order(uid, P1, $L("Location 1"), Attack, $L("Location 2"));
+}
+
+function moveUnitHome(u, uid, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    boxLoc($L("Location 2"), tx, ty, 12);
+    MoveUnit(1, uid, P1, $L("Location 1"), $L("Location 2"));
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 3);
+}
+
+function removeSingleP1(u, uid) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 20);
+    RemoveUnitAt(1, uid, $L("Location 1"), P1);
+}
+
+function spawnLeftSquad() {
+    lMarine = spawnPtr(UID_MAR, P1, X_L_MAR, Y_GND);
+    lZealot = spawnPtr(UID_ZEA, P1, X_L_ZEA, Y_GND);
+    lBc     = spawnPtr(UID_BC,  P1, X_L_BC,  Y_AIR);
+}
+
+function spawnRightSquad() {
+    rMarine = spawnPtr(UID_MAR, P1, X_R_MAR, Y_GND);
+    if (rMarine != 0) dwwrite(rMarine + 0x08, R_MAR_HP);
+    rZealot = spawnPtr(UID_ZEA, P1, X_R_ZEA, Y_GND);
+    rBc     = spawnPtr(UID_BC,  P1, X_R_BC,  Y_AIR);
+}
+
+function clearP2Targets() {
+    RemoveUnit(UID_OVL, P2);
+    RemoveUnit(UID_PYLON, P2);
+    tgtOverlord = 0;
+    tgtPylon    = 0;
+}
+
+function clearAllCombatUnits() {
+    RemoveUnit(UID_MAR, P1);
+    RemoveUnit(UID_ZEA, P1);
+    RemoveUnit(UID_BC,  P1);
+    RemoveUnit(UID_VULT, P1);
+    RemoveUnit(UID_BUNK, P1);
+    RemoveUnit(UID_TANK, P1);
+    RemoveUnit(UID_TURRET, P1);
+    clearP2Targets();
+    lMarine = 0; lZealot = 0; lBc = 0;
+    rMarine = 0; rZealot = 0; rBc = 0;
+}
+
+// --- main.eps에서 호출하는 무대 API ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+
+    origInfest    = wread(0x664980);
+    origConstrMar = dwread(0x6610B0 + UID_MAR * 4);
+    origConstrZea = dwread(0x6610B0 + UID_ZEA * 4);
+    origConstrBc  = dwread(0x6610B0 + UID_BC  * 4);
+    origUfi983    = bread(0x66D4D8 + 983);
+    origUfi371    = bread(0x66D4D8 + 371);
+    origUfi450    = bread(0x66D4D8 + 450);
+    origUfi261    = bread(0x66D4D8 + 261);
+
+    setP1P2Alliance(Ally);
+
+    boxLoc($L("Location 1"), 832,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1024, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), 1216, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    spawnLeftSquad();
+    spawnRightSquad();
+
+    origTerranSupply  = dwread(SUPPLY_TERRAN);
+    origProtossSupply = dwread(SUPPLY_PROTOSS);
+
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+function pressedStack() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(0, KEY_J);
+}
+
+function pressedMoveFire() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(1, KEY_K);
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    return keyPressed(2, KEY_L);
+}
+
+function queueNextLayer() {
+    jPressCount += 1;
+    if (queueStep != 0 || layerCompleting != 0 || layerCount >= 4) return;
+    activeImg = LAYER_IMGS[layerCount];
+    queueStep = 1;
+}
+
+function nextQueueUnit() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (queueStep == 1) return rMarine;
+    if (queueStep == 2) return rZealot;
+    if (queueStep == 3) return rBc;
+    return 0;
+}
+
+function currentLayerImg() {
+    return activeImg;
+}
+
+function commitQueueStep(ok) {
+    if (ok == 1) attachOk += 1;
+    if (queueStep == 1) {
+        queueStep = 2;
+    } else if (queueStep == 2) {
+        queueStep = 3;
+    } else if (queueStep == 3) {
+        queueStep = 0;
+        layerCompleting = 1;
+    }
+}
+
+function orderMoveAndFire() {
+    if (queueStep != 0 || layerCompleting != 0 || T.isPending() != 0) return;
+    if (isAlive(tgtOverlord) == 0) {
+        tgtOverlord = spawnPtr(UID_OVL, P2, X_TGT, Y_TGT_AIR);
+        if (tgtOverlord != 0) origOvlHp = dwread(tgtOverlord + 0x08);
+    }
+    if (isAlive(tgtPylon) == 0) {
+        tgtPylon = spawnPtr(UID_PYLON, P2, X_TGT, Y_TGT_GND);
+        if (tgtPylon != 0) {
+            origPylonHp     = dwread(tgtPylon + 0x08);
+            origPylonShield = dwread(tgtPylon + 0x60);
+        }
+    }
+    if (isAlive(tgtOverlord) == 1) {
+        bwrite(tgtOverlord + 0x4E, 0);
+        bwrite(tgtOverlord + 0x4D, 23);
+    }
+    setP1P2Alliance(Ally);
+    combatPhase = 1;
+    combatTick  = 0;
+
+    // 1단계: 북쪽으로 기동 선회해 32방향 회전 포탑(261) 추적을 먼저 보여 준다.
+    orderUnitMove(lBc,     UID_BC,  X_L_BC,  Y_TGT_AIR);
+    orderUnitMove(lMarine, UID_MAR, X_L_MAR, 956);
+    orderUnitMove(lZealot, UID_ZEA, X_L_ZEA, 956);
+    orderUnitMove(rBc,     UID_BC,  X_R_BC,  Y_TGT_AIR);
+    orderUnitMove(rMarine, UID_MAR, X_R_MAR, 956);
+    orderUnitMove(rZealot, UID_ZEA, X_R_ZEA, 956);
+}
+
+function resetRightSquad() {
+    if (queueStep != 0 || layerCompleting != 0 || T.isPending() != 0) return;
+    queueStep       = 0;
+    layerCompleting = 0;
+    layerCount      = 0;
+    combatPhase     = 0;
+    combatTick      = 0;
+    combatWitness   = 0;
+
+    setP1P2Alliance(Ally);
+    clearP2Targets();
+
+    // 좌측 바닐라 대조군을 원래 자리로 복귀시킨 뒤 우측 체험군 3기만 재생성한다.
+    moveUnitHome(lMarine, UID_MAR, X_L_MAR, Y_GND);
+    moveUnitHome(lZealot, UID_ZEA, X_L_ZEA, Y_GND);
+    moveUnitHome(lBc,     UID_BC,  X_L_BC,  Y_AIR);
+
+    removeSingleP1(rMarine, UID_MAR);
+    removeSingleP1(rZealot, UID_ZEA);
+    removeSingleP1(rBc,     UID_BC);
+
+    spawnRightSquad();
+    resetCount += 1;
+}
+
+// 스트레스 검증: 테스트 press F12 (Deaths P8 219 == 1)로만 진입
+function tickStress() {
+    // 스트레스 1: 1000 HP 고체력 배틀크루저 부착 성공 및 1000 HP 정확 원복
+    if (stPhase == 0) {
+        if (stStep == 0) {
+            if (T.isPending() != 0) return;
+            clearAllCombatUnits();
+            stBc = spawnPtr(UID_BC, P1, CAM_X, 960);
+            if (stBc != 0) dwwrite(stBc + 0x08, ST_BC_HP);
+            stStep = 1;
+        } else if (stStep == 1) {
+            // RemoveUnit으로 제거된 무대 유닛들의 Order 0 보급 차감이 완료되도록 1프레임 대기한다.
+            stStep = 2;
+        } else if (stStep == 2) {
+            if (isAlive(stBc) == 1 && dwread(stBc + 0x08) == ST_BC_HP) {
+                stBcSupBefore = dwread(SUPPLY_TERRAN);
+                const ok = T.attachOverlay(stBc, 983);
+                if (ok == 1) stMask1 |= 1;
+                if (dwread(stBc + 0x08) < 750 * 256) stMask1 |= 2;
+            }
+            stStep = 3;
+        } else if (stStep == 3) {
+            // 직전 beforeTriggerExec 첫 줄에서 T.finishAttachOverlay()가 원복을 끝냈다.
+            if (isAlive(stBc) == 1 && wread(stBc + 0x64) == UID_BC) stMask1 |= 4;
+            if (isAlive(stBc) == 1 && dwread(stBc + 0x08) == ST_BC_HP) stMask1 |= 8;
+            if (isAlive(stBc) == 1 && (dwread(stBc + 0xDC) & 0x40000000) == 0
+                && stBcSupBefore > 0 && dwread(SUPPLY_TERRAN) == stBcSupBefore) {
+                stMask1 |= 16;
+            }
+            if (checkAllDatRestored() == 1) stMask1 |= 32;
+            stStep = 4;
+        } else if (stStep < 8) {
+            stStep += 1;
+        } else {
+            if (isAlive(stBc) == 1 && dwread(stBc + 0x08) == ST_BC_HP && bread(stBc + 0x4D) != 15) {
+                stMask1 |= 64;
+            }
+            stPhase = 1;
+            stStep  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 2: 벌처(+0xC0=3), 착지 벙커(125), 탱크 포탑(6), imgId=999 전부 차단 확인
+    if (stPhase == 1) {
+        if (stStep == 0) {
+            clearAllCombatUnits();
+            stVult     = spawnPtr(UID_VULT, P1, 860,  960);
+            stBunk     = spawnPtr(UID_BUNK, P1, 976,  960);
+            stTank     = spawnPtr(UID_TANK, P1, 1088, 960);
+            stMarValid = spawnPtr(UID_MAR,  P1, 1168, 960);
+            stTurret   = 0;
+            if (stTank != 0) {
+                if (wread(stTank + 0x64) == UID_TURRET) stTurret = stTank;
+                else stTurret = dwread(stTank + 0x70);
+            }
+            stStep = 1;
+        } else if (stStep == 1) {
+            if (stVult != 0 && dwread(stVult + 0xC0) != 0 && T.attachOverlay(stVult, 983) == 0) {
+                stMask2 |= 1;
+            }
+            if (stBunk != 0 && (dwread(stBunk + 0xDC) & 0x02) != 0 && T.attachOverlay(stBunk, 983) == 0) {
+                stMask2 |= 2;
+            }
+            if (stTurret != 0 && wread(stTurret + 0x64) == UID_TURRET && T.attachOverlay(stTurret, 983) == 0) {
+                stMask2 |= 4;
+            }
+            if (stMarValid != 0 && T.canAttachOverlay(stMarValid) == 1 && T.attachOverlay(stMarValid, 999) == 0) {
+                stMask2 |= 8;
+            }
+            stStep = 2;
+        } else if (stStep < 6) {
+            stStep += 1;
+        } else {
+            if (T.isPending() == 0 && checkAllDatRestored() == 1
+                && isAlive(stVult) == 1 && isAlive(stBunk) == 1 && isAlive(stMarValid) == 1) {
+                stMask2 |= 16;
+            }
+            stPhase = 2;
+            stStep  = 0;
+        }
+        return;
+    }
+
+    // 스트레스 3: 마린 10기 x 4겹(40 CImage) 부착 -> 5기 KillUnit + 5기 RemoveUnit + 30f 무크래시
+    if (stPhase == 2) {
+        if (stStep == 0) {
+            clearAllCombatUnits();
+            for (var i = 0; i < 5; i++) {
+                stMarines[i]     = spawnPtr(UID_MAR, P1, 880 + i * 60, 920);
+                stMarines[i + 5] = spawnPtr(UID_MAR, P1, 880 + i * 60, 1020);
+            }
+            stMassLayer = 0;
+            stMassUnit  = 0;
+            stMassOk    = 0;
+            stStep      = 1;
+        } else if (stStep == 1) {
+            if (stMassLayer < 4) {
+                if (T.attachOverlay(stMarines[stMassUnit], LAYER_IMGS[stMassLayer]) == 1) {
+                    stMassOk += 1;
+                }
+                stMassUnit += 1;
+                if (stMassUnit >= 10) {
+                    stMassUnit = 0;
+                    stMassLayer += 1;
+                }
+            } else {
+                // 40번째 부착의 finishAttachOverlay() 완료 후 검증 및 파괴 진입
+                var aliveCnt = 0;
+                for (var i = 0; i < 10; i++) {
+                    if (isAlive(stMarines[i]) == 1) aliveCnt += 1;
+                }
+                if (stMassOk == 40 && aliveCnt == 10 && checkAllDatRestored() == 1) {
+                    stMask3 |= 1;
+                }
+                setloc($L("Location 1"), 820, 880, 1180, 960);
+                KillUnitAt(All, UID_MAR, $L("Location 1"), P1);
+                setloc($L("Location 2"), 820, 980, 1180, 1060);
+                RemoveUnitAt(All, UID_MAR, $L("Location 2"), P1);
+                stWait = 0;
+                stStep = 2;
+            }
+        } else if (stStep == 2) {
+            stWait += 1;
+            if (stWait >= 30) {
+                var remAlive = 0;
+                for (var i = 0; i < 10; i++) {
+                    if (isAlive(stMarines[i]) == 1) remAlive += 1;
+                }
+                if (remAlive == 0) stMask3 |= 2;
+                if (checkAllDatRestored() == 1) stMask3 |= 4;
+                if (dwread(SUPPLY_TERRAN) == 0) stMask3 |= 8;
+                stDone  = 1;
+                stPhase = 3;
+            }
+        }
+    }
+}
+
+function updateStage() {
+    tickKeyFlash();
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    t += 1;
+
+    // 직전 프레임 마지막 1기의 finishAttachOverlay()가 끝난 직후 층수를 올린다.
+    if (layerCompleting == 1 && T.isPending() == 0) {
+        layerCompleting = 0;
+        layerCount += 1;
+    }
+
+    if (combatPhase >= 1) {
+        combatTick += 1;
+        if (isAlive(tgtOverlord) == 1) {
+            bwrite(tgtOverlord + 0x4E, 0);
+            bwrite(tgtOverlord + 0x4D, 23);
+        }
+
+        // 2단계: 선회 직후 적대 전환 및 중앙 오버로드, 파일런을 향해 집중 사격
+        if (combatPhase == 1 && combatTick >= 23) {
+            setP1P2Alliance(Enemy);
+            orderUnitAttack(lBc,     UID_BC,  X_TGT, Y_TGT_AIR);
+            orderUnitAttack(rBc,     UID_BC,  X_TGT, Y_TGT_AIR);
+            orderUnitAttack(lMarine, UID_MAR, X_TGT, Y_TGT_GND);
+            orderUnitAttack(rMarine, UID_MAR, X_TGT, Y_TGT_GND);
+            orderUnitAttack(lZealot, UID_ZEA, X_TGT, Y_TGT_GND);
+            orderUnitAttack(rZealot, UID_ZEA, X_TGT, Y_TGT_GND);
+            combatPhase = 2;
+        }
+
+        if (combatPhase == 2) {
+            if (isAlive(tgtOverlord) == 1) {
+                if (dwread(tgtOverlord + 0x08) + 1024 < origOvlHp) combatWitness |= 1;
+                if (dwread(tgtOverlord + 0x08) < origOvlHp / 2) dwwrite(tgtOverlord + 0x08, origOvlHp);
+            }
+            if (isAlive(tgtPylon) == 1) {
+                if (dwread(tgtPylon + 0x60) + 1024 < origPylonShield
+                    || dwread(tgtPylon + 0x08) + 1024 < origPylonHp) {
+                    combatWitness |= 2;
+                }
+                if (dwread(tgtPylon + 0x08) < origPylonHp / 2) {
+                    dwwrite(tgtPylon + 0x08, origPylonHp);
+                    dwwrite(tgtPylon + 0x60, origPylonShield);
+                }
+            }
+        }
+    }
+}
+
+function observe() {
+    const datOk = checkAllDatRestored();
+    const rMarHp = (isAlive(rMarine) == 1) ? dwread(rMarine + 0x08) : 0;
+
+    var cleanMask = 0;
+    if (isAlive(lMarine) == 1 && wread(lMarine + 0x64) == UID_MAR
+        && isAlive(lZealot) == 1 && wread(lZealot + 0x64) == UID_ZEA
+        && isAlive(lBc) == 1 && wread(lBc + 0x64) == UID_BC
+        && isAlive(rMarine) == 1 && wread(rMarine + 0x64) == UID_MAR
+        && isAlive(rZealot) == 1 && wread(rZealot + 0x64) == UID_ZEA
+        && isAlive(rBc) == 1 && wread(rBc + 0x64) == UID_BC) {
+        cleanMask |= 1;
+    }
+    if (T.isPending() == 0
+        && isAlive(rMarine) == 1 && (dwread(rMarine + 0xDC) & 0x40000000) == 0
+        && isAlive(rZealot) == 1 && (dwread(rZealot + 0xDC) & 0x40000000) == 0
+        && isAlive(rBc) == 1 && (dwread(rBc + 0xDC) & 0x40000000) == 0) {
+        cleanMask |= 2;
+    }
+    if (dwread(SUPPLY_TERRAN) == origTerranSupply && dwread(SUPPLY_PROTOSS) == origProtossSupply) {
+        cleanMask |= 4;
+    }
+    if (rMarHp == R_MAR_HP && isAlive(rBc) == 1 && dwread(rBc + 0x08) == R_BC_HP) {
+        cleanMask |= 8;
+    }
+    if (combatWitness == 3) {
+        cleanMask |= 16;
+    }
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, layerCount, 201);
+    SetDeaths(P8, SetTo, attachOk, 202);
+    SetDeaths(P8, SetTo, datOk, 203);
+    SetDeaths(P8, SetTo, rMarHp, 204);
+    SetDeaths(P8, SetTo, cleanMask, 205);
+    SetDeaths(P8, SetTo, resetCount, 206);
+    SetDeaths(P8, SetTo, stMask1, 207);
+    SetDeaths(P8, SetTo, stMask2, 208);
+    SetDeaths(P8, SetTo, stMassOk, 209);
+    SetDeaths(P8, SetTo, stMask3, 210);
+    SetDeaths(P8, SetTo, stDone, 211);
+    SetDeaths(P8, SetTo, jPressCount, 212);
+    SetDeaths(P8, SetTo, queueStep * 10 + layerCompleting, 213);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (combatPhase >= 1) {
+            eprintf("\x04Left: \x03Vanilla 0/4  \x04|  Right: \x07Stacked {}/4 (Turning & Firing)", layerCount);
+        } else if (layerCount == 0) {
+            eprintf("\x04Left: \x03Vanilla 0/4  \x04|  Right: \x03Stacked 0/4 (None)");
+        } else if (layerCount == 1) {
+            eprintf("\x04Left: \x03Vanilla 0/4  \x04|  Right: \x07Stacked 1/4 (Swirl)");
+        } else if (layerCount == 2) {
+            eprintf("\x04Left: \x03Vanilla 0/4  \x04|  Right: \x07Stacked 2/4 (Swirl + Matrix)");
+        } else if (layerCount == 3) {
+            eprintf("\x04Left: \x03Vanilla 0/4  \x04|  Right: \x07Stacked 3/4 (Swirl + Matrix + Flame)");
+        } else {
+            eprintf("\x04Left: \x03Vanilla 0/4  \x04|  Right: \x07Stacked 4/4 (Swirl+Matrix+Flame+Turret)");
+        }
+
+        if (keyFlashSlot == 0)      printAt(10, "\x07[J] Stack Overlay (1-4)\x04   [K] Move & Fire   [L] Reset");
+        else if (keyFlashSlot == 1) printAt(10, "\x04[J] Stack Overlay (1-4)   \x07[K] Move & Fire\x04   [L] Reset");
+        else if (keyFlashSlot == 2) printAt(10, "\x04[J] Stack Overlay (1-4)   [K] Move & Fire   \x07[L] Reset");
+        else                        printAt(10, "\x04[J] Stack Overlay (1-4)   [K] Move & Fire   [L] Reset");
+        setcurpl(cp);
+    }
+    observe();
+}

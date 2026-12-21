@@ -1,0 +1,46 @@
+// 고스트 없이 임의 유닛이 붉은 핵 조준점과 실전 핵폭격을 수행하는 시연 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 매 프레임 시전자의 Order 129 상태 0 고인돌을 우회하고 도트 앵커와 마비·상태 7 종료를 동기화한다.
+    T.tickDesignator(S.activeUnit, S.dotAnchor);
+
+    // [J] 은폐 옵저버(84) -> 배틀크루저(12) -> 아콘(68) 순으로 사일로 자동 핵(Order 128)을 유도한다.
+    if (S.pressedSiloNuke() == 1) {
+        const u = S.pickSiloDesignator();
+        if (T.orderNukeStrike(u, S.TARGET_X, S.TARGET_Y) == 1) {
+            S.activeUnit = u;
+        }
+    }
+
+    // [K] 시즈모드 탱크(30) <-> 아콘(68)이 사일로 없이 핵 미사일(14)을 직접 발사·유도한다.
+    if (S.pressedDirectNuke() == 1) {
+        const u = S.pickDirectDesignator();
+        const nuke = S.spawnDirectMissile(u);
+        if (T.launchDirectNuke(u, nuke, S.dotAnchor, S.TARGET_X, S.TARGET_Y) == 1) {
+            S.activeUnit = u;
+        }
+    }
+
+    // [L] 조준 중이면 비행 핵과 붉은 도트를 즉시 취소하고, 대기 중이면 표적 기지를 복원한다.
+    if (S.pressedCancelOrReset() == 1) {
+        if (S.isAiming() == 1) {
+            T.cancelDesignator(S.activeUnit, S.dotAnchor);
+            S.activeUnit = 0;
+        } else {
+            S.resetTargets();
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

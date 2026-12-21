@@ -1,0 +1,539 @@
+// nine-color-compressed-unit-projectile-engine:
+// 9색 초압축 유닛·투사체·스킬 하이브리드 엔진 (+3 CUnit/9기 세트, 투사체·스킬 0-CUnit, ASLR-free 9색)
+// 일반 한도(1,700 CUnit / 2,500 CSprite / 5,000 CImage / 500 CThingy) 전용.
+//
+// 9색 매핑:
+//   [+0 CUnit 본체 6색]
+//     0: 원판(df=0), 1: 파랑 환영(df=16), 2: 초록 워프(df=13[0], +0x30=0 자동),
+//     3: 반투명 50%(df=6, ASLR-free 9번째 색), 4: 남색 워프(df=12[16], alpha=17/21),
+//     5: 순백 발광(df=17, 회전 재점화)
+//   [+1 CUnit 껍데기 3색 = 9기 세트당 +3 CUnit]
+//     6: 노랑(13[1]), 7: 빨강(13[2]), 8: 검정(13[3])
+//     - 숨김 본체: img 290 + images.dat[1][290]=1(GraphicTurns=1) + df=10 + dir=8 -> ShadowStacking ON에서도 0px
+//     - 전역 스펠 무충돌: Order 185(Optical Flare) / Order 180(Restoration) 1틱 동적 브래킷 + 실전 메딕 CUnit+0x85=1 인터록
+//
+// 0-CUnit 투사체·스킬 이원화:
+//   - Track 1 (5색 직출: 0, 16, 13[0], 6, 17): 진짜 CBullet, weapons.dat[9] 안전 상한 W_init+R <= 47 (일반 R<=46, 스톰 W84 R<=42)
+//   - Track 2 (4색 13[1..3], 12[16] + 장수 df=17 야마토 img 543):
+//     32방향 units.dat[5] 베이킹 + Script 250(img 332) 무누수 분리 + Order 180(anim 115) 구조
+//     + 단일 P12 NoCollide 비행 조종기(비대칭 2P 시야 횡단) + 4중 검증 Pylon+0xD0 무누수 회수
+
+const TILESET_ADDR     = 0x57F1DC; // Game+0xEC 타일셋 번호 (2B, playframtile 읽기)
+const MAP_TILE_W       = 0x57F1D4; // 맵 가로 타일 수 (2B)
+const MAP_TILE_H       = 0x57F1D6; // 맵 세로 타일 수 (2B)
+const USED_UNIT_COUNT  = 0x6283F0; // 현재 사용 중인 CUnit 수 (4B)
+const NEXT_UNIT        = 0x628438; // 다음 CreateUnit 빈 CUnit 머리 (4B)
+const SYNC_RNG_ADDR    = 0x51CA14; // 공유 LCG 난수 시드 (4B, 2P 동기 검산용)
+
+const UNITS_START_DIR  = 0x6605F0; // units.dat[5]  생성 초기 방위 (1B x 228, 0..31)
+const UNITS_SUBUNIT1   = 0x6607C0; // units.dat[1]  보조유닛 (2B x 228)
+const UNITS_HITBOX     = 0x6617C8; // units.dat[38] 충돌 상자 (8B x 228: L,U,R,D u16x4)
+const UNITS_FLAGS      = 0x664080; // units.dat[22] 특성 플래그 (4B x 228)
+
+const ORDERS_WPN_TGT   = 0x664B00; // orders.dat[1]  무기 표적 검사 여부 (1B x 189)
+const ORDERS_ANIM      = 0x664D40; // orders.dat[15] 시전 iscript 애니메이션 (1B x 189)
+const ORDERS_TECH      = 0x664E00; // orders.dat[14] 시전 기술 번호 (1B x 189, 44=없음)
+
+const SPRITES_IMAGE_ID = 0x666160; // sprites.dat[0] 주 이미지 번호 (2B x 517)
+
+const IMAGES_DRAW_FUNC = 0x669E28; // images.dat[5] 그리기 방식 (1B x 999, 0..17)
+const IMAGES_CLICKABLE = 0x66C150; // images.dat[2] 클릭 가능 (1B x 999)
+const IMAGES_FULL_ISCR = 0x66D4D8; // images.dat[3] 전체 iscript 허용 (1B x 999)
+const IMAGES_TURNS     = 0x66E860; // images.dat[1] 방향별 프레임 GraphicTurns (1B x 999)
+const IMAGES_ISCRIPT   = 0x66EC48; // images.dat[7] iscript 번호 (4B x 999)
+
+const WEAPONS_REM_AFT  = 0x657040; // weapons.dat[9] 투사체 제거 타이머 (1B x 130)
+
+const SPRITE_BASE      = 0x629D98; // 논리 CSprite 배열 시작 (2,500칸 x 36B)
+const SPRITE_END       = 0x63FD28; // 논리 CSprite 배열 끝 (배타적)
+const SPRITE_STRIDE    = 36;
+
+// 안전 한도 상수 (일반 한도 전용)
+const CAP_CUNIT   = 1680;
+const UNIT_COUNT  = 228;
+const SPR_COUNT   = 517;
+const IMG_COUNT   = 999;
+const ISC_COUNT   = 411;
+
+// 그리기 방식
+const DF_NORMAL   = 0;
+const DF_CLOAK50  = 6;  // VisionCloaked 50% 반투명 (ASLR-free 9번째 색)
+const DF_SHADOW   = 10; // 그림자 (숨김 본체 보조)
+const DF_WARP_IN  = 12; // 남색 워프 텍스처 (alpha = +0x30 / 21.0)
+const DF_WARP_PAL = 13; // 워프 단색 (0=초록, 1=노랑, 2=빨강, 3=검정)
+const DF_HOLO     = 16; // 파랑 환영
+const DF_RADIANT  = 17; // 순백 발광
+
+// 오더·애니·스크립트 상수
+const ORD_NOTHING2     = 23;
+const ORD_WARP_IN      = 48;
+const ORD_RESTORATION  = 180; // 1틱 동적 브래킷 보조(anim 115 홀드)
+const ORD_OPTICAL      = 185; // 1틱 동적 브래킷 주(anim 208 playframtile)
+const TECH_NONE        = 44;
+
+const ISC_WARP_PFT     = 193;
+const ISC_END_2T       = 250; // wait 2; end (img 332 잔류 0 제거용)
+const ISC_STOPPED      = 289; // Init/Death 무한 대기 (영구 df=17 고아용)
+const ISC_WARPFLASH    = 142; // img 332 원판 iscript
+const ANIM_PFT         = 208; // playframtile 0 -> wait 3
+const ANIM_HOLD        = 115; // wait 125 -> goto
+
+const IMG_BLANK_1F     = 290; // 1프레임 4x5 소형 GRP (GraphicTurns=1 + dir=8 -> 0px)
+const IMG_WARPFLASH    = 332; // Script 193 Death가 붙이는 폭발 이미지
+const IMG_YAMATO_CHG   = 543; // 야마토 충전 이미지 (50t -> 고아 df=17 우회 대상)
+
+const UID_PYLON        = 156;
+const FLAG_NO_COLLIDE  = 0x200000;
+const FLAG_INVINCIBLE  = 0x04000000;
+const UFLAG_UNSELECT   = 0x10;
+
+// 1틱 동적 오더 브래킷 백업 상태
+var dynInitDone  = 0;
+var origTileset  = 0;
+var orig185Wpn   = 0;
+var orig185Tech  = 0;
+var orig185Anim  = 0;
+var orig180Wpn   = 0;
+var orig180Tech  = 0;
+var orig180Anim  = 0;
+var origImg332Is = 142;
+var dyn185Active = 0;
+var dyn180Active = 0;
+var dynTileDirty = 0;
+var img332Dirty  = 0;
+
+// 0틱 직출 투사체 브래킷 백업
+var projBracketOn = 0;
+var bakProjImg    = 0;
+var bakProjDf     = 0;
+var bakProjWpn    = 0;
+var bakProjRem    = 0;
+
+function isValidSpritePtr(sp) {
+    if (sp < SPRITE_BASE || sp >= SPRITE_END) return 0;
+    if (((sp - SPRITE_BASE) % SPRITE_STRIDE) != 0) return 0;
+    return 1;
+}
+
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function initEngineDefaults() {
+    if (dynInitDone != 0) return;
+    origTileset  = wread(TILESET_ADDR);
+    orig185Wpn   = bread(ORDERS_WPN_TGT + ORD_OPTICAL);
+    orig185Tech  = bread(ORDERS_TECH    + ORD_OPTICAL);
+    orig185Anim  = bread(ORDERS_ANIM    + ORD_OPTICAL);
+    orig180Wpn   = bread(ORDERS_WPN_TGT + ORD_RESTORATION);
+    orig180Tech  = bread(ORDERS_TECH    + ORD_RESTORATION);
+    orig180Anim  = bread(ORDERS_ANIM    + ORD_RESTORATION);
+    origImg332Is = dwread(IMAGES_ISCRIPT + IMG_WARPFLASH * 4);
+    dynInitDone  = 1;
+}
+
+// 매 프레임 시작 시 직전 틱의 1틱 동적 브래킷(Order 185/180, 0x57F1DC, img 332)을 원판 값으로 즉시 원복한다.
+function endTickBrackets() {
+    if (dynInitDone == 0) return;
+    if (dyn185Active != 0) {
+        bwrite(ORDERS_WPN_TGT + ORD_OPTICAL, orig185Wpn);
+        bwrite(ORDERS_TECH    + ORD_OPTICAL, orig185Tech);
+        bwrite(ORDERS_ANIM    + ORD_OPTICAL, orig185Anim);
+        dyn185Active = 0;
+    }
+    if (dyn180Active != 0) {
+        bwrite(ORDERS_WPN_TGT + ORD_RESTORATION, orig180Wpn);
+        bwrite(ORDERS_TECH    + ORD_RESTORATION, orig180Tech);
+        bwrite(ORDERS_ANIM    + ORD_RESTORATION, orig180Anim);
+        dyn180Active = 0;
+    }
+    if (dynTileDirty != 0) {
+        wwrite(TILESET_ADDR, origTileset);
+        dynTileDirty = 0;
+    }
+    if (img332Dirty != 0) {
+        dwwrite(IMAGES_ISCRIPT + IMG_WARPFLASH * 4, origImg332Is);
+        img332Dirty = 0;
+    }
+}
+
+function isGlobalDatClean() {
+    if (dynInitDone == 0) return 0;
+    if (wread(TILESET_ADDR) != origTileset) return 0;
+    if (bread(ORDERS_WPN_TGT + ORD_OPTICAL)     != orig185Wpn)  return 0;
+    if (bread(ORDERS_TECH    + ORD_OPTICAL)     != orig185Tech) return 0;
+    if (bread(ORDERS_ANIM    + ORD_OPTICAL)     != orig185Anim) return 0;
+    if (bread(ORDERS_WPN_TGT + ORD_RESTORATION) != orig180Wpn)  return 0;
+    if (bread(ORDERS_TECH    + ORD_RESTORATION) != orig180Tech) return 0;
+    if (bread(ORDERS_ANIM    + ORD_RESTORATION) != orig180Anim) return 0;
+    if (dwread(IMAGES_ISCRIPT + IMG_WARPFLASH * 4) != origImg332Is) return 0;
+    return 1;
+}
+
+// 실전 메딕이 현재 Order 185/180을 실행 중이면 +0x85=1을 기록해 1틱 동적 브래킷 동안 시전을 안전 유예한다.
+function interlockMedic(medicU) {
+    if (isAliveUnit(medicU) == 0) return;
+    const ord = bread(medicU + 0x4D);
+    if (ord == ORD_OPTICAL || ord == ORD_RESTORATION) {
+        if (bread(medicU + 0x85) == 0) {
+            bwrite(medicU + 0x85, 1);
+        }
+    }
+}
+
+// 1틱 동적 Order 185(anim 208 playframtile 0) 브래킷을 열고 껍데기/호스트 u의 프레임을 즉시 교체한다.
+function requestPft185(u, frameIdx, medicU) {
+    if (dynInitDone == 0) initEngineDefaults();
+    if (isAliveUnit(u) == 0 || frameIdx > 0xFFFF) return 0;
+    if ((dwread(u + 0xDC) & 0x0400) != 0) return 0;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    if ((bread(u + 0x105) & 0x02) != 0) return 0;
+
+    interlockMedic(medicU);
+    bwrite(ORDERS_WPN_TGT + ORD_OPTICAL, 0);
+    bwrite(ORDERS_TECH    + ORD_OPTICAL, TECH_NONE);
+    bwrite(ORDERS_ANIM    + ORD_OPTICAL, ANIM_PFT);
+    dyn185Active = 1;
+
+    wwrite(TILESET_ADDR, frameIdx);
+    dynTileDirty = 1;
+
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x58, pos);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4D, ORD_OPTICAL);
+    return 1;
+}
+
+// 1틱 동적 Order 180(anim 115 wait 125 무한 대기) 브래킷을 열고 u를 영구 안전 루프로 잠근다.
+function requestHold180(u, medicU) {
+    if (dynInitDone == 0) initEngineDefaults();
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x0400) != 0) return 0;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    if ((bread(u + 0x105) & 0x02) != 0) return 0;
+
+    interlockMedic(medicU);
+    bwrite(ORDERS_WPN_TGT + ORD_RESTORATION, 0);
+    bwrite(ORDERS_TECH    + ORD_RESTORATION, TECH_NONE);
+    bwrite(ORDERS_ANIM    + ORD_RESTORATION, ANIM_HOLD);
+    dyn180Active = 1;
+
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x58, pos);
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x57, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xF5);
+    bwrite(u + 0x4D, ORD_RESTORATION);
+    return 1;
+}
+
+// --- 1) +0 CUnit 6색 직출 본체 생성 (0, 16, 13[0], 6, 17, 12[16]) ---
+function spawnDirectColorUnit(uid, mainImg, drawMode, owner, loc) {
+    if (uid >= UNIT_COUNT || mainImg >= IMG_COUNT) return 0;
+    if (drawMode >= 18 || drawMode == 11) return 0;
+    if (dwread(USED_UNIT_COUNT) >= CAP_CUNIT) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    const origDf = bread(IMAGES_DRAW_FUNC + mainImg);
+    bwrite(IMAGES_DRAW_FUNC + mainImg, drawMode);
+    CreateUnit(1, uid, loc, owner);
+    bwrite(IMAGES_DRAW_FUNC + mainImg, origDf);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// +0 CUnit 남색 워프(df=12[16], alpha=17/21) 본체 생성: Script 193을 16틱 진행시킨 뒤 Order 180(anim 115)으로 잠근다.
+function spawnWarp12Unit(uid, mainImg, owner, loc) {
+    if (uid >= UNIT_COUNT || mainImg >= IMG_COUNT) return 0;
+    if (dwread(USED_UNIT_COUNT) >= CAP_CUNIT) return 0;
+
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    const origDf  = bread(IMAGES_DRAW_FUNC + mainImg);
+    const origIsc = dwread(IMAGES_ISCRIPT + mainImg * 4);
+    bwrite(IMAGES_DRAW_FUNC + mainImg, DF_WARP_IN);
+    dwwrite(IMAGES_ISCRIPT + mainImg * 4, ISC_WARP_PFT);
+    CreateUnit(1, uid, loc, owner);
+    bwrite(IMAGES_DRAW_FUNC + mainImg, origDf);
+    dwwrite(IMAGES_ISCRIPT + mainImg * 4, origIsc);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_NOTHING2);
+    return u;
+}
+
+// Order 48 case 1 -> T+1 Order 23 경유 df=12 전환 프로브 (무크래시 검증용)
+function triggerOrder48Case1(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 1);
+    bwrite(u + 0x4D, ORD_WARP_IN);
+    return 1;
+}
+
+// +0 CUnit df=17 순백 발광 본체 48틱 자폭 방지 미세 회전 재점화 (0px 제자리)
+function pulseWhitePhantom(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    if ((dwread(u + 0xDC) & 0x471) != 0x001) return 0;
+    if (bread(u + 0x117) != 0 || bread(u + 0x119) != 0 || bread(u + 0x124) != 0) return 0;
+    const cx = wread(u + 0x28);
+    const cy = wread(u + 0x2A);
+    const sec = (bread(u + 0x21) + 4) / 8;
+    const tx = (sec == 8) ? (cx - 16) : (cx + 16);
+    wwrite(u + 0x18, cx);
+    wwrite(u + 0x1A, cy);
+    wwrite(u + 0x1C, tx);
+    wwrite(u + 0x1E, cy);
+    return 1;
+}
+
+// --- 2) +1 CUnit 3색(13[1..3] 노/빨/검) 숨김 본체(0px 규율) + 껍데기 운반체 ---
+// img 290 + GraphicTurns=1 + df=10 + dir=8(0이 아닌 방향) -> ShadowStacking ON에서도 100% 0px
+function spawnHiddenBody0px(uid, bodySpr, origIscr, owner, loc) {
+    if (uid >= UNIT_COUNT || bodySpr >= SPR_COUNT || origIscr >= ISC_COUNT) return 0;
+    if (dwread(USED_UNIT_COUNT) >= CAP_CUNIT) return 0;
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const bakSpr   = wread(SPRITES_IMAGE_ID + bodySpr * 2);
+    const bakTurns = bread(IMAGES_TURNS + IMG_BLANK_1F);
+    const bakDf    = bread(IMAGES_DRAW_FUNC + IMG_BLANK_1F);
+    const bakIscr  = dwread(IMAGES_ISCRIPT + IMG_BLANK_1F * 4);
+    const bakDir   = bread(UNITS_START_DIR + uid);
+
+    wwrite(SPRITES_IMAGE_ID + bodySpr * 2, IMG_BLANK_1F);
+    bwrite(IMAGES_TURNS + IMG_BLANK_1F, 1);
+    bwrite(IMAGES_DRAW_FUNC + IMG_BLANK_1F, DF_SHADOW);
+    dwwrite(IMAGES_ISCRIPT + IMG_BLANK_1F * 4, origIscr);
+    bwrite(UNITS_START_DIR + uid, 8);
+    CreateUnit(1, uid, loc, owner);
+
+    wwrite(SPRITES_IMAGE_ID + bodySpr * 2, bakSpr);
+    bwrite(IMAGES_TURNS + IMG_BLANK_1F, bakTurns);
+    bwrite(IMAGES_DRAW_FUNC + IMG_BLANK_1F, bakDf);
+    dwwrite(IMAGES_ISCRIPT + IMG_BLANK_1F * 4, bakIscr);
+    bwrite(UNITS_START_DIR + uid, bakDir);
+
+    if (dwread(NEXT_UNIT) == u) return 0;
+    bwrite(u + 0x21, 64); // dir=8 섹터(동쪽) 고정
+    bwrite(u + 0x23, 64);
+    bwrite(u + 0x4A, 64);
+    return u;
+}
+
+function spawnShellCarrier13(carrierUid, carrierSpr, targetImg, owner, loc) {
+    if (carrierUid >= UNIT_COUNT || carrierSpr >= SPR_COUNT || targetImg >= IMG_COUNT) return 0;
+    if (dwread(USED_UNIT_COUNT) >= CAP_CUNIT) return 0;
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const bakSpr   = wread(SPRITES_IMAGE_ID + carrierSpr * 2);
+    const bakDf    = bread(IMAGES_DRAW_FUNC + targetImg);
+    const bakIscr  = dwread(IMAGES_ISCRIPT + targetImg * 4);
+    const bakClick = bread(IMAGES_CLICKABLE + targetImg);
+    const bakFlags = dwread(UNITS_FLAGS + carrierUid * 4);
+
+    wwrite(SPRITES_IMAGE_ID + carrierSpr * 2, targetImg);
+    bwrite(IMAGES_DRAW_FUNC + targetImg, DF_WARP_PAL);
+    dwwrite(IMAGES_ISCRIPT + targetImg * 4, ISC_WARP_PFT);
+    bwrite(IMAGES_CLICKABLE + targetImg, 0);
+    dwwrite(UNITS_FLAGS + carrierUid * 4, bakFlags | UFLAG_UNSELECT);
+    CreateUnit(1, carrierUid, loc, owner);
+
+    wwrite(SPRITES_IMAGE_ID + carrierSpr * 2, bakSpr);
+    bwrite(IMAGES_DRAW_FUNC + targetImg, bakDf);
+    dwwrite(IMAGES_ISCRIPT + targetImg * 4, bakIscr);
+    bwrite(IMAGES_CLICKABLE + targetImg, bakClick);
+    dwwrite(UNITS_FLAGS + carrierUid * 4, bakFlags);
+
+    if (dwread(NEXT_UNIT) == u) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_NO_COLLIDE);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_NOTHING2);
+    return u;
+}
+
+function syncDir(u, dirByte) {
+    if (isAliveUnit(u) == 0) return;
+    const d = dirByte & 0xFF;
+    bwrite(u + 0x21, d);
+    bwrite(u + 0x23, d);
+    bwrite(u + 0x4A, d);
+}
+
+// --- 3) Track 1: 5색 직출 CBullet 0-CUnit (W_init + R <= 47 가드) ---
+function beginDirectProjBracket(projImg, df, wpnId, safeRem) {
+    if (projBracketOn != 0 || projImg >= IMG_COUNT || wpnId >= 130) return 0;
+    if (df >= 18 || df == 11) return 0;
+    bakProjImg = projImg;
+    bakProjDf  = bread(IMAGES_DRAW_FUNC + projImg);
+    bakProjWpn = wpnId;
+    bakProjRem = bread(WEAPONS_REM_AFT + wpnId);
+    projBracketOn = 1;
+
+    bwrite(IMAGES_DRAW_FUNC + projImg, df);
+    if (df == DF_RADIANT) {
+        // W_init + R <= 47 강제 (W84 스톰은 42, 일반은 46 상한)
+        const lim = (wpnId == 84) ? 42 : 46;
+        const r = (safeRem <= lim) ? safeRem : lim;
+        bwrite(WEAPONS_REM_AFT + wpnId, r);
+    }
+    return 1;
+}
+
+function endDirectProjBracket() {
+    if (projBracketOn == 0) return;
+    bwrite(IMAGES_DRAW_FUNC + bakProjImg, bakProjDf);
+    bwrite(WEAPONS_REM_AFT  + bakProjWpn, bakProjRem);
+    projBracketOn = 0;
+}
+
+// --- 4) Track 2: 0-CUnit 고아 풀 (32방향 베이킹 + Script 250 분리 + Order 180 구조 + P12 조종기 + Pylon+0xD0 회수) ---
+function spawnOrphanHostBaked(hostUid, hostSpr, targetImg, df, iscr, dir32, owner, loc) {
+    if (hostUid >= UNIT_COUNT || hostSpr >= SPR_COUNT || targetImg >= IMG_COUNT || iscr >= ISC_COUNT) return 0;
+    if (wread(UNITS_SUBUNIT1 + hostUid * 2) != 228) return 0;
+    if ((dwread(UNITS_FLAGS + hostUid * 4) & 0x01) != 0) return 0;
+    if (dwread(USED_UNIT_COUNT) >= CAP_CUNIT) return 0;
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+
+    const bakSpr   = wread(SPRITES_IMAGE_ID + hostSpr * 2);
+    const bakDf    = bread(IMAGES_DRAW_FUNC + targetImg);
+    const bakIscr  = dwread(IMAGES_ISCRIPT + targetImg * 4);
+    const bakFull  = bread(IMAGES_FULL_ISCR + targetImg);
+    const bakDir   = bread(UNITS_START_DIR + hostUid);
+
+    wwrite(SPRITES_IMAGE_ID + hostSpr * 2, targetImg);
+    bwrite(IMAGES_DRAW_FUNC + targetImg, df);
+    dwwrite(IMAGES_ISCRIPT + targetImg * 4, iscr);
+    bwrite(IMAGES_FULL_ISCR + targetImg, (iscr == ISC_STOPPED) ? 0 : 1);
+    bwrite(UNITS_START_DIR + hostUid, dir32 & 31);
+    CreateUnit(1, hostUid, loc, owner);
+
+    wwrite(SPRITES_IMAGE_ID + hostSpr * 2, bakSpr);
+    bwrite(IMAGES_DRAW_FUNC + targetImg, bakDf);
+    dwwrite(IMAGES_ISCRIPT + targetImg * 4, bakIscr);
+    bwrite(IMAGES_FULL_ISCR + targetImg, bakFull);
+    bwrite(UNITS_START_DIR + hostUid, bakDir);
+
+    if (dwread(NEXT_UNIT) == u) return 0;
+    if (!isValidSpritePtr(dwread(u + 0x0C))) return 0;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_NO_COLLIDE);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_NOTHING2);
+    return u;
+}
+
+// T_kill: images.dat[7][332] = 250 (wait 2; end) 1틱 스탬프 -> KillUnitAt
+function killOrphanHostWith250(hostUid, owner, loc) {
+    if (dynInitDone == 0) initEngineDefaults();
+    dwwrite(IMAGES_ISCRIPT + IMG_WARPFLASH * 4, ISC_END_2T);
+    img332Dirty = 1;
+    KillUnitAt(1, hostUid, loc, owner);
+    return 1;
+}
+
+// T_kill+1: 사망 처리 완료(+0x4D==0 && +0x4E==1) 확인 뒤 CUnit+0x0C = 0 분리
+function tryDetachOrphanHost(u, expectedSp, expectedUid) {
+    if (u == 0 || !isValidSpritePtr(expectedSp)) return 0;
+    if (bread(u + 0x4D) != 0 || bread(u + 0x4E) != 1) return 0;
+    if (wread(u + 0x64) != expectedUid) return 0;
+    if (dwread(u + 0x0C) != expectedSp) return 0;
+    dwwrite(u + 0x0C, 0);
+    return 1;
+}
+
+// 분리된 Script 193 고아를 wait 3; end 만료 전(T_kill+1) P12 조종기로 1틱 Order 180(anim 115) 구조한다.
+function beginRescue193OnCtrl(ctrlPtr, orphanSp, medicU) {
+    if (ctrlPtr == 0 || !isValidSpritePtr(orphanSp)) return 0;
+    dwwrite(ctrlPtr + 0x0C, orphanSp);
+    return requestHold180(ctrlPtr, medicU);
+}
+
+// P12 공용 비행 NoCollide 조종기 1기 생성 (P3 생성 -> GiveUnits P12 이관, units.dat[38]=[1,1,1,1])
+function spawnP12Controller(ctrlUid, tmpLoc, x, y) {
+    if (ctrlUid >= UNIT_COUNT) return 0;
+    setloc(tmpLoc, x - 16, y - 16, x + 16, y + 16);
+    const u = dwread(NEXT_UNIT);
+    if (u == 0) return 0;
+    CreateUnit(1, ctrlUid, tmpLoc, P3);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    GiveUnits(1, ctrlUid, P3, tmpLoc, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+
+    // 충돌 상자 [1,1,1,1] + NoCollide + Invincible + Order 23
+    wwrite(UNITS_HITBOX + ctrlUid * 8 + 0, 1);
+    wwrite(UNITS_HITBOX + ctrlUid * 8 + 2, 1);
+    wwrite(UNITS_HITBOX + ctrlUid * 8 + 4, 1);
+    wwrite(UNITS_HITBOX + ctrlUid * 8 + 6, 1);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_NO_COLLIDE | FLAG_INVINCIBLE);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, ORD_NOTHING2);
+    return u;
+}
+
+function moveOrphanViaP12(ctrlPtr, ctrlUid, anywhereLoc, tmpLoc, orphanSp, dstX, dstY) {
+    if (ctrlPtr == 0 || bread(ctrlPtr + 0x4D) == 0) return 0;
+    if (bread(ctrlPtr + 0x4C) != 11 || wread(ctrlPtr + 0x64) != ctrlUid) return 0;
+    if (!isValidSpritePtr(orphanSp)) return 0;
+    const maxW = wread(MAP_TILE_W) * 32;
+    const maxH = wread(MAP_TILE_H) * 32;
+    if (dstX >= maxW || dstY >= maxH) return 0;
+
+    dwwrite(ctrlPtr + 0x0C, orphanSp);
+    setloc(tmpLoc, dstX, dstY);
+    MoveUnit(1, ctrlUid, P12, anywhereLoc, tmpLoc);
+    return 1;
+}
+
+function finishP12Move(ctrlPtr, ctrlSp, ctrlUid, anywhereLoc, tmpLoc, homeX, homeY) {
+    if (ctrlPtr == 0 || bread(ctrlPtr + 0x4D) == 0) return 0;
+    if (!isValidSpritePtr(ctrlSp)) return 0;
+    dwwrite(ctrlPtr + 0x0C, ctrlSp);
+    bwrite(ctrlPtr + 0x4E, 0);
+    bwrite(ctrlPtr + 0x4D, ORD_NOTHING2);
+    setloc(tmpLoc, homeX, homeY);
+    MoveUnit(1, ctrlUid, P12, anywhereLoc, tmpLoc);
+    return 1;
+}
+
+// 4중 검증 Pylon+0xD0 무누수 회수 (2x2 평지 보장 좌표에 더미 파일런 생성 -> +0xD0 연결 -> RemoveUnitAt -> +0x4D==0 확인)
+function reapOrphanPylon(orphanSp, tmpLoc, owner, x, y) {
+    if (owner > 7 || !isValidSpritePtr(orphanSp)) return 0;
+    const pyPtr = dwread(NEXT_UNIT);
+    if (pyPtr == 0) return 0;
+
+    setloc(tmpLoc, x - 32, y - 32, x + 32, y + 32);
+    CreateUnit(1, UID_PYLON, tmpLoc, owner);
+    if (dwread(NEXT_UNIT) == pyPtr) return 0;
+    if (wread(pyPtr + 0x64) != UID_PYLON) return 0;
+    if (dwread(pyPtr + 0x0C) == 0) return 0;
+    if (dwread(pyPtr + 0xD0) != 0) return 0;
+
+    dwwrite(pyPtr + 0xD0, orphanSp);
+    const px = wread(pyPtr + 0x28);
+    const py = wread(pyPtr + 0x2A);
+    setloc(tmpLoc, px - 16, py - 16, px + 16, py + 16);
+    RemoveUnitAt(1, UID_PYLON, tmpLoc, owner);
+    if (bread(pyPtr + 0x4D) != 0) {
+        dwwrite(pyPtr + 0xD0, 0);
+        return 0;
+    }
+    return 1;
+}

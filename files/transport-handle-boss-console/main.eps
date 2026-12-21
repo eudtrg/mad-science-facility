@@ -1,0 +1,26 @@
+// transport-handle-boss-console: 비벙커 건물 수송 핸들 Split-Brain 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initBossConsole();
+    S.initStage();
+}
+
+function afterTriggerExec() {
+    const tick = S.nextTick();
+    if (tick == 0) {
+        S.tickStress();
+        S.drawHud();
+        SetMemory(0x6509A0, SetTo, 0);
+        return;
+    }
+
+    const cmd = S.pollCommand();
+    if (cmd == 1) S.scatterBossesToFog();
+    if (cmd == 2) S.detonateConsole();
+    if (cmd == 3) S.resetStage();
+
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

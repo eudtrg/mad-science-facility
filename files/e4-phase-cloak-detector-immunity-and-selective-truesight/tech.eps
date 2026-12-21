@@ -1,0 +1,160 @@
+// e4-phase-cloak-detector-immunity-and-selective-truesight: 전역 DAT 0B · 더미 유닛 0기 선택적 트루사이트 및 디텍터 면역
+// 핵심 주소: CUnit+0xE4(0x59CD8C, 4B 정렬, +0xE0 금지), +0x91(1B), +0x121(1B), +0x123(1B), 0x51CE98(4B 읽기)
+
+const CUNIT_BASE         = 0x59CCA8;
+const CUNIT_END          = 0x6283E8;
+const CUNIT_STRIDE       = 336;
+const FIRST_ACTIVE       = 0x628430;
+const FIRST_REVEALER     = 0x628434;
+const FOG_TICK           = 0x51CE98;
+const SHARED_VIS_BASE    = 0x57F1EC;
+const UNITS_FLAGS        = 0x664080;
+
+const FLAG_DETECTOR      = 0x8000;
+const CLOAK_STATUS_MASK  = 0x300;
+const COMMIT_SENTINEL    = 0x80000000;
+const DETECT_SCAN_RADIUS = 384;
+const LOCK_TIMER_VAL     = 30;
+const MAX_SCAN           = 1700;
+const MAX_BLIND          = 64;
+
+const blindBuf = EUDArray(MAX_BLIND);
+var blindCnt, phaseState, lockUnit, wantMask, lastBlinded, fogDeferCount = 0, 0, 0, 0, 0, 0;
+
+// CUnit 포인터 유효성 검증 (HP 0인 스캐너 스윕 포함)
+function isValidSlot(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 정식 은폐·버로우 상태(+0xDC & 0x300 != 0) 생존 표적 검증
+function isAliveCloaked(u) {
+    if (isValidSlot(u) == 0 || dwread(u + 0x08) == 0) return 0;
+    return ((dwread(u + 0xDC) & CLOAK_STATUS_MASK) != 0) ? 1 : 0;
+}
+
+// units.dat[22] 비트 0x8000 기반 디텍터 판별 (옵저버·터렛·스캐너 스윕 등)
+function isDetectorUnit(u) {
+    if (isValidSlot(u) == 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228) return 0;
+    return ((dwread(UNITS_FLAGS + uid * 4) & FLAG_DETECTOR) != 0) ? 1 : 0;
+}
+
+// 두 플레이어(0..7) 간 시야 비공유 상태 확인 (1:1 비대칭 분리 전제)
+function isVisionIsolated(pA, pB) {
+    if (pA >= 8 || pB >= 8) return 0;
+    if ((dwread(SHARED_VIS_BASE + pA * 4) & (1 << pB)) != 0) return 0;
+    if ((dwread(SHARED_VIS_BASE + pB * 4) & (1 << pA)) != 0) return 0;
+    return 1;
+}
+
+function blindUnitOneTick(u) {
+    if (blindCnt >= MAX_BLIND || bread(u + 0x123) != 0) return;
+    bwrite(u + 0x123, 1);
+    blindBuf[blindCnt] = u;
+    blindCnt += 1;
+}
+
+// 커밋 틱 임시 실명(+0x123=1) 디텍터·스캐너 스윕을 T+1에 즉시 복원
+function restoreBlinded() {
+    for (var i = 0; i < blindCnt; i++) {
+        const u = blindBuf[i];
+        if (isValidSlot(u) != 0 && bread(u + 0x123) == 1) bwrite(u + 0x123, 0);
+        blindBuf[i] = 0;
+    }
+    blindCnt = 0;
+}
+
+// 활성 목록(384px 이내) + 리빌러 목록(전체 스캐너 스윕) 디텍터 1틱 임시 실명
+function blindNearbyDetectors(target) {
+    const tx = wread(target + 0x28);
+    const ty = wread(target + 0x2A);
+
+    var cur = dwread(FIRST_ACTIVE);
+    var steps = 0;
+    while (cur != 0 && steps < MAX_SCAN) {
+        if (cur != target && isDetectorUnit(cur) != 0) {
+            const cx = wread(cur + 0x28);
+            const cy = wread(cur + 0x2A);
+            const dx = (cx >= tx) ? (cx - tx) : (tx - cx);
+            const dy = (cy >= ty) ? (cy - ty) : (ty - cy);
+            if (dx <= DETECT_SCAN_RADIUS && dy <= DETECT_SCAN_RADIUS) blindUnitOneTick(cur);
+        }
+        cur = dwread(cur + 0x04);
+        steps += 1;
+    }
+
+    cur = dwread(FIRST_REVEALER);
+    steps = 0;
+    while (cur != 0 && steps < MAX_SCAN) {
+        if (cur != target && isDetectorUnit(cur) != 0) blindUnitOneTick(cur);
+        cur = dwread(cur + 0x04);
+        steps += 1;
+    }
+    lastBlinded = blindCnt;
+}
+
+function executeCommitNow() {
+    restoreBlinded();
+    blindNearbyDetectors(lockUnit);
+    bwrite(lockUnit + 0x121, wantMask & 0xFF);
+    dwwrite(lockUnit + 0xE4, (dwread(lockUnit + 0xE4) & 0xFF) | COMMIT_SENTINEL);
+    bwrite(lockUnit + 0x91, 0);
+    phaseState = 2;
+}
+
+// 2틱 위상 커밋 요청: 0x51CE98 <= 1이면 1틱 연기, 아니면 즉시 커밋
+function requestPhaseCloak(u, viewerMask) {
+    if (isAliveCloaked(u) == 0) return 0;
+    if (phaseState == 2) {
+        restoreBlinded();
+        if (isValidSlot(lockUnit) != 0) bwrite(lockUnit + 0x121, 0);
+    }
+    lockUnit = u;
+    wantMask = viewerMask & 0xFF;
+    phaseState = 1;
+    if (dwread(FOG_TICK) <= 1) { fogDeferCount += 1; return 1; }
+    executeCommitNow();
+    return 1;
+}
+
+// 위상 잠금 해제 및 +0x91=0 즉시 재계산으로 일반 디텍터 탐지 복구
+function unlockPhaseCloak(u) {
+    restoreBlinded();
+    if (isValidSlot(lockUnit) != 0) bwrite(lockUnit + 0x121, 0);
+    if (isAliveCloaked(u) != 0) {
+        bwrite(u + 0x121, 0);
+        dwwrite(u + 0xE4, (dwread(u + 0xE4) & 0xFF) | COMMIT_SENTINEL);
+        bwrite(u + 0x91, 0);
+    }
+    phaseState = 0; lockUnit = 0; wantMask = 0;
+    return 1;
+}
+
+// 매 틱 선두 호출: 연기 커밋 실행, T+1 임시 실명·패러사이트 복원, 잠금 중 +0x91=30 유지
+function tickPhaseCloak() {
+    if (phaseState == 0) return 0;
+    if (isAliveCloaked(lockUnit) == 0) {
+        restoreBlinded();
+        phaseState = 0; lockUnit = 0;
+        return 0;
+    }
+    if (phaseState == 1) { if (dwread(FOG_TICK) > 1) executeCommitNow(); return 1; }
+    if (phaseState == 2) {
+        restoreBlinded();
+        bwrite(lockUnit + 0x121, 0);
+        bwrite(lockUnit + 0x91, LOCK_TIMER_VAL);
+        phaseState = 3;
+        return 1;
+    }
+    bwrite(lockUnit + 0x91, LOCK_TIMER_VAL);
+    return 1;
+}
+
+function readVisibilityMask(u) { return (isValidSlot(u) != 0) ? dwread(u + 0xE4) : 0; }
+function isDetectedBy(u, p)    { return (isValidSlot(u) != 0 && p < 8 && (dwread(u + 0xE4) & (1 << p)) != 0) ? 1 : 0; }
+function getPhaseState()       { return phaseState; }
+function getLastBlindedCount() { return lastBlinded; }

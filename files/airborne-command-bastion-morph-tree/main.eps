@@ -1,0 +1,39 @@
+// airborne-command-bastion-morph-tree: 감염된 커맨드 센터 제자리 변태 트리 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    // 1) 11개 결합 주소 1회 초기화 (가용성, 요구조건 표와 색인, 고치/스크립트, 외형, 플래그, 대기 오더, 4x3 정합, 버튼셋)
+    T.initMorphTree(0);
+    // 2) 시연 템포 조정(선택): 트리 5단계 변태를 48프레임으로
+    T.setMorphBuildTimes(48);
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.nextTick();
+
+    // 변태, 취소, 이륙, 비행, 착륙은 전부 원판 명령 카드와 동기 패킷이 처리한다 (매 프레임 감시 없음)
+
+    // [J] 동쪽 성채 상태에 맞춘 적 파도 (지상 보루면 저글링, 대공 성채면 뮤탈리스크)
+    if (S.pressedWave() == 1) {
+        S.spawnEnemyWave();
+    }
+
+    // [K] 자원 보충과 허브 수리
+    if (S.pressedRefill() == 1) {
+        S.refillAndRepair();
+    }
+
+    // [L] 허브 2기를 새 130으로 초기화
+    if (S.pressedReset() == 1) {
+        S.resetStage();
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

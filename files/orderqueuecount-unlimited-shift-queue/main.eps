@@ -1,0 +1,55 @@
+// orderqueuecount-unlimited-shift-queue: threshold CUnit+0x84 reset showcase
+// Stage layout, [J]/[K]/[L] sandbox, English HUD, and P8 telemetry live in stage.eps
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const req = S.nextTick();
+
+    if (req == S.REQ_ACT1A_SPAWN) {
+        T.clearManagedUnits();
+        S.spawnAct1Vanilla();
+    } else if (req == S.REQ_ACT1B_SPAWN) {
+        T.clearManagedUnits();
+        S.spawnAct1Unlocked();
+        T.registerUnit(S.getHeroUnit());
+    } else if (req == S.REQ_ACT2_SPAWN) {
+        T.clearManagedUnits();
+        S.spawnAct2Squad();
+        T.registerUnit(S.getSquadUnit(0));
+        T.registerUnit(S.getSquadUnit(1));
+        T.registerUnit(S.getSquadUnit(2));
+    } else if (req == S.REQ_ACT3A_SPAWN) {
+        T.clearManagedUnits();
+        S.spawnAct3Cancel();
+        T.registerUnit(S.getHeroUnit());
+    } else if (req == S.REQ_ACT3B_PREP) {
+        T.clearManagedUnits();
+        S.spawnAct3KillPrep();
+        T.registerUnit(S.getHeroUnit());
+    } else if (req == S.REQ_ACT3B_REQUEUE) {
+        S.spawnAct3Survivor();
+        T.registerUnit(S.getHeroUnit());
+    } else if (req == S.REQ_SANDBOX_TOGGLE) {
+        if (S.isUnlockEnabled() == 1) {
+            T.clearManagedUnits();
+            S.onUnlockToggled(0);
+        } else {
+            S.registerActiveSquad();
+            S.onUnlockToggled(1);
+        }
+    }
+
+    const resets = T.tickManagedQueues();
+    S.updateStage(resets);
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,145 @@
+// 아군 공유 수송선 라이브러리
+// 수송선 소유자를 탑승 직전 잠시 탑승자 쪽 플레이어로 바꿔 혼합 화물을 태우고,
+// 탑승 완료 즉시 원래 소유자로 복원한다. 하차는 탑승자 소유자의 0x29 명령으로 보낸다.
+
+// CUnit 배열 범위와 칸 크기
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END = 0x6283E8;
+const CUNIT_STRIDE = 336;
+
+// 로컬 플레이어 번호와 명령 큐 사용량
+const LOCAL_PLAYER_ID = 0x512684;
+const NET_BUF_USED = 0x654AA0;
+const NET_BUF_MAX = 0x57F0D8;
+
+// units.dat 수송 칸 열
+const SPACE_PROVIDED = 0x660988;
+
+// 상태 플래그와 오더 번호
+const FLAG_IN_TRANSPORT = 0x40;
+const ORDER_ENTER_TRANSPORT = 92;
+const ORDER_NOTHING2 = 23;
+
+// 하차 명령 패킷: [0x29, 유닛 태그 하위, 유닛 태그 상위]
+const PKT_UNLOAD = Db(b"\x29\x00\x00\x00");
+
+// 포인터가 CUnit 배열 안의 살아 있는 칸인지 본다.
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE) return 0;
+    if (u >= CUNIT_END) return 0;
+    if ((u - CUNIT_BASE) % CUNIT_STRIDE != 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 살아 있고 수송 칸이 있는 유닛인지 본다.
+function isTransportUnit(tr) {
+    if (isAliveUnit(tr) != 1) return 0;
+    const uid = wread(tr + 0x64);
+    if (uid >= 228) return 0;
+    if (bread(SPACE_PROVIDED + uid) == 0) return 0;
+    return 1;
+}
+
+// 유닛이 수송선 안에 있는지 본다. tr이 0이면 아무 수송선이나 된다.
+function isInsideTransport(u, tr) {
+    if (isAliveUnit(u) != 1) return 0;
+    if ((dwread(u + 0xDC) & FLAG_IN_TRANSPORT) == 0) return 0;
+    const host = dwread(u + 0x80);
+    if (tr == 0) {
+        if (host != 0) return 1;
+        return 0;
+    }
+    if (host == tr) return 1;
+    return 0;
+}
+
+// 수송선의 하차 대기 시간. 유닛이 아니면 255를 돌려준다.
+function getTransportUnloadCooldown(tr) {
+    if (isAliveUnit(tr) == 0) return 255;
+    return bread(tr + 0x54);
+}
+
+// 명령 큐에 남은 바이트 수(여유 2바이트를 뺀 값)
+function getQueueFreeBytes() {
+    const maxB = dwread(NET_BUF_MAX);
+    const used = dwread(NET_BUF_USED);
+    if (maxB > used + 2) return maxB - used - 2;
+    return 0;
+}
+
+// 유닛 포인터를 명령 패킷용 유닛 태그(칸 번호 + 세대)로 바꾼다.
+function encodeUnitTag(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    const slot = (u - CUNIT_BASE) / CUNIT_STRIDE;
+    const gen = bread(u + 0xA5) & 0x1F;
+    return (slot + 1) | (gen * 2048);
+}
+
+// 공유 탑승 시작: 수송선 소유자를 탑승자 쪽 플레이어로 바꾼다.
+// 지금 소유자가 원래 소유자나 탑승자 쪽일 때만 바꾼다.
+function beginSharedBoarding(tr, origOwner, passengerOwner) {
+    if (isTransportUnit(tr) != 1) return 0;
+    if (origOwner >= 12) return 0;
+    if (passengerOwner >= 12) return 0;
+    const cur = bread(tr + 0x4C);
+    if (cur != origOwner) {
+        if (cur != passengerOwner) return 0;
+    }
+    bwrite(tr + 0x4C, passengerOwner);
+    return 1;
+}
+
+// 유닛에게 수송선 탑승 오더를 준다. 이미 탄 유닛은 건너뛴다.
+function orderBoardTransport(u, tr) {
+    if (isAliveUnit(u) != 1) return 0;
+    if (isTransportUnit(tr) != 1) return 0;
+    if (u == tr) return 0;
+    if (isInsideTransport(u, 0) != 0) return 0;
+    dwwrite(u + 0x5C, tr);
+    wwrite(u + 0x58, wread(tr + 0x28));
+    wwrite(u + 0x5A, wread(tr + 0x2A));
+    bwrite(u + 0x4E, 1);
+    bwrite(u + 0x4D, ORDER_ENTER_TRANSPORT);
+    bwrite(u + 0x85, 0);
+    return 1;
+}
+
+// 공유 탑승 끝: 수송선 소유자를 원래대로 되돌린다.
+function finishSharedBoarding(tr, origOwner) {
+    if (isAliveUnit(tr) != 1) return 0;
+    if (origOwner >= 12) return 0;
+    bwrite(tr + 0x4C, origOwner);
+    return 1;
+}
+
+// 수송선을 제자리 대기 오더로 묶는다.
+function holdTransportIdle(tr) {
+    if (isTransportUnit(tr) != 1) return 0;
+    bwrite(tr + 0x4D, ORDER_NOTHING2);
+    bwrite(tr + 0x4E, 0);
+    return 1;
+}
+
+// 지정한 플레이어 화면에서만 탑승 유닛의 하차 명령을 큐에 넣는다.
+function sendUnloadPacket(u, senderPlayer) {
+    if (isAliveUnit(u) != 1) return 0;
+    if (isInsideTransport(u, 0) != 1) return 0;
+    if (senderPlayer >= 8) return 0;
+    if ((dwread(LOCAL_PLAYER_ID) & 0xFF) != senderPlayer) return 0;
+    if (getQueueFreeBytes() < 3) return 0;
+    const h = encodeUnitTag(u);
+    bwrite(PKT_UNLOAD + 1, h & 0xFF);
+    bwrite(PKT_UNLOAD + 2, (h / 256) & 0xFF);
+    QueueGameCommand(PKT_UNLOAD, 3);
+    return 1;
+}
+
+// 탑승 유닛의 소유자 화면에서 하차 명령을 보낸다.
+function sendUnloadPassenger(u) {
+    if (isAliveUnit(u) != 1) return 0;
+    if (isInsideTransport(u, 0) != 1) return 0;
+    return sendUnloadPacket(u, bread(u + 0x4C));
+}

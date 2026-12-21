@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-169","table":"orders","index":169,"name":"Close Door","does":"Closes the door when the animation-end signal comes. Turns collision back on, resets elevation to the type's default, then moves overlapping units out of the way","ends":"Goes on to the units.dat Idle Order when the signal comes","runs":"every 9 frames"}

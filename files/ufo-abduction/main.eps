@@ -1,0 +1,669 @@
+// ufo-abduction 체험형 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+// --- 공용 원자 조각 (tools/kit/eps_kit.py: box_loc, spawn, alive, camera, key_edge) ---
+// 중심 (x, y) 기준 반경 r 사각형 로케이션 설정
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+const NEXT_UNIT = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+
+// P1..P8(인덱스 0..7) 전용: CreateUnit 직전 포인터 확보 및 생성 실패 시 0 반환
+function spawnPtr(loc, uid, owner, x, y) {
+    boxLoc(loc, x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// 중립(P12) 안전 생성: P1 생성 후 해당 로케이션 1기만 P12로 이관 및 무적
+function spawnNeutral(loc, uid, x, y) {
+    const u = spawnPtr(loc, uid, P1, x, y);
+    if (u == 0) return 0;
+    GiveUnits(1, uid, P1, loc, P12);
+    if (bread(u + 0x4C) != 11) return 0;
+    SetInvincibility(Enable, uid, P12, loc);
+    return u;
+}
+
+// CUnit 포인터 생존 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 동기 좌표 (x, y)로 각 클라이언트의 시점 이동 (호출 전 현재 플레이어 복원)
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+const VK_ARRAY = 0x596A18; // 로컬 가상 키 배열 (1인 체험 main.eps 시연 전용, tech.eps 금지)
+const KEY_Q = 0x51;
+const KEY_W = 0x57;
+const KEY_E = 0x45;
+const KEY_R = 0x52;
+const KEY_STRESS = 0x7B; // F12 (테스트 전용: press F12 -> Deaths P8 219 = 1)
+const _keyPrev = EUDArray(8);
+var keyFlashSlot = -1; // 최근 눌린 슬롯 (0..7, -1=없음)
+var keyFlashTick = 0;  // 18프레임(약 0.75초) 동안 해당 키만 초록(\x07) 하이라이트
+
+// 누른 순간 1프레임만 1 반환 (slot 0..7, 꾹 눌러도 중복 발동 방지)
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (_keyPrev[slot] == 0) {
+            _keyPrev[slot] = 1;
+            keyFlashSlot = slot;
+            keyFlashTick = 18;
+            return 1;
+        }
+        return 0;
+    }
+    _keyPrev[slot] = 0;
+    return 0;
+}
+
+// 매 프레임 1회 호출: 0.75초 뒤 하이라이트 해제 / 테스트 press F12 스트레스 점화
+function tickKeyFlash() {
+    if (keyFlashTick > 0) {
+        keyFlashTick -= 1;
+        if (keyFlashTick == 0) keyFlashSlot = -1;
+    }
+}
+function pollStressKey() {
+    if (Deaths(P8, Exactly, 0, 219) && bread(VK_ARRAY + KEY_STRESS) != 0) SetDeaths(P8, SetTo, 1, 219);
+}
+
+// --- 시연 무대 좌표 및 상태 ---
+const CAM_X        = 1008;
+const CAM_Y        = 960;
+const UFO_START_X  = 808;
+const HOSTAGE_X    = 924;
+const CARRY_DEST_X = 1064;
+const GOLIATH_X    = 1220;
+const LANE_W_Y     = 876;
+const LANE_B_Y     = 968;
+const golY         = [826, 862, 898, 934, 970, 1006];
+
+// 전역 DAT 원본 백업 (스트레스 4 원복 검증용)
+var origCarrier8  = 0;
+var origCarrier12 = 0;
+var origOv219     = 0;
+var origOv34      = 0;
+var origFlee      = 0;
+
+// 시연 무대 개체 및 상태 (0=대기, 1=접근, 2=납치 비행, 3=생환 완료, 4=중단)
+var t = 0;
+var ufoW = 0;
+var ufoBC = 0;
+var crystal = 0;
+var medic = 0;
+const gols = EUDArray(6);
+
+var wState = 0;
+var bState = 0;
+var wRescued = 0;
+var bRescued = 0;
+var shootdownActive = 0;
+var shootdownTimer = 0;
+
+// 스트레스 검증 상태 (Deaths P8 219 == 1 전용, 기본 시연 미실행)
+var stressTick = 0;
+var stressMask = 0;
+var obsStress1 = 0;
+var obsStress2 = 0;
+var obsStress3 = 0;
+var obsStress4 = 0;
+
+var s2Ufo = 0;
+var s2Vic = 0;
+var s2Trig = 0;
+var s2Carried = 0;
+var s2VisBefore = 0;
+var s2AbortOk = 0;
+var s2Phase = 0;
+var s2PhaseTick = 0;
+var s2Dbg = 0;
+var s2KillMode = 0;
+
+var s3Ufo = 0;
+var s3Vic = 0;
+var s3Trig = 0;
+var s3Carried = 0;
+var s3Removed = 0;
+var s3Rescued = 0;
+
+// 지정 유닛 1기에 이동 오더 부여
+function orderMoveUnit(u, uid, owner, tx, ty) {
+    if (isAlive(u) == 0) return;
+    boxLoc($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 24);
+    boxLoc($L("Location 2"), tx, ty, 12);
+    Order(uid, owner, $L("Location 1"), Move, $L("Location 2"));
+}
+
+// 지상 유닛 제자리 고정 (위치 사수 등)
+function holdUnitPos(u, nextOrd) {
+    if (isAlive(u) == 0) return;
+    wwrite(u + 0x58, wread(u + 0x28));
+    wwrite(u + 0x5A, wread(u + 0x2A));
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, nextOrd);
+}
+
+// 우측 골리앗 방어선 대기: [E] 격추 전까지 포탑 무기 쿨다운만 유지해 조기 격추 방지
+function holdGoliathsStandby() {
+    for (var i = 0; i < 6; i++) {
+        const g = gols[i];
+        if (isAlive(g) == 1) {
+            if (bread(g + 0x4D) != T.ORD_HOLD_POSITION) {
+                holdUnitPos(g, T.ORD_HOLD_POSITION);
+            }
+            const tur = dwread(g + 0x70);
+            if (tur != 0 && dwread(tur + 0x0C) != 0) {
+                bwrite(tur + 0x55, 20);
+                bwrite(tur + 0x56, 20);
+            }
+        }
+    }
+}
+
+// 우측 골리앗 포탑 대공 사격 즉시 개시
+function releaseGoliathsFire() {
+    for (var i = 0; i < 6; i++) {
+        const g = gols[i];
+        if (isAlive(g) == 1) {
+            holdUnitPos(g, T.ORD_HOLD_POSITION);
+            const tur = dwread(g + 0x70);
+            if (tur != 0 && dwread(tur + 0x0C) != 0) {
+                bwrite(tur + 0x54, 0);
+                bwrite(tur + 0x55, 0);
+                bwrite(tur + 0x56, 0);
+                bwrite(tur + 0x85, 0);
+            }
+        }
+    }
+}
+
+// 무대 개체 안전 정리 (운반 중인 전투기는 abortAbduction 선행 후 종류별 분리 제거)
+function clearStageUnits() {
+    if (wState == 2 && isAlive(ufoW) == 1 && T.isCarryingVictim(ufoW, crystal) == 1) {
+        T.abortAbduction(ufoW);
+    }
+    if (bState == 2 && isAlive(ufoBC) == 1 && T.isCarryingVictim(ufoBC, medic) == 1) {
+        T.abortAbduction(ufoBC);
+    }
+    RemoveUnit(8, P1);
+    RemoveUnit(12, P1);
+    RemoveUnit(219, P12);
+    RemoveUnit(34, P2);
+    RemoveUnit(3, P2);
+
+    ufoW = 0;
+    ufoBC = 0;
+    crystal = 0;
+    medic = 0;
+    for (var i = 0; i < 6; i++) gols[i] = 0;
+
+    wState = 0;
+    bState = 0;
+    wRescued = 0;
+    bRescued = 0;
+    shootdownActive = 0;
+    shootdownTimer = 0;
+}
+
+// 샌드박스 초기 배치 (좌측 레이스/배틀, 중앙 중립 크리스탈/적 메딕, 우측 골리앗 대공 방어선)
+function spawnStage() {
+    ufoW = spawnPtr($L("Location 1"), 8, P1, UFO_START_X, LANE_W_Y);
+    ufoBC = spawnPtr($L("Location 1"), 12, P1, UFO_START_X, LANE_B_Y);
+
+    crystal = spawnNeutral($L("Location 1"), 219, HOSTAGE_X, LANE_W_Y);
+    if (crystal != 0) {
+        bwrite(crystal + 0x4D, T.ORD_PLAYER_GUARD);
+        bwrite(crystal + 0x4E, 0);
+    }
+
+    medic = spawnPtr($L("Location 1"), 34, P2, HOSTAGE_X, LANE_B_Y);
+    if (medic != 0) {
+        holdUnitPos(medic, T.ORD_HOLD_POSITION);
+    }
+
+    for (var i = 0; i < 6; i++) {
+        gols[i] = spawnPtr($L("Location 1"), 3, P2, GOLIATH_X, golY[i]);
+        if (gols[i] != 0) {
+            holdUnitPos(gols[i], T.ORD_HOLD_POSITION);
+        }
+    }
+    holdGoliathsStandby();
+}
+
+// [Q] 레이스가 크리스탈 상공으로 접근해 납치 후 우측 상공으로 운반
+function startWraithAbduct() {
+    if (wState != 0 || isAlive(ufoW) == 0 || isAlive(crystal) == 0) return;
+    wState = 1;
+    const vx = wread(crystal + 0x28);
+    const vy = wread(crystal + 0x2A);
+    var tx = vx;
+    if (wread(ufoW + 0x28) < vx) tx = vx + 16;
+    orderMoveUnit(ufoW, 8, P1, tx, vy);
+}
+
+// [W] 배틀크루저가 적 메딕 상공으로 접근해 납치 후 우측 상공으로 운반
+function startBattleAbduct() {
+    if (bState != 0 || isAlive(ufoBC) == 0 || isAlive(medic) == 0) return;
+    bState = 1;
+    const vx = wread(medic + 0x28);
+    const vy = wread(medic + 0x2A);
+    var tx = vx;
+    if (wread(ufoBC + 0x28) < vx) tx = vx + 16;
+    orderMoveUnit(ufoBC, 12, P1, tx, vy);
+}
+
+// [E] 납치 비행 중인 전투기를 우측 골리앗 대공포화로 격추해 생환 시연
+function startShootdown() {
+    if (wState != 2 && bState != 2) return;
+    shootdownActive = 1;
+    shootdownTimer = 0;
+    if (wState == 2 && isAlive(ufoW) == 1) {
+        dwwrite(ufoW + 0x08, 20 * 256);
+        if (wread(ufoW + 0x28) < 1030) {
+            orderMoveUnit(ufoW, 8, P1, CARRY_DEST_X, LANE_W_Y);
+        }
+    }
+    if (bState == 2 && isAlive(ufoBC) == 1) {
+        dwwrite(ufoBC + 0x08, 25 * 256);
+        if (wread(ufoBC + 0x28) < 1030) {
+            orderMoveUnit(ufoBC, 12, P1, CARRY_DEST_X, LANE_B_Y);
+        }
+    }
+    releaseGoliathsFire();
+}
+
+// [R] 샌드박스 초기화
+function resetStage() {
+    clearStageUnits();
+    spawnStage();
+}
+
+// 매 프레임 납치 발동 및 guardAbduction 상태 감시
+function tickStage() {
+    // 1) 레이스 + 크리스탈 슬롯
+    if (wState == 1) {
+        if (isAlive(ufoW) == 0 || isAlive(crystal) == 0) {
+            wState = 4;
+        } else if (T.isCarryingVictim(ufoW, crystal) == 1) {
+            wState = 2;
+            orderMoveUnit(ufoW, 8, P1, CARRY_DEST_X, LANE_W_Y);
+        } else if (T.isInAbductRange(ufoW, crystal) == 1) {
+            if (bread(crystal + 0x4D) != T.ORD_POWERUP_IDLE) {
+                T.triggerAbduction(ufoW, crystal, HOSTAGE_X, LANE_W_Y);
+            } else {
+                bwrite(crystal + 0x85, 0);
+            }
+        } else if (bread(ufoW + 0x4D) == T.ORD_PLAYER_GUARD) {
+            orderMoveUnit(ufoW, 8, P1, wread(crystal + 0x28), wread(crystal + 0x2A));
+        }
+    } else if (wState == 2) {
+        const gw = T.guardAbduction(ufoW, crystal);
+        if (gw == 2) {
+            wState = 4;
+        } else if (gw == 4) {
+            wState = 3;
+            wRescued = 1;
+        } else if (gw == 0 && isAlive(ufoW) == 0 && isAlive(crystal) == 0) {
+            wState = 4;
+        }
+    }
+
+    // 2) 배틀크루저 + 적 메딕 슬롯
+    if (bState == 1) {
+        if (isAlive(ufoBC) == 0 || isAlive(medic) == 0) {
+            bState = 4;
+        } else if (T.isCarryingVictim(ufoBC, medic) == 1) {
+            bState = 2;
+            orderMoveUnit(ufoBC, 12, P1, CARRY_DEST_X, LANE_B_Y);
+        } else if (T.isInAbductRange(ufoBC, medic) == 1) {
+            if (bread(medic + 0x4D) != T.ORD_POWERUP_IDLE) {
+                T.triggerAbduction(ufoBC, medic, HOSTAGE_X, LANE_B_Y);
+            } else {
+                bwrite(medic + 0x85, 0);
+            }
+        } else if (bread(ufoBC + 0x4D) == T.ORD_PLAYER_GUARD) {
+            orderMoveUnit(ufoBC, 12, P1, wread(medic + 0x28), wread(medic + 0x2A));
+        }
+    } else if (bState == 2) {
+        const gb = T.guardAbduction(ufoBC, medic);
+        if (gb == 2) {
+            bState = 4;
+        } else if (gb == 4) {
+            T.releaseRescuedUnit(medic, T.ORD_HOLD_POSITION);
+            bState = 3;
+            bRescued = 1;
+        } else if (gb == 0 && isAlive(ufoBC) == 0 && isAlive(medic) == 0) {
+            bState = 4;
+        }
+    }
+
+    // 3) 우측 골리앗 방어선 대기 / 격추 전환
+    if (shootdownActive == 0) {
+        holdGoliathsStandby();
+    } else {
+        shootdownTimer += 1;
+        if (wState != 2 && bState != 2) {
+            shootdownActive = 0;
+            shootdownTimer = 0;
+            holdGoliathsStandby();
+        } else if (shootdownTimer >= 80) {
+            // 유저가 수동으로 사거리 밖으로 멀리 대피시킨 경우 안전 마무리
+            if (wState == 2 && isAlive(ufoW) == 1) {
+                boxLoc($L("Location 2"), wread(ufoW + 0x28), wread(ufoW + 0x2A), 24);
+                KillUnitAt(1, 8, $L("Location 2"), P1);
+            }
+            if (bState == 2 && isAlive(ufoBC) == 1) {
+                boxLoc($L("Location 2"), wread(ufoBC + 0x28), wread(ufoBC + 0x2A), 24);
+                KillUnitAt(1, 12, $L("Location 2"), P1);
+            }
+        }
+    }
+}
+
+function onPluginStart() {
+    // 1) 기법 초기화: 안전 화이트리스트 운반자 일꾼 비트, 운반 오버레이 가드, 대기 피격 도주 억제
+    origCarrier8  = T.enableAbductCarrier(8);
+    origCarrier12 = T.enableAbductCarrier(12);
+    origOv219     = T.guardAbductOverlay(219);
+    origOv34      = T.guardAbductOverlay(34);
+    origFlee      = T.suppressWorkerFlee();
+
+    // 2) 시연 전용 보정: 레이스/배틀크루저 지상 무기 비활성(units.dat[17]=130)으로 대기 중 오사 방지
+    bwrite(0x6636B8 + 8, 130);
+    bwrite(0x6636B8 + 12, 130);
+
+    // 3) 전체 화면 및 스트레스 구역 시야 확보
+    spawnPtr($L("Location 1"), 101, P1, 800, 920);
+    spawnPtr($L("Location 1"), 101, P1, 1008, 920);
+    spawnPtr($L("Location 1"), 101, P1, 1216, 920);
+    spawnPtr($L("Location 1"), 101, P1, 480, 1480);
+
+    // 4) 샌드박스 초기 배치 및 시점 고정 (상단 124px 여백 + 하단 HUD 여백 확보)
+    spawnStage();
+    lookAt($L("Location 1"), CAM_X, CAM_Y);
+}
+
+// 스트레스 검증 4종 (테스트 press F12 -> Deaths P8 219 = 1 전용)
+function tickStress() {
+    if (Deaths(P8, Exactly, 0, 219)) return;
+    stressTick += 1;
+
+    // 스트레스 준비: 무대 개체 분리 정리
+    if (stressTick == 1) {
+        clearStageUnits();
+    }
+
+    // 스트레스 1: 비안전 운반자(11/69) 및 비안전 피납치자(156/1/37/69) 차단
+    if (stressTick == 2) {
+        const badDrop = T.enableAbductCarrier(11);
+        const badShut = T.enableAbductCarrier(69);
+        const flag11  = dwread(T.UNITS_ADV_FLAGS + 11 * 4) & 0x8;
+        const flag69  = dwread(T.UNITS_ADV_FLAGS + 69 * 4) & 0x8;
+
+        const tPylon = spawnPtr($L("Location 1"), 156, P2, 400, 1440);
+        const tGhost = spawnPtr($L("Location 1"), 1,   P2, 464, 1440);
+        const tLing  = spawnPtr($L("Location 1"), 37,  P2, 512, 1440);
+        const tShut  = spawnPtr($L("Location 1"), 69,  P2, 560, 1440);
+
+        if (
+            badDrop == 0 && badShut == 0 && flag11 == 0 && flag69 == 0 &&
+            tPylon != 0 && tGhost != 0 && tLing != 0 && tShut != 0 &&
+            T.isSafeAbductVictim(tPylon) == 0 &&
+            T.isSafeAbductVictim(tGhost) == 0 &&
+            T.isSafeAbductVictim(tLing) == 0 &&
+            T.isSafeAbductVictim(tShut) == 0
+        ) {
+            obsStress1 = 1;
+            stressMask |= 1;
+        }
+        RemoveUnit(156, P2);
+        RemoveUnit(1, P2);
+        RemoveUnit(37, P2);
+        RemoveUnit(69, P2);
+    }
+
+    // 스트레스 2: 납치 중 비파워업 메딕 선 즉사 -> guardAbduction==2(abortAbduction, +0xE4 보존) -> 배틀 KillUnit 무크래시
+    // 배틀크루저(가로 75px)는 완전 정중앙(dx=0)에서 탐색 상자(48px) 양 끝을 걸쳐 검색되지 않으므로 X=-19px 오프셋 배치
+    if (stressTick == 5) {
+        s2Ufo = spawnPtr($L("Location 1"), 12, P1, 461, 1400);
+        s2Vic = spawnPtr($L("Location 1"), 34, P2, 480, 1400);
+        if (s2Vic != 0) holdUnitPos(s2Vic, T.ORD_HOLD_POSITION);
+        s2Phase = 0;
+        s2PhaseTick = 0;
+    }
+    if (stressTick == 6 && s2Ufo != 0 && s2Vic != 0) {
+        s2Trig = T.triggerAbduction(s2Ufo, s2Vic, 480, 1400);
+        if (s2Trig == 1) s2Dbg |= 1;
+    }
+    if (stressTick >= 7 && stressTick <= 43 && s2Ufo != 0 && s2Vic != 0) {
+        if (s2Phase == 0 && stressTick <= 22) {
+            if (T.isCarryingVictim(s2Ufo, s2Vic) == 1) {
+                s2Carried = 1;
+                s2Dbg |= 2;
+                s2Phase = 1;
+                s2PhaseTick = 0;
+            } else if (isAlive(s2Vic) == 1 && bread(s2Vic + 0x4D) == T.ORD_POWERUP_IDLE) {
+                bwrite(s2Vic + 0x85, 0);
+            }
+        } else if (s2Phase == 1) {
+            s2PhaseTick += 1;
+            if (s2PhaseTick < 3) {
+                T.guardAbduction(s2Ufo, s2Vic);
+            } else if (s2PhaseTick == 3) {
+                KillUnit(34, P2);
+                if (T.isUnitAlive(s2Vic) == 0) {
+                    s2KillMode = 1;
+                } else {
+                    dwwrite(s2Vic + 0x08, 0);
+                    bwrite(s2Vic + 0x4D, 0);
+                    bwrite(s2Vic + 0x4E, 0);
+                    s2KillMode = 2;
+                }
+                s2Phase = 2;
+                s2PhaseTick = 0;
+            }
+        } else if (s2Phase == 2) {
+            s2PhaseTick += 1;
+            if (s2PhaseTick == 1) {
+                if (T.isUnitAlive(s2Vic) == 0) s2Dbg |= 4;
+                if (isAlive(s2Ufo) == 1) {
+                    s2VisBefore = dwread(s2Ufo + 0xE4);
+                    const g2 = T.guardAbduction(s2Ufo, s2Vic);
+                    if (g2 == 2) s2Dbg |= 8;
+                    // 참고: EUD 읽기에서 +0xE0 조회는 +0xE4를 반환하므로, 실제 +0xE0 소거 여부는 후속 배틀 KillUnit 무크래시로 확정
+                    if (
+                        g2 == 2 &&
+                        dwread(s2Ufo + 0xC0) == 0 &&
+                        s2VisBefore != 0 &&
+                        dwread(s2Ufo + 0xE4) == s2VisBefore
+                    ) {
+                        s2AbortOk = 1;
+                        s2Dbg |= 16;
+                    }
+                }
+                s2Phase = 3;
+                s2PhaseTick = 0;
+            }
+        } else if (s2Phase == 3) {
+            s2PhaseTick += 1;
+            if (s2PhaseTick == 2) {
+                KillUnit(12, P1);
+                s2Phase = 4;
+                s2PhaseTick = 0;
+            }
+        } else if (s2Phase == 4) {
+            s2PhaseTick += 1;
+            if (s2PhaseTick >= 12) {
+                if (isAlive(s2Ufo) == 0) s2Dbg |= 32;
+                if (s2Trig == 1 && s2Carried == 1 && s2AbortOk == 1 && isAlive(s2Ufo) == 0) {
+                    obsStress2 = 1;
+                    stressMask |= 2;
+                }
+                s2Phase = 5;
+            }
+        }
+    }
+    if (stressTick == 44) {
+        RemoveUnit(12, P1);
+        RemoveUnit(34, P2);
+    }
+
+    // 스트레스 3: 납치 비행 중 UFO만 RemoveUnitAt -> 피납치자 제거 지점 자동 생환(guardAbduction==4) 및 무크래시
+    if (stressTick == 46) {
+        s3Ufo = spawnPtr($L("Location 1"), 8, P1, 480, 1520);
+        s3Vic = spawnNeutral($L("Location 1"), 219, 480, 1520);
+        if (s3Vic != 0) {
+            bwrite(s3Vic + 0x4D, T.ORD_PLAYER_GUARD);
+            bwrite(s3Vic + 0x4E, 0);
+        }
+    }
+    if (stressTick == 47 && s3Ufo != 0 && s3Vic != 0) {
+        s3Trig = T.triggerAbduction(s3Ufo, s3Vic, 480, 1520);
+    }
+    if (stressTick >= 48 && stressTick <= 69 && s3Ufo != 0 && s3Vic != 0) {
+        if (s3Carried == 0 && T.isCarryingVictim(s3Ufo, s3Vic) == 1) {
+            s3Carried = 1;
+            orderMoveUnit(s3Ufo, 8, P1, 592, 1520);
+        }
+        if (s3Carried == 1) {
+            T.guardAbduction(s3Ufo, s3Vic);
+        }
+    }
+    if (stressTick == 70 && s3Carried == 1 && isAlive(s3Ufo) == 1) {
+        boxLoc($L("Location 2"), wread(s3Ufo + 0x28), wread(s3Ufo + 0x2A), 32);
+        RemoveUnitAt(1, 8, $L("Location 2"), P1);
+        s3Removed = 1;
+    }
+    if (stressTick >= 71 && stressTick <= 88 && s3Removed == 1 && s3Rescued == 0) {
+        const g3 = T.guardAbduction(s3Ufo, s3Vic);
+        if (g3 == 4) {
+            s3Rescued = 1;
+            if (s3Trig == 1 && isAlive(s3Ufo) == 0 && isAlive(s3Vic) == 1 && wread(s3Vic + 0x28) >= 510) {
+                obsStress3 = 1;
+                stressMask |= 4;
+            }
+        }
+    }
+    if (stressTick == 90) {
+        RemoveUnit(8, P1);
+        RemoveUnit(219, P12);
+    }
+
+    // 스트레스 4: 운반 개체 전무 상태에서 전역 DAT 원본 완전 복구 검증
+    if (stressTick == 94) {
+        T.restoreAbductCarrier(8, origCarrier8);
+        T.restoreAbductCarrier(12, origCarrier12);
+        T.restoreAbductOverlay(219, origOv219);
+        T.restoreAbductOverlay(34, origOv34);
+        T.restoreWorkerFlee(origFlee);
+
+        if (
+            dwread(T.UNITS_ADV_FLAGS + 8 * 4) == origCarrier8 &&
+            dwread(T.UNITS_ADV_FLAGS + 12 * 4) == origCarrier12 &&
+            bread(T.IMAGES_FULL_ISCRIPT + T.getAbductOverlayImg(219)) == origOv219 &&
+            bread(T.IMAGES_FULL_ISCRIPT + T.getAbductOverlayImg(34)) == origOv34 &&
+            bread(T.ORDERS_FLEEABLE + 2) == (origFlee & 0xFF) &&
+            bread(T.ORDERS_FLEEABLE + 3) == ((origFlee >> 8) & 0xFF)
+        ) {
+            obsStress4 = 1;
+            stressMask |= 8;
+        }
+        stressMask |= 16;
+    }
+}
+
+function renderHud(carryCount, rescuedCount) {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (carryCount > 0) {
+        eprintf("\x03[UFO Abduction] \x04Carry: \x07{}/2  \x04|  Rescued: \x07{}/2  \x04|  In Flight", carryCount, rescuedCount);
+    } else if (rescuedCount > 0) {
+        eprintf("\x03[UFO Abduction] \x04Carry: \x07{}/2  \x04|  Rescued: \x07{}/2  \x04|  Ground Rescue", carryCount, rescuedCount);
+    } else {
+        eprintf("\x03[UFO Abduction] \x04Carry: \x07{}/2  \x04|  Rescued: \x07{}/2  \x04|  Ready", carryCount, rescuedCount);
+    }
+    if (keyFlashSlot == 0)      printAt(10, "\x07[Q] Wraith Crystal\x04   [W] Battle Medic   [E] Shoot Down   [R] Reset");
+    else if (keyFlashSlot == 1) printAt(10, "\x04[Q] Wraith Crystal   \x07[W] Battle Medic\x04   [E] Shoot Down   [R] Reset");
+    else if (keyFlashSlot == 2) printAt(10, "\x04[Q] Wraith Crystal   [W] Battle Medic   \x07[E] Shoot Down\x04   [R] Reset");
+    else if (keyFlashSlot == 3) printAt(10, "\x04[Q] Wraith Crystal   [W] Battle Medic   [E] Shoot Down   \x07[R] Reset");
+    else                        printAt(10, "\x04[Q] Wraith Crystal   [W] Battle Medic   [E] Shoot Down   [R] Reset");
+    setcurpl(cp);
+}
+
+function observe(carryCount) {
+    var crystalX = 0;
+    if (crystal != 0 && isAlive(crystal) == 1) crystalX = wread(crystal + 0x28);
+    var medicX = 0;
+    var medicOrder = 0;
+    if (medic != 0 && isAlive(medic) == 1) {
+        medicX = wread(medic + 0x28);
+        medicOrder = bread(medic + 0x4D);
+    }
+    var ufoAlive = 0;
+    if (ufoW != 0 && isAlive(ufoW) == 1) ufoAlive += 1;
+    if (ufoBC != 0 && isAlive(ufoBC) == 1) ufoAlive += 1;
+    const rescuedMask = wRescued | (bRescued << 1);
+
+    var rescueVis = 0;
+    setloc($L("Location 2"), 1000, 810, 1140, 1040);
+    if (Bring(P12, AtLeast, 1, 219, $L("Location 2"))) rescueVis += 1;
+    if (Bring(P2, AtLeast, 1, 34, $L("Location 2"))) rescueVis += 1;
+
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, carryCount, 201);
+    SetDeaths(P8, SetTo, crystalX, 202);
+    SetDeaths(P8, SetTo, medicX, 203);
+    SetDeaths(P8, SetTo, rescuedMask, 204);
+    SetDeaths(P8, SetTo, obsStress1, 205);
+    SetDeaths(P8, SetTo, obsStress2, 206);
+    SetDeaths(P8, SetTo, obsStress3, 207);
+    SetDeaths(P8, SetTo, obsStress4, 208);
+    SetDeaths(P8, SetTo, stressMask, 209);
+    SetDeaths(P8, SetTo, medicOrder, 210);
+    SetDeaths(P8, SetTo, ufoAlive, 211);
+    SetDeaths(P8, SetTo, s2Dbg, 212);
+    SetDeaths(P8, SetTo, s2KillMode, 213);
+    SetDeaths(P8, SetTo, rescueVis, 214);
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    t += 1;
+    tickKeyFlash();
+    pollStressKey();
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (keyPressed(0, KEY_Q) == 1) startWraithAbduct();
+        if (keyPressed(1, KEY_W) == 1) startBattleAbduct();
+        if (keyPressed(2, KEY_E) == 1) startShootdown();
+        if (keyPressed(3, KEY_R) == 1) resetStage();
+        tickStage();
+    }
+
+    tickStress();
+
+    var carryCount = 0;
+    if ((wState == 1 || wState == 2) && T.isCarryingVictim(ufoW, crystal) == 1) carryCount += 1;
+    if ((bState == 1 || bState == 2) && T.isCarryingVictim(ufoBC, medic) == 1) carryCount += 1;
+    const rescuedCount = wRescued + bRescued;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        renderHud(carryCount, rescuedCount);
+    }
+    observe(carryCount);
+}

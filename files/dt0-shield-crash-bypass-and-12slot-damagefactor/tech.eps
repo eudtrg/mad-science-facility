@@ -1,0 +1,154 @@
+// dt0-shield-crash-bypass-and-12slot-damagefactor: Pure core technique module
+// 1) weapons.dat[7] = 0 bypasses non-Protoss shield .los crash (direct, halluc, splash)
+// 2) units.dat[26] + DamageFactor 12 blind-spot slots ({0..4,5,9,10,14,15,19,20}) under dt=0
+
+const WEP_DMG_TYPE  = 0x657258; // weapons.dat[7]  damage type (1B x 130, 0=Independent)
+const UNIT_HAS_SHD  = 0x6647B0; // units.dat[6]    shields enabled (1B x 228)
+const UNIT_MAX_SHD  = 0x660E00; // units.dat[7]    max shields (2B x 228)
+const UNIT_SIZE_CLS = 0x662180; // units.dat[26]   unit size class (1B x 228)
+const DF_TABLE      = 0x515B88; // DamageFactor    table (4B x 24, idx = dt*5 + sz, idx < 24)
+
+const WEAP_COUNT    = 130;
+const UNIT_COUNT    = 228;
+const DF_SLOT_LIMIT = 24;       // Hard boundary: idx >= 24 is outside table and forbidden
+const DF_SAFE_MAX   = 4096;     // Safe factor clamp: remDmgHp * DF < 8,388,608
+const DF_PROD_LIMIT = 8388607;
+const MAX_SHIELD_UI = 9999;     // Keep <= 9999 so wireframe numbers remain visible
+
+const bakWId = EUDArray(16);  const bakWDt = EUDArray(16);
+const bakSId = EUDArray(8);   const bakSHas = EUDArray(8);  const bakSMax = EUDArray(8);
+const bakZId = EUDArray(12);  const bakZVal = EUDArray(12);
+const bakDfSaved = EUDArray(24);
+const bakDfVal = EUDArray(24);
+var bakWCount = 0;  var bakSCount = 0;  var bakZCount = 0;
+
+// Return 1 iff idx is one of the 12 blind-spot slots (zero overlap with vanilla dt=1..4, sz=1..3)
+function isBlindSpotSlot(idx) {
+    if (idx <= 5) return 1;
+    if (idx == 9 || idx == 10 || idx == 14 || idx == 15 || idx == 19 || idx == 20) return 1;
+    return 0;
+}
+
+// Guard against idx >= 24 OOB access for any (dt, sz) pair
+function isSafeDamagePair(dt, sz) {
+    if (dt > 4 || sz > 20) return 0;
+    if (dt * 5 + sz >= DF_SLOT_LIMIT) return 0;
+    return 1;
+}
+
+// Guard against 32-bit multiplication overflow in DamageFactor scaling
+function isSafeFactorForDamage(maxDmgHp, val) {
+    if (val > DF_SAFE_MAX) return 0;
+    if (maxDmgHp != 0 && val > DF_PROD_LIMIT / maxDmgHp) return 0;
+    return 1;
+}
+
+// 4-way CUnit liveness guard
+function isUnitAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Unify weapon damage type to 0 (Independent) to bypass non-Protoss shield .los crash
+function setWeaponDamageTypeZero(wid) {
+    if (wid >= WEAP_COUNT) return 0;
+    var found = 0;
+    for (var i = 0; i < bakWCount; i++) {
+        if (bakWId[i] == wid) { found = 1; break; }
+    }
+    if (found == 0) {
+        if (bakWCount >= 16) return 0;
+        bakWId[bakWCount] = wid;
+        bakWDt[bakWCount] = bread(WEP_DMG_TYPE + wid);
+        bakWCount += 1;
+    }
+    bwrite(WEP_DMG_TYPE + wid, 0);
+    return 1;
+}
+
+// Enable live shields on a Terran/Zerg unit type (call before spawning the unit)
+function enableUnitShield(uid, maxShield) {
+    if (uid >= UNIT_COUNT || maxShield == 0 || maxShield > MAX_SHIELD_UI) return 0;
+    var found = 0;
+    for (var i = 0; i < bakSCount; i++) {
+        if (bakSId[i] == uid) { found = 1; break; }
+    }
+    if (found == 0) {
+        if (bakSCount >= 8) return 0;
+        bakSId[bakSCount] = uid;
+        bakSHas[bakSCount] = bread(UNIT_HAS_SHD + uid);
+        bakSMax[bakSCount] = wread(UNIT_MAX_SHD + uid * 2);
+        bakSCount += 1;
+    }
+    bwrite(UNIT_HAS_SHD + uid, 1);
+    wwrite(UNIT_MAX_SHD + uid * 2, maxShield);
+    return 1;
+}
+
+// Assign one of the 12 blind-spot size classes (pair only with dt=0 combat weapons)
+function setUnitSizeClass(uid, sz) {
+    if (uid >= UNIT_COUNT || isBlindSpotSlot(sz) == 0) return 0;
+    var found = 0;
+    for (var i = 0; i < bakZCount; i++) {
+        if (bakZId[i] == uid) { found = 1; break; }
+    }
+    if (found == 0) {
+        if (bakZCount >= 12) return 0;
+        bakZId[bakZCount] = uid;
+        bakZVal[bakZCount] = bread(UNIT_SIZE_CLS + uid);
+        bakZCount += 1;
+    }
+    bwrite(UNIT_SIZE_CLS + uid, sz);
+    return 1;
+}
+
+// Read DamageFactor slot safely (idx < 24)
+function getDamageFactor(idx) {
+    if (idx >= DF_SLOT_LIMIT) return 0;
+    return dwread(DF_TABLE + idx * 4);
+}
+
+// Write a blind-spot DamageFactor slot with strict idx < 24 and overflow clamp guards
+function setDamageFactor(idx, val) {
+    if (idx >= DF_SLOT_LIMIT || isBlindSpotSlot(idx) == 0 || val > DF_SAFE_MAX) return 0;
+    if (bakDfSaved[idx] == 0) {
+        bakDfVal[idx] = dwread(DF_TABLE + idx * 4);
+        bakDfSaved[idx] = 1;
+    }
+    dwwrite(DF_TABLE + idx * 4, val);
+    return 1;
+}
+
+// Trigger direct Shield Battery recharge (Order 66) on an alive shielded non-Protoss unit
+function issueBatteryRecharge(u, battery) {
+    if (isUnitAlive(u) == 0 || isUnitAlive(battery) == 0) return 0;
+    if (wread(battery + 0x64) != 172 || (dwread(battery + 0xDC) & 0x400) != 0) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= UNIT_COUNT || bread(UNIT_HAS_SHD + uid) == 0 || bread(UNIT_SIZE_CLS + uid) > 3) return 0;
+    wwrite(u + 0x58, wread(battery + 0x28));
+    wwrite(u + 0x5A, wread(battery + 0x2A));
+    dwwrite(u + 0x5C, battery);
+    bwrite(u + 0x4E, 0);  bwrite(u + 0x54, 0);  bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 66);
+    return 1;
+}
+
+// Restore all modified DAT entries and blind-spot DamageFactor slots (call after clearing shielded units)
+function restoreAll() {
+    for (var i = 0; i < bakSCount; i++) {
+        const uid = bakSId[i];
+        bwrite(UNIT_HAS_SHD + uid, bakSHas[i]);
+        wwrite(UNIT_MAX_SHD + uid * 2, bakSMax[i]);
+    }
+    bakSCount = 0;
+    for (var i = 0; i < bakZCount; i++) bwrite(UNIT_SIZE_CLS + bakZId[i], bakZVal[i]);
+    bakZCount = 0;
+    for (var i = 0; i < bakWCount; i++) bwrite(WEP_DMG_TYPE + bakWId[i], bakWDt[i]);
+    bakWCount = 0;
+    for (var i = 0; i < DF_SLOT_LIMIT; i++) {
+        if (bakDfSaved[i] != 0) {
+            dwwrite(DF_TABLE + i * 4, bakDfVal[i]);
+            bakDfSaved[i] = 0;
+        }
+    }
+}

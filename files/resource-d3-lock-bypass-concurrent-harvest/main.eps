@@ -1,0 +1,23 @@
+// resource-d3-lock-bypass-concurrent-harvest:
+// 전역 DAT 수정과 전수 루프 없이 자원 잠금 바이트(+0xD3) 청소와 무오버레이 대기열 원시 기상으로
+// 광물 1덩이 동시 채광, 리파이너리 동시 잠입, 봉인·일제 해방 게이트를 구동한다.
+// 무대 배치, 3막 연출, 샌드박스, HUD, 관측, 추가 점검은 stage.eps에 있다.
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    S.updateStage();
+
+    // 해방 등록된 자원 노드의 잠금 바이트(1..0xFF) 청소, 고아 복구, 대기열 원시 기상 수행
+    T.tickAllResources();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    setcurpl(0);
+    SetMemory(0x6509A0, SetTo, 0);
+}

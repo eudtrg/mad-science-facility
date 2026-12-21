@@ -1,0 +1,55 @@
+// 전투 유닛 페이즈 다이브와 무적 위상 포털 시연 흐름 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+    var t = S.nextTick();
+
+    // 1막. 피격 중인 시즈 탱크와 분대가 제자리 무적 위상 회피(+0x5C = 0) 후 복귀한다.
+    if (S.shouldStartAct1Dive() == 1) {
+        T.startPhaseDive(S.tank, S.gas1);
+        T.startPhaseDive(S.fenix, S.gas1);
+        T.startPhaseDive(S.zealot1, S.gas1);
+        T.startPhaseDive(S.zealot2, S.gas1);
+    }
+    if (S.isAct1Polling() == 1) {
+        T.pollPhaseExit(S.tank, S.gas1, 0, 52);
+        T.pollPhaseExit(S.fenix, S.gas1, 0, 52);
+        T.pollPhaseExit(S.zealot1, S.gas1, 0, 52);
+        T.pollPhaseExit(S.zealot2, S.gas1, 0, 52);
+    }
+    S.updateAct1();
+
+    // 2막. 분대가 은신 후 우측 셔틀(pad2) 원격 포털로 출현한다.
+    if (t == 156) {
+        S.prepareAct2();
+        T.startPhaseDive(S.fenix, S.gas1);
+        T.startPhaseDive(S.zealot1, S.gas1);
+        T.startPhaseDive(S.zealot2, S.gas1);
+    }
+    if (t >= 156 && t < 276) {
+        T.pollPhaseExit(S.fenix, S.gas1, S.pad2, 26);
+        T.pollPhaseExit(S.zealot1, S.gas1, S.pad2, 30);
+        T.pollPhaseExit(S.zealot2, S.gas1, S.pad2, 34);
+    }
+
+    // 3막. 분대가 우측 전장에서 은신 후 좌측 셔틀(pad1)로 귀환한다.
+    if (t == 276) {
+        S.prepareAct3();
+        T.startPhaseDive(S.fenix, S.gas1);
+        T.startPhaseDive(S.zealot1, S.gas1);
+        T.startPhaseDive(S.zealot2, S.gas1);
+    }
+    if (t >= 276 && t < 370) {
+        T.pollPhaseExit(S.fenix, S.gas1, S.pad1, 26);
+        T.pollPhaseExit(S.zealot1, S.gas1, S.pad1, 30);
+        T.pollPhaseExit(S.zealot2, S.gas1, S.pad1, 34);
+    }
+
+    S.updateStage();
+}

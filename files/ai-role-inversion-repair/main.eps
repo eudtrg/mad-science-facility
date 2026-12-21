@@ -1,0 +1,53 @@
+// GiveUnits 1패스 AI 역할 반전(TownAI <-> GuardAI) 시연 진입점
+import tech as T;
+import stage as S;
+
+function onPluginStart() {
+    T.initRoleInversion();
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    const tick = S.nextTick();
+
+    // 기지 배치(t=2) 후 2바이트 커스텀 스크립트로 깔끔한 AiTown 개방(t=6)
+    if (tick == 2) {
+        S.spawnBase();
+    } else if (tick == 6) {
+        T.startCleanTown(P2, $L("Location 1"), S.CC_X, S.CC_Y);
+    }
+
+    // [J] 공중 추격 수리 대조, [K] GuardAI SCV 경비·귀환·자동 재훈련, [L] 리셋
+    if (S.pressedAirRepairScene() == 1) S.startScene(1);
+    if (S.pressedGuardScvScene() == 1) S.startScene(2);
+    if (S.pressedReset() == 1) S.resetStage();
+
+    // 장면 1 정방향 반전: Human P3 배틀크루저를 BuildingAI로 편입해 비행 중 전 SCV 추격 수리 유지
+    if (tick != 0 && S.readyAttachBoss() == 1) {
+        T.attachAsTownBuilding(S.getBossBc(), T.UID_BC, P3, P2, $L("Location 1"));
+    }
+    const boss = S.getActiveBossBc();
+    if (tick != 0 && boss != 0) {
+        T.keepAirRepairable(boss, 500 * 256);
+    }
+
+    // 장면 2 역방향 반전: Human P3 SCV 2기를 GuardAI로 편입, 처치 및 CC 재훈련 완료 시 일꾼 비트 임시 해제
+    if (tick != 0 && S.readyAttachGuards() == 1) {
+        T.attachAsGuardUnit(S.getGuard1(), T.UID_SCV, P3, P2, $L("Location 1"));
+        T.attachAsGuardUnit(S.getGuard2(), T.UID_SCV, P3, P2, $L("Location 1"));
+    }
+    if (tick != 0 && S.readyKillGuard1() == 1) {
+        T.killGuardWorkerUnit(S.getGuard1(), T.UID_SCV, P2, $L("Location 1"));
+    }
+    if (tick != 0 && S.isWatchingRetrain() == 1) {
+        const ev = T.syncRetrainGuardBind(S.getCommandCenter(), T.UID_SCV);
+        if (ev != 0) S.onRetrainEvent(ev, T.getRetrainUnit());
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

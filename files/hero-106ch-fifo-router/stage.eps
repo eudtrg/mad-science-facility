@@ -1,0 +1,646 @@
+// 시연 무대: 영웅 배치, 장면 진행, 화면 표시, P8 관측, F12 자가 시험
+import tech as T;
+
+const NEXT_UNIT = 0x628438;
+const VK_ARRAY = 0x596A18;
+const RES_ORE_P1 = 0x57F0F0;
+const RES_GAS_P1 = 0x57F120;
+
+const VK_J = 0x4A;
+const VK_K = 0x4B;
+const VK_L = 0x4C;
+const VK_F12 = 0x7B;
+
+// 채널 목록과 표
+const CH = EUDArray(5);
+const comboLog = EUDArray(5);
+const stressSeq = EUDArray(5);
+const prevKey = EUDArray(8);
+
+// 바닐라 백업
+var bkGroupFlag = 0;
+var bkReqSentinel = 0;
+const bkMin = EUDArray(5);
+const bkGas = EUDArray(5);
+const bkSupply = EUDArray(5);
+const bkAvail = EUDArray(5);
+const bkReq = EUDArray(5);
+var bkSBtn0 = 0;
+var bkSBtn4 = 0;
+var bkSBtn8 = 0;
+const bkArrHero = EUDArray(40);
+
+// 유닛
+var hero = 0;
+var ultra = 0;
+
+// 장면 상태
+var t = 0;
+var sceneId = 1;
+var sceneTick = 0;
+var phase = 0;
+var gcd = 0;
+var startupHold = 1;
+var moveDir = 1;
+var poppedThisTick = 0;
+
+// 장면별 값
+var liveMoveCasts = 0;
+var liveAtkCasts = 0;
+var liveComboCnt = 0;
+var liveQLen = 0;
+var prevQLen = 0;
+var lastCh = 0;
+
+// 누적 관측 값
+var totalCasts = 0;
+var moveCastsTotal = 0;
+var atkCastsTotal = 0;
+var hi100Total = 0;
+var hi105Total = 0;
+var fifoPeakMax = 0;
+var fifoComboMax = 0;
+var fifoOrderExact = 0;
+var orderBreaks = 0;
+var spawned = 0;
+var ecNZ = 0;
+var resetCount = 0;
+var resSpent = 0;
+
+// 자가 시험
+var stressTick = 0;
+var stressMask = 0;
+var stressPopCnt = 0;
+var stressDone = 0;
+
+// 키 표시
+var keyFlashTimer = 0;
+var flashKey = 0;
+
+// ---------------------------------------------------------------
+// 보조 함수
+// ---------------------------------------------------------------
+
+function getHero() {
+    return hero;
+}
+
+function setLocBox(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function moveHero(x, y) {
+    setLocBox($L("Location 2"), x, y, 8);
+    Order("Terran Marine", P1, $L("Anywhere"), Move, $L("Location 2"));
+}
+
+// 키가 막 눌린 프레임에만 1
+function keyPressed(slot, vk) {
+    var now = bread(VK_ARRAY + vk);
+    var hit = 0;
+    if (now != 0 && prevKey[slot] == 0) hit = 1;
+    prevKey[slot] = now;
+    return hit;
+}
+
+function pollStressKey() {
+    if (keyPressed(3, VK_F12) == 1) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressTick = 0;
+            stressMask = 0;
+            stressPopCnt = 0;
+            stressDone = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+}
+
+function pressedCombatScene() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    var hit = keyPressed(0, VK_J);
+    if (hit == 1) {
+        flashKey = 1;
+        keyFlashTimer = 24;
+    }
+    return hit;
+}
+
+function pressedFifoScene() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    var hit = keyPressed(1, VK_K);
+    if (hit == 1) {
+        flashKey = 2;
+        keyFlashTimer = 24;
+    }
+    return hit;
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    var hit = keyPressed(2, VK_L);
+    if (hit == 1) {
+        flashKey = 3;
+        keyFlashTimer = 24;
+    }
+    return hit;
+}
+
+// ---------------------------------------------------------------
+// 초기화
+// ---------------------------------------------------------------
+
+function initStage() {
+    SetResources(P1, SetTo, 0, OreAndGas);
+
+    CH[0] = 50;
+    CH[1] = 51;
+    CH[2] = 52;
+    CH[3] = 100;
+    CH[4] = 105;
+
+    // main.eps가 고치기 전에 바닐라 값을 백업한다
+    bkGroupFlag = bread(T.DAT_GROUP_FLAGS + 0);
+    bkReqSentinel = wread(T.UNIT_REQ_TABLE + T.REQ_SENTINEL_IDX * 2);
+    for (var i = 0; i < 5; i += 1) {
+        var ch = CH[i];
+        bkMin[i] = wread(T.DAT_MIN_COST + ch * 2);
+        bkGas[i] = wread(T.DAT_GAS_COST + ch * 2);
+        bkSupply[i] = bread(T.DAT_SUPPLY_REQ + ch);
+        bkAvail[i] = bread(T.UNIT_AVAIL + ch);
+        bkReq[i] = wread(T.DAT_REQ_IDX + ch * 2);
+    }
+    bkSBtn0 = dwread(T.S_BUTTON + 0);
+    bkSBtn4 = dwread(T.S_BUTTON + 4);
+    bkSBtn8 = dwread(T.S_BUTTON + 8);
+    for (var j = 0; j < 40; j += 1) {
+        bkArrHero[j] = dwread(T.ARR_HERO + j * 4);
+    }
+
+    // 영웅 마린
+    setLocBox($L("Location 1"), 800, 1000, 8);
+    var p = dwread(NEXT_UNIT);
+    CreateUnit(1, "Terran Marine", $L("Location 1"), P1);
+    hero = p;
+
+    // 시야
+    setLocBox($L("Location 2"), 800, 1000, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 2"), P1);
+    setLocBox($L("Location 2"), 960, 1000, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 2"), P1);
+    setLocBox($L("Location 2"), 1120, 1000, 16);
+    CreateUnit(1, "Map Revealer", $L("Location 2"), P1);
+
+    // 고정 카메라 (800, 1000 -> 화면 160, 188)
+    setLocBox($L("Location 2"), 960, 1000, 8);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 2"));
+    setcurpl(cp);
+
+    sceneId = 1;
+    sceneTick = 0;
+    phase = 0;
+    gcd = 0;
+    startupHold = 1;
+}
+
+// ---------------------------------------------------------------
+// 장면 전환
+// ---------------------------------------------------------------
+
+function startScene(sc) {
+    RemoveUnit("Any unit", P2);
+    setLocBox($L("Location 1"), 800, 1000, 8);
+    MoveUnit(1, "Terran Marine", P1, $L("Anywhere"), $L("Location 1"));
+
+    sceneId = sc;
+    sceneTick = 0;
+    phase = 0;
+    gcd = 0;
+    moveDir = 1;
+    ultra = 0;
+    liveMoveCasts = 0;
+    liveAtkCasts = 0;
+    liveComboCnt = 0;
+    poppedThisTick = 0;
+    startupHold = 0;
+    for (var i = 0; i < 5; i += 1) {
+        comboLog[i] = 0;
+    }
+
+    if (sc == 2) {
+        for (var k = 0; k < 5; k += 1) {
+            setLocBox($L("Location 2"), 820 + k * 70, 892, 8);
+            CreateUnit(1, "Zerg Overlord", $L("Location 2"), P2);
+        }
+        moveHero(1160, 1000);
+        gcd = 56;
+    }
+}
+
+function resetStage() {
+    resetCount += 1;
+    startScene(1);
+}
+
+// ---------------------------------------------------------------
+// 시전 효과
+// ---------------------------------------------------------------
+
+function spawnSpellFx(ch, x, y) {
+    if (ch == 50) {
+        setLocBox($L("Location 2"), x, y, 16);
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+    } else if (ch == 51) {
+        setLocBox($L("Location 2"), x, y, 64);
+        CreateUnit(1, "Protoss Corsair", $L("Location 2"), P2);
+        KillUnitAt(1, "Protoss Corsair", $L("Location 2"), P2);
+    } else if (ch == 52) {
+        setLocBox($L("Location 2"), x, y, 64);
+        CreateUnit(1, "Terran Science Vessel", $L("Location 2"), P2);
+        KillUnitAt(1, "Terran Science Vessel", $L("Location 2"), P2);
+    } else if (ch == 100) {
+        setLocBox($L("Location 2"), x, y, 80);
+        CreateUnit(1, "Protoss Archon", $L("Location 2"), P2);
+        KillUnitAt(1, "Protoss Archon", $L("Location 2"), P2);
+    } else if (ch == 105) {
+        setLocBox($L("Location 2"), x, y, 80);
+        CreateUnit(1, "Terran Battlecruiser", $L("Location 2"), P2);
+        KillUnitAt(1, "Terran Battlecruiser", $L("Location 2"), P2);
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+    } else {
+        setLocBox($L("Location 2"), x, y, 16);
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+    }
+}
+
+function canPopSkill() {
+    if (Deaths(P8, Exactly, 0, 219) && gcd == 0 && T.peekFrontChannel(hero) != T.QUEUE_EMPTY) return 1;
+    return 0;
+}
+
+function castSkill(ch) {
+    poppedThisTick = 1;
+    lastCh = ch;
+    totalCasts += 1;
+    if (ch == 100) hi100Total += 1;
+    if (ch == 105) hi105Total += 1;
+    if (T.isAliveUnit(hero) == 0) return;
+
+    var ord = bread(hero + 0x4D);
+    var x = wread(hero + 0x28);
+    var y = wread(hero + 0x2A);
+
+    if (sceneId == 1) {
+        if (phase <= 1) {
+            // 이동 중 시전
+            if (ord == 6) {
+                liveMoveCasts += 1;
+                moveCastsTotal += 1;
+            } else {
+                orderBreaks += 1;
+            }
+            spawnSpellFx(ch, x + 72, y - 56);
+        } else {
+            // 울트라리스크와 교전 중 시전
+            if (ord == 10 || ord == 14) {
+                liveAtkCasts += 1;
+                atkCastsTotal += 1;
+            } else {
+                orderBreaks += 1;
+            }
+            var tx = x + 96;
+            var ty = y;
+            if (T.isAliveUnit(ultra) == 1) {
+                tx = wread(ultra + 0x28);
+                ty = wread(ultra + 0x2A);
+            }
+            spawnSpellFx(ch, tx, ty);
+        }
+    } else {
+        // 5칸 대기열 연속 시전
+        if (ord != 6) orderBreaks += 1;
+        if (liveComboCnt < 5) {
+            comboLog[liveComboCnt] = ch;
+            var fx = 820 + liveComboCnt * 70;
+            spawnSpellFx(ch, fx, 892);
+            setLocBox($L("Location 2"), fx, 892, 48);
+            KillUnitAt(1, "Zerg Overlord", $L("Location 2"), P2);
+            liveComboCnt += 1;
+            if (liveComboCnt > fifoComboMax) fifoComboMax = liveComboCnt;
+            if (T.getQueueCount(hero) > 0) gcd = 12;
+        } else {
+            spawnSpellFx(ch, x + 64, y - 56);
+        }
+    }
+}
+
+// ---------------------------------------------------------------
+// [F12] 자가 시험
+// ---------------------------------------------------------------
+
+function armRouter() {
+    T.enableNoOpTrain(0);
+    T.initReqSentinel();
+    for (var i = 0; i < 5; i += 1) {
+        T.configureChannel(0, CH[i], 0, 0, 0);
+    }
+    T.setRawButton(T.ARR_HERO, 0, 1, 228, T.COND_MOVE, T.ACT_MOVE, 0, 0, 664);
+    T.setRawButton(T.ARR_HERO, 1, 2, 229, T.COND_MOVE, T.ACT_STOP, 0, 0, 665);
+    T.setRawButton(T.ARR_HERO, 2, 3, 230, T.COND_ATTACK, T.ACT_ATTACK, 0, 0, 666);
+    T.setSkillButton(T.ARR_HERO, 3, 4, 237, 50, 675);
+    T.setSkillButton(T.ARR_HERO, 4, 5, 240, 51, 678);
+    T.setSkillButton(T.ARR_HERO, 5, 6, 250, 52, 679);
+    T.setSkillButton(T.ARR_HERO, 6, 7, 311, 100, 685);
+    T.setSkillButton(T.ARR_HERO, 7, 8, 252, 105, 668);
+    T.installCommandCard(0, T.ARR_HERO, 8);
+}
+
+function restoreVanilla() {
+    var mm = 0;
+
+    bwrite(T.DAT_GROUP_FLAGS + 0, bkGroupFlag);
+    if (bread(T.DAT_GROUP_FLAGS + 0) != bkGroupFlag) mm += 1;
+    wwrite(T.UNIT_REQ_TABLE + T.REQ_SENTINEL_IDX * 2, bkReqSentinel);
+    if (wread(T.UNIT_REQ_TABLE + T.REQ_SENTINEL_IDX * 2) != bkReqSentinel) mm += 1;
+
+    for (var i = 0; i < 5; i += 1) {
+        var ch = CH[i];
+        wwrite(T.DAT_MIN_COST + ch * 2, bkMin[i]);
+        wwrite(T.DAT_GAS_COST + ch * 2, bkGas[i]);
+        bwrite(T.DAT_SUPPLY_REQ + ch, bkSupply[i]);
+        bwrite(T.UNIT_AVAIL + ch, bkAvail[i]);
+        wwrite(T.DAT_REQ_IDX + ch * 2, bkReq[i]);
+        if (wread(T.DAT_MIN_COST + ch * 2) != bkMin[i]) mm += 1;
+        if (wread(T.DAT_GAS_COST + ch * 2) != bkGas[i]) mm += 1;
+        if (bread(T.DAT_SUPPLY_REQ + ch) != bkSupply[i]) mm += 1;
+        if (bread(T.UNIT_AVAIL + ch) != bkAvail[i]) mm += 1;
+        if (wread(T.DAT_REQ_IDX + ch * 2) != bkReq[i]) mm += 1;
+    }
+
+    dwwrite(T.S_BUTTON + 0, bkSBtn0);
+    dwwrite(T.S_BUTTON + 4, bkSBtn4);
+    dwwrite(T.S_BUTTON + 8, bkSBtn8);
+    if (dwread(T.S_BUTTON + 0) != bkSBtn0) mm += 1;
+    if (dwread(T.S_BUTTON + 4) != bkSBtn4) mm += 1;
+    if (dwread(T.S_BUTTON + 8) != bkSBtn8) mm += 1;
+
+    for (var j = 0; j < 40; j += 1) {
+        dwwrite(T.ARR_HERO + j * 4, bkArrHero[j]);
+        if (dwread(T.ARR_HERO + j * 4) != bkArrHero[j]) mm += 1;
+    }
+    return mm;
+}
+
+function tickStress() {
+    stressTick += 1;
+    if (T.isAliveUnit(hero) == 0) return;
+
+    if (stressTick == 1) {
+        T.clearQueue(hero, T.SEC_ORD_NOTHING);
+
+        // 1: 잘못된 호출은 모두 거절
+        var rej = 0;
+        if (T.enableNoOpTrain(130) == 0) rej += 1;
+        if (T.enableNoOpTrain(228) == 0) rej += 1;
+        if (T.configureChannel(12, 50, 0, 0, 0) == 0) rej += 1;
+        if (T.configureChannel(0, 106, 0, 0, 0) == 0) rej += 1;
+        if (T.setSkillButton(T.ARR_HERO, 9, 4, 237, 50, 675) == 0) rej += 1;
+        if (T.setSkillButton(T.ARR_HERO, 3, 4, 237, 106, 675) == 0) rej += 1;
+        if (T.installCommandCard(228, T.ARR_HERO, 8) == 0) rej += 1;
+        if (T.popFrontChannel(0, T.SEC_ORD_NOTHING) == T.QUEUE_EMPTY) rej += 1;
+        if (rej == 8) stressMask = stressMask | 1;
+
+        // 2: 꽉 찬 5칸을 10번 넣고 빼기, 꺼낸 순서 확인
+        var ordBefore = bread(hero + 0x4D);
+        var cycFail = 0;
+        for (var cyc = 0; cyc < 10; cyc += 1) {
+            if ((cyc & 1) == 0) {
+                stressSeq[0] = 0;
+                stressSeq[1] = 50;
+                stressSeq[2] = 51;
+                stressSeq[3] = 52;
+                stressSeq[4] = 105;
+            } else {
+                stressSeq[0] = 105;
+                stressSeq[1] = 100;
+                stressSeq[2] = 52;
+                stressSeq[3] = 51;
+                stressSeq[4] = 0;
+            }
+            for (var k = 0; k < 5; k += 1) {
+                wwrite(hero + 0x98 + k * 2, stressSeq[k]);
+            }
+            bwrite(hero + 0xA4, 0);
+            bwrite(hero + 0xA6, T.SEC_ORD_TRAIN);
+            if (T.getQueueCount(hero) != 5) cycFail += 1;
+
+            for (var n = 0; n < 5; n += 1) {
+                var got = T.popFrontChannel(hero, T.SEC_ORD_NOTHING);
+                if (got == stressSeq[n]) stressPopCnt += 1;
+            }
+
+            var cycOk = 0;
+            if (T.getQueueCount(hero) == 0 && bread(hero + 0xA6) == T.SEC_ORD_NOTHING && dwread(hero + 0xEC) == 0) cycOk = 1;
+            if (cycOk == 0) cycFail += 1;
+        }
+        if (stressPopCnt == 50 && cycFail == 0 && bread(hero + 0x4D) == ordBefore) {
+            stressMask = stressMask | 2;
+        }
+
+        // 4 준비: 채널 하나를 넣고 엔진이 5틱 동안 건드리지 않는지 본다
+        wwrite(hero + 0x98, 105);
+        bwrite(hero + 0xA4, 0);
+        bwrite(hero + 0xA6, T.SEC_ORD_TRAIN);
+    }
+
+    if (stressTick == 6) {
+        // 4: 훈련 틱이 아무것도 만들지 않았는지 확인
+        var ok4 = 0;
+        if (wread(hero + 0x98) == 105 && bread(hero + 0xA6) == T.SEC_ORD_TRAIN && dwread(hero + 0xEC) == 0 && Command(P1, Exactly, 0, 105)) {
+            ok4 = 1;
+        }
+        T.clearQueue(hero, T.SEC_ORD_NOTHING);
+        if (ok4 == 1 && T.getQueueCount(hero) == 0 && bread(hero + 0xA6) == T.SEC_ORD_NOTHING) {
+            stressMask = stressMask | 4;
+        }
+
+        // 8: 바닐라 값을 그대로 되돌린 뒤 다시 건다
+        var mismatches = restoreVanilla();
+        T.refreshCommandCard();
+        armRouter();
+        var armed = 0;
+        if ((bread(T.DAT_GROUP_FLAGS + 0) & 0x01) != 0 && dwread(T.S_BUTTON + 0) == 8 && dwread(T.S_BUTTON + 4) == T.ARR_HERO) {
+            armed = 1;
+        }
+        if (mismatches == 0 && armed == 1) stressMask = stressMask | 8;
+
+        if (stressMask == 15) stressDone = 1;
+    }
+}
+
+// ---------------------------------------------------------------
+// 장면 진행
+// ---------------------------------------------------------------
+
+function runCombatScene() {
+    var startT = 2;
+    var spawnT = 56;
+    if (startupHold == 1) {
+        startT = 24;
+        spawnT = 76;
+    }
+    var hx = 0;
+    if (T.isAliveUnit(hero) == 1) hx = wread(hero + 0x28);
+
+    // 이동 단계
+    if (sceneTick == startT) moveHero(1160, 1000);
+    if (phase == 0 && sceneTick > startT) {
+        if (bread(hero + 0x4D) == 6) phase = 1;
+    }
+    if (phase <= 1 && ultra == 0 && sceneTick > startT && moveDir == 1 && hx >= 1110) {
+        moveHero(780, 1000);
+        moveDir = 0;
+    }
+
+    // 교전 단계
+    if (sceneTick == spawnT && ultra == 0) {
+        var ux = hx + 96;
+        if (ux > 1130) ux = 1130;
+        setLocBox($L("Location 2"), ux, 1000, 8);
+        var p = dwread(NEXT_UNIT);
+        CreateUnit(1, "Zerg Ultralisk", $L("Location 2"), P2);
+        ultra = p;
+        Order("Terran Marine", P1, $L("Anywhere"), Attack, $L("Location 2"));
+    }
+    if (T.isAliveUnit(ultra) == 1 && dwread(ultra + 0x08) < 300 * 256) {
+        dwwrite(ultra + 0x08, 400 * 256);
+    }
+    if (ultra != 0) {
+        var ord = bread(hero + 0x4D);
+        if (ord == 10 || ord == 14) phase = 2;
+    }
+}
+
+function runFifoScene() {
+    var hx = 0;
+    if (T.isAliveUnit(hero) == 1) hx = wread(hero + 0x28);
+
+    // 이동이 끊기지 않게 좌우 왕복
+    if (sceneTick == 1 && bread(hero + 0x4D) != 6) moveHero(1160, 1000);
+    if (moveDir == 1 && hx >= 1110) {
+        moveHero(780, 1000);
+        moveDir = 0;
+    } else if (moveDir == 0 && hx <= 810) {
+        moveHero(1160, 1000);
+        moveDir = 1;
+    }
+
+    if (gcd > 0 && liveComboCnt == 0 && bread(hero + 0x4D) == 6) phase = 1;
+    if (liveComboCnt > 0 && liveComboCnt < 5) phase = 2;
+    if (liveComboCnt >= 5 && T.getQueueCount(hero) == 0) phase = 3;
+}
+
+function checkInvariants() {
+    var qLen = T.getQueueCount(hero);
+    liveQLen = qLen;
+    if (sceneId == 2) {
+        if (qLen > fifoPeakMax) fifoPeakMax = qLen;
+        if (gcd > 0 && qLen > prevQLen && bread(hero + 0x4D) != 6) orderBreaks += 1;
+        if (liveComboCnt == 5 && qLen == 0 && bread(hero + 0xA6) == T.SEC_ORD_NOTHING) {
+            if (comboLog[0] == 50 && comboLog[1] == 51 && comboLog[2] == 52 && comboLog[3] == 100 && comboLog[4] == 105) {
+                fifoOrderExact = 1;
+            }
+        }
+    }
+    prevQLen = qLen;
+    if (T.isAliveUnit(hero) == 1 && dwread(hero + 0xEC) != 0) ecNZ += 1;
+    if (Command(P1, AtLeast, 1, 50) || Command(P1, AtLeast, 1, 51) || Command(P1, AtLeast, 1, 52) || Command(P1, AtLeast, 1, 100) || Command(P1, AtLeast, 1, 105)) {
+        spawned += 1;
+    }
+    if (dwread(RES_ORE_P1) != 0 || dwread(RES_GAS_P1) != 0) resSpent = 1;
+}
+
+function updateStage() {
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+    if (t == 2) T.refreshCommandCard();
+    sceneTick += 1;
+
+    if (T.isAliveUnit(hero) == 1 && dwread(hero + 0x08) < 35 * 256) {
+        dwwrite(hero + 0x08, 40 * 256);
+    }
+
+    if (sceneId == 1) {
+        runCombatScene();
+    } else {
+        runFifoScene();
+    }
+
+    if (gcd > 0 && poppedThisTick == 0) gcd -= 1;
+    poppedThisTick = 0;
+
+    checkInvariants();
+}
+
+// ---------------------------------------------------------------
+// 관측과 화면
+// ---------------------------------------------------------------
+
+function observe() {
+    t += 1;
+    var sceneState = sceneId * 10 + phase;
+    SetDeaths(P8, SetTo, t, 200);
+    SetDeaths(P8, SetTo, moveCastsTotal, 201);
+    SetDeaths(P8, SetTo, atkCastsTotal, 202);
+    SetDeaths(P8, SetTo, fifoPeakMax, 203);
+    SetDeaths(P8, SetTo, fifoComboMax, 204);
+    SetDeaths(P8, SetTo, fifoOrderExact, 205);
+    SetDeaths(P8, SetTo, sceneState, 206);
+    SetDeaths(P8, SetTo, hi100Total, 207);
+    SetDeaths(P8, SetTo, hi105Total, 208);
+    SetDeaths(P8, SetTo, orderBreaks, 209);
+    SetDeaths(P8, SetTo, spawned, 210);
+    SetDeaths(P8, SetTo, ecNZ, 211);
+    SetDeaths(P8, SetTo, resetCount, 212);
+    SetDeaths(P8, SetTo, stressMask, 213);
+    SetDeaths(P8, SetTo, stressPopCnt, 214);
+    SetDeaths(P8, SetTo, stressDone, 215);
+    SetDeaths(P8, SetTo, resSpent, 216);
+}
+
+function drawHud() {
+    observe();
+    if (keyFlashTimer > 0) keyFlashTimer -= 1;
+
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+
+        if (sceneId == 1 && phase <= 1) {
+            eprintf("\x03[106ch Skill Router]   \x07Move Casts:\x04{}   \x04Order Breaks:\x07{}   \x04Last Ch:\x07{}", liveMoveCasts, orderBreaks, lastCh);
+        } else if (sceneId == 1) {
+            eprintf("\x03[106ch Skill Router]   \x07Combat Casts:\x04{}   \x04Ch100/105:\x07{}/{}   \x04Breaks:\x07{}", liveAtkCasts, hi100Total, hi105Total, orderBreaks);
+        } else {
+            eprintf("\x03[5-Slot HW FIFO]   \x07Queue:\x04{}/5   \x04Cooldown:\x07{}   \x04Combo:\x07{}/5   \x04Breaks:\x07{}", liveQLen, gcd, liveComboCnt, orderBreaks);
+        }
+
+        // 눌린 키는 초록으로 강조하고, 평소에는 현재 장면 키를 밝힌다
+        var hl = sceneId;
+        if (keyFlashTimer > 0) hl = flashKey;
+        if (hl == 1) {
+            printAt(10, "\x07[J] Combat Cast   \x04[K] 5-Slot FIFO   \x04[L] Reset   \x03| Skills: \x04[G][B][V][N][H]");
+        } else if (hl == 2) {
+            printAt(10, "\x04[J] Combat Cast   \x07[K] 5-Slot FIFO   \x04[L] Reset   \x03| Skills: \x04[G][B][V][N][H]");
+        } else if (hl == 3) {
+            printAt(10, "\x04[J] Combat Cast   \x04[K] 5-Slot FIFO   \x07[L] Reset   \x03| Skills: \x04[G][B][V][N][H]");
+        } else {
+            printAt(10, "\x04[J] Combat Cast   \x04[K] 5-Slot FIFO   \x04[L] Reset   \x03| Skills: \x04[G][B][V][N][H]");
+        }
+
+        setcurpl(cp);
+    }
+}

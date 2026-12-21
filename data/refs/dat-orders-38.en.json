@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-38","table":"orders","index":38,"name":"Train (Normal)","does":"Has no handler. Does nothing as a main order. Used as the secondary order of buildings that train units","ends":"Does not end on its own","runs":"not processed"}

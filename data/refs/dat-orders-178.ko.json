@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-178","table":"orders","index":178,"name":"Hold Position&Heal (Medic)","does":"Medic이 그 자리에 서서 사거리 안 유닛만 치료함. 오더 타이머(CUnit+0x54)가 0이 될 때마다 새 대상을 찾음","ends":"스스로 끝나지 않음. 치료하는 동안 Return To Idle After Heal(179)를 대기열 앞에 넣음","runs":"프레임마다"}

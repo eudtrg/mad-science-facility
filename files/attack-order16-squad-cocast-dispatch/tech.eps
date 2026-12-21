@@ -1,0 +1,340 @@
+// 혼합 부대 공격-이동 명령표 코캐스트 공용 라이브러리
+// 모든 공개 함수는 잘못된 인자나 금지 조합을 받으면 0, 성공하면 1을 돌려준다.
+
+// 유닛 구조체 범위와 다음 빈 유닛 자리
+const CUNIT_BASE = 0x59CCA8;
+const CUNIT_END  = 0x6283E8;
+const NEXT_UNIT  = 0x628438;
+
+// 오더·유닛·기술 전역 표
+const ORDERS_USE_WEAPON = 0x664B00; // orders.dat[1]  (1B x 189)
+const ORDERS_QUEUEABLE  = 0x665700; // orders.dat[8]  (1B x 189)
+const ORDERS_OBSTRUCT   = 0x6654C0; // orders.dat[10] (1B x 189)
+const UNITS_SUBUNIT1    = 0x6607C0; // units.dat[1]   (2B x 228)
+const UNITS_ATTACK_MOVE = 0x663A50; // units.dat[16]  (1B x 228)
+const UNITS_FLAGS       = 0x664080; // units.dat[22]  (4B x 228)
+const TECH_ENERGY_COST  = 0x656380; // techdata.dat[3](2B x 44)
+
+// 플레이어 기술 연구 완료 표 (기본 24종 + 확장 20종)
+const TECH_SC_RES = 0x58CF44; // 12 x 24B
+const TECH_BW_RES = 0x58F140; // 12 x 20B
+
+// 명령 카드 표와 버튼 배열 슬롯
+const S_BUTTON        = 0x5187E8; // 250 x 12B
+const S_BUTTON_F4     = 0x519358; // s_button[0xF4] (혼합 선택 기본 카드)
+const ARR_F4_ORIG     = 0x515D68; // 원본 혼합 선택 5버튼 (100B)
+const ARR_PROBE_BUILD = 0x516D08; // 프로브 기본 건설 9버튼 (180B, 절대 수정 금지)
+const ARR_COCAST_SLOT = 0x518148; // 미사용 12버튼 슬롯 (240B, 팩토리 버튼 배열)
+const CUR_BTNSET      = 0x68C14C; // 현재 카드 번호 (0xFFFF 쓰기로 갱신 요청)
+
+// 허용 버튼 조건·동작 함수 (1.16.1 논리 주소)
+const REQ_ALWAYS        = 0x004282D0;
+const ACT_ATTACK_ORDER8 = 0x00424320;
+
+// 핵심 오더·유닛·기술 번호
+const ORDER_DIE            = 0x00;
+const ORDER_ATTACK1        = 0x08;
+const ORDER_ATTACK_MOVE    = 0x0E;
+const ORDER_NOTHING2       = 0x17;
+const ORDER_SIEGE_MODE     = 0x62;
+const ORDER_MOVE_UNLOAD    = 0x70;
+const ORDER_BURROW         = 0x74;
+const ORDER_DARK_SWARM     = 0x77;
+const ORDER_EMP            = 0x7A;
+const ORDER_RECALL         = 0x89;
+const ORDER_SCANNER_SWEEP  = 0x8B;
+const ORDER_PSI_STORM      = 0x8E;
+const ORDER_PLAGUE         = 0x90;
+const ORDER_ENSNARE        = 0x92;
+const ORDER_STASIS         = 0x93;
+const ORDER_DISRUPTION_WEB = 0xB5;
+const ORDER_MAELSTROM      = 0xBA;
+
+const UID_MARINE      = 0;
+const UID_GOLIATH     = 3;
+const UID_TANK        = 5;
+const UID_TANK_TURRET = 6;
+const UID_VESSEL      = 9;
+const UID_DROPSHIP    = 11;
+const UID_FIREBAT     = 32;
+const UID_MEDIC       = 34;
+const UID_ZERGLING    = 37;
+const UID_QUEEN       = 45;
+const UID_DEFILER     = 46;
+const UID_CORSAIR     = 60;
+const UID_DARK_ARCHON = 63;
+const UID_PROBE       = 64;
+const UID_TEMPLAR     = 67;
+const UID_ARBITER     = 71;
+
+const TECH_EMP       = 2;
+const TECH_SCAN      = 4;
+const TECH_SIEGE     = 5;
+const TECH_BURROW    = 11;
+const TECH_SWARM     = 14;
+const TECH_ENSNARE   = 17;
+const TECH_PSI_STORM = 19;
+const TECH_RECALL    = 21;
+const TECH_STASIS    = 22;
+const TECH_MAELSTROM = 31;
+
+const FLAG_BURROWABLE = 0x00100000;
+
+// 원본 백업 저장소
+const bkOrder16     = EUDArray(228);
+const bkOrder8Queue = EUDArray(189);
+const bkSlotCopy    = EUDArray(30); // ARR_COCAST_SLOT 앞 6버튼 (120B = 30 DWORD)
+
+var defaultsSaved = 0;
+var bkUseWeapon8  = 1;
+var bkObstruct8   = 1;
+var bkScanEnergy  = 50;
+var bkRecEnergy   = 150;
+var bkF4Count     = 5;
+var bkF4Ptr       = ARR_F4_ORIG;
+var bkF4Conn      = 0xFFFF;
+var probeMenuHash = 0;
+var cocastActive  = 0;
+
+// 살아 있는 유닛 구조체인지 판정한다
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// 프로브 기본 건설 메뉴(0x516D08, 180B) 무결성 체크섬 계산
+function computeProbeMenuHash() {
+    var h = 0;
+    for (var i = 0; i < 45; i++) {
+        var v = dwread(ARR_PROBE_BUILD + i * 4);
+        h = (h ^ v) + (i * 131 + 17);
+    }
+    return h;
+}
+
+// 프로브 기본 건설 메뉴가 시작 시점과 완전히 같은지 확인한다
+function isProbeMenuIntact() {
+    if (defaultsSaved == 0) return 0;
+    return (computeProbeMenuHash() == probeMenuHash) ? 1 : 0;
+}
+
+// 명령 카드 재갱신을 요청한다 (쓰기 전용, 로컬 읽기 없음)
+function refreshCommandCard() {
+    SetMemoryX(CUR_BTNSET, SetTo, 0xFFFF, 0xFFFF);
+    return 1;
+}
+
+// 광역마법 8종 오더인지 판별한다
+function isCastSpellAoeOrder(orderId) {
+    if (orderId == ORDER_DARK_SWARM || orderId == ORDER_EMP) return 1;
+    if (orderId == ORDER_PSI_STORM || orderId == ORDER_PLAGUE) return 1;
+    if (orderId == ORDER_ENSNARE || orderId == ORDER_STASIS) return 1;
+    if (orderId == ORDER_DISRUPTION_WEB || orderId == ORDER_MAELSTROM) return 1;
+    return 0;
+}
+
+// CastSpell 동작과 완료 신호를 가진 안전 캐스터인지 판별한다
+function isSafeAoeCaster(uid) {
+    if (uid == UID_VESSEL || uid == UID_QUEEN || uid == UID_DEFILER) return 1;
+    if (uid == UID_CORSAIR || uid == UID_DARK_ARCHON || uid == UID_TEMPLAR || uid == UID_ARBITER) return 1;
+    // 영웅 캐스터(태사다르 79, 알다리스 87, 다크 아콘/퀸/디파일러 영웅 등)
+    if (uid == 79 || uid == 87 || uid == 49 || uid == 52 || uid == 86 || uid == 98) return 1;
+    return 0;
+}
+
+// 시작 시 원본 전역 표와 버튼 슬롯을 1회 백업한다
+function initCocastDefaults() {
+    if (defaultsSaved == 1) return 1;
+    bkUseWeapon8 = bread(ORDERS_USE_WEAPON + ORDER_ATTACK1);
+    bkObstruct8  = bread(ORDERS_OBSTRUCT + ORDER_ATTACK1);
+    bkScanEnergy = wread(TECH_ENERGY_COST + TECH_SCAN * 2);
+    bkRecEnergy  = wread(TECH_ENERGY_COST + TECH_RECALL * 2);
+    bkF4Count    = dwread(S_BUTTON_F4 + 0);
+    bkF4Ptr      = dwread(S_BUTTON_F4 + 4);
+    bkF4Conn     = dwread(S_BUTTON_F4 + 8);
+    for (var i = 0; i < 228; i++) {
+        bkOrder16[i] = bread(UNITS_ATTACK_MOVE + i);
+    }
+    for (var q = 0; q < 189; q++) {
+        bkOrder8Queue[q] = bread(ORDERS_QUEUEABLE + q);
+    }
+    for (var j = 0; j < 30; j++) {
+        bkSlotCopy[j] = dwread(ARR_COCAST_SLOT + j * 4);
+    }
+    probeMenuHash = computeProbeMenuHash();
+    defaultsSaved = 1;
+    return 1;
+}
+
+// 버튼 1칸(20B)을 미사용 버튼 배열 슬롯에 기록한다
+function writeButtonEntry(base, idx, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, disStr) {
+    if (base == 0 || base == ARR_PROBE_BUILD) return 0;
+    if (idx >= 12) return 0;
+    if (pos < 1 || pos > 9) return 0;
+    const p = base + idx * 20;
+    dwwrite(p + 0,  pos + icon * 65536);
+    dwwrite(p + 4,  reqFn);
+    dwwrite(p + 8,  actFn);
+    dwwrite(p + 12, reqVar + actVar * 65536);
+    dwwrite(p + 16, enaStr + disStr * 65536);
+    return 1;
+}
+
+// 혼합 부대 코캐스트 파이프라인 설치 (원본 5버튼 복사 + 7번 코캐스트 버튼 추가)
+function installCocastDispatch() {
+    if (defaultsSaved == 0) initCocastDefaults();
+
+    // 오더 8의 무기 표적 검사와 보행 타일 스냅을 해제한다
+    bwrite(ORDERS_USE_WEAPON + ORDER_ATTACK1, 0);
+    bwrite(ORDERS_OBSTRUCT + ORDER_ATTACK1, 0);
+
+    // 원본 s_button[0xF4] 5버튼(100B)을 미사용 12버튼 슬롯(0x518148)에 그대로 복사한다
+    for (var i = 0; i < 25; i++) {
+        var w = dwread(ARR_F4_ORIG + i * 4);
+        dwwrite(ARR_COCAST_SLOT + i * 4, w);
+    }
+    // 6번째 버튼(pos=7, 스캐너 십자 아이콘 250, 단축키 T 문자열 400): 오더 8 대상 지정 커서 진입
+    writeButtonEntry(ARR_COCAST_SLOT, 5, 7, 250, REQ_ALWAYS, ACT_ATTACK_ORDER8, 0, 0, 400, 0);
+
+    // 혼합 선택 카드 s_button[0xF4]를 새 6버튼 배열에 연결한다
+    dwwrite(S_BUTTON_F4 + 0, 6);
+    dwwrite(S_BUTTON_F4 + 4, ARR_COCAST_SLOT);
+    dwwrite(S_BUTTON_F4 + 8, 0xFFFF);
+
+    cocastActive = 1;
+    refreshCommandCard();
+    return 1;
+}
+
+// 병종별 코캐스트 오더 배정 (메딕 가로채기·비캐스터 소프트락·버로우·포탑 서브유닛 가드 포함)
+function setCocastOrder(uid, orderId) {
+    if (uid >= 228 || orderId >= 189) return 0;
+    // 메딕(34)은 엔진이 힐-무브(0xB1)로 강제 가로채므로 배정 거부
+    if (uid == UID_MEDIC) return 0;
+    // 광역마법 8종은 CastSpell 완료 신호가 있는 캐스터만 허용
+    if (isCastSpellAoeOrder(orderId) == 1 && isSafeAoeCaster(uid) == 0) return 0;
+    // 버로우(0x74)는 잠복 가능 플래그를 가진 저그 유닛만 허용
+    if (orderId == ORDER_BURROW) {
+        if ((dwread(UNITS_FLAGS + uid * 4) & FLAG_BURROWABLE) == 0) return 0;
+    }
+
+    bwrite(UNITS_ATTACK_MOVE + uid, orderId);
+
+    // 광역마법·스캔·리콜·사망 오더는 원판 orders.dat[8]=0이라 Shift 예약 시 덮어쓰기가 일어나므로 1로 승격한다
+    if (
+        orderId == ORDER_DIE ||
+        orderId == ORDER_SCANNER_SWEEP ||
+        orderId == ORDER_RECALL ||
+        isCastSpellAoeOrder(orderId) == 1
+    ) {
+        bwrite(ORDERS_QUEUEABLE + orderId, 1);
+    }
+
+    // 포탑 서브유닛(탱크 5->6, 골리앗 3->4 등)이 있으면 서브유닛 오더를 0x17(스킵)로 함께 잠근다
+    var subUid = wread(UNITS_SUBUNIT1 + uid * 2);
+    if (subUid < 228) {
+        bwrite(UNITS_ATTACK_MOVE + subUid, ORDER_NOTHING2);
+    }
+    return 1;
+}
+
+// 모든 병종의 units.dat[16]을 0x17(미참여 스킵)으로 초기화한다
+function clearAllCocastOrders() {
+    for (var i = 0; i < 228; i++) {
+        bwrite(UNITS_ATTACK_MOVE + i, ORDER_NOTHING2);
+    }
+    return 1;
+}
+
+// 비캐스터 스캔/리콜용 기술 에너지 비용 0 설정 및 원복
+function setTechZeroEnergy(techId) {
+    if (techId >= 44) return 0;
+    wwrite(TECH_ENERGY_COST + techId * 2, 0);
+    return 1;
+}
+
+function restoreTechEnergy(techId) {
+    if (techId == TECH_SCAN) {
+        wwrite(TECH_ENERGY_COST + TECH_SCAN * 2, bkScanEnergy);
+        return 1;
+    }
+    if (techId == TECH_RECALL) {
+        wwrite(TECH_ENERGY_COST + TECH_RECALL * 2, bkRecEnergy);
+        return 1;
+    }
+    return 0;
+}
+
+// 오더 8의 보행 타일 강제 스냅 플래그(orders.dat[10][8]) 토글
+function setObstructable(val) {
+    if (val > 1) return 0;
+    bwrite(ORDERS_OBSTRUCT + ORDER_ATTACK1, val);
+    return 1;
+}
+
+// 전역 DAT·기술 비용·혼합 카드·미사용 버튼 슬롯을 원본으로 완전 복원한다
+function restoreCocastDefaults() {
+    if (defaultsSaved == 0) return 0;
+    bwrite(ORDERS_USE_WEAPON + ORDER_ATTACK1, bkUseWeapon8);
+    bwrite(ORDERS_OBSTRUCT + ORDER_ATTACK1, bkObstruct8);
+    wwrite(TECH_ENERGY_COST + TECH_SCAN * 2, bkScanEnergy);
+    wwrite(TECH_ENERGY_COST + TECH_RECALL * 2, bkRecEnergy);
+    for (var i = 0; i < 228; i++) {
+        bwrite(UNITS_ATTACK_MOVE + i, bkOrder16[i]);
+    }
+    for (var q = 0; q < 189; q++) {
+        bwrite(ORDERS_QUEUEABLE + q, bkOrder8Queue[q]);
+    }
+    dwwrite(S_BUTTON_F4 + 0, bkF4Count);
+    dwwrite(S_BUTTON_F4 + 4, bkF4Ptr);
+    dwwrite(S_BUTTON_F4 + 8, bkF4Conn);
+    for (var j = 0; j < 30; j++) {
+        dwwrite(ARR_COCAST_SLOT + j * 4, bkSlotCopy[j]);
+    }
+    cocastActive = 0;
+    refreshCommandCard();
+    return 1;
+}
+
+// 모든 전역 수정 항목이 시작 시 원본과 100% 일치하는지 검증한다
+function isAllDefaultsRestored() {
+    if (defaultsSaved == 0) return 0;
+    if (bread(ORDERS_USE_WEAPON + ORDER_ATTACK1) != bkUseWeapon8) return 0;
+    if (bread(ORDERS_OBSTRUCT + ORDER_ATTACK1) != bkObstruct8) return 0;
+    if (wread(TECH_ENERGY_COST + TECH_SCAN * 2) != bkScanEnergy) return 0;
+    if (wread(TECH_ENERGY_COST + TECH_RECALL * 2) != bkRecEnergy) return 0;
+    if (dwread(S_BUTTON_F4 + 0) != bkF4Count) return 0;
+    if (dwread(S_BUTTON_F4 + 4) != bkF4Ptr) return 0;
+    if (dwread(S_BUTTON_F4 + 8) != bkF4Conn) return 0;
+    for (var i = 0; i < 228; i++) {
+        if (bread(UNITS_ATTACK_MOVE + i) != bkOrder16[i]) return 0;
+    }
+    for (var q = 0; q < 189; q++) {
+        if (bread(ORDERS_QUEUEABLE + q) != bkOrder8Queue[q]) return 0;
+    }
+    for (var j = 0; j < 30; j++) {
+        if (dwread(ARR_COCAST_SLOT + j * 4) != bkSlotCopy[j]) return 0;
+    }
+    if (isProbeMenuIntact() == 0) return 0;
+    return 1;
+}
+
+// 지정 기술이 미연구(0) 상태인지 확인한다 (SC 0..23, BW 24..43)
+function isTechUnresearched(player, techId) {
+    if (player >= 12 || techId >= 44) return 0;
+    if (techId < 24) {
+        return (bread(TECH_SC_RES + player * 24 + techId) == 0) ? 1 : 0;
+    }
+    return (bread(TECH_BW_RES + player * 20 + (techId - 24)) == 0) ? 1 : 0;
+}
+
+// 탱크(5)에 시즈(0x62)가 배정되었을 때 포탑(6)이 0x17로 잠겨 있는지 확인한다
+function isTurretGuardOk() {
+    if (bread(UNITS_ATTACK_MOVE + UID_TANK) == ORDER_SIEGE_MODE) {
+        if (bread(UNITS_ATTACK_MOVE + UID_TANK_TURRET) != ORDER_NOTHING2) return 0;
+    }
+    return 1;
+}

@@ -1,0 +1,358 @@
+// weapon34-fog-stealth-sniper: 2창(P1 저격수 | P2 방어자) 무대, 대조 설정, HUD, P8 관측 모듈
+import tech as T;
+
+const NEXT_UNIT      = 0x628438;
+const SHARED_VIS     = 0x57F1EC;
+const FOG_COUNTER    = 0x51CE98;
+
+const UNITS_SHIELD   = 0x660E00; // units.dat[7]  최대 실드 (2B x 228)
+const UNITS_MAX_HP   = 0x662350; // units.dat[8]  최대 체력 (4B x 228, x256)
+const UNITS_SIGHT    = 0x663238; // units.dat[24] 시야 반경 (1B x 228, 타일 단위)
+const UNITS_ARMOR    = 0x65FEC8; // units.dat[27] 기본 방어력 (1B x 228)
+
+const UID_GHOST      = 1;        // 좌측 대조 저격수 (일반 W2)
+const UID_PROBE      = 64;       // P2 정찰 프로브 (비탐지)
+const UID_STUKOV     = 100;      // 우측 실험 저격수 (무기 34, 비은폐)
+const UID_PYLON      = 156;      // P2 포톤 캐논 전력용 파일런
+const UID_CANNON     = 162;      // P2 포톤 캐논
+
+const WEAPON_C10     = 2;        // 좌측 고스트 기본 무기 (W34와 동일 수치로 통일)
+const WEAPON_CANNON  = 80;       // 포톤 캐논 지상 무기
+
+const SNIPER_HP      = 100;
+const CANNON_HP      = 150;
+const CANNON_SHIELD  = 100;
+const CANNON_TOTAL   = 250;
+
+// 좌측 레인(x=864) vs 우측 레인(x=1184): 320px 이격, 사거리 240px (> 192px 시야, < 288px 저격, < 320px 캐논)
+const CAM_X          = 1024;
+const CAM_Y          = 988;
+const LEFT_X         = 864;
+const RIGHT_X        = 1184;
+const BACKUP_X       = 1248;
+const SNIPER_Y       = 848;
+const CANNON_Y       = 1088;
+const PROBE_X        = 1136;
+const PROBE_START_Y  = 1104;
+const PROBE_SCOUT_Y  = 912;
+
+var t = 0;
+
+var leftSniper       = 0;
+var rightSniper      = 0;
+var leftCannon       = 0;
+var rightCannon      = 0;
+var backupCannon     = 0;
+var leftPylon        = 0;
+var rightPylon       = 0;
+var scoutProbe       = 0;
+
+// P8 200..208 날것 관측값
+var leftHpLost       = 0;
+var rightHpLostPre   = 0;
+var rightCannonDmg   = 0;
+var leftVisP2        = 0;
+var rightVisP2Pre    = 0;
+var rightHpAt220     = SNIPER_HP;
+var rightHpLostPost  = 0;
+var guardOk          = 0;
+var rightCloakMask   = 0;
+
+var liveLeftHp       = SNIPER_HP;
+var liveRightHp      = SNIPER_HP;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function getHpWhole(u) {
+    if (isAlive(u) == 0) return 0;
+    return dwread(u + 0x08) / 256;
+}
+
+function isTargetedBy(cannon, sniper) {
+    if (isAlive(cannon) == 0 || isAlive(sniper) == 0) return 0;
+    if (dwread(cannon + 0x5C) == sniper) return 1;
+    return 0;
+}
+
+function holdUnit(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 23);
+}
+
+function makeInvincible(u) {
+    if (isAlive(u) == 0) return;
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x04000000);
+}
+
+function attackTarget(sh, tgt) {
+    if (isAlive(sh) == 0 || isAlive(tgt) == 0) return;
+    wwrite(sh + 0x58, wread(tgt + 0x28));
+    wwrite(sh + 0x5A, wread(tgt + 0x2A));
+    dwwrite(sh + 0x5C, tgt);
+    bwrite(sh + 0x4E, 0);
+    bwrite(sh + 0x54, 0);
+    bwrite(sh + 0x55, 0);
+    bwrite(sh + 0x56, 0);
+    bwrite(sh + 0x85, 0);
+    bwrite(sh + 0x4D, 10);
+}
+
+function centerBothCameras() {
+    boxLoc($L("Location 1"), CAM_X, CAM_Y, 16);
+    const cp = getcurpl();
+    setcurpl(P1); CenterView($L("Location 1"));
+    setcurpl(P2); CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function orderProbeNorth() {
+    if (isAlive(scoutProbe) == 0) return;
+    if (bread(scoutProbe + 0x4D) == 23) {
+        bwrite(scoutProbe + 0x4E, 0);
+        bwrite(scoutProbe + 0x4D, 2);
+    }
+    boxLoc($L("Location 1"), wread(scoutProbe + 0x28), wread(scoutProbe + 0x2A), 24);
+    boxLoc($L("Location 2"), PROBE_X, PROBE_SCOUT_Y, 12);
+    Order(UID_PROBE, P2, $L("Location 1"), Move, $L("Location 2"));
+}
+
+// --- main.eps 호출 무대 제어 ---
+
+function initStage() {
+    RemoveUnit("(any unit)", AllPlayers);
+    RemoveUnit("(any unit)", P12);
+
+    const cp0 = getcurpl();
+    setcurpl(P1); SetAllianceStatus(P2, Enemy);
+    setcurpl(P2); SetAllianceStatus(P1, Enemy);
+    setcurpl(cp0);
+
+    // P1/P2 공유 시야 완전 해제
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(FOG_COUNTER, 1);
+
+    // 크래시 방지 가드 검증: 잘못된 unitId 차단 및 cooldown=0 -> 1 클램프 확인
+    const badUid = T.enableStealthSniper(228, 25, 288, 18);
+    const zeroOk = T.enableStealthSniper(UID_STUKOV, 25, 288, 0);
+    const clampedCd = bread(T.WEAPONS_COOLDOWN + T.WEAPON_STEALTH);
+    if (badUid == 0 && zeroOk == 1 && clampedCd >= 1) {
+        guardOk = 1;
+    }
+    T.restoreWeapon34();
+
+    // 좌측 고스트(1)와 우측 스투코프(100) 스탯 100% 통일 (HP=100, 방어=0, 탐색=10)
+    dwwrite(UNITS_MAX_HP + UID_GHOST * 4,  SNIPER_HP * 256);
+    dwwrite(UNITS_MAX_HP + UID_STUKOV * 4, SNIPER_HP * 256);
+    bwrite(UNITS_ARMOR + UID_GHOST,  0);
+    bwrite(UNITS_ARMOR + UID_STUKOV, 0);
+    bwrite(T.UNITS_SEEK_RNG + UID_GHOST, 10);
+
+    // 좌측 대조 무기 W2를 우측 W34와 완전 동일 수치(사거리 288, 일반피해 25, 쿨다운 18)로 통일
+    dwwrite(T.WEAPONS_MAX_RNG + WEAPON_C10 * 4, 288);
+    bwrite(T.WEAPONS_DMG_TYPE + WEAPON_C10,     3);
+    wwrite(T.WEAPONS_DAMAGE   + WEAPON_C10 * 2, 25);
+    bwrite(T.WEAPONS_COOLDOWN + WEAPON_C10,     18);
+
+    // P2 포톤 캐논(162): 시야 6타일(192px) < 교전거리 240px < 사거리 10타일(320px)
+    dwwrite(UNITS_MAX_HP + UID_CANNON * 4, CANNON_HP * 256);
+    wwrite(UNITS_SHIELD  + UID_CANNON * 2, CANNON_SHIELD);
+    bwrite(UNITS_SIGHT   + UID_CANNON,     6);
+    bwrite(T.UNITS_SEEK_RNG + UID_CANNON,  10);
+    dwwrite(T.WEAPONS_MAX_RNG + WEAPON_CANNON * 4, 320);
+    wwrite(T.WEAPONS_DAMAGE   + WEAPON_CANNON * 2, 20);
+    bwrite(T.WEAPONS_COOLDOWN + WEAPON_CANNON,     12);
+
+    // P2 파일런(4타일)과 정찰 프로브(6타일) 시야 제한 -> 시작 시 저격수 위치 암흑 유지
+    bwrite(UNITS_SIGHT + UID_PYLON, 4);
+    bwrite(UNITS_SIGHT + UID_PROBE, 6);
+
+    // P1 전용 전장 시야 확보 (P2에는 Map Revealer 미배치)
+    boxLoc($L("Location 1"), LEFT_X,  CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    boxLoc($L("Location 1"), RIGHT_X, CAM_Y, 16); CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+
+    centerBothCameras();
+}
+
+function nextTick() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    t += 1;
+    return t;
+}
+
+function spawnArena() {
+    dwwrite(SHARED_VIS + 0, 1);
+    dwwrite(SHARED_VIS + 4, 2);
+    dwwrite(FOG_COUNTER, 1);
+
+    // P2 파일런 2기 먼저 생성 (캐논 전력 공급, 무적 처리로 저격수 오표적 방지)
+    leftPylon  = spawnPtr(UID_PYLON, P2, 768,  CANNON_Y);
+    rightPylon = spawnPtr(UID_PYLON, P2, 1088, CANNON_Y);
+    makeInvincible(leftPylon);
+    makeInvincible(rightPylon);
+
+    // P2 포톤 캐논 3기 (좌측, 우측, 우측 예비)
+    leftCannon   = spawnPtr(UID_CANNON, P2, LEFT_X,   CANNON_Y);
+    rightCannon  = spawnPtr(UID_CANNON, P2, RIGHT_X,  CANNON_Y);
+    backupCannon = spawnPtr(UID_CANNON, P2, BACKUP_X, CANNON_Y);
+
+    // P2 정찰 프로브 (무적 대기 -> t=220 북상 정찰)
+    scoutProbe = spawnPtr(UID_PROBE, P2, PROBE_X, PROBE_START_Y);
+    makeInvincible(scoutProbe);
+    holdUnit(scoutProbe);
+
+    // P1 좌측(일반 W2) vs 우측(무기 34, 비은폐) 저격수
+    leftSniper  = spawnPtr(UID_GHOST,  P1, LEFT_X,  SNIPER_Y);
+    rightSniper = spawnPtr(UID_STUKOV, P1, RIGHT_X, SNIPER_Y);
+    holdUnit(leftSniper);
+    holdUnit(rightSniper);
+
+    centerBothCameras();
+}
+
+function openFire() {
+    attackTarget(leftSniper,  leftCannon);
+    attackTarget(rightSniper, rightCannon);
+}
+
+function sendScout() {
+    rightHpAt220 = getHpWhole(rightSniper);
+    orderProbeNorth();
+}
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+
+    // t=25 보조 공격 확인
+    if (t == 25) {
+        if (isAlive(leftSniper) == 1 && isAlive(leftCannon) == 1 && bread(leftSniper + 0x4D) != 10) {
+            attackTarget(leftSniper, leftCannon);
+        }
+        if (isAlive(rightSniper) == 1 && isAlive(rightCannon) == 1 && bread(rightSniper + 0x4D) != 10) {
+            attackTarget(rightSniper, rightCannon);
+        }
+    }
+
+    // t>220 정찰 프로브 북상 유지 및 도착 시 고정
+    if (t > 220 && isAlive(scoutProbe) == 1) {
+        const py = wread(scoutProbe + 0x2A);
+        if (py <= PROBE_SCOUT_Y + 16) {
+            holdUnit(scoutProbe);
+        } else if (t == 222 && bread(scoutProbe + 0x4D) != 6) {
+            orderProbeNorth();
+        }
+    }
+
+    // 좌측 저격수 피해 추적
+    liveLeftHp = getHpWhole(leftSniper);
+    if (t >= 2) {
+        if (isAlive(leftSniper) == 0) {
+            leftHpLost = SNIPER_HP;
+        } else if (SNIPER_HP > liveLeftHp) {
+            const dL = SNIPER_HP - liveLeftHp;
+            if (dL > leftHpLost) leftHpLost = dL;
+        }
+    }
+
+    // 우측 저격수 피해 및 비은폐 비트(0x300) 추적
+    liveRightHp = getHpWhole(rightSniper);
+    if (t >= 2 && isAlive(rightSniper) == 1) {
+        const cl = dwread(rightSniper + 0xDC) & 0x300;
+        if (cl != 0) rightCloakMask = cl;
+    }
+    if (t >= 2 && t < 220) {
+        if (isAlive(rightSniper) == 0) {
+            rightHpLostPre = SNIPER_HP;
+        } else if (SNIPER_HP > liveRightHp) {
+            const dPre = SNIPER_HP - liveRightHp;
+            if (dPre > rightHpLostPre) rightHpLostPre = dPre;
+        }
+    }
+    if (t > 220) {
+        if (isAlive(rightSniper) == 0) {
+            rightHpLostPost = rightHpAt220;
+        } else if (rightHpAt220 > liveRightHp) {
+            const dPost = rightHpAt220 - liveRightHp;
+            if (dPost > rightHpLostPost) rightHpLostPost = dPost;
+        }
+    }
+
+    // 우측 포톤 캐논 누적 피해(HP + Shield) 추적
+    if (t >= 2) {
+        if (isAlive(rightCannon) == 0) {
+            rightCannonDmg = CANNON_TOTAL;
+        } else {
+            const curTot = (dwread(rightCannon + 0x08) / 256) + (dwread(rightCannon + 0x60) / 256);
+            if (CANNON_TOTAL > curTot) {
+                const cdmg = CANNON_TOTAL - curTot;
+                if (cdmg > rightCannonDmg) rightCannonDmg = cdmg;
+            }
+        }
+    }
+
+    // P2 포톤 캐논 실제 표적 획득(CUnit+0x5C) 관측 (초기 안개 정착 이후 t>=10)
+    if (t >= 10) {
+        if (isTargetedBy(leftCannon, leftSniper) == 1) {
+            leftVisP2 = 1;
+        }
+        if (t < 220 && (isTargetedBy(rightCannon, rightSniper) == 1 || isTargetedBy(backupCannon, rightSniper) == 1)) {
+            rightVisP2Pre = 1;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, t,               200);
+    SetDeaths(P8, SetTo, leftHpLost,      201);
+    SetDeaths(P8, SetTo, rightHpLostPre,  202);
+    SetDeaths(P8, SetTo, rightCannonDmg,  203);
+    SetDeaths(P8, SetTo, leftVisP2,       204);
+    SetDeaths(P8, SetTo, rightVisP2Pre,   205);
+    SetDeaths(P8, SetTo, rightHpLostPost, 206);
+    SetDeaths(P8, SetTo, guardOk,         207);
+    SetDeaths(P8, SetTo, rightCloakMask,  208);
+}
+
+function drawHud() {
+    if (Deaths(P8, Exactly, 0, 219)) {
+        const cp = getcurpl();
+        if (t < 24) {
+            setcurpl(P1);
+            eprintf("\x03[P1 Sniper View] \x04Left: Normal W2  |  Right: \x07Stealth W34 (Uncloaked)");
+            setcurpl(P2);
+            eprintf("\x03[P2 Defender View] \x04Left: Normal W2  |  Right: \x07Stealth W34 (Fog Hidden)");
+        } else if (t < 220) {
+            setcurpl(P1);
+            eprintf("\x03[P1 Sniper View] \x04Left W2 HP:{}  |  \x07Right W34 HP:{}  \x04Target Dmg:{}", liveLeftHp, liveRightHp, rightCannonDmg);
+            setcurpl(P2);
+            if (leftVisP2 == 1) {
+                eprintf("\x03[P2 Defender View] \x04Left W2: \x06Revealed  \x04|  Right W34: \x07Hidden in Fog  \x04Dmg:{}", rightCannonDmg);
+            } else {
+                eprintf("\x03[P2 Defender View] \x04Left W2: Dark  |  Right W34: \x07Hidden in Fog  \x04Dmg:{}", rightCannonDmg);
+            }
+        } else {
+            setcurpl(P1);
+            eprintf("\x03[P1 Sniper View] \x04Probe Scouted  |  \x07Right W34 Uncloaked HP:{}  \x04(No Detector)", liveRightHp);
+            setcurpl(P2);
+            eprintf("\x03[P2 Defender View] \x04Probe Scouted  |  \x07Right W34 Spotted HP:{}  \x04(No Detector)", liveRightHp);
+        }
+        setcurpl(cp);
+    }
+    observe();
+}

@@ -1,0 +1,248 @@
+// orders15-noncaster-revealer-native-spellcaster:
+// 전용 주문 오더(180/181/185)의 orders.dat[15]를 비마법 유닛 패밀리별
+// castspell + sigorder 2 완전 수명주기 슬롯(32/150/177)으로 연결하고
+// weapons.dat[18] = 128로 무회전 맵 리빌러의 360도 전방위 시전을 여는 순수 기법 모듈
+
+const DAT_ORD_ANIM  = 0x664D40; // orders.dat[15] iscript 애니메이션 번호 (1B x 189)
+const DAT_ORD_TECH  = 0x664E00; // orders.dat[14] 기술 및 에너지 번호 (1B x 189)
+const DAT_ORD_WPN   = 0x665880; // orders.dat[13] 시전 무기 번호 (1B x 189)
+const DAT_WPN_ANGLE = 0x656990; // weapons.dat[18] 허용 시전 각도 (1B x 130)
+const DAT_WPN_RANGE = 0x657470; // weapons.dat[5] 최대 사거리 (4B x 130)
+
+const ORD_COUNT = 189;
+const WPN_COUNT = 130;
+const TECH_NONE = 44; // 0-테크, 0-에너지 (무기 표적 미검사 오더에서 조건·에너지 검사 모두 통과)
+
+// 1 오더 슬롯 = 1 iscript 패밀리 격리 (원판 orders.dat[1] == 0 전용 슬롯)
+const ORD_REVEALER_SPELL = 180; // Restoration 슬롯 -> 맵 리빌러 전용
+const ORD_VULTURE_SPELL  = 181; // Disruption Web 슬롯 -> 벌처·인페스티드 테란 전용
+const ORD_DRAGOON_SPELL  = 185; // Optical Flare 슬롯 -> 드라군 전용
+
+// 패밀리별 castspell + gotorepeatattk + sigorder 2 완전 수명주기 애니메이션 슬롯
+const ANIM_REVEALER_CAST = 32;  // 맵 리빌러 (wait 1 -> castspell -> sigorder 2)
+const ANIM_VULTURE_CAST  = 150; // 벌처 (imgol 539 -> wait 3 -> castspell -> sigorder 2)
+const ANIM_DRAGOON_CAST  = 177; // 드라군 (0틱 즉발 castspell -> sigorder 2 -> playfram 221)
+
+// 주요 원판 주문 무기 번호
+const WPN_YAMATO    = 30; // 야마토 건 (260 DMG, 최대 320px, 유닛 표적)
+const WPN_LOCKDOWN  = 32; // 락다운 (기계 동결, 최대 256px, 유닛 표적)
+const WPN_EMP       = 33; // EMP 쇼크웨이브 (실드·에너지 소멸, 최대 256px, 지점 표적)
+const WPN_STASIS    = 83; // 스테이시스 필드 (광역 정지, 최대 288px, 지점 표적)
+const WPN_PSI_STORM = 84; // 사이오닉 스톰 (광역 지속 피해, 최대 288px, 지점 표적)
+
+const ANGLE_VANILLA  = 16;  // 원판 ±22.5도 (무회전 유닛은 87.5% 각도 교착)
+const ANGLE_FULL_360 = 128; // ±180도 (무회전 360도 전방위 시전 해방)
+
+// 패밀리 화이트리스트 유닛 ID
+const UID_VULTURE        = 2;
+const UID_RAYNOR_VULTURE = 19;
+const UID_INF_TERRAN     = 50;
+const UID_DRAGOON        = 66;
+const UID_FENIX_DRAGOON  = 78;
+const UID_REVEALER       = 101;
+
+// 전역 DAT 14바이트 원본 백업
+var origSaved   = 0;
+var origAnim180 = 7;
+var origTech180 = 24;
+var origWpn180  = 102;
+var origAnim181 = 7;
+var origTech181 = 25;
+var origWpn181  = 101;
+var origAnim185 = 7;
+var origTech185 = 30;
+var origWpn185  = 107;
+var origAng30   = 16;
+var origAng32   = 16;
+var origAng33   = 16;
+var origAng83   = 16;
+var origAng84   = 16;
+
+// CUnit 포인터 생존 4중 가드 (NULL, 사망 오더, 체력 0, 스프라이트 해제 차단)
+function isAliveUnit(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+// 사거리 가드: 맵 리빌러(이동 속도 0)가 사거리 밖 표적으로 이동 목표를 오염시켜 멈추는 현상 방지
+function isWithinSpellRange(u, tx, ty, wpn) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (wpn >= WPN_COUNT) return 0;
+    var maxR = dwread(DAT_WPN_RANGE + wpn * 4);
+    if (maxR <= 8) return 0;
+    var safeR = maxR - 8;
+    var dx = absDiff(wread(u + 0x28), tx);
+    var dy = absDiff(wread(u + 0x2A), ty);
+    if (dx > safeR || dy > safeR) return 0;
+    if (dx * dx + dy * dy > safeR * safeR) return 0;
+    return 1;
+}
+
+// 생존 적 표적 검증 (비아군 소유 및 생존 확인)
+function isEnemyTarget(u, target, friendlyMask) {
+    if (isAliveUnit(u) == 0) return 0;
+    if (isAliveUnit(target) == 0) return 0;
+    if (u == target) return 0;
+    var owner = bread(target + 0x4C);
+    if (owner >= 12) return 0;
+    var bit = 1 << owner;
+    if ((friendlyMask & bit) != 0) return 0;
+    return 1;
+}
+
+// 패밀리 화이트리스트 가드 (다른 유닛 ID 투입 원천 차단)
+function canCastRevealerSpell(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    return (wread(u + 0x64) == UID_REVEALER) ? 1 : 0;
+}
+
+function canCastVultureSpell(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid == UID_VULTURE || uid == UID_RAYNOR_VULTURE || uid == UID_INF_TERRAN) return 1;
+    return 0;
+}
+
+function canCastDragoonSpell(u) {
+    if (isAliveUnit(u) == 0) return 0;
+    var uid = wread(u + 0x64);
+    if (uid == UID_DRAGOON || uid == UID_FENIX_DRAGOON) return 1;
+    return 0;
+}
+
+// 전역 DAT 변경 전 원본 14바이트 1회 백업
+function saveOriginals() {
+    if (origSaved != 0) return;
+    origAnim180 = bread(DAT_ORD_ANIM + ORD_REVEALER_SPELL);
+    origTech180 = bread(DAT_ORD_TECH + ORD_REVEALER_SPELL);
+    origWpn180  = bread(DAT_ORD_WPN  + ORD_REVEALER_SPELL);
+    origAnim181 = bread(DAT_ORD_ANIM + ORD_VULTURE_SPELL);
+    origTech181 = bread(DAT_ORD_TECH + ORD_VULTURE_SPELL);
+    origWpn181  = bread(DAT_ORD_WPN  + ORD_VULTURE_SPELL);
+    origAnim185 = bread(DAT_ORD_ANIM + ORD_DRAGOON_SPELL);
+    origTech185 = bread(DAT_ORD_TECH + ORD_DRAGOON_SPELL);
+    origWpn185  = bread(DAT_ORD_WPN  + ORD_DRAGOON_SPELL);
+    origAng30   = bread(DAT_WPN_ANGLE + WPN_YAMATO);
+    origAng32   = bread(DAT_WPN_ANGLE + WPN_LOCKDOWN);
+    origAng33   = bread(DAT_WPN_ANGLE + WPN_EMP);
+    origAng83   = bread(DAT_WPN_ANGLE + WPN_STASIS);
+    origAng84   = bread(DAT_WPN_ANGLE + WPN_PSI_STORM);
+    origSaved = 1;
+}
+
+function setSpellAngle(wpn, angle) {
+    if (wpn >= WPN_COUNT) return 0;
+    if (angle > ANGLE_FULL_360) return 0;
+    bwrite(DAT_WPN_ANGLE + wpn, angle);
+    return 1;
+}
+
+// 3개 전용 오더 슬롯 및 5종 주문 무기 360도 시전 각도 활성화
+function enableNoncasterSpells() {
+    saveOriginals();
+    bwrite(DAT_ORD_ANIM + ORD_REVEALER_SPELL, ANIM_REVEALER_CAST);
+    bwrite(DAT_ORD_TECH + ORD_REVEALER_SPELL, TECH_NONE);
+    bwrite(DAT_ORD_WPN  + ORD_REVEALER_SPELL, WPN_PSI_STORM);
+
+    bwrite(DAT_ORD_ANIM + ORD_VULTURE_SPELL, ANIM_VULTURE_CAST);
+    bwrite(DAT_ORD_TECH + ORD_VULTURE_SPELL, TECH_NONE);
+    bwrite(DAT_ORD_WPN  + ORD_VULTURE_SPELL, WPN_EMP);
+
+    bwrite(DAT_ORD_ANIM + ORD_DRAGOON_SPELL, ANIM_DRAGOON_CAST);
+    bwrite(DAT_ORD_TECH + ORD_DRAGOON_SPELL, TECH_NONE);
+    bwrite(DAT_ORD_WPN  + ORD_DRAGOON_SPELL, WPN_LOCKDOWN);
+
+    bwrite(DAT_WPN_ANGLE + WPN_YAMATO,    ANGLE_FULL_360);
+    bwrite(DAT_WPN_ANGLE + WPN_LOCKDOWN,  ANGLE_FULL_360);
+    bwrite(DAT_WPN_ANGLE + WPN_EMP,       ANGLE_FULL_360);
+    bwrite(DAT_WPN_ANGLE + WPN_STASIS,    ANGLE_FULL_360);
+    bwrite(DAT_WPN_ANGLE + WPN_PSI_STORM, ANGLE_FULL_360);
+    return 1;
+}
+
+// 변경한 전역 DAT 14바이트를 원본으로 100% 복원
+function disableNoncasterSpells() {
+    if (origSaved == 0) return 0;
+    bwrite(DAT_ORD_ANIM + ORD_REVEALER_SPELL, origAnim180);
+    bwrite(DAT_ORD_TECH + ORD_REVEALER_SPELL, origTech180);
+    bwrite(DAT_ORD_WPN  + ORD_REVEALER_SPELL, origWpn180);
+
+    bwrite(DAT_ORD_ANIM + ORD_VULTURE_SPELL, origAnim181);
+    bwrite(DAT_ORD_TECH + ORD_VULTURE_SPELL, origTech181);
+    bwrite(DAT_ORD_WPN  + ORD_VULTURE_SPELL, origWpn181);
+
+    bwrite(DAT_ORD_ANIM + ORD_DRAGOON_SPELL, origAnim185);
+    bwrite(DAT_ORD_TECH + ORD_DRAGOON_SPELL, origTech185);
+    bwrite(DAT_ORD_WPN  + ORD_DRAGOON_SPELL, origWpn185);
+
+    bwrite(DAT_WPN_ANGLE + WPN_YAMATO,    origAng30);
+    bwrite(DAT_WPN_ANGLE + WPN_LOCKDOWN,  origAng32);
+    bwrite(DAT_WPN_ANGLE + WPN_EMP,       origAng33);
+    bwrite(DAT_WPN_ANGLE + WPN_STASIS,    origAng83);
+    bwrite(DAT_WPN_ANGLE + WPN_PSI_STORM, origAng84);
+    return 1;
+}
+
+// 공통 주문 오더 발행 (예약 큐를 건드리지 않고 현재 오더만 전환)
+function dispatchSpellOrder(u, ord, wpn, target, tx, ty) {
+    bwrite(DAT_ORD_WPN + ord, wpn);
+    dwwrite(u + 0x5C, target);
+    wwrite(u + 0x58, tx);
+    wwrite(u + 0x5A, ty);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ord);
+    return 1;
+}
+
+// 패밀리 1: 맵 리빌러 360도 동적 무기 교체 주문 시전 (화이트리스트 + 사거리 가드)
+function issueRevealerSpell(u, target, tx, ty, wpn, friendlyMask) {
+    if (canCastRevealerSpell(u) == 0) return 0;
+    if (wpn >= WPN_COUNT) return 0;
+    var gx = tx;
+    var gy = ty;
+    if (target != 0) {
+        if (isEnemyTarget(u, target, friendlyMask) == 0) return 0;
+        gx = wread(target + 0x28);
+        gy = wread(target + 0x2A);
+    }
+    if (isWithinSpellRange(u, gx, gy, wpn) == 0) return 0;
+    return dispatchSpellOrder(u, ORD_REVEALER_SPELL, wpn, target, gx, gy);
+}
+
+// 패밀리 2: 벌처·인페스티드 테란 주문 시전 (Shift 예약 큐 자동 재개 보존)
+function issueVultureSpell(u, target, tx, ty, wpn, friendlyMask) {
+    if (canCastVultureSpell(u) == 0) return 0;
+    if (wpn >= WPN_COUNT) return 0;
+    var gx = tx;
+    var gy = ty;
+    if (target != 0) {
+        if (isEnemyTarget(u, target, friendlyMask) == 0) return 0;
+        gx = wread(target + 0x28);
+        gy = wread(target + 0x2A);
+    }
+    return dispatchSpellOrder(u, ORD_VULTURE_SPELL, wpn, target, gx, gy);
+}
+
+// 패밀리 3: 드라군 0틱 즉발 주문 시전 (화이트리스트 가드)
+function issueDragoonSpell(u, target, tx, ty, wpn, friendlyMask) {
+    if (canCastDragoonSpell(u) == 0) return 0;
+    if (wpn >= WPN_COUNT) return 0;
+    var gx = tx;
+    var gy = ty;
+    if (target != 0) {
+        if (isEnemyTarget(u, target, friendlyMask) == 0) return 0;
+        gx = wread(target + 0x28);
+        gy = wread(target + 0x2A);
+    }
+    return dispatchSpellOrder(u, ORD_DRAGOON_SPELL, wpn, target, gx, gy);
+}

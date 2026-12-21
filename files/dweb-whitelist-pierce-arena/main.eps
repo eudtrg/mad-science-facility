@@ -1,0 +1,53 @@
+// 디스럽션 웹 가변 반경과 주문 오더 화이트리스트 관통 사격 시연 흐름 (무대, HUD는 stage.eps)
+import tech as T;
+import stage as S;
+
+const WIDE_W   = 280;
+const WIDE_H   = 160;
+const NARROW_W = 64;
+const NARROW_H = 48;
+
+var gateOn   = 1;
+var wideMode = 1;
+
+function onPluginStart() {
+    T.initArenaTech();
+    S.initStage();
+    T.makePermanentWeb(S.dwebUnit);
+    T.setBarrierBox(WIDE_W, WIDE_H);
+    T.setBarrierGate(gateOn);
+}
+
+function beforeTriggerExec() {
+    T.syncOrderReqs();
+
+    // [J] 전역 디스럽션 웹 게이트(0x5861C0) 1 <-> 0 즉시 전환
+    if (S.pressedGateToggle() == 1) {
+        gateOn = 1 - gateOn;
+        T.setBarrierGate(gateOn);
+    }
+
+    // [K] 단일 디스럽션 웹 판정 반경(280x160 전 구역 <-> 64x48 중앙 전용) 실시간 조절
+    if (S.pressedBoxToggle() == 1) {
+        wideMode = 1 - wideMode;
+        if (wideMode == 1) T.setBarrierBox(WIDE_W, WIDE_H);
+        else T.setBarrierBox(NARROW_W, NARROW_H);
+    }
+
+    // [L] 표적 체력 및 결계 기본 상태 복원
+    if (S.pressedReset() == 1) {
+        gateOn = 1;
+        wideMode = 1;
+        S.resetArena();
+        T.makePermanentWeb(S.dwebUnit);
+        T.setBarrierBox(WIDE_W, WIDE_H);
+        T.setBarrierGate(gateOn);
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}

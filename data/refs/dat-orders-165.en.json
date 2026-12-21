@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-165","table":"orders","index":165,"name":"Fatal (Scarab)","does":"Clears all queued orders, runs Die(0) and cuts the link to the AI","ends":"Goes on to Die(0) on the first run","runs":"every frame"}

@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-30","table":"orders","index":30,"name":"Build (SCV)","does":"SCV가 지을 자리(대상 좌표 CUnit+0x58)로 가서 128 안에 닿으면 비용을 내고 건물을 세움. Refinery는 가스 위에 세움","ends":"건물을 세우면 SCV는 Is Building (SCV)(33)으로 바로 바뀌고 새 건물은 Building Is Constructed (Terran)(44)를 받음. 자리 · 비용 · 도착 문제면 다음 오더로 넘어감","runs":"프레임마다"}

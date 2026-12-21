@@ -1,0 +1,8 @@
+[main]
+input: pulse-zones-base.scx
+output: pulse-zones.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

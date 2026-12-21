@@ -1,0 +1,592 @@
+// 보스 기함 편대 AI 시연 무대: 배치, [J]/[K]/[L] 조작, 3색 HUD, P8 관측, F12 자가 시험
+import tech as T;
+
+const NEXT_UNIT  = 0x628438;
+const VK_ARRAY   = 0x596A18;
+const KEY_J      = 0x4A;
+const KEY_K      = 0x4B;
+const KEY_L      = 0x4C;
+const KEY_STRESS = 0x7B;
+
+const UID_VULTURE = 2;
+const UID_TANK    = 5;
+const UID_VESSEL  = 9;
+const UID_ARCHON  = 68;
+
+const VULT_X = [464, 464, 464, 464, 512, 512];
+const VULT_Y = [944, 992, 1056, 1104, 960, 1088];
+const TANK_Y = [928, 976, 1024, 1072];
+
+// 공통 틱 및 키 에지 상태
+var totalTick = 0;
+var waveTick  = 0;
+var resetCount = 0;
+
+var prevJ   = 0;
+var prevK   = 0;
+var prevL   = 0;
+var prevF12 = 0;
+var flashKey   = 0;
+var flashTimer = 0;
+
+// 무대 유닛 포인터
+var p2cc   = 0;
+var p1cc   = 0;
+var boss   = 0;
+var vessel = 0;
+const vults = EUDArray(6);
+const tanks = EUDArray(4);
+var vultCnt = 0;
+var tankCnt = 0;
+
+// 진행 및 관측 상태 (P8 200..219)
+var bossSlowed    = 0;
+var w1LaunchTick  = 0;
+var bossEnraged   = 0;
+var wave2Armed    = 0;
+var s1TetherHits  = 0;
+var s2TetherHits  = 0;
+var vesselLocked  = 0;
+var vesselSubLive = 0;
+var liveBossSpd   = 0;
+var liveBossX     = 0;
+var liveBossY     = 1024;
+var liveVultAvgX  = 0;
+var liveTankAvgX  = 0;
+var liveTetherNow = 0;
+var gateSealed    = 1;
+var tanksOut      = 0;
+var bossAhead     = 0;
+var tanksEngaged  = 0;
+var needUnsealPan = 0;
+
+// F12 자가 시험 상태
+var stressPhase = 0;
+var stPhaseTick = 0;
+var stressMask  = 0;
+var stressDone  = 0;
+var stNewBoss   = 0;
+var stNewVessel = 0;
+
+// ---------- 보조 함수 ----------
+
+function setLocBox(loc, x, y, r) {
+    const x1 = (x > r) ? (x - r) : 0;
+    const y1 = (y > r) ? (y - r) : 0;
+    setloc(loc, x1, y1, x + r, y + r);
+}
+
+function spawnAt(pl, uid, x, y, r) {
+    setLocBox($L("Location 2"), x, y, r);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 2"), pl);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function panTo(x, y) {
+    var cx = x;
+    var cy = y;
+    if (cx < 420) cx = 420;
+    if (cx > 1600) cx = 1600;
+    if (cy < 860) cy = 860;
+    if (cy > 1120) cy = 1120;
+    setLocBox($L("Location 1"), cx, cy, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function restoreUnitVitals(uid, pl, u, minPts) {
+    if (T.isAliveUnit(u) == 0) return;
+    if (dwread(u + 0x08) < minPts * 256) {
+        setLocBox($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 32);
+        ModifyUnitHitPoints(All, uid, pl, $L("Location 1"), 100);
+    }
+}
+
+function restoreShields(uid, pl, u, minPts) {
+    if (T.isAliveUnit(u) == 0) return;
+    if (dwread(u + 0x60) < minPts * 256) {
+        setLocBox($L("Location 1"), wread(u + 0x28), wread(u + 0x2A), 32);
+        ModifyUnitShields(All, uid, pl, $L("Location 1"), 100);
+    }
+}
+
+function clearCombatUnits() {
+    RemoveUnit(UID_ARCHON, P2);
+    RemoveUnit(UID_VULTURE, P2);
+    RemoveUnit(UID_TANK, P2);
+    RemoveUnit(30, P2);
+    RemoveUnit(UID_VESSEL, P2);
+    RemoveUnit(65, P1);
+    boss = 0;
+    vessel = 0;
+    vultCnt = 0;
+    tankCnt = 0;
+    for (var i = 0; i < 6; i++) vults[i] = 0;
+    for (var j = 0; j < 4; j++) tanks[j] = 0;
+}
+
+function spawnWaveUnits() {
+    // P2 거점 앵커 건물 (최초 1회 생성 후 유지)
+    if (T.isAliveUnit(p2cc) == 0) {
+        p2cc = spawnAt(P2, 106, 160, 1024, 16);
+    }
+
+    // P1 우측 목표 요새 (최초 1회 생성 후 유지)
+    if (T.isAliveUnit(p1cc) == 0) {
+        p1cc = spawnAt(P1, 106, 1888, 1024, 16);
+        spawnAt(P1, 109, 1808, 944, 16);
+        spawnAt(P1, 109, 1808, 1104, 16);
+    }
+
+    // P1 요새 수비 질럿 2기
+    spawnAt(P1, 65, 1744, 976, 8);
+    spawnAt(P1, 65, 1744, 1072, 8);
+
+    // P2 정예 봉인 시즈 탱크 4기 (벌처 진군로 뒤쪽 X=288 대기 -> 1파 테더 무간섭)
+    for (var i = 0; i < 4; i++) {
+        spawnAt(P2, UID_TANK, 288, TANK_Y[i], 8);
+    }
+
+    // P2 1파: 보스 아콘(원판 1280) + 고속 벌처 6기(1707) + 대기 디텍터 베슬
+    spawnAt(P2, UID_ARCHON, 528, 1024, 8);
+    for (var j = 0; j < 6; j++) {
+        spawnAt(P2, UID_VULTURE, VULT_X[j], VULT_Y[j], 8);
+    }
+    spawnAt(P2, UID_VESSEL, 384, 880, 8);
+}
+
+function indexWaveUnits() {
+    vultCnt = 0;
+    tankCnt = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P2)) {
+        const uid = wread(u + 0x64);
+        if (uid == UID_ARCHON) {
+            boss = u;
+        } else if (uid == UID_VESSEL) {
+            vessel = u;
+        } else if (uid == UID_VULTURE && vultCnt < 6) {
+            vults[vultCnt] = u;
+            vultCnt += 1;
+        } else if (uid == UID_TANK && tankCnt < 4) {
+            tanks[tankCnt] = u;
+            // 시즈 탱크는 iscript 이동이라 +0x34=1(원판)이 보스 기함 선정을 가로채지 않도록 1707로 정렬
+            dwwrite(u + 0x34, 1707);
+            tankCnt += 1;
+        } else if (uid == 106) {
+            p2cc = u;
+        }
+    }
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == 106) p1cc = u;
+    }
+}
+
+// ---------- main.eps 공개 무대 API ----------
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // 회랑 전역 시야 확보 (맵 리빌러는 비건물이라 AI 출발 구역 판정에 영향 없음)
+    foreach (rx : py_range(240, 1921, 280)) {
+        setLocBox($L("Location 1"), rx, 1024, 16);
+        CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    }
+
+    panTo(640, 1024);
+}
+
+function getBoss() {
+    return boss;
+}
+
+function pressedSpeedToggle() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_J);
+    var hit = 0;
+    if (down != 0 && prevJ == 0) {
+        hit = 1;
+        flashKey = 1;
+        flashTimer = 18;
+    }
+    prevJ = down;
+    return hit;
+}
+
+function pressedGateToggle() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_K);
+    var hit = 0;
+    if (down != 0 && prevK == 0) {
+        hit = 1;
+        flashKey = 2;
+        flashTimer = 18;
+    }
+    prevK = down;
+    return hit;
+}
+
+function pressedReset() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    const down = bread(VK_ARRAY + KEY_L);
+    var hit = 0;
+    if (down != 0 && prevL == 0) {
+        hit = 1;
+        flashKey = 3;
+        flashTimer = 18;
+    }
+    prevL = down;
+    return hit;
+}
+
+function toggleBossSpeedTarget() {
+    bossSlowed = 1;
+    if (bossEnraged == 0) {
+        bossEnraged = 1;
+        return 1800;
+    }
+    bossEnraged = 0;
+    return 420;
+}
+
+function toggleGateTarget() {
+    const curSeal = bread(T.UNITS_AI_TYPE + UID_TANK) & 1;
+    if (curSeal != 0) {
+        needUnsealPan = 1;
+        return 0;
+    }
+    return 1;
+}
+
+function requestReset() {
+    clearCombatUnits();
+    restoreUnitVitals(106, P1, p1cc, 1500);
+    waveTick      = 0;
+    bossSlowed    = 0;
+    w1LaunchTick  = 0;
+    bossEnraged   = 0;
+    wave2Armed    = 0;
+    s1TetherHits  = 0;
+    s2TetherHits  = 0;
+    vesselLocked  = 0;
+    vesselSubLive = 0;
+    liveBossSpd   = 0;
+    liveBossX     = 0;
+    liveBossY     = 1024;
+    liveVultAvgX  = 0;
+    liveTankAvgX  = 0;
+    liveTetherNow = 0;
+    gateSealed    = 1;
+    tanksOut      = 0;
+    bossAhead     = 0;
+    tanksEngaged  = 0;
+    needUnsealPan = 0;
+    resetCount   += 1;
+    panTo(640, 1024);
+}
+
+function pollStressKey() {
+    const down = bread(VK_ARRAY + KEY_STRESS);
+    if (down != 0 && prevF12 == 0) {
+        if (Deaths(P8, Exactly, 0, 219)) {
+            stressPhase = 0;
+            stPhaseTick = 0;
+            stressMask  = 0;
+            stressDone  = 0;
+            SetDeaths(P8, SetTo, 1, 219);
+        }
+    }
+    prevF12 = down;
+}
+
+function nextTick() {
+    totalTick += 1;
+    pollStressKey();
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    waveTick += 1;
+    return waveTick;
+}
+
+function readySlowBoss() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (bossSlowed != 0 || bossEnraged != 0) return 0;
+    if (T.isAliveUnit(boss) == 0) return 0;
+    if (waveTick < 18) return 0;
+    const tgtX = wread(boss + 0x58);
+    if (tgtX >= 1400) {
+        w1LaunchTick = waveTick;
+        bossSlowed = 1;
+        return 1;
+    }
+    return 0;
+}
+
+function readyArmWave2() {
+    if (Deaths(P8, AtLeast, 1, 219)) return 0;
+    if (wave2Armed != 0 || w1LaunchTick == 0) return 0;
+    if (waveTick >= w1LaunchTick + 36) {
+        wave2Armed = 1;
+        return 1;
+    }
+    return 0;
+}
+
+// ---------- F12 자가 시험 ----------
+
+function stressPhase0() {
+    if (stPhaseTick != 1) return;
+    var ok = 1;
+
+    // 1) 잘못된 인자·player >= 8·OOB uid 거부 가드
+    if (T.setFlagshipSpeed(0, 420) != 0) ok = 0;
+    if (T.setWaveGate(228, 1) != 0) ok = 0;
+    if (T.enableAutoEscortDetector(228) != 0) ok = 0;
+    if (T.launchFormationWave1(8, UID_ARCHON, UID_VULTURE, 6, 192, 1024) != 0) ok = 0;
+    if (T.setupAiFormation(8, 12) != 0) ok = 0;
+    if (T.clearAttackForce(8, 192, 1024) != 0) ok = 0;
+
+    // 2) 건물(106)·일꾼(7)에서 setWaveGate 호출 시 bit 1(0x02) 보존 확인
+    const ccOrig  = bread(T.UNITS_AI_TYPE + 106);
+    const scvOrig = bread(T.UNITS_AI_TYPE + 7);
+    T.setWaveGate(106, 0);
+    T.setWaveGate(7, 0);
+    if ((bread(T.UNITS_AI_TYPE + 106) & 2) == 0) ok = 0;
+    if ((bread(T.UNITS_AI_TYPE + 7) & 2) == 0) ok = 0;
+    bwrite(T.UNITS_AI_TYPE + 106, ccOrig);
+    bwrite(T.UNITS_AI_TYPE + 7, scvOrig);
+
+    if (ok == 1) stressMask |= 1;
+    stressPhase = 1;
+    stPhaseTick = 0;
+}
+
+function stressPhase1() {
+    // 진군 도중 보스·호위병 즉사 안전성 + 사망 포인터 거부 가드
+    if (stPhaseTick == 1) {
+        KillUnit(UID_ARCHON, P2);
+        setLocBox($L("Location 1"), 1024, 1024, 960);
+        KillUnitAt(2, UID_VULTURE, $L("Location 1"), P2);
+    } else if (stPhaseTick == 12) {
+        if (T.setFlagshipSpeed(boss, 900) == 0 && T.isAliveUnit(p2cc) == 1) {
+            stressMask |= 2;
+        }
+        stressPhase = 2;
+        stPhaseTick = 0;
+    }
+}
+
+function stressPhase2() {
+    // 꼬리 스크립트 20회 연속 실행(stop 0x24 누수 방지) + PB3F 0프레임 복원 + 게이트 10회 토글
+    if (stPhaseTick != 1) return;
+    var ok = 1;
+    for (var i = 0; i < 20; i++) {
+        if (T.clearAttackForce(P2, 192, 1024) != 1) ok = 0;
+        if (T.isPb3fRestored() != 1) ok = 0;
+    }
+    for (var j = 0; j < 10; j++) {
+        T.setWaveGate(UID_TANK, 1);
+        T.setWaveGate(UID_TANK, 0);
+    }
+    if ((bread(T.UNITS_AI_TYPE + UID_TANK) & 1) != 0) ok = 0;
+    if (ok == 1) stressMask |= 4;
+    stressPhase = 3;
+    stPhaseTick = 0;
+}
+
+function stressPhase3() {
+    // 스트레스 후 재소환·재출격 정상 생존 확인
+    if (stPhaseTick == 1) {
+        clearCombatUnits();
+        T.setWaveGate(UID_TANK, 1);
+        stNewBoss   = spawnAt(P2, UID_ARCHON, 784, 1024, 8);
+        spawnAt(P2, UID_VULTURE, 720, 960, 8);
+        spawnAt(P2, UID_VULTURE, 720, 1088, 8);
+        stNewVessel = spawnAt(P2, UID_VESSEL, 600, 880, 8);
+    } else if (stPhaseTick == 3) {
+        T.setFlagshipSpeed(stNewBoss, 420);
+        T.launchFormationWave1(P2, UID_ARCHON, UID_VULTURE, 2, 192, 1024);
+    } else if (stPhaseTick == 15) {
+        if (T.isAliveUnit(stNewBoss) == 1 && T.isAliveUnit(stNewVessel) == 1 && T.isPb3fRestored() == 1) {
+            stressMask |= 8;
+        }
+        if (stressMask == 15) stressDone = 1;
+        stressPhase = 4;
+    }
+}
+
+function tickStress() {
+    stPhaseTick += 1;
+    if (stressPhase == 0) stressPhase0();
+    else if (stressPhase == 1) stressPhase1();
+    else if (stressPhase == 2) stressPhase2();
+    else if (stressPhase == 3) stressPhase3();
+}
+
+// ---------- 매 프레임 갱신·관측·HUD ----------
+
+function updateStage() {
+    if (Deaths(P8, AtLeast, 1, 219)) {
+        tickStress();
+        return;
+    }
+
+    if (waveTick == 2) spawnWaveUnits();
+    if (waveTick == 3) indexWaveUnits();
+
+    // 시연 중 거점·보스·디텍터 생존 유지 (최대 체력 상한 내에서 100% 복원)
+    restoreUnitVitals(106, P1, p1cc, 900);
+    restoreUnitVitals(106, P2, p2cc, 900);
+    restoreUnitVitals(UID_ARCHON, P2, boss, 10);
+    restoreShields(UID_ARCHON, P2, boss, 180);
+    restoreUnitVitals(UID_VESSEL, P2, vessel, 120);
+
+    // 보스 계측
+    if (T.isAliveUnit(boss) == 1) {
+        liveBossX   = wread(boss + 0x28);
+        liveBossY   = wread(boss + 0x2A);
+        liveBossSpd = dwread(boss + 0x34);
+    }
+
+    // 벌처 6기 128px 보폭 테더(CUnit+0x14 == boss) 계측
+    var tetherNow = 0;
+    var vSumX = 0;
+    var vAlive = 0;
+    for (var i = 0; i < vultCnt; i++) {
+        const u = vults[i];
+        if (T.isAliveUnit(u) == 1) {
+            vAlive += 1;
+            vSumX += wread(u + 0x28);
+            if (boss != 0 && dwread(u + 0x14) == boss) {
+                tetherNow += 1;
+            }
+        }
+    }
+    liveTetherNow = tetherNow;
+    if (vAlive > 0) liveVultAvgX = vSumX / vAlive;
+    if (tetherNow > 0) {
+        if (bossEnraged == 0) s1TetherHits += 1;
+        else s2TetherHits += 1;
+    }
+
+    // 사이언스 베슬 Order 159 자동 호위 잠금(orderState == 1) 계측
+    if (T.isAliveUnit(vessel) == 1) {
+        vesselSubLive = bread(vessel + 0x4E);
+        if (vesselSubLive == 1) vesselLocked = 1;
+    }
+
+    // 정예 시즈 탱크 4기 봉인·돌격 계측
+    var outCnt = 0;
+    var tSumX = 0;
+    var tAlive = 0;
+    for (var j = 0; j < tankCnt; j++) {
+        const tu = tanks[j];
+        if (T.isAliveUnit(tu) == 1) {
+            tAlive += 1;
+            const tx = wread(tu + 0x28);
+            tSumX += tx;
+            if (tx >= 1180) outCnt += 1;
+        }
+    }
+    if (tAlive > 0) liveTankAvgX = tSumX / tAlive;
+    tanksOut = outCnt;
+    gateSealed = bread(T.UNITS_AI_TYPE + UID_TANK) & 1;
+
+    if (gateSealed == 0 && (outCnt > 0 || liveTankAvgX >= 1150)) {
+        tanksEngaged = 1;
+    }
+    if (bossEnraged == 1 && liveBossX >= 1450) {
+        bossAhead = 1;
+    }
+
+    // 화면 추적: 봉인 중엔 기함·집결선 중앙, 해금 후엔 보스+탱크 합동 돌격 구도 유지
+    if (needUnsealPan != 0) {
+        needUnsealPan = 0;
+        panTo(liveBossX + 96, liveBossY + 48);
+    } else if (waveTick >= 16 && (waveTick % 12) == 0 && liveBossX > 500) {
+        if (gateSealed == 1) {
+            panTo(liveBossX + 24, liveBossY + 48);
+        } else if (liveBossX >= 1620) {
+            panTo(1600, 1024);
+        } else {
+            panTo((liveBossX + liveTankAvgX) / 2 + 80, liveBossY + 48);
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, totalTick, 200);
+    SetDeaths(P8, SetTo, waveTick, 201);
+    SetDeaths(P8, SetTo, s1TetherHits, 202);
+    SetDeaths(P8, SetTo, vesselLocked, 203);
+    SetDeaths(P8, SetTo, vesselSubLive, 204);
+    SetDeaths(P8, SetTo, liveBossSpd, 205);
+    SetDeaths(P8, SetTo, liveBossX, 206);
+    SetDeaths(P8, SetTo, liveVultAvgX, 207);
+    SetDeaths(P8, SetTo, liveTankAvgX, 208);
+    SetDeaths(P8, SetTo, gateSealed, 209);
+    SetDeaths(P8, SetTo, tanksOut, 210);
+    SetDeaths(P8, SetTo, bossAhead, 211);
+    SetDeaths(P8, SetTo, s2TetherHits, 212);
+    SetDeaths(P8, SetTo, wave2Armed, 213);
+    SetDeaths(P8, SetTo, resetCount, 214);
+    SetDeaths(P8, SetTo, stressMask, 215);
+    SetDeaths(P8, SetTo, stressDone, 216);
+    SetDeaths(P8, SetTo, bossEnraged, 217);
+    SetDeaths(P8, SetTo, tanksEngaged, 218);
+}
+
+function drawHud() {
+    observe();
+    if (Deaths(P8, AtLeast, 1, 219)) return;
+
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+
+    if (gateSealed == 0) {
+        if (vesselLocked == 1) {
+            eprintf("\x03[Wave Unsealed]   \x04Boss Speed:\x07{}   \x04Tanks:\x07{}/4   \x04Detector:\x07ESCORT   \x04Gate:\x07OPEN", liveBossSpd, tanksOut);
+        } else {
+            eprintf("\x03[Wave Unsealed]   \x04Boss Speed:\x07{}   \x04Tanks:\x07{}/4   \x04Detector:\x04SEARCH   \x04Gate:\x07OPEN", liveBossSpd, tanksOut);
+        }
+    } else if (bossEnraged == 1) {
+        if (vesselLocked == 1) {
+            eprintf("\x03[Boss Enraged]   \x04Boss Speed:\x07{}   \x04Tether:\x07{}/6   \x04Detector:\x07ESCORT   \x04Gate:\x03SEALED", liveBossSpd, liveTetherNow);
+        } else {
+            eprintf("\x03[Boss Enraged]   \x04Boss Speed:\x07{}   \x04Tether:\x07{}/6   \x04Detector:\x04SEARCH   \x04Gate:\x03SEALED", liveBossSpd, liveTetherNow);
+        }
+    } else {
+        if (vesselLocked == 1) {
+            eprintf("\x03[Pace Tether]   \x04Boss Speed:\x07{}   \x04Tether:\x07{}/6   \x04Detector:\x07ESCORT   \x04Gate:\x03SEALED", liveBossSpd, liveTetherNow);
+        } else {
+            eprintf("\x03[Pace Tether]   \x04Boss Speed:\x07{}   \x04Tether:\x07{}/6   \x04Detector:\x04SEARCH   \x04Gate:\x03SEALED", liveBossSpd, liveTetherNow);
+        }
+    }
+
+    var hl = 0;
+    if (flashTimer > 0) {
+        hl = flashKey;
+        flashTimer -= 1;
+    }
+    if (hl == 1) {
+        printAt(10, "\x07[J] Boss Speed   \x04[K] Wave Gate   [L] Reset");
+    } else if (hl == 2) {
+        printAt(10, "\x04[J] Boss Speed   \x07[K] Wave Gate   \x04[L] Reset");
+    } else if (hl == 3) {
+        printAt(10, "\x04[J] Boss Speed   [K] Wave Gate   \x07[L] Reset");
+    } else {
+        printAt(10, "\x04[J] Boss Speed   [K] Wave Gate   [L] Reset");
+    }
+
+    setcurpl(cp);
+}

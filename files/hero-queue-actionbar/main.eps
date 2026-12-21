@@ -1,0 +1,610 @@
+// hero-queue-actionbar 시연 및 관측 맵 (핵심 기법은 같은 폴더의 tech.eps에 분리)
+import tech as T;
+
+const NEXT_UNIT   = 0x628438; // 다음 CreateUnit이 할당할 CUnit 포인터
+const SEL_P1      = 0x6284E8; // P1 동기 공유 선택 배열 (12 x 4B)
+const P1_MINERALS = 0x57F0F0; // P1 보유 광물 (4B, 클릭 환불 0 검증용)
+const P1_GAS      = 0x57F120; // P1 보유 가스 (4B, 클릭 환불 0 검증용)
+
+const HERO_TYPE   = 20;       // Jim Raynor (Marine)
+const DUMMY_TYPE  = 15;       // Terran Civilian (보급 0, 완성 더미)
+const I0          = 32;       // 슬롯 0: Terran Firebat (0..105)
+const I1          = 14;       // 슬롯 1: Nuclear Missile
+const I2          = 34;       // 슬롯 2: Terran Medic
+const I3          = 13;       // 슬롯 3: Vulture Spider Mine
+const I4          = 71;       // 슬롯 4: Protoss Arbiter
+
+var t = 0;
+var scene = 1;
+var pct = 0;
+var actionBarActive = 0;
+
+var hero = 0;
+var dummy = 0;
+var hero2 = 0;
+var dummy2 = 0;
+var hero3 = 0;
+var dummy3 = 0;
+var activeHero = 0;
+var origDraw = 0;
+
+var z1 = 0;
+var z2 = 0;
+var z3 = 0;
+var p0 = 0;
+var p1 = 0;
+var p2 = 0;
+var p3 = 0;
+var p4 = 0;
+var p5 = 0;
+var m0 = 0;
+var m1 = 0;
+var m2 = 0;
+
+var skirmishDone = 0;
+var wave2Spawned = 0;
+var wave3Spawned = 0;
+var clicks = 0;
+var fired = 0;
+var denied = 0;
+var lastSlot = 99;
+var lastDenied = 0;
+var denyAt = 0;
+var restoreAt = 0;
+var hpAtRestore = 0;
+
+// 날것 관측 수치 (Deaths P8 200..216에 기록, 합격 판정은 테스트 담당)
+var obsInitGuard = 0; // P8 200: 전역 설정 + 비안전/자기참조/슬롯 가드 + 상태창 연결
+var obsSlot3     = 0; // P8 201: 슬롯 3 클릭(100%) -> 마인 3기 전개 + 자동 리필 + 환불 0
+var obsSlot0     = 0; // P8 202: 슬롯 0 클릭(100%) -> 폭격 전멸 + 더미 생존 + 연결 불변 + 환불 0
+var obsSlot1     = 0; // P8 203: 슬롯 1 클릭(100%) -> 노바 전멸 + 자동 리필 + 환불 0
+var obsSlot2Deny = 0; // P8 204: 게이지 미달 슬롯 2 클릭 -> 발동 거부 + 자동 리필 + 환불 0
+var obsRestored  = 0; // P8 205: 안전 해제 + 체력 무변조 전투창 복귀 + 더티 검사(0x00424AF0) 원복
+var obsStress1   = 0; // P8 206: 스트레스1 안전 해제 후 영웅 사망 -> 무크래시 + 더미 생존
+var obsStress2   = 0; // P8 211: 스트레스2 비해제 영웅 사망 -> 더미 동반 제거 + 연결 정리 + 무크래시
+var obsStress3   = 0; // P8 212: 스트레스3 선택 중 더미 사망 -> 자동 해제/가드 0 + 슬롯 0 클릭 무크래시/환불 0
+var obsStress4   = 0; // P8 213: 스트레스4 복원 완료 후 영웅 체력 감소(120/200) 정상 유지 확인
+
+var stressStep = 0;
+var stressWait = 0;
+var stressSlot0Hit = 0;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+function spawnPtr(uid, owner, x, y) {
+    boxLoc($L("Location 1"), x, y, 8);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, $L("Location 1"), owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+function isAlive(u) {
+    if (u == 0) return 0;
+    if (bread(u + 0x4D) == 0) return 0;
+    if (dwread(u + 0x08) == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+function lookAt(loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(loc);
+    setcurpl(cp);
+}
+
+function holdInPlace(u) {
+    if (isAlive(u) == 0) return;
+    bwrite(u + 0x54, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x4D, 107);
+}
+
+function keepHold(u) {
+    if (isAlive(u) == 1 && bread(u + 0x4D) != 107) {
+        bwrite(u + 0x4D, 107);
+    }
+}
+
+function hasMinimapMoveOrder(u) {
+    if (isAlive(u) == 0) return 0;
+    if (bread(u + 0x4D) == 6 && wread(u + 0x58) < 256 && wread(u + 0x5A) < 256) return 1;
+    return 0;
+}
+
+function hx() { return wread(hero + 0x28); }
+function hy() { return wread(hero + 0x2A); }
+
+function isSlotsRefilled(u) {
+    if (wread(u + 0x98) != I0) return 0;
+    if (wread(u + 0x9A) != I1) return 0;
+    if (wread(u + 0x9C) != I2) return 0;
+    if (wread(u + 0x9E) != I3) return 0;
+    if (wread(u + 0xA0) != I4) return 0;
+    if (bread(u + 0xA4) != 0) return 0;
+    return 1;
+}
+
+function spawnWave2(cx, cy) {
+    p0 = spawnPtr(37, P2, cx,      cy);
+    p1 = spawnPtr(37, P2, cx + 28, cy);
+    p2 = spawnPtr(37, P2, cx + 56, cy);
+    p3 = spawnPtr(37, P2, cx,      cy + 28);
+    p4 = spawnPtr(37, P2, cx + 28, cy + 28);
+    p5 = spawnPtr(37, P2, cx + 56, cy + 28);
+    holdInPlace(p0); holdInPlace(p1); holdInPlace(p2);
+    holdInPlace(p3); holdInPlace(p4); holdInPlace(p5);
+}
+
+function spawnWave3(cx, cy) {
+    p0 = spawnPtr(37, P2, cx,      cy);
+    p1 = spawnPtr(37, P2, cx + 28, cy);
+    p2 = spawnPtr(37, P2, cx,      cy + 44);
+    p3 = spawnPtr(37, P2, cx + 28, cy + 44);
+    p4 = spawnPtr(37, P2, cx,      cy + 88);
+    p5 = spawnPtr(37, P2, cx + 28, cy + 88);
+    holdInPlace(p0); holdInPlace(p1); holdInPlace(p2);
+    holdInPlace(p3); holdInPlace(p4); holdInPlace(p5);
+}
+
+function castSkill(k) {
+    const x = hx();
+    const y = hy();
+    if (k == 0) {
+        // 슬롯 0 (파이어뱃): 전방 궤도 폭격
+        boxLoc($L("Location 2"), x + 212, y - 14, 96);
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+        KillUnitAt(All, "Any unit", $L("Location 2"), P2);
+    } else if (k == 1) {
+        // 슬롯 1 (핵): 영웅 주변 노바 폭발
+        boxLoc($L("Location 2"), x, y, 132);
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+        KillUnitAt(All, "Any unit", $L("Location 2"), P2);
+    } else if (k == 2) {
+        // 슬롯 2 (메딕): 최대 체력 회복
+        dwwrite(hero + 0x08, 200 * 256);
+    } else if (k == 3) {
+        // 슬롯 3 (스파이더 마인): 영웅 전방 마인 3기 전개
+        m0 = spawnPtr(13, P1, x + 52, y - 30);
+        m1 = spawnPtr(13, P1, x + 52, y + 30);
+        m2 = spawnPtr(13, P1, x + 80, y);
+    } else {
+        // 슬롯 4 (아비터): 전방 순간이동
+        boxLoc($L("Location 1"), x, y, 8);
+        boxLoc($L("Location 2"), x + 128, y, 8);
+        MoveUnit(1, "Jim Raynor (Marine)", P1, $L("Location 1"), $L("Location 2"));
+        CreateUnit(1, "Scanner Sweep", $L("Location 2"), P1);
+    }
+}
+
+function onPluginStart() {
+    SetResources(P1, SetTo, 0, Ore);
+    SetResources(P1, SetTo, 0, Gas);
+
+    // 전역 DAT 설정: 더미 기준 시간 100, 아이콘 5종 광물/가스 환불 0
+    T.configActionBarDummy(DUMMY_TYPE, 100);
+    T.configActionBarIconCosts(I0, I1, I2, I3, I4);
+
+    // 화면 밖 구석 완성 더미 P1 테란 시민(15) 1기 배치
+    dummy = spawnPtr(DUMMY_TYPE, P1, 96, 96);
+
+    // 전장 주연 영웅 P1 짐 레이너(20) + 초기 P2 저글링 3기 + 시야 리빌러 1기
+    hero = spawnPtr(HERO_TYPE, P1, 800, 1024);
+    activeHero = hero;
+    z1 = spawnPtr(37, P2, 956, 996);
+    z2 = spawnPtr(37, P2, 972, 1024);
+    z3 = spawnPtr(37, P2, 956, 1052);
+
+    boxLoc($L("Location 2"), 928, 1024, 8);
+    CreateUnit(1, "Map Revealer", $L("Location 2"), P1);
+
+    // 시점 중앙 고정: (928, 1024) -> 영웅(800, 1024)은 화면 (192, 188)
+    lookAt($L("Location 1"), 928, 1024);
+}
+
+// 스트레스 검증: 시연 종료(t >= 346) 이후 테스트 미니맵 좌상단 우클릭으로만 진입
+function tickStress(sel0) {
+    if (t >= 346 && Deaths(P8, Exactly, 0, 219)) {
+        if (hasMinimapMoveOrder(hero) == 1) {
+            SetDeaths(P8, SetTo, 1, 219);
+            holdInPlace(hero);
+            T.detachActionBar(hero);
+            KillUnit("Jim Raynor (Marine)", P1);
+            stressStep = 1;
+            stressWait = 0;
+        }
+    }
+    if (Deaths(P8, Exactly, 0, 219)) return;
+
+    if (stressStep == 1) {
+        // 스트레스 1) 안전 해제 후 영웅 사망 -> 25프레임 이상 무크래시 + 더미 생존 확인
+        if (hero != 0 && dwread(hero + 0x0C) == 0) {
+            stressWait += 1;
+            if (stressWait >= 25) {
+                if (T.isSafeActionBarDummy(dummy) == 1
+                    && T.guardActionBar(hero, dummy) == 0
+                    && dwread(P1_MINERALS) == 0) {
+                    obsStress1 = 1;
+                }
+                boxLoc($L("Location 1"), 96, 96, 48);
+                RemoveUnitAt(1, "Terran Civilian", $L("Location 1"), P1);
+                dummy2 = spawnPtr(DUMMY_TYPE, P1, 96, 96);
+                hero2 = spawnPtr(HERO_TYPE, P1, 800, 1024);
+                activeHero = hero2;
+                holdInPlace(hero2);
+                holdInPlace(dummy2);
+                stressStep = 2;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 2) {
+        // 스트레스 2) 비해제 영웅+더미 쌍에서 detachActionBar 없이 영웅 즉사
+        stressWait += 1;
+        if (stressWait == 1 && T.isSafeActionBarHero(hero2) == 1 && T.isSafeActionBarDummy(dummy2) == 1) {
+            T.enableActionBarStatus(HERO_TYPE);
+            T.attachActionBarDummy(hero2, dummy2);
+            T.setActionBarSlots(hero2, I0, I1, I2, I3, I4);
+            T.setActionBarProgress(dummy2, 50);
+        } else if (stressWait >= 5) {
+            if (dwread(hero2 + 0xEC) == dummy2
+                && bread(hero2 + 0xA6) == T.SEC_ORDER_TRAIN_FIGHTER
+                && T.isSafeActionBarDummy(dummy2) == 1) {
+                KillUnit("Jim Raynor (Marine)", P1);
+                stressStep = 3;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 3) {
+        // 비해제 사망 시 더미 동반 제거 + 연결 포인터 0 정리 + 20프레임 무크래시 확인
+        if (hero2 != 0 && dummy2 != 0 && dwread(hero2 + 0x0C) == 0 && dwread(dummy2 + 0x0C) == 0) {
+            stressWait += 1;
+            if (stressWait >= 20) {
+                if (dwread(hero2 + 0xEC) == 0
+                    && T.isSafeActionBarDummy(dummy2) == 0
+                    && T.isSafeActionBarHero(hero2) == 0
+                    && dwread(P1_MINERALS) == 0) {
+                    obsStress2 = 1;
+                }
+                dummy3 = spawnPtr(DUMMY_TYPE, P1, 96, 96);
+                hero3 = spawnPtr(HERO_TYPE, P1, 800, 1024);
+                activeHero = hero3;
+                holdInPlace(hero3);
+                holdInPlace(dummy3);
+                lookAt($L("Location 1"), 928, 1024);
+                stressStep = 4;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 4) {
+        // 스트레스 3 준비: 새 영웅+더미 장착 뒤 테스트 선택 대기(단계 5)
+        if (T.isSafeActionBarHero(hero3) == 1 && T.isSafeActionBarDummy(dummy3) == 1) {
+            T.enableActionBarStatus(HERO_TYPE);
+            T.attachActionBarDummy(hero3, dummy3);
+            T.setActionBarSlots(hero3, I0, I1, I2, I3, I4);
+            T.setActionBarProgress(dummy3, 60);
+            holdInPlace(hero3);
+            stressStep = 5;
+            stressWait = 0;
+        }
+    } else if (stressStep == 5) {
+        // 영웅 선택 중 더미 돌발 파괴
+        if (sel0 == hero3) {
+            stressWait += 1;
+            if (stressWait >= 6) {
+                if (dwread(hero3 + 0xEC) == dummy3 && T.guardActionBar(hero3, dummy3) == 1) {
+                    KillUnit("Terran Civilian", P1);
+                    stressStep = 6;
+                    stressWait = 0;
+                }
+            }
+        }
+    } else if (stressStep == 6) {
+        // 엔진 자동 연결 해제 확인 + guardActionBar 0 반환 확인 후 슬롯 0 클릭 대기(단계 7)
+        if (dummy3 != 0 && dwread(dummy3 + 0x0C) == 0) {
+            const autoClear = (dwread(hero3 + 0xEC) == 0) ? 1 : 0;
+            const gRet = T.guardActionBar(hero3, dummy3);
+            if (autoClear == 1 && gRet == 0 && dwread(hero3 + 0xEC) == 0) {
+                stressSlot0Hit = 0;
+                stressStep = 7;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 7) {
+        // 더미 해제 후 슬롯 0 클릭 -> 크래시 0, 광물/가스 환불 0, 재장전 확인
+        const gRet2 = T.guardActionBar(hero3, dummy3);
+        const sClick = T.pollActionBarClick(hero3, I0, I1, I2, I3, I4);
+        if (sClick == 0) {
+            stressSlot0Hit = 1;
+        }
+        if (stressSlot0Hit == 1) {
+            stressWait += 1;
+            if (stressWait >= 10) {
+                if (T.isSafeActionBarHero(hero3) == 1
+                    && gRet2 == 0
+                    && dwread(hero3 + 0xEC) == 0
+                    && dwread(P1_MINERALS) == 0
+                    && dwread(P1_GAS) == 0
+                    && isSlotsRefilled(hero3) == 1
+                    && sel0 == hero3) {
+                    obsStress3 = 1;
+                }
+                T.detachActionBar(hero3);
+                T.restoreActionBarStatus(HERO_TYPE, origDraw);
+                stressStep = 8;
+                stressWait = 0;
+            }
+        }
+    } else if (stressStep == 8) {
+        // 스트레스 4) 전투창 복원 + 더티 검사 복원 후 체력 감소(120/200) 정상 유지 확인
+        stressWait += 1;
+        if (stressWait == 2) {
+            T.restoreCombatCheckIdle(HERO_TYPE);
+        } else if (stressWait == 6 && T.isSafeActionBarHero(hero3) == 1) {
+            dwwrite(hero3 + 0x08, 120 * 256);
+        } else if (stressWait >= 20) {
+            if (T.isSafeActionBarHero(hero3) == 1
+                && dwread(hero3 + 0x08) == 120 * 256
+                && dwread(T.UNIT_INFO + HERO_TYPE * 12 + 8) == origDraw
+                && dwread(T.UNIT_INFO + HERO_TYPE * 12 + 4) == T.FN_CHECK_COMBAT_SAFE
+                && dwread(hero3 + 0xEC) == 0
+                && bread(hero3 + 0xA6) == T.SEC_ORDER_NOTHING
+                && wread(hero3 + 0x98) == T.QUEUE_EMPTY
+                && dwread(P1_MINERALS) == 0
+                && sel0 == hero3) {
+                obsStress4 = 1;
+                stressStep = 9;
+            }
+        }
+    }
+}
+
+function observe(sel0) {
+    const isSel = (activeHero != 0 && sel0 == activeHero) ? 1 : 0;
+    SetDeaths(P8, SetTo, obsInitGuard,        200);
+    SetDeaths(P8, SetTo, obsSlot3,            201);
+    SetDeaths(P8, SetTo, obsSlot0,            202);
+    SetDeaths(P8, SetTo, obsSlot1,            203);
+    SetDeaths(P8, SetTo, obsSlot2Deny,        204);
+    SetDeaths(P8, SetTo, obsRestored,         205);
+    SetDeaths(P8, SetTo, obsStress1,          206);
+    SetDeaths(P8, SetTo, t,                   207);
+    SetDeaths(P8, SetTo, isSel,               208);
+    SetDeaths(P8, SetTo, stressStep,          209);
+    SetDeaths(P8, SetTo, pct,                 210);
+    SetDeaths(P8, SetTo, obsStress2,          211);
+    SetDeaths(P8, SetTo, obsStress3,          212);
+    SetDeaths(P8, SetTo, obsStress4,          213);
+    SetDeaths(P8, SetTo, dwread(P1_MINERALS), 214);
+    SetDeaths(P8, SetTo, fired,               215);
+    SetDeaths(P8, SetTo, denied,              216);
+}
+
+function beforeTriggerExec() {
+    t += 1;
+
+    if (t == 1) {
+        // 전역 설정과 안전/자기참조/슬롯 범위 가드 검증
+        const cfgOk = (wread(T.UNITS_BUILD_TIME + DUMMY_TYPE * 2) == 100
+            && wread(T.UNITS_MINERAL_COST + I0 * 2) == 0
+            && wread(T.UNITS_MINERAL_COST + I1 * 2) == 0
+            && wread(T.UNITS_MINERAL_COST + I2 * 2) == 0
+            && wread(T.UNITS_MINERAL_COST + I3 * 2) == 0
+            && wread(T.UNITS_MINERAL_COST + I4 * 2) == 0
+            && wread(T.UNITS_GAS_COST + I0 * 2) == 0
+            && wread(T.UNITS_GAS_COST + I4 * 2) == 0) ? 1 : 0;
+        const typeGuardOk = (T.isSafeActionBarHeroType(HERO_TYPE) == 1
+            && T.isSafeActionBarHeroType(72) == 0
+            && T.isSafeActionBarHeroType(81) == 0
+            && T.isSafeActionBarHeroType(82) == 0
+            && T.isSafeActionBarHeroType(83) == 0
+            && T.isSafeActionBarHeroType(35) == 0
+            && T.isSafeActionBarHeroType(38) == 0
+            && T.isSafeActionBarHeroType(43) == 0
+            && T.isSafeActionBarHeroType(36) == 0
+            && T.isSafeActionBarHeroType(59) == 0
+            && T.isSafeActionBarHeroType(97) == 0
+            && T.isSafeActionBarHeroType(7) == 0
+            && T.isSafeActionBarHeroType(106) == 0
+            && T.isSafeActionBarDummyType(DUMMY_TYPE) == 1
+            && T.isSafeActionBarDummyType(36) == 0
+            && T.isSafeActionBarDummyType(106) == 0) ? 1 : 0;
+        const selfGuardOk = (T.attachActionBarDummy(hero, hero) == 0) ? 1 : 0;
+        const slotGuardOk = (T.setActionBarSlots(hero, 106, I1, I2, I3, I4) == 0
+            && T.setActionBarSlots(hero, I0, I0, I2, I3, I4) == 0
+            && T.setActionBarSlots(hero, I0, T.QUEUE_EMPTY, I2, I3, I4) == 0) ? 1 : 0;
+
+        // 상태창 연결 + 더미 장착 + 5칸 아이콘 적재 + 게이지 0% 초기화
+        origDraw = T.enableActionBarStatus(HERO_TYPE);
+        const attOk = T.attachActionBarDummy(hero, dummy);
+        const slotOk = T.setActionBarSlots(hero, I0, I1, I2, I3, I4);
+        const progOk = T.setActionBarProgress(dummy, 0);
+        actionBarActive = 1;
+
+        if (cfgOk == 1 && typeGuardOk == 1 && selfGuardOk == 1 && slotGuardOk == 1
+            && origDraw == T.FN_DISPLAY_COMBAT
+            && attOk == 1 && slotOk == 1 && progOk == 1
+            && dwread(T.UNIT_INFO + HERO_TYPE * 12 + 4) == T.FN_CHECK_QUEUE
+            && dwread(T.UNIT_INFO + HERO_TYPE * 12 + 8) == T.FN_DISPLAY_QUEUE
+            && bread(hero + 0xA6) == T.SEC_ORDER_TRAIN_FIGHTER
+            && dwread(hero + 0xEC) == dummy
+            && wread(dummy + 0xAC) == 100) {
+            obsInitGuard = 1;
+        }
+
+        lookAt($L("Location 1"), 928, 1024);
+        holdInPlace(hero);
+        holdInPlace(dummy);
+        holdInPlace(z1);
+        holdInPlace(z2);
+        holdInPlace(z3);
+    }
+
+    // 적 저글링 팩은 시연 중 위치 유지 (영웅 체력 무변조 보존 및 마인 오폭 차단)
+    keepHold(z1); keepHold(z2); keepHold(z3);
+    keepHold(p0); keepHold(p1); keepHold(p2);
+    keepHold(p3); keepHold(p4); keepHold(p5);
+
+    const sel0 = dwread(SEL_P1);
+
+    // 공개 2장면 시연 (t = 1..340)
+    if (Deaths(P8, Exactly, 0, 219)) {
+        if (scene == 1) {
+            // 초기 교전: 영웅이 전방 저글링 3기를 사격 처치하며 게이지 상승
+            if (t == 21 && isAlive(hero) == 1) {
+                bwrite(hero + 0x4E, 0);
+                bwrite(hero + 0x4D, 2);
+            }
+            if (t == 22) {
+                boxLoc($L("Location 2"), 964, 1024, 12);
+                Order("Jim Raynor (Marine)", P1, $L("Anywhere"), Attack, $L("Location 2"));
+            }
+            if (t >= 30 && skirmishDone == 0 && isAlive(z1) == 0 && isAlive(z2) == 0 && isAlive(z3) == 0) {
+                skirmishDone = 1;
+                holdInPlace(hero);
+            }
+
+            if (actionBarActive == 1) {
+                // 가드 호출 전 연결 불변 확인 (슬롯 0 클릭 시 더미 생존과 연결 유지 실증)
+                const preEcOk = (dwread(hero + 0xEC) == dummy) ? 1 : 0;
+                const preSecOk = (bread(hero + 0xA6) == T.SEC_ORDER_TRAIN_FIGHTER) ? 1 : 0;
+                const preDummyOk = T.isSafeActionBarDummy(dummy);
+                const guardOk = T.guardActionBar(hero, dummy);
+
+                const slot = T.pollActionBarClick(hero, I0, I1, I2, I3, I4);
+                if (slot != T.ACTIONBAR_NO_CLICK) {
+                    clicks += 1;
+                    lastSlot = slot;
+                    const refilled = isSlotsRefilled(hero);
+                    const noRefund = (dwread(P1_MINERALS) == 0 && dwread(P1_GAS) == 0) ? 1 : 0;
+                    if (pct >= 100) {
+                        castSkill(slot);
+                        fired += 1;
+                        pct = 0;
+                        lastDenied = 0;
+                        if (slot == 3 && obsSlot3 == 0) {
+                            if (preEcOk == 1 && preSecOk == 1 && preDummyOk == 1 && guardOk == 1
+                                && refilled == 1 && noRefund == 1
+                                && isAlive(m0) == 1 && isAlive(m1) == 1 && isAlive(m2) == 1) {
+                                obsSlot3 = 1;
+                            }
+                        } else if (slot == 0 && obsSlot0 == 0) {
+                            if (preEcOk == 1 && preSecOk == 1 && preDummyOk == 1 && guardOk == 1
+                                && refilled == 1 && noRefund == 1 && wave2Spawned == 1
+                                && isAlive(p0) == 0 && isAlive(p1) == 0 && isAlive(p2) == 0
+                                && isAlive(p3) == 0 && isAlive(p4) == 0 && isAlive(p5) == 0) {
+                                obsSlot0 = 1;
+                            }
+                        } else if (slot == 1 && obsSlot1 == 0) {
+                            if (preEcOk == 1 && preSecOk == 1 && preDummyOk == 1 && guardOk == 1
+                                && refilled == 1 && noRefund == 1 && wave3Spawned == 1
+                                && isAlive(p0) == 0 && isAlive(p1) == 0 && isAlive(p2) == 0
+                                && isAlive(p3) == 0 && isAlive(p4) == 0 && isAlive(p5) == 0) {
+                                obsSlot1 = 1;
+                            }
+                        }
+                    } else {
+                        denied += 1;
+                        lastDenied = 1;
+                        if (slot == 2 && obsSlot2Deny == 0) {
+                            if (preEcOk == 1 && preSecOk == 1 && preDummyOk == 1 && guardOk == 1
+                                && refilled == 1 && noRefund == 1) {
+                                obsSlot2Deny = 1;
+                                denyAt = t;
+                            }
+                        }
+                    }
+                }
+
+                // 실시간 0..100% 게이지 충전 (1차 +1/틱, 재충전 +3/틱)
+                if (t >= 20 && pct < 100) {
+                    if (fired == 0) {
+                        pct += 1;
+                    } else {
+                        pct += 3;
+                        if (pct > 100) pct = 100;
+                    }
+                }
+                T.setActionBarProgress(dummy, pct);
+            }
+
+            // 스킬 대상 저글링 팩 이벤트 배치
+            if (fired == 1 && wave2Spawned == 0 && pct >= 70) {
+                holdInPlace(hero);
+                spawnWave2(hx() + 184, hy() - 28);
+                wave2Spawned = 1;
+            }
+            if (fired == 2 && wave3Spawned == 0 && pct >= 75) {
+                holdInPlace(hero);
+                spawnWave3(hx() - 96, hy() - 44);
+                wave3Spawned = 1;
+            }
+
+            // 장면 2 진입: 안전 해제 + 체력 무변조 전투창 즉시 복귀
+            if ((obsSlot2Deny == 1 && t >= denyAt + 24) || t >= 268) {
+                scene = 2;
+                restoreAt = t;
+                hpAtRestore = dwread(hero + 0x08);
+                actionBarActive = 0;
+                T.detachActionBar(hero);
+                T.restoreActionBarStatus(HERO_TYPE, origDraw);
+            }
+        } else if (scene == 2) {
+            if (t == restoreAt + 2) {
+                T.restoreCombatCheckIdle(HERO_TYPE);
+            }
+            if (obsRestored == 0 && t >= restoreAt + 10) {
+                if (dwread(T.UNIT_INFO + HERO_TYPE * 12 + 8) == origDraw
+                    && dwread(T.UNIT_INFO + HERO_TYPE * 12 + 4) == T.FN_CHECK_COMBAT_SAFE
+                    && dwread(hero + 0xEC) == 0
+                    && bread(hero + 0xA6) == T.SEC_ORDER_NOTHING
+                    && wread(hero + 0x98) == T.QUEUE_EMPTY
+                    && dwread(hero + 0x08) == hpAtRestore
+                    && bread(hero + 0x8F) >= 3
+                    && T.isSafeActionBarDummy(dummy) == 1
+                    && dwread(P1_MINERALS) == 0
+                    && dwread(P1_GAS) == 0
+                    && sel0 == hero) {
+                    obsRestored = 1;
+                }
+            }
+        }
+    }
+
+    tickStress(sel0);
+
+    // 고대비 3색 하단 중앙 HUD (공개 시연 구간)
+    if (t <= 344 && Deaths(P8, Exactly, 0, 219)) {
+        const mins = dwread(P1_MINERALS);
+        const hpNow = (hero != 0) ? dwread(hero + 0x08) / 256 : 0;
+        const killsNow = (hero != 0) ? bread(hero + 0x8F) : 0;
+        const cp = getcurpl();
+        setcurpl(getuserplayerid());
+        if (scene == 1) {
+            if (lastDenied == 1) {
+                eprintf("\x03[1/2] \x04Slot 2 Denied (Low Gauge)  \x07Gauge: {}%  Cast: {}  Deny: {}  Ref: {}", pct, fired, denied, mins);
+            } else if (lastSlot == 3) {
+                eprintf("\x03[1/2] \x04Slot 3 Click -> 3 Mines  \x07Gauge: {}%  Cast: {}  Deny: {}  Ref: {}", pct, fired, denied, mins);
+            } else if (lastSlot == 0) {
+                eprintf("\x03[1/2] \x04Slot 0 -> Strike (Dummy Alive)  \x07Gauge: {}%  Cast: {}  Deny: {}  Ref: {}", pct, fired, denied, mins);
+            } else if (lastSlot == 1) {
+                eprintf("\x03[1/2] \x04Slot 1 -> Nova Blast  \x07Gauge: {}%  Cast: {}  Deny: {}  Ref: {}", pct, fired, denied, mins);
+            } else {
+                eprintf("\x03[1/2] \x04ActionBar 5-Slot (Cmd 9 Kept)  \x07Gauge: {}%  Cast: {}  Deny: {}  Ref: {}", pct, fired, denied, mins);
+            }
+        } else {
+            eprintf("\x03[2/2] \x04Combat Panel Restored  \x07Kills: {}  HP: {}/200  Ref: {}", killsNow, hpNow, mins);
+        }
+        setcurpl(cp);
+    }
+
+    observe(sel0);
+}
+
+function afterTriggerExec() {
+    SetMemory(0x6509A0, SetTo, 0);
+}

@@ -1,0 +1,68 @@
+// 상태창 선택 배열 원격 마나 주입, 12칸 원격 상태창 교체, 단독 상태창 초상화 즉시 분리 시연
+import tech as T;
+import stage as S;
+
+var savedSel0 = 0;
+var pendingRestore = 0;
+
+function onPluginStart() {
+    S.initStage();
+}
+
+function beforeTriggerExec() {
+    // 사망하거나 제거된 원격 포인터가 남으면 매 프레임 즉시 비우고 재동기화한다.
+    T.sanitizeStatusSelection();
+
+    // 직전 프레임 단독 상태창 분리 요청 뒤, 상태창 동기화가 끝나면 원래 로컬 선택만 복원한다.
+    if (pendingRestore == 1) {
+        if (T.restoreClientSelection0(savedSel0) == 1) {
+            pendingRestore = 0;
+        }
+    }
+
+    // [J] 단독 선택 상태에서 0x597208[1]에 원격 마나 배터리를 주입하거나 해제한다.
+    if (S.pressedRemoteMana() == 1) {
+        if (dwread(T.STATUS_SEL + 4) == S.battery) {
+            T.clearRemoteBattery();
+        } else {
+            T.injectRemoteBattery(S.battery);
+        }
+    }
+
+    // [K] 다중 선택 상태에서 하단 12칸 상태창을 원격 영웅 4기로 교체하거나 원복한다.
+    if (S.pressedRemotePanel() == 1) {
+        if (dwread(T.CLIENT_SEL + 4) != 0) {
+            if (dwread(T.STATUS_SEL) == S.hero0) {
+                T.resyncStatusFromSelection();
+            } else {
+                T.setStatusPanelSlot(0, S.hero0);
+                T.setStatusPanelSlot(1, S.hero1);
+                T.setStatusPanelSlot(2, S.hero2);
+                T.setStatusPanelSlot(3, S.hero3);
+                T.clearStatusPanelFrom(4);
+            }
+        }
+    }
+
+    // [L] 단독 선택 상태에서 상태창과 초상화를 1프레임 만에 배틀크루저로 즉시 분리하거나 원복한다.
+    if (S.pressedPortraitSplit() == 1) {
+        const curSel = dwread(T.CLIENT_SEL);
+        if (curSel != 0 && dwread(T.CLIENT_SEL + 4) == 0) {
+            if (dwread(T.STATUS_SEL) == S.hero0 && curSel != S.hero0) {
+                T.resyncStatusFromSelection();
+            } else if (curSel != S.hero0) {
+                savedSel0 = curSel;
+                if (T.triggerInstantRemoteStatus(S.hero0) == 1) {
+                    pendingRestore = 1;
+                }
+            }
+        }
+    }
+
+    S.updateStage();
+}
+
+function afterTriggerExec() {
+    S.drawHud();
+    SetMemory(0x6509A0, SetTo, 0);
+}
