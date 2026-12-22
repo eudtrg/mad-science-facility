@@ -1,0 +1,538 @@
+import tech as T;
+
+const LOC = $L("Location 1");
+const KEYS = 0x596A18;
+const packet = Db(8);
+const held = EUDArray(4);
+const MARINE = 0;
+const GOLIATH = 3;
+const TANK = 5;
+const WRAITH = 8;
+const VESSEL = 9;
+const BATTLE = 12;
+const SIEGE = 30;
+const ZERGLING = 37;
+const ULTRA = 39;
+const BROODLING = 40;
+const QUEEN = 45;
+const DEFILER = 46;
+const DT = 61;
+const ZEALOT = 65;
+const DRAGOON = 66;
+const TEMPLAR = 67;
+const ARBITER = 71;
+const LURKER = 103;
+const TURRET = 124;
+const REVEALER = 101;
+
+var scene, age, errors, setupMask;
+var camX, camY, spellLane;
+var originalAngle, originalAvail;
+const actors = EUDArray(16);
+const owners = EUDArray(16);
+const types = EUDArray(16);
+var actorCount;
+
+// Only P1 queues input. The three reserved cells belong to empty P6..P8.
+// The shared simulation consumes the command from the replicated row.
+function sendKey(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p < 5 || p > 7) links |= (bread(T.ALLIANCE_BASE + p) & 3) << (2 * p);
+    }
+    links |= (n & 1) << 10;
+    links |= (n & 2) << 11;
+    links |= (n & 4) << 12;
+    bwrite(packet, 0x0E);
+    dwwrite(packet + 1, links);
+    QueueGameCommand(packet, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var k = 0; k < 4; k++) {
+            var vk = 0x49 + k;
+            if (!k) vk = 0x48;
+            if (bread(KEYS + vk)) {
+                if (!held[k]) sendKey(k + 1);
+                held[k] = 1;
+            } else held[k] = 0;
+        }
+    }
+    const cells = T.ALLIANCE_BASE + 5;
+    const n = (bread(cells) & 1) + 2 * (bread(cells + 1) & 1) + 4 * (bread(cells + 2) & 1);
+    if (n) {
+        bwrite(cells, 0);
+        wwrite(cells + 1, 0);
+        if (n <= 4) return n;
+    }
+    return 0;
+}
+
+function box(x, y, r) {
+    setloc(LOC, x - r, y - r, x + r, y + r);
+}
+
+function center() {
+    box(camX, camY, 8);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC);
+    setcurpl(cp);
+}
+
+function remember(u, uid, p) {
+    if (!u || actorCount >= 16) { errors |= 1; return 0; }
+    actors[actorCount] = u;
+    types[actorCount] = uid;
+    owners[actorCount] = p;
+    actorCount++;
+    return u;
+}
+
+function ext(uid, p, x, y) {
+    box(x, y, 16);
+    const u = T.spawnExt(uid, p, LOC);
+    return remember(u, uid, p);
+}
+
+function auditOwners() {
+    for (var i = 0; i < actorCount; i++) {
+        const u = actors[i];
+        if (!u) continue;
+        if (!T.isAliveUnit(u)) {
+            if (types[i] != ZERGLING && types[i] != 85) errors |= 2;
+            actors[i] = 0;
+        } else if (bread(u + 0x4C) != owners[i] || wread(u + 0x64) != types[i]) {
+            errors |= 4;
+        }
+    }
+}
+
+// Stationary P1 targets never acquire units, even through a turret.
+function target(uid, x, y) {
+    box(x, y, 8);
+    const u = dwread(T.NEXT_UNIT);
+    CreateUnit(1, uid, LOC, P1);
+    if (!u || dwread(T.NEXT_UNIT) == u || wread(u + 0x64) != uid) {
+        errors |= 8;
+        return 0;
+    }
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FDFFFF);
+    bwrite(u + 0x4D, 23);
+    const sub = dwread(u + 0x70);
+    if (T.isAliveUnit(sub)) bwrite(sub + 0x4D, 23);
+    return u;
+}
+
+function hp(u) {
+    if (!T.isAliveUnit(u)) return 0;
+    return dwread(u + 0x08);
+}
+
+// H starts in range. J starts farther back with the same targets. The two squads converge on the DT.
+const squad = EUDArray(8);
+const victims = EUDArray(5);
+const lastCd = EUDArray(8);
+const origin = EUDArray(8);
+var marBase, dtBase, kills, dtKills, alive, shots, firedMask, movedMask, detectMask;
+var cloakTicks, frozen;
+
+function startWall() {
+    kills = 0; dtKills = 0; shots = 0; firedMask = 0;
+    movedMask = 0; detectMask = 0; cloakTicks = 0; frozen = 1;
+    for (var lane = 0; lane < 2; lane++) {
+        var p = 8;
+        if (lane && scene == 2) p = 9;
+        const y = 872 + lane * 92;
+        const i = lane * 4;
+        var x = 760;
+        if (scene == 1) x = 916;
+        const front = x + 46;
+        squad[i]     = ext(MARINE, p, x, y - 28);
+        squad[i + 1] = ext(MARINE, p, x - 16, y);
+        squad[i + 2] = ext(MARINE, p, x, y + 28);
+        squad[i + 3] = ext(ZEALOT, p, front, y);
+        victims[2 * lane] = target(MARINE, 1040, y);
+        victims[2 * lane + 1] = target(MARINE, 1100, y);
+    }
+    victims[4] = target(DT, 1152, 918);
+    if (errors) return;
+    for (var k = 0; k < 8; k++) {
+        lastCd[k] = 0;
+        origin[k] = dwread(squad[k] + 0x28);
+        // Stage the control at a fixed range. The weapon and cooldown are untouched.
+        if (scene == 1) dwwrite(squad[k] + 0xDC, dwread(squad[k] + 0xDC) & 0xFFFDFFFF);
+    }
+    for (var j = 0; j < 5; j++) dwwrite(victims[j] + 0x08, 20 * 256);
+    dwwrite(victims[4] + 0x60, 20 * 256);
+    marBase = dwread(0x58A364);
+    dtBase = dwread(0x58A364 + DT * 48);
+}
+
+function tickWall() {
+    const dt = victims[4];
+    alive = 0;
+    for (var j = 0; j < 5; j++) {
+        if (T.isAliveUnit(victims[j])) alive++;
+        if (scene == 1 && hp(victims[j]) != 20 * 256) frozen = 0;
+    }
+    dtKills = dwread(0x58A364 + DT * 48) - dtBase;
+    kills = dwread(0x58A364) - marBase + dtKills;
+
+    for (var i = 0; i < 8; i++) {
+        const u = squad[i];
+        const lane = i / 4;
+        const cd = bread(u + 0x55);
+        if (cd > lastCd[i]) {
+            shots++;
+            firedMask |= 1 << lane;
+        }
+        lastCd[i] = cd;
+        if (dwread(u + 0x28) != origin[i]) frozen = 0;
+        if (wread(u + 0x28) > (origin[i] & 0xFFFF) + 64) movedMask |= 1 << lane;
+        // The inner Marine tracks the DT from the outset. The center Marine
+        // covers the rear rank while the other two engage the front rank.
+        const first = victims[lane * 2];
+        const second = victims[lane * 2 + 1];
+        var aim = first;
+        if (i == 1 || i == 5) aim = second;
+        if (scene == 2 && (i == 2 || i == 4)) aim = dt;
+        if (!T.isAliveUnit(aim)) aim = first;
+        if (!T.isAliveUnit(aim)) aim = second;
+        if (!T.isAliveUnit(aim)) aim = dt;
+        if (T.isAliveUnit(aim) && !T.tickExtCombatUnit(u, aim, scene - 1)) errors |= 16;
+    }
+    if (T.isAliveUnit(dt) && (dwread(dt + 0xDC) & T.FLAG_CLOAKED) == T.FLAG_CLOAKED) {
+        if (scene == 1) cloakTicks++;
+        else if (bread(dt + 0x91) == 30) {
+            detectMask |= dwread(dt + 0xE4) & 0x300;
+            if ((dwread(dt + 0xE4) & 0x300) == 0x300) cloakTicks++;
+        }
+    }
+}
+
+// K. One active token, with independent pre-scene snapshots for all five orders.
+const spells = EUDArray(5);
+const casters = EUDArray(5);
+const marks = EUDArray(5);
+const saved = EUDArray(5);
+var stormTarget, stormHp, yamatoHp, arbiter, zealotA, zealotB;
+var sw, token, armedAt, committed, restored, storm, recall, landed;
+
+function checkSpells() {
+    var mask = 0;
+    for (var i = 0; i < 5; i++) {
+        if (saved[i] && T.targetingToken(spells[i]) == saved[i]) mask |= 1 << i;
+    }
+    return mask;
+}
+
+function startSpells() {
+    sw = 0; token = 0; committed = 0; restored = 0;
+    storm = 0; recall = 0; landed = 0;
+    spells[0] = 113; spells[1] = 143; spells[2] = 121; spells[3] = 145; spells[4] = 115;
+    for (var i = 0; i < 5; i++) saved[i] = T.targetingToken(spells[i]);
+
+    const left = camX - 320;
+    const ht = ext(TEMPLAR, 8, left + 76, 386);
+    stormTarget = target(MARINE, left + 242, 386);
+    stormHp = hp(stormTarget);
+    arbiter = ext(ARBITER, 8, left + 92, 457);
+    zealotA = ext(ZEALOT, 8, 624, 1344);
+    zealotB = ext(ZEALOT, 8, 656, 1344);
+
+    casters[0] = ext(BATTLE, 8, left + 352, 386);
+    marks[0] = target(BATTLE, left + 540, 386);
+    yamatoHp = hp(marks[0]);
+    casters[1] = ext(VESSEL, 8, left + 352, 456);
+    marks[1] = target(ULTRA, left + 540, 456);
+    casters[2] = ext(QUEEN, 8, left + 352, 524);
+    marks[2] = target(TANK, left + 540, 524);
+    casters[3] = ext(DEFILER, 8, left + 202, 455);
+    marks[3] = ext(ZERGLING, 8, left + 234, 455);
+    casters[4] = ext(VESSEL, 8, left + 84, 524);
+    marks[4] = target(TANK, left + 256, 524);
+    if (errors) return;
+    if (!T.castPointSpellExt(ht, 142, left + 242, 386)) errors |= 32;
+    if (!T.castPointSpellExt(arbiter, 137, 640, 1344)) errors |= 32;
+}
+
+function tickSwitch() {
+    if (sw >= 5) return;
+    const orderId = spells[sw];
+    const caster = casters[sw];
+    const mark = marks[sw];
+    if (!token) {
+        if (age < 10 + sw * 19) return;
+        token = T.armUnitSpellSwitch(caster, orderId, mark);
+        if (!token || token != saved[sw] || dwread(caster + 0x5C)) errors |= 64;
+        if (orderId == 145) wwrite(caster + 0xA2, 25600);
+        armedAt = age;
+    } else {
+        if (T.commitUnitSpellSwitch(caster, orderId, mark, token)) {
+            if (dwread(caster + 0x5C) == mark) committed |= 1 << sw;
+            if (T.targetingToken(orderId) == saved[sw]) restored |= 1 << sw;
+            else errors |= 128;
+            token = 0;
+            sw++;
+        } else if (age - armedAt >= 24 || bread(caster + 0x4D) != orderId) {
+            T.abortUnitSpellSwitch(orderId, token);
+            token = 0;
+            errors |= 256;
+        }
+    }
+}
+
+function recalled(u) {
+    if (!T.isAliveUnit(u)) return 0;
+    const x = wread(u + 0x28);
+    const y = wread(u + 0x2A);
+    if (x >= camX - 320 && x <= camX - 140 && y >= 364 && y <= 560) return 1;
+    return 0;
+}
+
+function tickSpells() {
+    tickSwitch();
+    if (hp(stormTarget) < stormHp) storm = 1;
+    if (!recall && recalled(zealotA) && recalled(zealotB)) recall = 2;
+    if ((committed & 1) && hp(marks[0]) + 200 * 256 < yamatoHp) landed |= 1;
+    if ((committed & 2) && bread(marks[1] + 0x118)) landed |= 2;
+    if ((committed & 4) && !T.isAliveUnit(marks[2]) && Command(P9, AtLeast, 2, BROODLING)) landed |= 4;
+    if ((committed & 8) && !T.isAliveUnit(marks[3]) && wread(casters[3] + 0xA2) >= 38400) landed |= 8;
+    if ((committed & 16) && bread(marks[4] + 0x117)) landed |= 16;
+}
+
+// L. Each target has a separate firing line.
+const bodies = EUDArray(3);
+const turrets = EUDArray(3);
+const targets = EUDArray(3);
+const initial = EUDArray(3);
+const prevX = EUDArray(3);
+var moving, turretHits, lurker, marine, lurkHp, spines;
+var tower, wraith, missile, angleOpen, angleRestored;
+var scarab, dragoon, dragHp, launched, travelled, exploded, availRestored;
+
+function moveBody(body, x, y) {
+    wwrite(body + 0x58, x);
+    wwrite(body + 0x5A, y);
+    bwrite(body + 0x4E, 0);
+    bwrite(body + 0x4D, 6);
+}
+
+function startGuns() {
+    moving = 0; turretHits = 0; spines = 0; missile = 0;
+    angleOpen = 0; angleRestored = 0;
+    scarab = 0; launched = 0; travelled = 0; exploded = 0; availRestored = 0;
+
+    bodies[0] = ext(TANK, 8, 702, 1286);
+    bodies[1] = ext(SIEGE, 8, 998, 1286);
+    bodies[2] = ext(GOLIATH, 8, 702, 1351);
+    targets[0] = target(ULTRA, 914, 1286);
+    targets[1] = target(ULTRA, 1190, 1286);
+    targets[2] = target(WRAITH, 914, 1351);
+    lurker = ext(LURKER, 8, 1030, 1351);
+    marine = target(MARINE, 1190, 1351);
+    lurkHp = hp(marine);
+    // Offscreen detection for the viewer in L only.
+    target(VESSEL, 1030, 1158);
+    tower = ext(TURRET, 8, 1024, 1408);
+    wraith = target(WRAITH, 1190, 1420);
+    dragoon = target(DRAGOON, 914, 1420);
+    dragHp = hp(dragoon);
+    if (errors) return;
+    for (var i = 0; i < 3; i++) {
+        const body = bodies[i];
+        const sub = dwread(body + 0x70);
+        turrets[i] = sub;
+        if (!T.isExtUnit(sub)) { errors |= 512; return; }
+        remember(sub, wread(body + 0x64) + 1, 8);
+        initial[i] = hp(targets[i]);
+        prevX[i] = wread(body + 0x28);
+    }
+    moveBody(bodies[0], 834, 1286);
+    moveBody(bodies[2], 838, 1351);
+    bwrite(lurker + 0x4E, 0);
+    bwrite(lurker + 0x4D, 116);
+    dwwrite(wraith + 0x08, 38 * 256);
+}
+
+function tickGuns() {
+    for (var i = 0; i < 3; i++) {
+        const body = bodies[i];
+        const sub = turrets[i];
+        const x = wread(body + 0x28);
+        if (T.isAliveUnit(targets[i])) {
+            T.driveExtTurretSubunit(body, targets[i]);
+        }
+        if (x != prevX[i] && bread(body + 0x4D) == 6 && bread(sub + 0x4D) == 10
+            && (bread(sub + 0x55) || bread(sub + 0x56))) moving |= 1 << i;
+        prevX[i] = x;
+        if (hp(targets[i]) < initial[i]) turretHits |= 1 << i;
+    }
+
+    const flags = dwread(lurker + 0xDC);
+    if ((flags & T.FLAG_BURROWED) && (flags & T.FLAG_CLOAKED)) {
+        if (!spines) {
+            T.driveBurrowedLurkerExt(lurker, marine);
+            if (hp(marine) < lurkHp) {
+                spines = 1;
+                bwrite(lurker + 0x4E, 0);
+                bwrite(lurker + 0x4D, 117);
+            }
+        }
+    } else if (spines) errors |= 1024;
+
+    if (age == 30) {
+        T.enableMissileTurretExtAngle(1);
+        if (bread(T.WEP_ATK_ANGLE + 29) == 128) angleOpen = 1;
+    }
+    if (angleOpen && !angleRestored) {
+        if (T.isAliveUnit(wraith) && age < 160) T.attack(tower, wraith, 0);
+        else {
+            if (!T.isAliveUnit(wraith)) missile = 1;
+            T.enableMissileTurretExtAngle(0);
+            if (bread(T.WEP_ATK_ANGLE + 29) == originalAngle) angleRestored = 1;
+            else errors |= 2048;
+        }
+    }
+
+    if (age == 54) {
+        box(698, 1420, 24);
+        scarab = T.spawnStandaloneScarabHidden(LOC);
+        if (wread(T.UNITS_AVAIL + 170) == originalAvail) availRestored = 1;
+        if (!scarab || !availRestored) errors |= 4096;
+    } else if (age == 55) {
+        box(698, 1420, 48);
+        launched = T.launchStandaloneScarabExt(scarab, 8, LOC, dragoon);
+        if (!launched || bread(scarab + 0x4D) != 65) errors |= 8192;
+        else remember(scarab, 85, 8);
+    } else if (launched) {
+        if (T.isAliveUnit(scarab) && wread(scarab + 0x28) > 750) travelled = 1;
+        if (travelled && !T.isAliveUnit(scarab) && hp(dragoon) < dragHp) exploded = 1;
+    }
+}
+
+function clearUnits() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P3);
+    RemoveUnit("(any unit)", P9);
+    RemoveUnit("(any unit)", P10);
+    RemoveUnit("(any unit)", P11);
+    RemoveUnit("(any unit)", P12);
+    actorCount = 0;
+}
+
+function startScene(n) {
+    if (token) {
+        T.abortUnitSpellSwitch(spells[sw], token);
+        token = 0;
+    }
+    if (scene == 3 && checkSpells() != 31) errors |= 128;
+    if (scene == 4) T.enableMissileTurretExtAngle(0);
+    if (bread(T.WEP_ATK_ANGLE + 29) != originalAngle || wread(T.UNITS_AVAIL + 170) != originalAvail) errors |= 2048;
+    clearUnits();
+    scene = n;
+    age = 0;
+    // Lingering area spells survive removal of the caster. Rotate K across
+    // separate arenas so a quick restart also leaves the old Storm behind.
+    camX = 960; camY = 960;
+    if (scene == 1) camX = 1024;
+    if (scene == 3) {
+        camX = 384 + 640 * spellLane;
+        camY = 512;
+        spellLane = (spellLane + 1) % 3;
+    }
+    if (scene == 4) camY = 1408;
+    for (var x = camX - 160; x <= camX + 160; x += 320) {
+        box(x, camY - 224, 8); CreateUnit(1, REVEALER, LOC, P1);
+        box(x, camY + 144, 8); CreateUnit(1, REVEALER, LOC, P1);
+    }
+    dwwrite(0x51CE98, 1);
+    if (scene <= 2) startWall();
+    else if (scene == 3) startSpells();
+    else startGuns();
+    center();
+}
+
+function initStage() {
+    errors = 0; setupMask = 0; scene = 0; token = 0; spellLane = 1;
+    originalAngle = bread(T.WEP_ATK_ANGLE + 29);
+    originalAvail = wread(T.UNITS_AVAIL + 170);
+    if (originalAngle != 16) errors |= 2048;
+    for (var p = 8; p <= 10; p++) {
+        T.initExtPlayer(p, 0);
+        if (bread(T.ALLIANCE_BASE + p * 13) == 1 && !bread(T.ALLIANCE_BASE + p * 12)
+            && !bread(T.ALLIANCE_BASE + p) && bread(T.TECH_SC_RES + 24 * p + 19) == 1
+            && bread(T.TECH_BW_RES + 20 * p + 8) == 1) setupMask |= 1 << (p - 8);
+    }
+    if (setupMask != 7) errors |= 16384;
+    bwrite(T.ALLIANCE_BASE + 5, 0);
+    wwrite(T.ALLIANCE_BASE + 6, 0);
+    startScene(1);
+}
+
+function stepFrame() {
+    const n = readInput();
+    if (n) startScene(n);
+    age++;
+    auditOwners();
+    if (errors) return;
+    if (scene <= 2) tickWall();
+    else if (scene == 3) tickSpells();
+    else tickGuns();
+}
+
+function publish() {
+    SetDeaths(P8, SetTo, age, 200);
+    SetDeaths(P8, SetTo, scene, 201);
+    SetDeaths(P8, SetTo, setupMask, 202);
+    SetDeaths(P8, SetTo, actorCount, 203);
+    SetDeaths(P8, SetTo, alive, 204);
+    SetDeaths(P8, SetTo, shots, 205);
+    SetDeaths(P8, SetTo, kills, 206);
+    SetDeaths(P8, SetTo, dtKills, 207);
+    SetDeaths(P8, SetTo, firedMask, 208);
+    SetDeaths(P8, SetTo, movedMask, 209);
+    SetDeaths(P8, SetTo, detectMask, 210);
+    SetDeaths(P8, SetTo, cloakTicks, 211);
+    SetDeaths(P8, SetTo, frozen, 212);
+    SetDeaths(P8, SetTo, storm, 213);
+    SetDeaths(P8, SetTo, recall, 214);
+    SetDeaths(P8, SetTo, committed, 215);
+    SetDeaths(P8, SetTo, landed, 216);
+    SetDeaths(P8, SetTo, restored, 217);
+    SetDeaths(P8, SetTo, turretHits, 218);
+    SetDeaths(P8, SetTo, moving, 219);
+    SetDeaths(P8, SetTo, spines, 220);
+    SetDeaths(P8, SetTo, missile, 221);
+    SetDeaths(P8, SetTo, angleOpen, 222);
+    SetDeaths(P8, SetTo, angleRestored, 223);
+    SetDeaths(P8, SetTo, launched, 224);
+    SetDeaths(P8, SetTo, exploded, 225);
+    SetDeaths(P8, SetTo, availRestored, 226);
+    SetDeaths(P8, SetTo, errors, 227);
+}
+
+function countBits(n) {
+    var c = 0;
+    while (n) { c += n & 1; n = n >> 1; }
+    return c;
+}
+
+function drawHud() {
+    publish();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (errors) printAt(9, "\x06Check failed  {}   frame {}", errors, age);
+    else if (scene == 1) printAt(9, "\x03P9   \x04Sight blocked     Shots {}     Kills {}/5", shots, kills);
+    else if (scene == 2) printAt(9, "\x03P9 + P10   \x04Kills {}/5     Cloaked DT {}/1", kills, dtKills);
+    else if (scene == 3) printAt(9, "\x03P9   \x04Storm {}     Recalled {}/2     Unit spells {}/5", storm, recall, countBits(landed));
+    else printAt(9, "\x03P9   \x04Turrets {}/3     Lurker {}     Missile {}     Scarab {}", countBits(turretHits), spines, missile, exploded);
+    if (scene == 1) printAt(10, "\x07[H]\x04 Vanilla Wall   [J] Combat & Cloak   [K] Spells & Recall   [L] Turret / Scarab");
+    if (scene == 2) printAt(10, "\x04[H] Vanilla Wall   \x07[J]\x04 Combat & Cloak   [K] Spells & Recall   [L] Turret / Scarab");
+    if (scene == 3) printAt(10, "\x04[H] Vanilla Wall   [J] Combat & Cloak   \x07[K]\x04 Spells & Recall   [L] Turret / Scarab");
+    if (scene == 4) printAt(10, "\x04[H] Vanilla Wall   [J] Combat & Cloak   [K] Spells & Recall   \x07[L]\x04 Turret / Scarab");
+    setcurpl(cp);
+}

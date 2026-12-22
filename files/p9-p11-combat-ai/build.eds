@@ -1,0 +1,8 @@
+[main]
+input: p9-p11-combat-ai-base.scx
+output: p9-p11-combat-ai.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

@@ -1,0 +1,174 @@
+// Hidden harvest weapons: the mining animation fires weapon 14 (SCV) and weapon 63 (Probe),
+// and the weapons.dat rows of those two weapons decide what each mining stroke becomes.
+//
+// While a worker is on Harvesting Minerals, its image loops animation 15:
+//   SCV   (image 247, iscript 84):  playfram 34 / useweapon 14 / wait 1 / playfram 17 / waitrand 8..10
+//   Probe (image 137, iscript 156): useweapon 63 / wait 1 / waitrand 8..10
+// useweapon makes a bullet only when the weapon's Graphics (flingy) is not 0, and a second bullet in the
+// same tick when Damage Factor is 2. It never looks at range, cooldown or target flags.
+// Each bullet starts at the worker's Order Target X/Y (Harvesting Minerals sets it 20 px in front of the
+// worker), takes the worker's facing, and aims at the Order Target Unit, the mineral field itself.
+// Consecutive bullets from one shooter turn by +Launch Spin and -Launch Spin in turn, so a pair is a V.
+//
+// Stock rows: weapon 14 = Fusion Cutter Hit (flingy 141), Behavior 5 (appear on attacker);
+//             weapon 63 = Particle Beam Hit (flingy 153), Behavior 2 (appear on target unit).
+//             Both: Effect 0, Damage Amount 0, Damage Factor 1, Launch Spin 0, Maximum Range 10.
+//
+// Effect 8 (EMP Shockwave) runs when the bullet dies: every unit in a square around the bullet loses all
+// shields and energy, hallucinations die, units in stasis are skipped, and only the shooter is left out.
+// There is no owner check. The half side of that square is read from the Splash Inner Radius of
+// weapon 33 (EMP Shockwave), whichever weapon carried the effect.
+
+const W_GRAPHICS = 0x656CA8;   // Weapons.dat - Graphics (flingy), 4B
+const W_RANGE    = 0x657470;   // Weapons.dat - Maximum Range, 4B (Behavior 9 flies this far + 20)
+const W_BEHAVIOR = 0x656670;   // Weapons.dat - Behavior, 1B
+const W_EFFECT   = 0x6566F8;   // Weapons.dat - Effect, 1B
+const W_INNER    = 0x656888;   // Weapons.dat - Splash Inner Radius, 2B
+const W_HITS     = 0x6564E0;   // Weapons.dat - Damage Factor (bullets per shot), 1B
+const W_SPIN     = 0x657888;   // Weapons.dat - Launch Spin, 1B
+
+const SCV_HARVEST   = 14;      // Fusion Cutter (Harvest)
+const PROBE_HARVEST = 63;      // Particle Beam (Harvest)
+const EMP_WEAPON    = 33;      // EMP Shockwave: its Splash Inner Radius sizes every Effect 8 burst
+const EMP_MISSILE   = 151;     // flingy: EMP Missile (its death runs the weapon's Effect)
+const FLY           = 0;       // Behavior 0: fly to the target's position without following it
+const GO_MAX_RANGE  = 9;       // Behavior 9: fly straight along the launch direction, Maximum Range + 20 px
+const EMP_EFFECT    = 8;       // Effect 8: EMP Shockwave
+
+// Every column of a weapons.dat row: address of entry 0 and entry width.
+const COLS = 24;
+const COL_ADDR = [
+    0x6572E0, 0x656CA8, 0x6573E8, 0x657998, 0x656A18, 0x657470, 0x6571D0, 0x657258,
+    0x656670, 0x657040, 0x6566F8, 0x656888, 0x6570C8, 0x657780, 0x656EB0, 0x657678,
+    0x656FB8, 0x6564E0, 0x656990, 0x657888, 0x657910, 0x656C20, 0x656568, 0x656780
+];
+const COL_SIZE = [
+    2, 4, 1, 2, 4, 4, 1, 1,
+    1, 1, 1, 2, 2, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 2, 2
+];
+
+const ROWS = 4;
+const rowWeapon = EUDArray(ROWS);
+const rowValue  = EUDArray(ROWS * COLS);
+var rowsSaved;
+
+function readCol(c, w) {
+    var base = COL_ADDR[c];
+    var size = COL_SIZE[c];
+    if (size == 4) return dwread(base + w * 4);
+    if (size == 2) return wread(base + w * 2);
+    return bread(base + w);
+}
+
+function writeCol(c, w, v) {
+    var base = COL_ADDR[c];
+    var size = COL_SIZE[c];
+    if (size == 4) dwwrite(base + w * 4, v);
+    else if (size == 2) wwrite(base + w * 2, v);
+    else bwrite(base + w, v);
+}
+
+function rowSlot(w) {
+    for (var i = 0; i < rowsSaved; i++) {
+        if (rowWeapon[i] == w) return i;
+    }
+    return 0xFFFFFFFF;
+}
+
+// Keeps all 24 columns of weapon w as they were at boot. Later calls for the same weapon do nothing.
+function saveHarvestWeapon(w) {
+    if (rowsSaved >= ROWS) return 0;
+    if (rowSlot(w) != 0xFFFFFFFF) return 1;
+    var s = rowsSaved;
+    rowWeapon[s] = w;
+    for (var c = 0; c < COLS; c++) rowValue[s * COLS + c] = readCol(c, w);
+    rowsSaved = s + 1;
+    return 1;
+}
+
+// How many columns of weapon w differ from the saved row (0xFFFFFFFF if it was never saved).
+function harvestRowChanged(w) {
+    var s = rowSlot(w);
+    if (s == 0xFFFFFFFF) return 0xFFFFFFFF;
+    var n = 0;
+    for (var c = 0; c < COLS; c++) {
+        if (readCol(c, w) != rowValue[s * COLS + c]) n += 1;
+    }
+    return n;
+}
+
+// Writes back every column that differs from the saved row. Returns how many were rewritten.
+function restoreHarvestWeapon(w) {
+    var s = rowSlot(w);
+    if (s == 0xFFFFFFFF) return 0;
+    var n = 0;
+    for (var c = 0; c < COLS; c++) {
+        var v = rowValue[s * COLS + c];
+        if (readCol(c, w) != v) {
+            writeCol(c, w, v);
+            n += 1;
+        }
+    }
+    return n;
+}
+
+// Turns every mining stroke into a pair (hits = 2) of real projectiles split by +-spin.
+// With Behavior 9 each projectile flies range + 20 px along its own launch direction.
+function patchHarvestWeapon(w, flingy, behavior, range, hits, spin) {
+    restoreHarvestWeapon(w);                // start from the stock row saved at boot
+    dwwrite(0x656CA8 + w * 4, flingy);      // Graphics: the projectile
+    bwrite(0x656670 + w, behavior);         // Behavior: 9 = straight to Maximum Range + 20 px
+    dwwrite(0x657470 + w * 4, range);       // Maximum Range: Behavior 9 uses it for the end point
+    bwrite(0x6564E0 + w, hits);             // Damage Factor: 2 = a second bullet in the same tick
+    bwrite(0x657888 + w, spin);             // Launch Spin: the pair splits to +spin and -spin
+}
+
+// Turns every mining stroke into one EMP Shockwave burst on the mined mineral field.
+// Damage Amount (0), Damage Factor (1) and Launch Spin (0) keep their stock values.
+function patchHarvestEmp(w) {
+    restoreHarvestWeapon(w);                // start from the stock row saved at boot
+    dwwrite(0x656CA8 + w * 4, 151);         // Graphics: EMP Missile
+    bwrite(0x656670 + w, 0);                // Behavior 0: fly to the mineral's center and die there
+    bwrite(0x6566F8 + w, 8);                // Effect 8: shields and energy around it drop to 0
+}
+
+// 1 when every column outside skipMask (bit c = column c) still holds its saved value.
+function rowKeepsStock(w, skipMask) {
+    var s = rowSlot(w);
+    if (s == 0xFFFFFFFF) return 0;
+    var bit = 1;
+    for (var c = 0; c < COLS; c++) {
+        if ((skipMask & bit) == 0 && readCol(c, w) != rowValue[s * COLS + c]) return 0;
+        bit = bit * 2;
+    }
+    return 1;
+}
+
+// Column bits written by the two patches: Graphics 1, Maximum Range 5, Behavior 8, Effect 10,
+// Damage Factor 17, Launch Spin 19.
+const MISSILE_COLS = 0xA0122;
+const EMP_COLS     = 0x00502;
+
+// 1 when weapon w carries exactly the missile patch and nothing else changed.
+function harvestMissileIs(w, flingy, behavior, range, hits, spin) {
+    if (dwread(W_GRAPHICS + w * 4) != flingy) return 0;
+    if (bread(W_BEHAVIOR + w) != behavior) return 0;
+    if (dwread(W_RANGE + w * 4) != range) return 0;
+    if (bread(W_HITS + w) != hits) return 0;
+    if (bread(W_SPIN + w) != spin) return 0;
+    return rowKeepsStock(w, MISSILE_COLS);
+}
+
+// 1 when weapon w carries exactly the EMP patch and nothing else changed.
+function harvestEmpIs(w) {
+    if (dwread(W_GRAPHICS + w * 4) != EMP_MISSILE) return 0;
+    if (bread(W_BEHAVIOR + w) != FLY) return 0;
+    if (bread(W_EFFECT + w) != EMP_EFFECT) return 0;
+    return rowKeepsStock(w, EMP_COLS);
+}
+
+// Half side of the square an Effect 8 burst covers.
+function empRadius() {
+    return wread(W_INNER + EMP_WEAPON * 2);
+}

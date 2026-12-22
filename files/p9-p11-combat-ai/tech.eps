@@ -1,0 +1,207 @@
+// Extended players use owner indices 8..10. Only creation uses the helper slot.
+const CUNIT_BASE      = 0x59CCA8;
+const CUNIT_END       = 0x6283E8;
+const NEXT_UNIT       = 0x628438;
+const ALLIANCE_BASE   = 0x58D634;
+const TECH_SC_RES     = 0x58CF44;
+const TECH_BW_RES     = 0x58F140;
+const ORD_USE_WEP_TGT = 0x664B00;
+const ORD_WEAPON_ID   = 0x665880;
+const WEP_MAX_RANGE   = 0x657470;
+const WEP_TGT_FLAGS   = 0x657998;
+const WEP_ATK_ANGLE   = 0x656990;
+const UNITS_AVAIL     = 0x661518;
+const UNITS_SUBUNIT1  = 0x6607C0;
+const FLAG_BURROWED   = 0x10;
+const FLAG_CLOAKED    = 0x300;
+
+function isAliveUnit(u) {
+    if (u < CUNIT_BASE || u >= CUNIT_END) return 0;
+    if (!bread(u + 0x4D) || !dwread(u + 0x08) || !dwread(u + 0x0C)) return 0;
+    return 1;
+}
+
+function isExtUnit(u) {
+    if (!isAliveUnit(u)) return 0;
+    const p = bread(u + 0x4C);
+    if (p < 8 || p > 10) return 0;
+    return 1;
+}
+
+// Initialize before any units act. Each technology row starts at the first
+// research flag for that player (base game 0..23, expansion 24..43).
+function initExtPlayer(extP, enemyP) {
+    if (extP < 8 || extP > 10 || enemyP >= 8) return 0;
+    bwrite(ALLIANCE_BASE + extP * 12 + extP, 1);
+    bwrite(ALLIANCE_BASE + extP * 12 + enemyP, 0);
+    bwrite(ALLIANCE_BASE + enemyP * 12 + extP, 0);
+    const sc = TECH_SC_RES + extP * 24;
+    const bw = TECH_BW_RES + extP * 20;
+    bwrite(sc + 1, 1);  // Lockdown
+    bwrite(sc + 2, 1);  // EMP
+    bwrite(sc + 3, 1);  // Spider Mines
+    bwrite(sc + 7, 1);  // Irradiate
+    bwrite(sc + 8, 1);  // Yamato Gun
+    bwrite(sc + 13, 1); // Spawn Broodling
+    bwrite(sc + 15, 1); // Plague
+    bwrite(sc + 16, 1); // Consume
+    bwrite(sc + 19, 1); // Psionic Storm
+    bwrite(sc + 21, 1); // Recall
+    bwrite(sc + 22, 1); // Stasis Field
+    bwrite(bw, 1);      // Restoration
+    bwrite(bw + 8, 1);  // Lurker Aspect
+    bwrite(bw + 1, 1);  // Disruption Web
+    bwrite(bw + 7, 1);  // Maelstrom
+    return 1;
+}
+
+function spawnExt(uid, extP, loc) {
+    if (extP < 8 || extP > 10 || uid == 85) return 0;
+    const u = dwread(NEXT_UNIT);
+    if (!u) return 0;
+    CreateUnit(1, uid, loc, P3);
+    if (dwread(NEXT_UNIT) == u || wread(u + 0x64) != uid) return 0;
+    GiveUnits(1, uid, P3, loc, extP);
+    if (bread(u + 0x4C) != extP) return 0;
+    return u;
+}
+
+function aim(u, targetU) {
+    dwwrite(u + 0x58, dwread(targetU + 0x28));
+    dwwrite(u + 0x5C, targetU);
+}
+
+function attack(u, targetU, state) {
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xF7FFFFFF);
+    aim(u, targetU);
+    bwrite(u + 0x4E, state);
+    bwrite(u + 0x4D, 10);
+    return 1;
+}
+
+// Sprite visibility truncates the owner bit. Detection uses all 32 bits.
+function tickExtCombatUnit(u, targetU, resetState0) {
+    if (!isExtUnit(u) || !isAliveUnit(targetU)) return 0;
+    const uid = wread(u + 0x64);
+    if (uid >= 228 || wread(UNITS_SUBUNIT1 + uid * 2) != 228) return 0;
+    if (!resetState0) return attack(u, targetU, 1);
+    if ((dwread(targetU + 0xDC) & FLAG_CLOAKED) != 0) {
+        const bit = 1 << bread(u + 0x4C);   // 0x100, 0x200, 0x400
+        dwwrite(targetU + 0xE4, dwread(targetU + 0xE4) | bit);
+        bwrite(targetU + 0x91, 30);
+    }
+    return attack(u, targetU, 0);
+}
+
+// Ground orders 119, 122, 142, 144, 146, 147, 181, 186 and Recall (137).
+function castPointSpellExt(caster, orderId, tx, ty) {
+    if (!isExtUnit(caster) || orderId >= 189) return 0;
+    dwwrite(caster + 0xDC, dwread(caster + 0xDC) & 0xF7FFFFFF);
+    wwrite(caster + 0xA2, 51200);
+    dwwrite(caster + 0x5C, 0);
+    wwrite(caster + 0x58, tx);
+    wwrite(caster + 0x5A, ty);
+    bwrite(caster + 0x57, 0);
+    bwrite(caster + 0x85, 0);
+    bwrite(caster + 0x4E, 0);
+    bwrite(caster + 0x4D, orderId);
+    return 1;
+}
+
+// One outstanding switch at a time. The token holds the entire original
+// targeting byte, the original flags word and the weapon index plus one.
+function targetingToken(orderId) {
+    if (orderId >= 189) return 0;
+    const w = bread(ORD_WEAPON_ID + orderId);
+    if (w >= 130) return 0;
+    return bread(ORD_USE_WEP_TGT + orderId)
+        | (wread(WEP_TGT_FLAGS + w * 2) << 8) | ((w + 1) << 24);
+}
+
+function abortUnitSpellSwitch(orderId, savedToken) {
+    if (!savedToken || orderId >= 189) return 0;
+    const w = (savedToken >> 24) - 1;
+    if (w >= 130) return 0;
+    bwrite(ORD_USE_WEP_TGT + orderId, savedToken & 0xFF);
+    wwrite(WEP_TGT_FLAGS + w * 2, (savedToken >> 8) & 0xFFFF);
+    return 1;
+}
+
+// Orders 113, 115, 121, 143, 145, 180. Enter with no unit target.
+// At melee range the caster's center avoids a collision-radius rejection.
+function armUnitSpellSwitch(caster, orderId, targetU) {
+    if (!isExtUnit(caster) || !isAliveUnit(targetU)) return 0;
+    const token = targetingToken(orderId);
+    if (!token) return 0;
+    const w = (token >> 24) - 1;
+    bwrite(ORD_USE_WEP_TGT + orderId, 1);
+    wwrite(WEP_TGT_FLAGS + w * 2, ((token >> 8) & 0xFFFF) | 0x40);
+    var point = targetU;
+    if (dwread(WEP_MAX_RANGE + w * 4) <= 32) point = caster;
+    castPointSpellExt(caster, orderId, wread(point + 0x28), wread(point + 0x2A));
+    return token;
+}
+
+// On the cast frame, install the target before the animation releases the shot.
+// A zero return leaves the token with the caller for retry or immediate abort.
+function commitUnitSpellSwitch(caster, orderId, targetU, savedToken) {
+    if (!isExtUnit(caster) || !isAliveUnit(targetU)) return 0;
+    if (bread(caster + 0x4D) != orderId || bread(caster + 0x4E) != 2) return 0;
+    if (!abortUnitSpellSwitch(orderId, savedToken)) return 0;
+    aim(caster, targetU);
+    return 1;
+}
+
+// The body can stay on Move (6). Preserve the turret's turn in state 3.
+function driveExtTurretSubunit(bodyU, targetU) {
+    if (!isExtUnit(bodyU) || !isAliveUnit(targetU)) return 0;
+    const ord = bread(bodyU + 0x4D);
+    if (ord == 98 || ord == 99) return 0;
+    const sub = dwread(bodyU + 0x70);
+    if (!isExtUnit(sub) || bread(sub + 0x4C) != bread(bodyU + 0x4C)) return 0;
+    if (bread(sub + 0x4D) == 10 && bread(sub + 0x4E) == 3) {
+        aim(sub, targetU);
+        return 1;
+    }
+    return attack(sub, targetU, 0);
+}
+
+function driveBurrowedLurkerExt(u, targetU) {
+    if (!isExtUnit(u) || !isAliveUnit(targetU) || wread(u + 0x64) != 103) return 0;
+    if (!(dwread(u + 0xDC) & FLAG_BURROWED)) return 0;
+    return attack(u, targetU, 0);
+}
+
+function enableMissileTurretExtAngle(enable) {
+    bwrite(WEP_ATK_ANGLE + 29, (enable != 0) ? 128 : 16);
+}
+
+// Scarab creation spans two ticks. Order 97 brings the hidden unit into play.
+function spawnStandaloneScarabHidden(spawnLoc) {
+    const sc = dwread(NEXT_UNIT);
+    if (!sc) return 0;
+    const orig = wread(UNITS_AVAIL + 85 * 2);
+    wwrite(UNITS_AVAIL + 85 * 2, orig | 2);
+    CreateUnit(1, 85, spawnLoc, P3);
+    wwrite(UNITS_AVAIL + 85 * 2, orig);
+    if (dwread(NEXT_UNIT) == sc || wread(sc + 0x64) != 85) return 0;
+    dwwrite(sc + 0x5C, 0);
+    bwrite(sc + 0x4E, 0);
+    bwrite(sc + 0x4D, 97);
+    return sc;
+}
+
+// Complete the sole handoff before Order 65. No game tick sees type 0.
+function launchStandaloneScarabExt(sc, extP, spawnLoc, targetU) {
+    if (extP < 8 || extP > 10 || !isAliveUnit(sc) || !isAliveUnit(targetU)) return 0;
+    if (wread(sc + 0x64) != 85 || bread(sc + 0x4C) != 2) return 0;
+    wwrite(sc + 0x64, 0);
+    GiveUnits(1, 0, P3, spawnLoc, extP);
+    wwrite(sc + 0x64, 85);
+    if (bread(sc + 0x4C) != extP) return 0;
+    dwwrite(sc + 0xDC, (dwread(sc + 0xDC) | 1) & 0xFFFFFBFF);
+    aim(sc, targetU);
+    bwrite(sc + 0x4E, 0);
+    bwrite(sc + 0x4D, 65);
+    return 1;
+}

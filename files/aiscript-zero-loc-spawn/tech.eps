@@ -1,0 +1,147 @@
+// Runtime create_unit compiler for the zero-filled tail of aiscript.bin
+//
+//   *0x68C104 --> [stock body | header table: 16B entries from an unaligned offset][zero tail ~24KB]
+//                                    "PB3F" start offset --(briefly)--> our slot in the tail
+//
+//   1. initAiTail()          walk the header table with 2-byte reads, find "PB3F" and the end marker,
+//                            back up the 4-byte start offset of "PB3F"
+//   2. beginProgram()        take the next 256-byte slot of an 8-slot ring in the tail
+//   3. emitCreateUnit(u,x,y) append 6C <u16 unit> <u16 x> <u16 y>   (7 bytes, no location involved)
+//   4. execProgram(player)   append 24 (stop), point "PB3F" at the slot, RunAIScript, restore at once
+//
+// Call everything on every client in the same frame (synced code only). The pointer value differs per
+// client language, so it is only used to compute addresses, never as a condition or a stored value.
+
+const AISCRIPT_PTR = 0x68C104;  // AIScript pointer: the field is read-only, the buffer is read/write
+const OP_CREATE    = 0x6C;      // create_unit(u16 unit, u16 x, u16 y)
+const OP_STOP      = 0x24;      // stop: ends the thread and returns its thread slot
+const ID_LO        = 0x4250;    // "PB" (bytes 50 42 read as one little-endian u16)
+const ID_HI        = 0x4633;    // "3F" (bytes 33 46)
+const MAX_ENTRIES  = 400;       // the stock table has 293 entries
+const SLOT_SIZE    = 256;       // one program per slot: up to 36 create_unit + stop
+const SLOT_COUNT   = 8;         // ring, so a program waiting for its first frame is never overwritten
+const UNIT_LIMIT   = 228;       // unit ids of 228 and above end the game with an error
+
+var aiBase    = 0;              // buffer address (per-client value, address math only)
+var pb3fOff   = 0;              // offset of the "PB3F" header entry
+var saved0    = 0;              // stock start offset of "PB3F", byte by byte
+var saved1    = 0;
+var saved2    = 0;
+var saved3    = 0;
+var tailBase  = 0;              // tail start: 4-byte boundary past the end marker
+var ready     = 0;
+
+var slotIdx   = 0;
+var progStart = 0;              // tail offset of the program being built (0 = none)
+var pc        = 0;
+var progUnits = 0;
+
+var compiles  = 0;              // programs executed through "PB3F"
+var lastStart = 0;              // tail offset of the last executed program
+var lastLen   = 0;              // its length in bytes, stop included
+var lastUnits = 0;              // its create_unit count
+var headerOk  = 1;              // stays 1 while "PB3F" is back to its stock offset after every call
+
+function initAiTail() {
+    if (ready != 0) return 1;
+    aiBase = dwread(AISCRIPT_PTR);
+    if (aiBase == 0) return 0;
+
+    // The table offset (0xE00E in the stock file) is not 4-byte aligned: read and write 1-2 bytes at a time.
+    var off = wread(aiBase) + wread(aiBase + 2) * 65536;
+    var found = 0;
+    var tableEnd = 0;
+    for (var i = 0; i < MAX_ENTRIES; i++) {
+        const lo = wread(aiBase + off);
+        const hi = wread(aiBase + off + 2);
+        if (lo == 0 && hi == 0) {
+            tableEnd = off;
+            break;
+        }
+        if (found == 0 && lo == ID_LO && hi == ID_HI) found = off;
+        off += 16;
+    }
+    if (found == 0 || tableEnd == 0) return 0;
+
+    pb3fOff = found;
+    saved0 = bread(aiBase + pb3fOff + 4);
+    saved1 = bread(aiBase + pb3fOff + 5);
+    saved2 = bread(aiBase + pb3fOff + 6);
+    saved3 = bread(aiBase + pb3fOff + 7);
+    tailBase = (tableEnd + 20) & 0xFFFFFFFC;
+    ready = 1;
+    return 1;
+}
+
+function emitByte(v) {
+    bwrite(aiBase + pc, v & 0xFF);
+    pc += 1;
+}
+
+function emitWord(v) {
+    bwrite(aiBase + pc, v & 0xFF);
+    bwrite(aiBase + pc + 1, (v / 256) & 0xFF);
+    pc += 2;
+}
+
+// Start a new program in the next ring slot.
+function beginProgram() {
+    if (ready == 0) return 0;
+    progStart = tailBase + slotIdx * SLOT_SIZE;
+    slotIdx = (slotIdx + 1) % SLOT_COUNT;
+    pc = progStart;
+    progUnits = 0;
+    return 1;
+}
+
+// Append one create_unit: the unit appears at pixel (x, y) for the player that runs the program.
+function emitCreateUnit(uid, x, y) {
+    if (ready == 0 || progStart == 0) return 0;
+    if (uid >= UNIT_LIMIT) return 0;                   // would end the game
+    if (pc + 8 > progStart + SLOT_SIZE) return 0;      // keep one byte for stop
+    emitByte(OP_CREATE);
+    emitWord(uid);
+    emitWord(x);
+    emitWord(y);
+    progUnits += 1;
+    return 1;
+}
+
+function isHeaderStock() {
+    const e = aiBase + pb3fOff + 4;
+    if (bread(e) != saved0 || bread(e + 1) != saved1) return 0;
+    if (bread(e + 2) != saved2 || bread(e + 3) != saved3) return 0;
+    return 1;
+}
+
+// Close the program with stop and run it once for `player` (P1..P8). The new thread copies the start
+// offset during RunAIScript, so the header goes back to its stock value on the very next line.
+// The thread runs on the next frame and executes every create_unit in that single pass.
+function execProgram(player) {
+    if (ready == 0 || progStart == 0 || player >= 8) return 0;  // player 8+ ends the game
+    emitByte(OP_STOP);
+
+    var entry = aiBase + pb3fOff + 4;                  // "PB3F" start offset, 4 bytes, unaligned
+    bwrite(entry + 0, progStart & 0xFF);
+    bwrite(entry + 1, (progStart / 256) & 0xFF);
+    bwrite(entry + 2, (progStart / 65536) & 0xFF);
+    bwrite(entry + 3, 0);
+
+    var prevCp = getcurpl();
+    setcurpl(player);
+    RunAIScript("PB3F");
+    setcurpl(prevCp);
+
+    bwrite(entry + 0, saved0);
+    bwrite(entry + 1, saved1);
+    bwrite(entry + 2, saved2);
+    bwrite(entry + 3, saved3);
+    if (isHeaderStock() == 0) headerOk = 0;
+
+    lastStart = progStart;
+    lastLen = pc - progStart;
+    lastUnits = progUnits;
+    compiles += 1;
+    progStart = 0;
+    return 1;
+}

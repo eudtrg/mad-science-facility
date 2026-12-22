@@ -1,0 +1,133 @@
+// 전투 유닛 한 기의 그림자를 바꾼다. u는 현재 유닛 주소다.
+// 반환값 1은 접수다. 0px만 완료 또는 중단까지 매 프레임 stepShadow0(u)를 호출한다.
+function alive(u) {
+    if (u == 0 || dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0 || dwread(u + 0x08) >= 0x80000000
+        || bread(u + 0x4D) == 0) return 0;
+    return 1;
+}
+
+function supportedType(uid) {
+    if (uid >= 106) return 0;
+    const flags = dwread(0x664080 + 4 * uid);
+    if (flags == 0 || (flags & 0x19) != 0) return 0; // 건물, 일꾼, 포탑
+    // 그림자가 없거나 독립적으로 명령을 받지 않는 종류
+    if (uid == 13 || uid == 14 || uid == 33 || uid == 35 || uid == 36 || uid == 59
+        || uid == 61 || uid == 63 || uid == 68 || (uid >= 73 && uid <= 76)
+        || uid == 85 || uid == 97 || uid == 101 || uid == 105) return 0;
+    return 1;
+}
+
+function canControlShadow(u) {
+    if (!alive(u)) return 0;
+    const id = wread(u + 0x64);
+    if (!supportedType(id)) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 25 || ord == 26 || ord == 42 || ord == 70 || ord == 74 || ord == 76
+        || ord == 116 || ord == 117 || ord == 118 || ord == 130 || ord == 150) return 0;
+    const status = dwread(u + 0xDC);
+    // 완성, 비건물, 비잠복, 비탑승, 행동 가능, 명령 중단 가능
+    if ((status & 0x3473) != 1) return 0;
+    if ((status & 4) != (dwread(0x664080 + 4 * id) & 4)) return 0;
+    if ((status & 4) != 0 && bread(0x663150 + id) < 12) return 0;
+    if (bread(u + 0x117) || bread(u + 0x119) || bread(u + 0x124)) return 0;
+    return 1;
+}
+
+function prepareStaticStop(u) {
+    const pos = dwread(u + 0x28);
+    dwwrite(u + 0x10, pos);
+    dwwrite(u + 0x18, pos);
+    dwwrite(u + 0x1C, pos);
+    dwwrite(u + 0x38, 0);
+    dwwrite(u + 0x3C, 0);
+    dwwrite(u + 0x40, 0);
+    dwwrite(u + 0x44, 0);
+    bwrite(u + 0x20, bread(u + 0x20) & 0xFB);
+    const status = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, status & 0xFFF3FFFF);
+    // 보행 정지 전이는 지상에서만 쓴다. 비행 중인 유닛의 이동 상태는 보존한다.
+    if ((status & 4) == 0 && bread(u + 0x97) != 2) bwrite(u + 0x97, 9);
+}
+
+function setShadow42(u) {
+    if (!canControlShadow(u)) return 0;
+    prepareStaticStop(u);
+    bwrite(u + 0x4E, 3);
+    bwrite(u + 0x4F, bread(u + 0x4F) | 0x10);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 74);
+    return 1;
+}
+
+function setShadow7(u) {
+    if (!canControlShadow(u)) return 0;
+    wwrite(u + 0x58, 0xFFFF); // 현재 X와 일치하지 않는 목표
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 26);
+    return 1;
+}
+
+function requestShadow0(u) {
+    if (!canControlShadow(u)) return 0;
+    prepareStaticStop(u);
+    dwwrite(u + 0x58, dwread(u + 0x28));
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, 25);
+    return 1;
+}
+
+// 1 진행, 2 가로채기 완료, 0 중단. 접수된 유닛에만 사용한다.
+function stepShadow0(u) {
+    if (!alive(u)) return 0;
+    const uid = wread(u + 0x64);
+    if (!supportedType(uid)) return 0;
+    const ord = bread(u + 0x4D);
+    if (ord == 25) {
+        bwrite(u + 0x85, 0);
+        return 1;
+    }
+    if (ord == 70) {
+        prepareStaticStop(u);
+        dwwrite(u + 0x58, dwread(u + 0x28));
+        dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFF7FFFFF);
+        bwrite(u + 0x4E, 2);
+        bwrite(u + 0x85, 0);
+        return 1;
+    }
+    if (ord == 26 && wread(u + 0x58) != 0xFFFF) {
+        var idle = bread(0x664898 + uid);
+        // 착지가 다시 켠 비트로 컴퓨터 유닛의 복귀 오더를 구분한다.
+        if ((dwread(u + 0xDC) & 0x00800000) != 0) {
+            dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFF7FFFFF);
+            idle = 156;
+        }
+        bwrite(u + 0x4E, 0);
+        bwrite(u + 0x4D, idle);
+        return 2;
+    }
+    return 0;
+}
+
+// 생성 직전과 직후를 같은 프레임에 짝지어 호출한다. 중첩 금지.
+var bracketUid = 228;
+var savedHuman = 0;
+var savedComp = 0;
+
+function beginLowShadow(uid) {
+    if (bracketUid != 228 || uid == 71 || uid == 86) return 0; // 은폐장 초기화 보존
+    if (!supportedType(uid) || (dwread(0x664080 + 4 * uid) & 4) == 0
+        || bread(0x663150 + uid) < 12) return 0;
+    bracketUid = uid;
+    savedHuman = bread(0x662268 + uid);
+    savedComp = bread(0x662EA0 + uid);
+    bwrite(0x662268 + uid, 26);
+    bwrite(0x662EA0 + uid, 26);
+    return 1;
+}
+
+function endLowShadow() {
+    if (bracketUid == 228) return;
+    bwrite(0x662268 + bracketUid, savedHuman);
+    bwrite(0x662EA0 + bracketUid, savedComp);
+    bracketUid = 228;
+}

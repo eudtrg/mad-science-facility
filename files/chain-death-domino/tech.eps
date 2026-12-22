@@ -1,0 +1,95 @@
+// Reusable death-frame domino primitives
+//
+// Engine path: the Die order calls the unit death cleanup, which checks
+//   *(u + 0xEC) != 0 && (*(u + 0xA6) == 0x26 || *(u + 0xA6) == 0x3F)  ->  Kill(*(u + 0xEC))
+// and then resets the dying unit's secondary order to 23 (clearing +0xEC).
+// Writing +0xEC = next and +0xA6 = 38 on the death frame (order == 0) therefore
+// kills `next` one frame later, and each link is consumed exactly once.
+
+const NEXT_UNIT       = 0x628438; // First Empty Unit
+
+const UID_MARINE      = 0;        // Terran Marine
+const UID_TANK        = 5;        // Terran Siege Tank (Tank Mode)
+const UID_HYDRALISK   = 38;       // Zerg Hydralisk
+const UID_ZEALOT      = 65;       // Protoss Zealot
+const UID_DRAGOON     = 66;       // Protoss Dragoon
+const UID_ARCHON      = 68;       // Protoss Archon
+const UID_REVEALER    = 101;      // Map Revealer
+const UID_DEPOT       = 109;      // Terran Supply Depot
+
+const ORD_DIE         = 0;        // Die
+const ORD_NOTHING     = 23;       // Nothing 2 (Normal)
+const ORD2_TRAIN      = 38;       // 0x26 Train (Normal) — self-clears on a living unit
+
+const FLAG_INVINCIBLE = 0x04000000;
+
+function boxLoc(loc, x, y, r) {
+    setloc(loc, x - r, y - r, x + r, y + r);
+}
+
+// Spawn one unit and return its CUnit address (0 when creation failed)
+function spawnUnitAt(uid, owner, loc, x, y) {
+    boxLoc(loc, x, y, 16);
+    const u = dwread(NEXT_UNIT);
+    CreateUnit(1, uid, loc, owner);
+    if (dwread(NEXT_UNIT) == u) return 0;
+    return u;
+}
+
+// Alive = has a sprite and is not in the Die order
+function isAlive(u) {
+    if (u == 0 || bread(u + 0x4D) == ORD_DIE || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// Death frame = Die order while the sprite still exists (slot not reclaimed yet)
+function isDeathFrame(u) {
+    if (u == 0 || bread(u + 0x4D) != ORD_DIE || dwread(u + 0x0C) == 0) return 0;
+    return 1;
+}
+
+// One link: the death cleanup of `u` will kill `next` on the following frame
+function linkDeathDomino(u, next) {
+    dwwrite(u + 0xEC, next);       // Unit beingBuilt -> next victim
+    bwrite(u + 0xA6, ORD2_TRAIN);  // Secondary Order 38 (0x26) passes the cleanup check
+}
+
+// Poll a chain units[0] -> units[1] -> ... -> units[n-1] once per frame.
+// fired[i] latches the first time units[i] is seen leaving play (death frame or vanished),
+// so each link is written at most once. A link is written only on a real death frame
+// and only while the next target is still alive (never point at a dead or reused slot).
+// Returns the number of links written this frame.
+function pollDeathDominoChain(units: EUDArray, fired: EUDArray, n) {
+    var linked = 0;
+    for (var i = 0; i < n; i++) {
+        if (fired[i] == 0) {
+            const u = units[i];
+            if (isDeathFrame(u) == 1) {
+                fired[i] = 1;                                         // one-shot latch
+                if (i + 1 < n) {
+                    const t = units[i + 1];
+                    if (t != 0 && bread(t + 0x4D) != ORD_DIE && dwread(t + 0x0C) != 0) {
+                        linkDeathDomino(u, t);                        // alive target only
+                        linked += 1;
+                    }
+                }
+            } else if (isAlive(u) == 0) {
+                fired[i] = 1;                                         // never spawned or vanished
+            }
+        }
+    }
+    return linked;
+}
+
+// Keep a showcase unit standing still and passive (skipped once it is dying)
+function holdStill(u) {
+    if (isAlive(u) == 1) bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function countAlive(units: EUDArray, n) {
+    var c = 0;
+    for (var i = 0; i < n; i++) {
+        if (isAlive(units[i]) == 1) c += 1;
+    }
+    return c;
+}

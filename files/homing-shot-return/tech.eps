@@ -1,0 +1,226 @@
+// Homing shot return: send one live homing shot back into the unit that fired it.
+//
+// Call order (one shot, two consecutive trigger passes):
+//   1) initReflectWeapon()                 before the shooter attacks (tunes the shared weapon/flingy rows)
+//   2) tick T  : beginReflectSwap(A, B)    unlink A and B from the active list for one pass, cross their sprites
+//   3) tick T+1: finishReflectDetach(A, B) sprites back, relink, in-place MoveUnit on B then A
+//   4) restoreReflectWeapon()              after the shot is gone (bullet pool count back to 0)
+//
+// Between T and T+1 the engine runs one bullet pass. The live shot still targets B, reads its target
+// position through B's sprite pointer (which now holds A's sprite), and writes A's coordinates into its
+// own move target and waypoint. The in-place MoveUnit on B then clears the shot's target pointer, so it
+// keeps flying to that last waypoint; the in-place MoveUnit on A clears the shot's source pointer, so the
+// radial splash no longer skips A.
+
+const FIRST_ACTIVE_UNIT = 0x628430;  // First Unit Pointer (active list head)
+const BULLET_COUNT      = 0x64DEBC;  // Bullet Pool In-Use Count
+
+// weapons.dat columns
+const WEP_FLINGY      = 0x656CA8;    // 4B x 130
+const WEP_BEHAVIOR    = 0x656670;    // 1B x 130 (1 = fly and follow target)
+const WEP_REMOVE      = 0x657040;    // 1B x 130
+const WEP_EXPLOSION   = 0x6566F8;    // 1B x 130 (2 = radial splash)
+const WEP_SPLASH_IN   = 0x656888;    // 2B x 130
+const WEP_SPLASH_MID  = 0x6570C8;    // 2B x 130
+const WEP_SPLASH_OUT  = 0x657780;    // 2B x 130
+const WEP_COOLDOWN    = 0x656FB8;    // 1B x 130
+const WEP_MAX_RANGE   = 0x657470;    // 4B x 130
+
+// flingy.dat columns
+const FL_TOP_SPEED    = 0x6C9EF8;    // 4B x 209
+const FL_TURN         = 0x6C9E20;    // 1B x 209
+
+const WEP_PHASE       = 66;          // Phase Disruptor (Dragoon)
+const FL_PHASE        = 159;         // Phase Disruptor flight (missile-only flingy)
+
+// Shared tuning used by both the control shot and the returned shot
+const TUNE_RANGE      = 256;
+const TUNE_EXPLOSION  = 2;
+const TUNE_SPLASH     = 32;
+const TUNE_COOLDOWN   = 180;
+const TUNE_TOP_SPEED  = 1024;        // 4 px/frame
+const TUNE_TURN       = 127;
+
+// Isolated in-place MoveUnit boxes (one per unit, never shared with the stage)
+const LOC_SHOOTER     = $L("Location 3");
+const LOC_TARGET      = $L("Location 4");
+
+const FLAG_COMPLETED  = 0x00000001;
+const FLAG_HIDDEN_MASK = 0x00000060; // in bunker / in transport
+
+var savedRange = 0;
+var savedExplosion = 0;
+var savedSplashIn = 0;
+var savedSplashMid = 0;
+var savedSplashOut = 0;
+var savedCooldown = 0;
+var savedTopSpeed = 0;
+var savedTurn = 0;
+
+var swapArmed = 0;
+var swapShooter = 0;
+var swapTarget = 0;
+var sprShooter = 0;
+var sprTarget = 0;
+
+// Snapshot the stock rows once at map start
+function initDefaults() {
+    savedRange     = dwread(WEP_MAX_RANGE + WEP_PHASE * 4);
+    savedExplosion = bread(WEP_EXPLOSION + WEP_PHASE);
+    savedSplashIn  = wread(WEP_SPLASH_IN + WEP_PHASE * 2);
+    savedSplashMid = wread(WEP_SPLASH_MID + WEP_PHASE * 2);
+    savedSplashOut = wread(WEP_SPLASH_OUT + WEP_PHASE * 2);
+    savedCooldown  = bread(WEP_COOLDOWN + WEP_PHASE);
+    savedTopSpeed  = dwread(FL_TOP_SPEED + FL_PHASE * 4);
+    savedTurn      = bread(FL_TURN + FL_PHASE);
+}
+
+// Stock values that must stay untouched: homing behavior 1, life 255, flight row 159
+function isStockHomingRow() {
+    if (bread(WEP_BEHAVIOR + WEP_PHASE) != 1) return 0;
+    if (bread(WEP_REMOVE + WEP_PHASE) != 255) return 0;
+    if (dwread(WEP_FLINGY + WEP_PHASE * 4) != FL_PHASE) return 0;
+    return 1;
+}
+
+function initReflectWeapon() {
+    if (isStockHomingRow() == 0) return 0;
+    dwwrite(WEP_MAX_RANGE + WEP_PHASE * 4, TUNE_RANGE);
+    bwrite(WEP_EXPLOSION + WEP_PHASE, TUNE_EXPLOSION);
+    wwrite(WEP_SPLASH_IN + WEP_PHASE * 2, TUNE_SPLASH);
+    wwrite(WEP_SPLASH_MID + WEP_PHASE * 2, TUNE_SPLASH);
+    wwrite(WEP_SPLASH_OUT + WEP_PHASE * 2, TUNE_SPLASH);
+    bwrite(WEP_COOLDOWN + WEP_PHASE, TUNE_COOLDOWN);
+    dwwrite(FL_TOP_SPEED + FL_PHASE * 4, TUNE_TOP_SPEED);
+    bwrite(FL_TURN + FL_PHASE, TUNE_TURN);
+    return 1;
+}
+
+function restoreReflectWeapon() {
+    dwwrite(WEP_MAX_RANGE + WEP_PHASE * 4, savedRange);
+    bwrite(WEP_EXPLOSION + WEP_PHASE, savedExplosion);
+    wwrite(WEP_SPLASH_IN + WEP_PHASE * 2, savedSplashIn);
+    wwrite(WEP_SPLASH_MID + WEP_PHASE * 2, savedSplashMid);
+    wwrite(WEP_SPLASH_OUT + WEP_PHASE * 2, savedSplashOut);
+    bwrite(WEP_COOLDOWN + WEP_PHASE, savedCooldown);
+    dwwrite(FL_TOP_SPEED + FL_PHASE * 4, savedTopSpeed);
+    bwrite(FL_TURN + FL_PHASE, savedTurn);
+}
+
+function isWeaponClean() {
+    if (dwread(WEP_MAX_RANGE + WEP_PHASE * 4) != savedRange) return 0;
+    if (bread(WEP_EXPLOSION + WEP_PHASE) != savedExplosion) return 0;
+    if (wread(WEP_SPLASH_IN + WEP_PHASE * 2) != savedSplashIn) return 0;
+    if (wread(WEP_SPLASH_MID + WEP_PHASE * 2) != savedSplashMid) return 0;
+    if (wread(WEP_SPLASH_OUT + WEP_PHASE * 2) != savedSplashOut) return 0;
+    if (bread(WEP_COOLDOWN + WEP_PHASE) != savedCooldown) return 0;
+    if (dwread(FL_TOP_SPEED + FL_PHASE * 4) != savedTopSpeed) return 0;
+    if (bread(FL_TURN + FL_PHASE) != savedTurn) return 0;
+    if (isStockHomingRow() == 0) return 0;
+    return 1;
+}
+
+function activeBullets() {
+    return dwread(BULLET_COUNT);
+}
+
+function isLiveUnit(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0) return 0;               // Sprite
+    if (bread(u + 0x4D) == 0) return 0;                // Main Order ID 0 = Die
+    if (dwread(u + 0x08) == 0) return 0;               // Hit Points
+    if ((dwread(u + 0xDC) & FLAG_HIDDEN_MASK) != 0) return 0;
+    return 1;
+}
+
+// A node that is neither the active-list head nor its tail (the tail pointer is not writable)
+function isMiddleNode(u) {
+    if (dwread(FIRST_ACTIVE_UNIT) == u) return 0;
+    if (dwread(u + 0x00) == 0) return 0;
+    if (dwread(u + 0x04) == 0) return 0;
+    return 1;
+}
+
+function unlinkActive(u) {
+    var prev = dwread(u + 0x00);
+    var next = dwread(u + 0x04);
+    dwwrite(prev + 0x04, next);
+    dwwrite(next + 0x00, prev);
+    dwwrite(u + 0x00, 0);
+    dwwrite(u + 0x04, 0);
+}
+
+// Re-insert right behind the current head so neither the head nor the tail ever changes
+function linkAfterHead(u) {
+    var head = dwread(FIRST_ACTIVE_UNIT);
+    var next = dwread(head + 0x04);
+    dwwrite(u + 0x00, head);
+    dwwrite(u + 0x04, next);
+    dwwrite(next + 0x00, u);
+    dwwrite(head + 0x04, u);
+}
+
+// Tick T: rest both units for one pass and cross their sprite pointers
+function beginReflectSwap(shooter, target) {
+    if (swapArmed != 0) return 0;
+    if (shooter == target) return 0;
+    if (isLiveUnit(shooter) == 0 || isLiveUnit(target) == 0) return 0;
+    if (wread(shooter + 0x64) != wread(target + 0x64)) return 0;   // same unit type
+    var sa = dwread(shooter + 0x0C);
+    var sb = dwread(target + 0x0C);
+    if (sa == sb) return 0;
+    var head = dwread(FIRST_ACTIVE_UNIT);
+    if (head == 0) return 0;
+    if (dwread(head + 0x04) == 0) return 0;
+    if (isMiddleNode(shooter) == 0 || isMiddleNode(target) == 0) return 0;
+
+    unlinkActive(shooter);
+    unlinkActive(target);
+    dwwrite(shooter + 0x0C, sb);
+    dwwrite(target + 0x0C, sa);
+
+    swapShooter = shooter;
+    swapTarget = target;
+    sprShooter = sa;
+    sprTarget = sb;
+    swapArmed = 1;
+    return 1;
+}
+
+function isSwapArmed() {
+    return swapArmed;
+}
+
+// In-place MoveUnit on one unit, isolated by owner, type and a 4x4 box centred on its exact position.
+// The completed bit is dropped for this call only, so MoveUnit skips its final order reset.
+function detachInPlace(u, loc) {
+    if (isLiveUnit(u) == 0) return 0;
+    var x = wread(u + 0x28);
+    var y = wread(u + 0x2A);
+    var uid = wread(u + 0x64);
+    var owner = bread(u + 0x4C);
+    if (owner >= 8) return 0;
+    setloc(loc, x - 2, y - 2, x + 2, y + 2);
+    var flags = dwread(u + 0xDC);
+    dwwrite(u + 0xDC, flags & (0xFFFFFFFF - FLAG_COMPLETED));
+    MoveUnit(1, uid, owner, loc, loc);
+    dwwrite(u + 0xDC, dwread(u + 0xDC) | FLAG_COMPLETED);
+    if (wread(u + 0x28) != x || wread(u + 0x2A) != y) return 0;
+    return 1;
+}
+
+// Tick T+1: put the sprites back first, relink, then drop the shot's target (B) and source (A) pointers
+function finishReflectDetach(shooter, target) {
+    if (swapArmed == 0) return 0;
+    dwwrite(swapShooter + 0x0C, sprShooter);
+    dwwrite(swapTarget + 0x0C, sprTarget);
+    linkAfterHead(swapTarget);
+    linkAfterHead(swapShooter);
+    swapArmed = 0;
+    if (swapShooter != shooter || swapTarget != target) return 0;
+
+    var ok = 1;
+    if (detachInPlace(target, LOC_TARGET) == 0) ok = 0;
+    if (detachInPlace(shooter, LOC_SHOOTER) == 0) ok = 0;
+    return ok;
+}

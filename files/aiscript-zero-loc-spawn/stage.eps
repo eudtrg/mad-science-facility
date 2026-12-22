@@ -1,0 +1,322 @@
+// Formation stage: every formation unit comes from a create_unit burst compiled into the aiscript.bin tail.
+//   [J] Concentric Rings  12 Marines on R=104, then a recompiled burst: 6 Zealots on R=52 + 1 Archon
+//   [K] Mixed Star        16 units of three races (Dragoon tips, Firebat arms, Hydralisk valleys, Dragoon core)
+//   [L] Clear             removes the formation so [J] / [K] can run again
+// P1 stays a human slot the whole time. The only location in this map frames the camera.
+import tech as T;
+
+const VK_ARRAY  = 0x596A18;          // local key state: single-player demo input only
+const SLOT_TYPE = 0x57EEE8;          // Player Type of P1 (2 = human)
+const LOC_CAM   = $L("Location 1");  // camera framing only
+const CAM_X     = 1024;
+const CAM_Y     = 992;
+
+const UID_MARINE   = 0;
+const UID_FIREBAT  = 32;
+const UID_HYDRA    = 38;
+const UID_ZEALOT   = 65;
+const UID_DRAGOON  = 66;
+const UID_ARCHON   = 68;
+const UID_REVEALER = 101;
+
+// Formation table (absolute pixels). Spacing keeps every collision box at least 6px apart,
+// so each unit lands exactly on its entry. All points sit above the two bottom HUD lines.
+//   [0, 12)   [J] burst 1: 12 Marines, R=104 around (1024, 928), first one at 12 o'clock
+//   [12, 19)  [J] burst 2: 6 Zealots, R=52, plus 1 Archon at the center
+//   [19, 35)  [K] one burst: 5 Dragoon tips R=108, 5 Firebat arms R=62, 5 Hydralisk valleys R=46,
+//             1 Dragoon core, around (1024, 936)
+const FORM_UID = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    65, 65, 65, 65, 65, 65, 68,
+    66, 66, 66, 66, 66, 32, 32, 32, 32, 32, 38, 38, 38, 38, 38, 66
+];
+const FORM_X = [
+    1024, 1076, 1114, 1128, 1114, 1076, 1024, 972, 934, 920, 934, 972,
+    1050, 1076, 1050, 998, 972, 998, 1024,
+    1024, 1127, 1087, 961, 921, 1024, 1083, 1060, 988, 965, 1051, 1068, 1024, 980, 997, 1024
+];
+const FORM_Y = [
+    824, 838, 876, 928, 980, 1018, 1032, 1018, 980, 928, 876, 838,
+    883, 928, 973, 973, 928, 883, 928,
+    828, 903, 1023, 1023, 903, 874, 917, 986, 986, 917, 899, 950, 982, 950, 899, 936
+];
+const J_OUT_LO = 0;
+const J_OUT_HI = 12;
+const J_IN_LO  = 12;
+const J_IN_HI  = 19;
+const K_LO     = 19;
+const K_HI     = 35;
+
+// Four Map Revealers around the view, built by the same compiler (no CreateUnit anywhere in this map)
+const REV_X = [768, 1280, 768, 1280];
+const REV_Y = [832, 832, 1088, 1088];
+
+const J_SECOND_TICK = 18;            // [J] inner ring is recompiled into the next slot 18 frames later
+const SETTLE_TICKS  = 8;             // frames watched after each burst before it is scored
+
+const hud     = StringBuffer(1024);
+const keyPrev = EUDArray(3);
+
+var tick       = 0;
+var act        = 0;                  // 0 idle, 1 [J], 2 [K], 3 [L]
+var actTick    = 0;
+var pendingAct = 0;
+var keyLock    = 0;                  // no new burst until this tick (a thread starts on the next frame)
+
+// Burst tracking: how many formation units appeared, and over how many frames
+var armTick    = 0;
+var armBase    = 0;
+var armLo      = 0;
+var prevCount  = 0;
+var firstTick  = 0;
+var lastTick   = 0;
+var liveCount  = 0;
+var lastBurstSize  = 0;
+var lastBurstBytes = 0;
+var lastSpan   = 0;
+var maxSpan    = 0;
+
+// Telemetry (Deaths P8 200..215)
+var ringMarines = 0;                 // 203: Marines exactly on the outer ring
+var ringZealots = 0;                 // 204: Zealots exactly on the inner ring
+var ringArchon  = 0;                 // 205: Archon exactly at the center
+var jDone       = 0;                 // 206: finished [J] formations
+var starExact   = 0;                 // 207: star units exactly on their points
+var kDone       = 0;                 // 208: finished [K] formations
+var geomDev     = 0;                 // 214: worst distance (|dx|+|dy|) from a table point
+var lDone       = 0;                 // 215: clears that left 0 formation units
+var slotType    = 0;                 // 211: Player Type of P1
+
+function lookAt(x, y) {
+    setloc(LOC_CAM, x - 16, y - 16, x + 16, y + 16);
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (keyPrev[slot] == 0) { keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+function isFormationType(uid) {
+    if (uid == UID_MARINE || uid == UID_ZEALOT || uid == UID_ARCHON) return 1;
+    if (uid == UID_DRAGOON || uid == UID_FIREBAT || uid == UID_HYDRA) return 1;
+    return 0;
+}
+
+function countFormation() {
+    var n = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (bread(u + 0x4D) != 0 && dwread(u + 0x0C) != 0) {
+            if (isFormationType(wread(u + 0x64)) == 1) n += 1;
+        }
+    }
+    return n;
+}
+
+function clearFormation() {
+    RemoveUnit(UID_MARINE, P1);
+    RemoveUnit(UID_ZEALOT, P1);
+    RemoveUnit(UID_ARCHON, P1);
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_FIREBAT, P1);
+    RemoveUnit(UID_HYDRA, P1);
+}
+
+// Compile table rows [lo, hi) into one program and run it once for P1, then start watching the burst.
+function compileRange(lo, hi, cleared) {
+    if (T.beginProgram() == 0) return 0;
+    for (var i = lo; i < hi; i++) {
+        T.emitCreateUnit(FORM_UID[i], FORM_X[i], FORM_Y[i]);
+    }
+    if (T.execProgram(P1) == 0) return 0;
+
+    armTick = tick;
+    armLo = lo;
+    if (cleared == 1) armBase = 0; else armBase = countFormation();
+    prevCount = armBase;
+    firstTick = 0;
+    lastTick = 0;
+    lastBurstBytes = T.lastLen;
+    keyLock = tick + 3;
+    return 1;
+}
+
+// Units of `wantUid` that stand exactly on a table point of the same type in [lo, hi).
+function measure(lo, hi, wantUid) {
+    var exact = 0;
+    foreach (u, epd : EUDLoopPlayerUnit(P1)) {
+        if (wread(u + 0x64) == wantUid) {
+            const ux = wread(u + 0x28);
+            const uy = wread(u + 0x2A);
+            var best = 9999;
+            for (var i = lo; i < hi; i++) {
+                if (FORM_UID[i] == wantUid) {
+                    var dx = 0;
+                    var dy = 0;
+                    if (ux >= FORM_X[i]) dx = ux - FORM_X[i]; else dx = FORM_X[i] - ux;
+                    if (uy >= FORM_Y[i]) dy = uy - FORM_Y[i]; else dy = FORM_Y[i] - uy;
+                    if (dx + dy < best) best = dx + dy;
+                }
+            }
+            if (best == 0) exact += 1;
+            if (best > geomDev) geomDev = best;
+        }
+    }
+    return exact;
+}
+
+function settleBurst() {
+    lastBurstSize = liveCount - armBase;
+    if (firstTick != 0) {
+        lastSpan = lastTick - firstTick + 1;
+        if (lastSpan > maxSpan) maxSpan = lastSpan;
+    }
+    if (act == 1 && armLo == J_IN_LO) {
+        ringMarines = measure(J_OUT_LO, J_IN_HI, UID_MARINE);
+        ringZealots = measure(J_OUT_LO, J_IN_HI, UID_ZEALOT);
+        ringArchon  = measure(J_OUT_LO, J_IN_HI, UID_ARCHON);
+        jDone += 1;
+    } else if (act == 2 && armLo == K_LO) {
+        starExact = measure(K_LO, K_HI, UID_DRAGOON);
+        starExact += measure(K_LO, K_HI, UID_FIREBAT);
+        starExact += measure(K_LO, K_HI, UID_HYDRA);
+        kDone += 1;
+    }
+}
+
+function spawnRevealers() {
+    if (T.beginProgram() == 0) return;
+    for (var i = 0; i < 4; i++) {
+        T.emitCreateUnit(UID_REVEALER, REV_X[i], REV_Y[i]);
+    }
+    T.execProgram(P1);
+    keyLock = tick + 3;
+}
+
+function startRings() {
+    clearFormation();
+    act = 1;
+    actTick = 0;
+    ringMarines = 0;
+    ringZealots = 0;
+    ringArchon = 0;
+    lookAt(CAM_X, CAM_Y);
+    compileRange(J_OUT_LO, J_OUT_HI, 1);
+}
+
+function startStar() {
+    clearFormation();
+    act = 2;
+    actTick = 0;
+    starExact = 0;
+    lookAt(CAM_X, CAM_Y);
+    compileRange(K_LO, K_HI, 1);
+}
+
+function startClear() {
+    clearFormation();
+    act = 3;
+    actTick = 0;
+    armTick = 0;
+    liveCount = countFormation();
+    prevCount = liveCount;
+    lDone += 1;
+}
+
+function initStage() {
+    T.initAiTail();
+    lookAt(CAM_X, CAM_Y);
+}
+
+function stepStage() {
+    tick += 1;
+    slotType = bread(SLOT_TYPE);
+
+    // Watch the armed burst: record the frames in which the formation count changed
+    liveCount = countFormation();
+    if (armTick != 0) {
+        if (liveCount != prevCount) {
+            if (firstTick == 0) firstTick = tick;
+            lastTick = tick;
+        }
+        if (tick >= armTick + SETTLE_TICKS) {
+            settleBurst();
+            armTick = 0;
+        }
+    }
+    prevCount = liveCount;
+
+    if (tick == 2) spawnRevealers();
+    if (tick < 8) return;
+
+    // Manual keys only: [J] rings, [K] star, [L] clear
+    if (keyPressed(0, 0x4A) == 1) pendingAct = 1;
+    if (keyPressed(1, 0x4B) == 1) pendingAct = 2;
+    if (keyPressed(2, 0x4C) == 1) pendingAct = 3;
+
+    if (pendingAct != 0 && tick >= keyLock) {
+        var nextA = pendingAct;
+        pendingAct = 0;
+        if (nextA == 1)      startRings();
+        else if (nextA == 2) startStar();
+        else                 startClear();
+        return;
+    }
+
+    actTick += 1;
+    if (act == 1 && actTick == J_SECOND_TICK) {
+        compileRange(J_IN_LO, J_IN_HI, 0);   // recompile "PB3F" into the next tail slot
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, act,           201);
+    SetDeaths(P8, SetTo, T.compiles,    202);
+    SetDeaths(P8, SetTo, ringMarines,   203);
+    SetDeaths(P8, SetTo, ringZealots,   204);
+    SetDeaths(P8, SetTo, ringArchon,    205);
+    SetDeaths(P8, SetTo, jDone,         206);
+    SetDeaths(P8, SetTo, starExact,     207);
+    SetDeaths(P8, SetTo, kDone,         208);
+    SetDeaths(P8, SetTo, lastBurstSize, 209);
+    SetDeaths(P8, SetTo, maxSpan,       210);
+    SetDeaths(P8, SetTo, slotType,      211);
+    SetDeaths(P8, SetTo, T.headerOk,    212);
+    SetDeaths(P8, SetTo, liveCount,     213);
+    SetDeaths(P8, SetTo, geomDev,       214);
+    SetDeaths(P8, SetTo, lDone,         215);
+}
+
+function drawHud() {
+    observe();
+    var cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (slotType != 2) {
+        hud.printfAt(9, "\x03Locs=0 \x04| P1 type={} | Compiles: {} | Spawned: {} units in {} tick",
+            slotType, T.compiles, lastBurstSize, lastSpan);
+    } else if (lastSpan == 0) {
+        hud.printfAt(9, "\x03Locs=0 \x04| P1=Human | Compiles: {} | Press [J] or [K] to spawn a formation",
+            T.compiles);
+    } else {
+        hud.printfAt(9, "\x03Locs=0 \x04| P1=Human | Compiles: {} | Spawned: \x07{} units\x04 ({} B) in \x07{} tick",
+            T.compiles, lastBurstSize, lastBurstBytes, lastSpan);
+    }
+    if (act == 1) {
+        hud.printAt(10, "\x07[J] Concentric Rings   \x04[K] Mixed Star   \x04[L] Clear");
+    } else if (act == 2) {
+        hud.printAt(10, "\x04[J] Concentric Rings   \x07[K] Mixed Star   \x04[L] Clear");
+    } else if (act == 3) {
+        hud.printAt(10, "\x04[J] Concentric Rings   \x04[K] Mixed Star   \x07[L] Clear");
+    } else {
+        hud.printAt(10, "\x04[J] Concentric Rings   \x04[K] Mixed Star   \x04[L] Clear");
+    }
+    setcurpl(cp);
+}

@@ -1,0 +1,331 @@
+import tech as T;
+
+// 화면 왼쪽은 0 / 7 / 42px 원판, 오른쪽은 위에 공중 3기, 아래에 지상 4기.
+const ids = [0, 65, 2, 39, 12, 8, 71];
+const xs = [872, 1086, 942, 1014, 895, 1062, 1292];
+const ys = [959, 959, 965, 961, 855, 855, 861];
+const rulerIds = [65, 2, 8];
+const rulerY = [850, 911, 972];
+const ruler = EUDArray(3);
+const squad = EUDArray(7);
+const keys = EUDArray(4);
+const startX = EUDArray(7);
+const moved = EUDArray(7);
+const issued = EUDArray(7);
+const job = EUDArray(7);
+const sawStep = EUDArray(7);
+const done = EUDArray(7);
+
+var frame = 0;
+var tier = 7;
+var revision = 1;
+var phase = 0; // 0 대형, 1 순찰 대기, 2 순찰, 3 교전
+var pylon = 0;
+var restored = 0;
+var spawned = 0;
+var guards = 0;
+var field = 0;
+var cloaked = 0;
+var ground = 99;
+var air = 99;
+var ready = 0;
+var safe = 0;
+var home = 0;
+var originals = 0;
+var arrivals = 0;
+var hits = 0;
+var fired = 0;
+var errors = 0;
+
+function box(loc, x, y) {
+    setloc(loc, x - 8, y - 8, x + 8, y + 8);
+}
+
+function spawn(uid, player, x, y) {
+    box($L("Location 1"), x, y);
+    const u = dwread(0x628438);
+    CreateUnit(1, uid, $L("Location 1"), player);
+    if (dwread(0x628438) == u) return 0;
+    return u;
+}
+
+function distance(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function command(i, action, x, y) {
+    const u = squad[i];
+    if (!T.alive(u)) return;
+    box($L("Location 1"), wread(u + 0x28), wread(u + 0x2A));
+    box($L("Location 2"), x, y);
+    Order(ids[i], P1, $L("Location 1"), action, $L("Location 2"));
+}
+
+// 배틀크루저와 레이스만 생성 오더로 낮춘다. 나머지 5기는 현재 오더를 쓴다.
+function spawnLow(i) {
+    const uid = ids[i];
+    const h = bread(0x662268 + uid);
+    const c = bread(0x662EA0 + uid);
+    if (!T.beginLowShadow(uid)) return 0;
+    const u = spawn(uid, P1, xs[i], ys[i]);
+    T.endLowShadow();
+    if (bread(0x662268 + uid) == h && bread(0x662EA0 + uid) == c) restored += 1;
+    if (T.alive(u) && bread(u + 0x4D) == 26) {
+        job[i] = 26;
+        issued[i] = 1;
+    } else errors += 1;
+    return u;
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Ally);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+    for (var x = 800; x <= 1248; x += 224) {
+        box($L("Location 1"), x, 992);
+        CreateUnit(1, "Map Revealer", $L("Location 1"), P1);
+    }
+    for (var i = 0; i < 3; i++) {
+        ruler[i] = spawn(rulerIds[i], P1, 775, rulerY[i]);
+    }
+    if (!T.beginLowShadow(71) && !T.beginLowShadow(86)) guards |= 1;
+    if (!T.beginLowShadow(65) && !T.beginLowShadow(106) && !T.beginLowShadow(228)) guards |= 2;
+    if (T.beginLowShadow(8)) {
+        if (!T.beginLowShadow(12)) guards |= 4;
+        T.endLowShadow();
+    }
+    for (var i = 0; i < 7; i++) {
+        if (i == 4 || i == 5) squad[i] = spawnLow(i);
+        else squad[i] = spawn(ids[i], P1, xs[i], ys[i]);
+    }
+    pylon = spawn(156, P2, 1280, 960);
+    if (T.alive(pylon) && !T.canControlShadow(pylon) && !T.canControlShadow(0)) guards |= 8;
+    if (T.alive(squad[6]) && bread(squad[6] + 0x4D) == 130 && !T.canControlShadow(squad[6])) guards |= 16;
+    box($L("Location 1"), 1024, 992);
+    setcurpl(getuserplayerid());
+    CenterView($L("Location 1"));
+    setcurpl(cp);
+}
+
+function pressed(i, key) {
+    if (bread(0x596A18 + key) == 0) {
+        keys[i] = 0;
+        return 0;
+    }
+    if (keys[i]) return 0;
+    keys[i] = 1;
+    return 1;
+}
+
+function selectHeight(px) {
+    if (phase >= 2) {
+        const cp = getcurpl();
+        setcurpl(P1);
+        SetAllianceStatus(P2, Ally);
+        setcurpl(cp);
+        // 새 이동 명령으로 순찰 대기열과 공격 목표를 비운다.
+        for (var i = 0; i < 7; i++) command(i, Move, xs[i], ys[i]);
+    }
+    phase = 0;
+    tier = px;
+    revision += 1;
+}
+
+function readKeys() {
+    frame += 1;
+    if (pressed(0, 0x4A)) selectHeight(0);
+    if (pressed(1, 0x4B)) selectHeight(7);
+    if (pressed(2, 0x4C)) selectHeight(42);
+    if (pressed(3, 0x48) && phase == 0) phase = 1;
+}
+
+function beginJob(i, u) {
+    var kind = 0;
+    if (tier == 0) {
+        if (T.requestShadow0(u)) kind = 25;
+    } else if (tier == 7) {
+        if (T.setShadow7(u)) kind = 26;
+    } else if (T.setShadow42(u)) kind = 74;
+    if (!kind) return;
+    issued[i] = revision;
+    job[i] = kind;
+    sawStep[i] = 0;
+    if (bread(u + 0x4D) != kind) errors += 1;
+    if (kind == 74 && bread(u + 0x4E) == 3 && (bread(u + 0x4F) & 0x10) != 0) sawStep[i] = 1;
+}
+
+// 진행 중인 연쇄를 끝까지 처리한 다음에만 새 키를 반영한다.
+function advanceJob(i, u) {
+    const ord = bread(u + 0x4D);
+    const kind = job[i];
+    if (kind == 25) {
+        const r = T.stepShadow0(u);
+        if (ord == 70 && bread(u + 0x4E) == 2) sawStep[i] = 1;
+        if (r == 1) return;
+        if (r != 2 || ord != 26 || bread(u + 0x4D) != bread(0x664898 + ids[i])) errors += 1;
+    } else if (kind == 26) {
+        if (ord == 150) sawStep[i] = 1;
+        if (ord == 26 || ord == 150) return;
+        if (issued[i] == 1 && (i == 4 || i == 5) && sawStep[i]) spawned += 1;
+    } else if (kind == 74) {
+        if (ord == 74) return;
+        if ((bread(u + 0x4F) & 0x10) != 0) errors += 1;
+    }
+    if (!sawStep[i]) errors += 1;
+    job[i] = 0;
+    done[i] = issued[i];
+    if (done[i] == revision && revision > 1) command(i, Move, xs[i], ys[i]);
+}
+
+// 0x200000 충돌 무시, 0x04 공중, 0x02 지상 건물, 0x01 완성. 경로 판정도 함께 확인한다.
+function intact(u, uid, flying) {
+    if (!T.alive(u) || wread(u + 0x64) != uid) return 0;
+    if ((dwread(u + 0xDC) & 0x200007) != 1 + 4 * flying) return 0;
+    if ((bread(u + 0x105) & 1) != 1 - flying) return 0;
+    return 1;
+}
+
+function updateSquad() {
+    var g = 0;
+    var a = 0;
+    var count = 0;
+    var cover = 0;
+    var settled = 0;
+    var left = 0;
+    for (var i = 0; i < 3; i++) {
+        if (intact(ruler[i], rulerIds[i], i == 2 ? 1 : 0)) left += 1;
+    }
+    for (var i = 0; i < 7; i++) {
+        const u = squad[i];
+        if (!T.alive(u)) {
+            errors += 1;
+            continue;
+        }
+        if (job[i]) advanceJob(i, u);
+        if (!job[i] && issued[i] != revision) beginJob(i, u);
+        if (intact(u, ids[i], i >= 4 ? 1 : 0)) {
+            count += 1;
+            if (done[i] == revision) {
+                if (i < 4) g += 1;
+                else a += 1;
+            }
+        } else errors += 1;
+        if (distance(wread(u + 0x28), xs[i]) <= 12 && distance(wread(u + 0x2A), ys[i]) <= 12) {
+            settled += 1;
+        } else if (phase == 0 && done[i] == revision && bread(u + 0x4D) == 3) {
+            // 복귀 중 길이 막혀 목적지 밖에서 대기하게 되면 빈 자리로 다시 보낸다.
+            command(i, Move, xs[i], ys[i]);
+        }
+        if (i != 6 && (dwread(u + 0xDC) & 0x300) == 0x300) cover += 1;
+    }
+    if (T.alive(squad[6])) {
+        const sec = bread(squad[6] + 0xA6);
+        if (field == 131 && sec != 131) errors += 1;
+        field = sec;
+    }
+    originals = left;
+    safe = count;
+    cloaked = cover;
+    home = settled;
+    ready = g + a;
+    // 99는 적용 중. 완료된 오더 경로에서만 높이를 표시한다.
+    ground = (g == 4) ? tier : 99;
+    air = (a == 3) ? tier : 99;
+}
+
+function updateCombat() {
+    if (!T.alive(pylon)) {
+        errors += 1;
+        return;
+    }
+    if (dwread(pylon + 0x60) < 300 * 256) {
+        if (phase == 3) hits += 1;
+        dwwrite(pylon + 0x60, 300 * 256);
+    }
+    if (phase == 1 && ready == 7) {
+        hits = 0;
+        fired = 0;
+        arrivals = 0;
+        for (var i = 0; i < 7; i++) {
+            const u = squad[i];
+            startX[i] = wread(u + 0x28);
+            moved[i] = 0;
+            if (i == 6) command(i, Patrol, xs[i] - 110, ys[i]);
+            else command(i, Patrol, xs[i] + 72, ys[i]);
+        }
+        phase = 2;
+    } else if (phase == 2) {
+        for (var i = 0; i < 7; i++) {
+            const u = squad[i];
+            if (T.alive(u) && !moved[i] && bread(u + 0x4D) == 152
+                && distance(wread(u + 0x28), startX[i]) >= 16) {
+                moved[i] = 1;
+                arrivals += 1;
+            }
+        }
+        // 7기 모두 순찰로 실제 이동한 뒤에만 표적을 적으로 전환한다.
+        if (arrivals == 7) {
+            const cp = getcurpl();
+            setcurpl(P1);
+            SetAllianceStatus(P2, Enemy);
+            setcurpl(cp);
+            for (var i = 0; i < 5; i++) command(i, Attack, 1280, 960);
+            // 두 비행기는 서로 다른 사격 지점에서 대기 오더로 표적을 잡는다.
+            command(5, Move, 1164, 921);
+            command(6, Move, 1182, 842);
+            phase = 3;
+        }
+    } else if (phase == 3) {
+        for (var i = 0; i < 7; i++) {
+            if (T.alive(squad[i]) && bread(squad[i] + 0x55) > 0) fired |= 1 << i;
+        }
+    }
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, frame, 200);
+    SetDeaths(P8, SetTo, tier, 201);
+    SetDeaths(P8, SetTo, ready, 202);
+    SetDeaths(P8, SetTo, ground, 203);
+    SetDeaths(P8, SetTo, air, 204);
+    SetDeaths(P8, SetTo, revision, 205);
+    SetDeaths(P8, SetTo, restored, 206);
+    SetDeaths(P8, SetTo, spawned, 207);
+    SetDeaths(P8, SetTo, field, 208);
+    SetDeaths(P8, SetTo, cloaked, 209);
+    SetDeaths(P8, SetTo, safe, 210);
+    SetDeaths(P8, SetTo, originals, 211);
+    SetDeaths(P8, SetTo, phase, 212);
+    SetDeaths(P8, SetTo, arrivals, 213);
+    SetDeaths(P8, SetTo, hits, 214);
+    SetDeaths(P8, SetTo, fired, 215);
+    SetDeaths(P8, SetTo, errors, 216);
+    SetDeaths(P8, SetTo, guards, 217);
+    SetDeaths(P8, SetTo, home, 218);
+    SetDeaths(P8, SetTo, 0, 219);
+    if (Command(P12, AtLeast, 1, "(any unit)")) SetDeaths(P8, SetTo, 1, 219);
+}
+
+function drawHud() {
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (ready != 7) {
+        printAt(9, "\x13\x03Changing    \x04Ground + Air   {}px    {}/7 ready", tier, ready);
+    } else if (phase >= 1) {
+        printAt(9, "\x13\x03Patrol + Combat    \x04Ground {}px    Air {}px    Cloaked {}", ground, air, cloaked);
+    } else {
+        printAt(9, "\x13\x03Left 0/7/42    \x04Ground {}px    Air {}px    Cloaked {}", ground, air, cloaked);
+    }
+    if (phase != 0) printAt(10, "\x13\x04[J] 0px     [K] 7px     [L] 42px     \x07[H] Combat");
+    else if (tier == 0) printAt(10, "\x13\x07[J] 0px     \x04[K] 7px     [L] 42px     [H] Combat");
+    else if (tier == 7) printAt(10, "\x13\x04[J] 0px     \x07[K] 7px     \x04[L] 42px     [H] Combat");
+    else printAt(10, "\x13\x04[J] 0px     [K] 7px     \x07[L] 42px     \x04[H] Combat");
+    setcurpl(cp);
+}

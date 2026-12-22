@@ -1,0 +1,478 @@
+// Homing shot return stage: one Dragoon shot, sent back into its own shooter mid-flight.
+//   [J] Fire                one shot from Left A (P1) at Right B (P2)
+//   [K] Reflect Mid-Flight  while that shot is in the air, send it back into A
+//   [L] Reset               waits for the swap and the shot to clear, then restores the arena
+import tech as T;
+
+const VK_ARRAY     = 0x596A18;
+const FIRST_ACTIVE = 0x628430;
+const START_DIR    = 0x6605F0;   // Units.dat - Start Direction (1B x 228, 32 steps)
+
+const LOC_WORK     = $L("Location 1");
+const LOC_CAM      = $L("Location 2");
+
+const CAM_X        = 1024;
+const CAM_Y        = 1000;
+const LANE_Y       = 944;
+const A_X          = 912;        // Left A
+const B_X          = 1136;       // Right B (224 px from A)
+const MID_X        = 1024;
+const PAD_Y        = 968;        // reflect zone pad under the flight line
+
+const UID_DRAGOON  = 66;
+const UID_REVEALER = 101;
+const UID_DEPOT    = 109;
+const UID_P_BEACON = 196;
+
+const ORD_ATTACK_UNIT = 10;
+const ORD_NOTHING     = 23;
+
+const DIR_EAST     = 8;
+const DIR_WEST     = 24;
+
+const FLAG_INVINCIBLE = 0x04000000;
+const SHIELD_FULL  = 20480;      // 80 * 256
+const HP_FULL      = 25600;      // 100 * 256
+
+const ARM_TICKS    = 8;          // [K] is ignored right after launch
+const CENTER_TICKS = 30;         // ~112 px at 4 px/frame: the shot is past the centre pad
+const WINDUP_LIMIT = 48;
+
+// Shot states
+const ST_IDLE      = 0;
+const ST_FIRING    = 1;
+const ST_FLYING    = 2;
+const ST_REFLECTED = 3;
+const ST_DONE      = 4;
+
+const hud     = StringBuffer(1024);
+const keyPrev = EUDArray(3);
+
+var tick = 0;
+
+var anchorHead = 0;
+var anchorTail = 0;
+var listHead = 0;     // active-list head seen right after the arena is built
+var listTail = 0;     // active-list tail seen right after the arena is built
+var unitA = 0;
+var unitB = 0;
+var homeAX = 0;
+var homeAY = 0;
+var homeBX = 0;
+var homeBY = 0;
+var sprA0 = 0;
+var sprB0 = 0;
+
+var shotState   = 0;
+var windupTick  = 0;
+var flightTick  = 0;
+var reflectUsed = 0;
+var swapPhase   = 0;
+var pendingReset = 0;
+var lastKey     = 0;
+var lastKeyTick = 0;
+
+var aShield0 = 0;
+var bShield0 = 0;
+var aShieldMin = 0;
+var bShieldMin = 0;
+var prevCdA = 0;
+var prevCdB = 0;
+
+// Telemetry (Deaths P8 200..215)
+var obsShotsFired  = 0; // 201: bullet pool 0 -> 1 launches
+var obsMaxBullets  = 0; // 202: max active bullets during the current shot
+var obsADelta      = 0; // 203: Left A shield lost during the current shot
+var obsBDelta      = 0; // 204: Right B shield lost during the current shot
+var obsReflects    = 0; // 205: completed swap + detach sequences
+var obsDrift       = 0; // 206: max |dx| + |dy| of A or B from home
+var obsResult      = 0; // 207: 0 pending, 1 hit Right B, 2 hit Left A, 3 other
+var obsPastCenter  = 0; // 209: current shot is past the centre pad
+var obsIntegrity   = 1; // 211: anchors, links, owners, types, sprites all intact (latched)
+var obsStable      = 0; // 212: ticks since the shot resolved
+var obsBFires      = 0; // 213: times B started a weapon cooldown (must stay 0)
+
+function lookAt(x, y) {
+    setloc(LOC_CAM, x - 16, y - 16, x + 16, y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_CAM);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (keyPrev[slot] == 0) { keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+function markKey(k) {
+    lastKey = k;
+    lastKeyTick = tick;
+}
+
+function absDiff(a, b) {
+    if (a >= b) return a - b;
+    return b - a;
+}
+
+function spawnAt(uid, owner, x, y) {
+    setloc(LOC_WORK, x - 16, y - 16, x + 16, y + 16);
+    var u = dwread(0x628438);    // First Empty Unit
+    CreateUnit(1, uid, LOC_WORK, owner);
+    if (dwread(0x628438) == u) return 0;
+    return u;
+}
+
+// Spawn facing a fixed direction (Start Direction is restored in the same tick)
+function spawnFacing(uid, owner, x, y, dir) {
+    var orig = bread(START_DIR + uid);
+    bwrite(START_DIR + uid, dir);
+    var u = spawnAt(uid, owner, x, y);
+    bwrite(START_DIR + uid, orig);
+    return u;
+}
+
+function holdNothing(u) {
+    if (u == 0) return;
+    if (bread(u + 0x4D) == ORD_NOTHING && dwread(u + 0x5C) == 0) return;
+    dwwrite(u + 0x5C, 0);
+    bwrite(u + 0x4E, 0);
+    bwrite(u + 0x85, 0);
+    bwrite(u + 0x4D, ORD_NOTHING);
+}
+
+function readShield(u) {
+    if (u == 0) return 0;
+    return dwread(u + 0x60);
+}
+
+function topUp(u) {
+    if (T.isLiveUnit(u) == 0) return;
+    dwwrite(u + 0x60, SHIELD_FULL);
+    dwwrite(u + 0x08, HP_FULL);
+}
+
+// Survival anchors: the first created unit stays the active-list head, the second stays its tail
+function spawnAnchors() {
+    anchorHead = spawnAt(UID_DEPOT, P1, 160, 160);
+    if (anchorHead != 0) dwwrite(anchorHead + 0xDC, dwread(anchorHead + 0xDC) | FLAG_INVINCIBLE);
+    anchorTail = spawnAt(UID_DEPOT, P2, 288, 160);
+    if (anchorTail != 0) dwwrite(anchorTail + 0xDC, dwread(anchorTail + 0xDC) | FLAG_INVINCIBLE);
+}
+
+function findActiveTail() {
+    var cur = dwread(FIRST_ACTIVE);
+    var guard = 0;
+    while (cur != 0 && guard < 1700) {
+        var nx = dwread(cur + 0x04);
+        if (nx == 0) return cur;
+        cur = nx;
+        guard += 1;
+    }
+    return 0;
+}
+
+function recordListEnds() {
+    listHead = dwread(FIRST_ACTIVE);
+    listTail = findActiveTail();
+    if (listHead == 0 || listTail == 0) obsIntegrity = 0;
+    if (listHead == unitA || listHead == unitB || listTail == unitA || listTail == unitB) obsIntegrity = 0;
+}
+
+function resetShotTrack() {
+    aShield0   = readShield(unitA);
+    bShield0   = readShield(unitB);
+    aShieldMin = aShield0;
+    bShieldMin = bShield0;
+    obsMaxBullets = 0;
+    obsADelta  = 0;
+    obsBDelta  = 0;
+    obsResult  = 0;
+    obsPastCenter = 0;
+    obsStable  = 0;
+    windupTick = 0;
+    flightTick = 0;
+    reflectUsed = 0;
+}
+
+function buildArena() {
+    RemoveUnit(UID_DRAGOON, P1);
+    RemoveUnit(UID_DRAGOON, P2);
+    unitA = spawnFacing(UID_DRAGOON, P1, A_X, LANE_Y, DIR_EAST);
+    unitB = spawnFacing(UID_DRAGOON, P2, B_X, LANE_Y, DIR_WEST);
+    holdNothing(unitA);
+    holdNothing(unitB);
+    if (unitA != 0) {
+        homeAX = wread(unitA + 0x28);
+        homeAY = wread(unitA + 0x2A);
+        sprA0  = dwread(unitA + 0x0C);
+        prevCdA = 0;
+    }
+    if (unitB != 0) {
+        homeBX = wread(unitB + 0x28);
+        homeBY = wread(unitB + 0x2A);
+        sprB0  = dwread(unitB + 0x0C);
+        prevCdB = 0;
+    }
+    shotState = ST_IDLE;
+    resetShotTrack();
+}
+
+// Reflect zone pad: an invincible Protoss Beacon handed to P12, well outside both splash radii
+function spawnPad() {
+    setloc(LOC_WORK, MID_X - 16, PAD_Y - 16, MID_X + 16, PAD_Y + 16);
+    CreateUnit(1, UID_P_BEACON, LOC_WORK, P1);
+    SetInvincibility(Enable, UID_P_BEACON, P1, LOC_WORK);
+    GiveUnits(1, UID_P_BEACON, P1, LOC_WORK, P12);
+}
+
+function fireShot() {
+    if (T.isLiveUnit(unitA) == 0 || T.isLiveUnit(unitB) == 0) return 0;
+    if (T.initReflectWeapon() == 0) return 0;
+    topUp(unitA);
+    topUp(unitB);
+    resetShotTrack();
+    bwrite(unitA + 0x55, 0);                       // Ground Weapon Cooldown: fresh shot
+    dwwrite(unitA + 0x5C, unitB);                  // Order Target Unit
+    wwrite(unitA + 0x58, wread(unitB + 0x28));
+    wwrite(unitA + 0x5A, wread(unitB + 0x2A));
+    bwrite(unitA + 0x4E, 0);
+    bwrite(unitA + 0x85, 0);
+    bwrite(unitA + 0x4D, ORD_ATTACK_UNIT);
+    shotState = ST_FIRING;
+    return 1;
+}
+
+function resolveShot() {
+    var aLost = (aShield0 - aShieldMin) / 256;
+    var bLost = (bShield0 - bShieldMin) / 256;
+    if (aLost > 0 && bLost == 0) obsResult = 2;
+    else if (bLost > 0 && aLost == 0) obsResult = 1;
+    else obsResult = 3;
+    shotState = ST_DONE;
+    obsStable = 0;
+    T.restoreReflectWeapon();
+}
+
+function doReset() {
+    var rebuild = 0;
+    if (T.isLiveUnit(unitA) == 0 || T.isLiveUnit(unitB) == 0) rebuild = 1;
+    else if (wread(unitA + 0x28) != homeAX || wread(unitA + 0x2A) != homeAY) rebuild = 1;
+    else if (wread(unitB + 0x28) != homeBX || wread(unitB + 0x2A) != homeBY) rebuild = 1;
+    T.restoreReflectWeapon();
+    if (rebuild == 1) {
+        buildArena();
+    } else {
+        topUp(unitA);
+        topUp(unitB);
+        bwrite(unitA + 0x55, 0);
+        holdNothing(unitA);
+        holdNothing(unitB);
+        shotState = ST_IDLE;
+        resetShotTrack();
+    }
+    pendingReset = 0;
+}
+
+function trackUnits() {
+    var bullets = T.activeBullets();
+    if (shotState != ST_IDLE && bullets > obsMaxBullets) obsMaxBullets = bullets;
+
+    if (unitA != 0) {
+        var sa = readShield(unitA);
+        if (sa < aShieldMin) aShieldMin = sa;
+        var d = absDiff(wread(unitA + 0x28), homeAX) + absDiff(wread(unitA + 0x2A), homeAY);
+        if (d > obsDrift) obsDrift = d;
+    }
+    if (unitB != 0) {
+        var sb = readShield(unitB);
+        if (sb < bShieldMin) bShieldMin = sb;
+        var e = absDiff(wread(unitB + 0x28), homeBX) + absDiff(wread(unitB + 0x2A), homeBY);
+        if (e > obsDrift) obsDrift = e;
+        var cdB = bread(unitB + 0x55);
+        if (cdB != 0 && prevCdB == 0) obsBFires += 1;
+        prevCdB = cdB;
+    }
+    obsADelta = (aShield0 - aShieldMin) / 256;
+    obsBDelta = (bShield0 - bShieldMin) / 256;
+}
+
+function checkIntegrity() {
+    if (swapPhase != 0) return;
+    if (listHead == 0 || listTail == 0 || unitA == 0 || unitB == 0) {
+        obsIntegrity = 0;
+        return;
+    }
+    var ok = 1;
+    if (dwread(FIRST_ACTIVE) != listHead) ok = 0;
+    if (dwread(listHead + 0x00) != 0) ok = 0;
+    if (dwread(listTail + 0x04) != 0) ok = 0;
+    if (T.isMiddleNode(unitA) == 0 || T.isMiddleNode(unitB) == 0) ok = 0;
+    if (dwread(unitA + 0x0C) != sprA0 || dwread(unitB + 0x0C) != sprB0) ok = 0;
+    if (bread(unitA + 0x4C) != 0 || bread(unitB + 0x4C) != 1) ok = 0;
+    if (wread(unitA + 0x64) != UID_DRAGOON || wread(unitB + 0x64) != UID_DRAGOON) ok = 0;
+    if (ok == 0) obsIntegrity = 0;
+}
+
+function initStage() {
+    T.initDefaults();
+
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    // A sees B as an enemy; B sees A as an ally, so B never answers the hit
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);
+    setcurpl(cp);
+
+    setloc(LOC_WORK, CAM_X - 32, CAM_Y - 32, CAM_X + 32, CAM_Y + 32);
+    CreateUnit(1, UID_REVEALER, LOC_WORK, P1);
+
+    lookAt(CAM_X, CAM_Y);
+}
+
+function stepStage() {
+    tick += 1;
+    if (tick < 4) return;
+    if (tick == 4) { spawnAnchors(); return; }
+    if (tick == 6) { buildArena(); spawnPad(); recordListEnds(); lookAt(CAM_X, CAM_Y); return; }
+    if (tick < 8) return;
+
+    // Tick T+1: the engine has run exactly one bullet pass on the crossed sprites
+    if (swapPhase == 1) {
+        if (T.finishReflectDetach(unitA, unitB) == 1) obsReflects += 1;
+        else obsIntegrity = 0;
+        swapPhase = 0;
+        shotState = ST_REFLECTED;
+    }
+
+    var kJ = keyPressed(0, 0x4A);
+    var kK = keyPressed(1, 0x4B);
+    var kL = keyPressed(2, 0x4C);
+    var bullets = T.activeBullets();
+
+    holdNothing(unitB);
+    if (shotState != ST_FIRING) holdNothing(unitA);
+
+    if (kL == 1) {
+        pendingReset = 1;
+        markKey(3);
+    }
+    if (kJ == 1 && pendingReset == 0 && bullets == 0) {
+        if (shotState == ST_IDLE || shotState == ST_DONE) {
+            if (fireShot() == 1) markKey(1);
+        }
+    }
+
+    if (shotState == ST_FIRING) {
+        windupTick += 1;
+        if (bullets >= 1) {
+            obsShotsFired += 1;
+            shotState = ST_FLYING;
+            flightTick = 0;
+            holdNothing(unitA);
+        } else if (windupTick > WINDUP_LIMIT) {
+            holdNothing(unitA);
+            T.restoreReflectWeapon();
+            shotState = ST_IDLE;
+        }
+    } else if (shotState == ST_FLYING || shotState == ST_REFLECTED) {
+        flightTick += 1;
+        if (flightTick >= CENTER_TICKS) obsPastCenter = 1;
+        if (bullets == 0) resolveShot();
+    } else if (shotState == ST_DONE) {
+        if (obsStable < 10000) obsStable += 1;
+    }
+
+    // Tick T: [K] only while the one live shot is out of the barrel and still in the air
+    if (kK == 1 && shotState == ST_FLYING && reflectUsed == 0 && flightTick >= ARM_TICKS && bullets == 1) {
+        if (T.beginReflectSwap(unitA, unitB) == 1) {
+            swapPhase = 1;
+            reflectUsed = 1;
+            markKey(2);
+        }
+    }
+
+    if (pendingReset == 1 && swapPhase == 0 && bullets == 0 && shotState != ST_FIRING) doReset();
+
+    trackUnits();
+    checkIntegrity();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,               200);
+    SetDeaths(P8, SetTo, obsShotsFired,      201);
+    SetDeaths(P8, SetTo, obsMaxBullets,      202);
+    SetDeaths(P8, SetTo, obsADelta,          203);
+    SetDeaths(P8, SetTo, obsBDelta,          204);
+    SetDeaths(P8, SetTo, obsReflects,        205);
+    SetDeaths(P8, SetTo, obsDrift,           206);
+    SetDeaths(P8, SetTo, obsResult,          207);
+    SetDeaths(P8, SetTo, shotState,          208);
+    SetDeaths(P8, SetTo, obsPastCenter,      209);
+    SetDeaths(P8, SetTo, T.isWeaponClean(),  210);
+    SetDeaths(P8, SetTo, obsIntegrity,       211);
+    SetDeaths(P8, SetTo, obsStable,          212);
+    SetDeaths(P8, SetTo, obsBFires,          213);
+    SetDeaths(P8, SetTo, readShield(unitA) / 256, 214);
+    SetDeaths(P8, SetTo, readShield(unitB) / 256, 215);
+}
+
+function drawStatus(sa, sb, n) {
+    if (pendingReset == 1) {
+        hud.printfAt(9, "\x04Shot: \x05resetting...\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_FIRING) {
+        hud.printfAt(9, "\x04Shot: \x03firing\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_FLYING && obsPastCenter == 0) {
+        hud.printfAt(9, "\x04Shot: \x02flying\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_FLYING) {
+        hud.printfAt(9, "\x04Shot: \x02flying \x03(past center)\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_REFLECTED) {
+        hud.printfAt(9, "\x04Shot: \x11REFLECTED\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_DONE && obsResult == 2) {
+        hud.printfAt(9, "\x04Shot: \x11REFLECTED \x04> hit Left A\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_DONE && obsResult == 1) {
+        hud.printfAt(9, "\x04Shot: hit Right B\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else if (shotState == ST_DONE) {
+        hud.printfAt(9, "\x04Shot: \x05done\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    } else {
+        hud.printfAt(9, "\x04Shot: \x05idle\x04  |  Left A Shield: \x07{}\x04  |  Right B Shield: \x07{}\x04  |  Bullets: \x07{}", sa, sb, n);
+    }
+}
+
+function drawLegend() {
+    var hl = 0;
+    if (lastKey != 0 && tick < lastKeyTick + 30) hl = lastKey;
+    if (pendingReset == 1) hl = 3;
+    else if (shotState == ST_FLYING && reflectUsed == 0 && flightTick >= ARM_TICKS) hl = 2;
+
+    if (hl == 1) {
+        hud.printAt(10, "\x07[J]\x03 Fire   \x07[K]\x04 Reflect Mid-Flight   \x07[L]\x04 Reset");
+    } else if (hl == 2) {
+        hud.printAt(10, "\x07[J]\x04 Fire   \x07[K]\x03 Reflect Mid-Flight   \x07[L]\x04 Reset");
+    } else if (hl == 3) {
+        hud.printAt(10, "\x07[J]\x04 Fire   \x07[K]\x04 Reflect Mid-Flight   \x07[L]\x03 Reset");
+    } else {
+        hud.printAt(10, "\x07[J]\x04 Fire   \x07[K]\x04 Reflect Mid-Flight   \x07[L]\x04 Reset");
+    }
+}
+
+function drawHud() {
+    observe();
+    if (tick < 8) return;
+    var sa = readShield(unitA) / 256;
+    var sb = readShield(unitB) / 256;
+    var n = T.activeBullets();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    drawStatus(sa, sb, n);
+    drawLegend();
+    setcurpl(cp);
+}

@@ -1,0 +1,452 @@
+// Two scenes for the hidden harvest weapon. [J] / [K] start a scene with patched weapons,
+// [L] restarts the current scene on the stock rows (and back). Nothing advances on a timer.
+//   [J] Mining missiles: 4 SCVs mine a 4-patch line, every stroke of weapon 14 is an Anti-Matter Missile
+//       pair split by Launch Spin 48; 2 Probes beside them fire Yamato pairs from weapon 63.
+//   [K] Mining EMP: weapon 14 carries EMP Shockwave. Each stroke bursts on the mined patch and strips the
+//       shields of the Protoss line standing behind the minerals; the SCVs keep mining.
+// The workers mine for real: the minerals they return are the player's minerals.
+import tech as T;
+
+const WORK  = $L("Location 1");
+const CAM_X = 1000;
+const CAM_Y = 944;
+
+const SCV      = 7;
+const PROBE    = 64;
+const DRAGOON  = 66;
+const ARCHON   = 68;
+const REVEALER = 101;
+const CC       = 106;
+const DEPOT    = 109;
+const NEXUS    = 154;
+const PYLON    = 156;
+const MINERAL  = 176;       // Mineral Field (Type 1); 177 and 178 are Types 2 and 3
+
+const MOVE_TO_MINERALS = 85;
+const HOLD             = 107;
+const INVINCIBLE       = 0x04000000;
+
+// Scene geometry. Mineral centers sit on the tile grid (2x1 tiles), depots on 4x3 tiles
+// with exact 3-tile (96 px) clearance below minerals so CreateUnit places CC & Nexus cleanly.
+const ROW_Y      = 816;     // mineral line (tile 25: y 800..832)
+const WORKER_Y   = 864;     // workers start between the minerals and the depot
+const DEPOT_Y    = 976;     // CC & Nexus (tiles 29..31: y 928..1024, 96px clearance)
+const ENEMY_Y    = 776;     // [K] Protoss line, 40 px above the mineral centers
+const J_SCV_X    = 800;     // [J] SCV patches 800..992, Command Center at 896
+const J_PROBE_X  = 1152;    // [J] Probe patches 1152, 1216, Nexus at 1184
+const K_SCV_X    = 896;     // [K] SCV patches 896..1088, Command Center at 992
+
+// Patch values
+const ANTI_MATTER  = 154;   // flingy: Anti-Matter Missile
+const YAMATO       = 158;   // flingy: Yamato Gun
+const FLY_RANGE    = 48;    // Behavior 9 flight: 48 + 20 px
+const SCV_SPIN     = 48;    // +-67.5 degrees
+const PROBE_SPIN   = 32;    // +-45 degrees
+const STOCK_SCV    = 141;   // flingy: Fusion Cutter Hit
+const STOCK_PROBE  = 153;   // flingy: Particle Beam Hit
+
+const ALLIES     = 0x58D634;   // Player Alliances, P1 row
+const KEYS       = 0x596A18;   // Virtual Key Array (local)
+const HARVESTED  = 0x57F180;   // Player Total Minerals Harvested, P1
+const BULLET_CNT = 0x64DEBC;   // Bullet Pool In-Use Count (RW)
+const INPUT = Db(8);
+const keyDown = EUDArray(3);
+const hud = StringBuffer(1024);
+
+// Workers and their patches
+const worker    = EUDArray(6);
+const patch     = EUDArray(6);
+const workerHp  = EUDArray(6);
+const isScv     = EUDArray(6);
+var workers;
+
+const minerals = EUDArray(6);
+var mineralCount;
+
+// [K] Protoss line
+const enemy      = EUDArray(4);
+const enemyDrain = EUDArray(4);
+var enemies;
+
+var prevBullets;
+
+var tick, scene, stock, age, request, pendingSetup, pendingGather;
+var ready, errors, tablesOk, harvestBase, harvested;
+var bulletsModded, peakBullets, sparks, shieldTotal, drained, scvAlive, hpLost, enemiesAlive;
+
+function aimCamera() {
+    setloc(WORK, CAM_X - 16, CAM_Y - 16, CAM_X + 16, CAM_Y + 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(WORK);
+    setcurpl(cp);
+}
+
+function alive(u) {
+    if (u == 0) return 0;
+    if (dwread(u + 0x0C) == 0 || dwread(u + 0x08) == 0) return 0;
+    return 1;
+}
+
+function make(uid, owner, x, y) {
+    setloc(WORK, x - 8, y - 8, x + 8, y + 8);
+    var u = dwread(0x628438);                // First Empty Unit
+    if (u == 0) return 0;
+    CreateUnit(1, uid, WORK, owner);
+    if (dwread(0x628438) == u || wread(u + 0x64) != uid) return 0;
+    return u;
+}
+
+function spawn(uid, owner, x, y) {
+    var u = make(uid, owner, x, y);
+    if (u == 0) errors += 1;
+    return u;
+}
+
+// A neutral mineral patch with 1500 minerals.
+function spawnMineral(kind, x, y) {
+    var m = spawn(MINERAL + kind, P1, x, y);
+    if (m == 0) return 0;
+    GiveUnits(1, MINERAL + kind, P1, WORK, P12);
+    wwrite(m + 0xD0, 1500);                  // Resource - Resource Count
+    if (mineralCount < 6) {
+        minerals[mineralCount] = m;
+        mineralCount += 1;
+    }
+    return m;
+}
+
+function addWorker(u, m, scv) {
+    if (u == 0 || m == 0 || workers >= 6) return;
+    worker[workers] = u;
+    patch[workers] = m;
+    workerHp[workers] = dwread(u + 0x08);
+    isScv[workers] = scv;
+    workers += 1;
+}
+
+function addEnemy(u) {
+    if (u == 0 || enemies >= 4) return;
+    enemy[enemies] = u;
+    enemyDrain[enemies] = 0;
+    enemies += 1;
+}
+
+// P7 and P8 own no units. P1 sends the request number in its alliance bits for them,
+// so every player handles the key on the same frame.
+function sendRequest(n) {
+    var links = 0;
+    for (var p = 0; p < 12; p++) {
+        if (p != 6 && p != 7) links |= (bread(ALLIES + p) & 3) << (p * 2);
+    }
+    links |= (n & 1) << 12;
+    links |= (n & 2) << 13;
+    bwrite(INPUT, 0x0E);
+    dwwrite(INPUT + 1, links);
+    QueueGameCommand(INPUT, 5);
+}
+
+function readInput() {
+    if (getuserplayerid() == 0) {
+        for (var key = 0; key < 3; key++) {
+            if (bread(KEYS + 0x4A + key) != 0) {
+                if (!keyDown[key]) sendRequest(key + 1);
+                keyDown[key] = 1;
+            } else keyDown[key] = 0;
+        }
+    }
+    var n = (bread(ALLIES + 6) & 1) + ((bread(ALLIES + 7) & 1) * 2);
+    if (n != 0) {
+        wwrite(ALLIES + 6, 0);
+        request = n;
+    }
+}
+
+function applyWeapons() {
+    if (stock) {
+        T.restoreHarvestWeapon(T.SCV_HARVEST);
+        T.restoreHarvestWeapon(T.PROBE_HARVEST);
+    } else if (scene == 1) {
+        T.patchHarvestWeapon(T.SCV_HARVEST, ANTI_MATTER, T.GO_MAX_RANGE, FLY_RANGE, 2, SCV_SPIN);
+        T.patchHarvestWeapon(T.PROBE_HARVEST, YAMATO, T.GO_MAX_RANGE, FLY_RANGE, 2, PROBE_SPIN);
+    } else {
+        T.patchHarvestEmp(T.SCV_HARVEST);
+        T.restoreHarvestWeapon(T.PROBE_HARVEST);
+    }
+}
+
+function checkTables() {
+    if (T.harvestRowChanged(T.EMP_WEAPON) != 0) return 0;     // EMP Shockwave's own row never changes
+    if (stock) {
+        if (T.harvestRowChanged(T.SCV_HARVEST) != 0) return 0;
+        if (T.harvestRowChanged(T.PROBE_HARVEST) != 0) return 0;
+        return 1;
+    }
+    if (scene == 1) {
+        if (!T.harvestMissileIs(T.SCV_HARVEST, ANTI_MATTER, T.GO_MAX_RANGE, FLY_RANGE, 2, SCV_SPIN)) return 0;
+        if (!T.harvestMissileIs(T.PROBE_HARVEST, YAMATO, T.GO_MAX_RANGE, FLY_RANGE, 2, PROBE_SPIN)) return 0;
+        return 1;
+    }
+    if (!T.harvestEmpIs(T.SCV_HARVEST)) return 0;
+    if (T.harvestRowChanged(T.PROBE_HARVEST) != 0) return 0;
+    return 1;
+}
+
+function clearScene() {
+    RemoveUnit(SCV, P1);
+    RemoveUnit(PROBE, P1);
+    RemoveUnit(CC, P1);
+    RemoveUnit(NEXUS, P1);
+    RemoveUnit(MINERAL, P12);
+    RemoveUnit(MINERAL + 1, P12);
+    RemoveUnit(MINERAL + 2, P12);
+    RemoveUnit(ARCHON, P2);
+    RemoveUnit(DRAGOON, P2);
+    for (var i = 0; i < 6; i++) {
+        worker[i] = 0;
+        patch[i] = 0;
+        minerals[i] = 0;
+    }
+    for (var k = 0; k < 4; k++) enemy[k] = 0;
+    workers = 0;
+    mineralCount = 0;
+    enemies = 0;
+}
+
+// [J] SCV line on the left, Probe line on the right, nothing else on the field.
+function setupMissiles() {
+    for (var i = 0; i < 4; i++) {
+        var m = spawnMineral(i % 3, J_SCV_X + i * 64, ROW_Y);
+        addWorker(spawn(SCV, P1, J_SCV_X + i * 64, WORKER_Y), m, 1);
+    }
+    spawn(CC, P1, J_SCV_X + 96, DEPOT_Y);
+    for (var k = 0; k < 2; k++) {
+        var pm = spawnMineral(k, J_PROBE_X + k * 64, ROW_Y);
+        addWorker(spawn(PROBE, P1, J_PROBE_X + k * 64, WORKER_Y), pm, 0);
+    }
+    spawn(NEXUS, P1, J_PROBE_X + 32, DEPOT_Y);
+}
+
+// [K] One SCV line under a Protoss line: Dragoon, Archon, Archon, Dragoon, one above each patch.
+function setupEmp() {
+    for (var i = 0; i < 4; i++) {
+        var m = spawnMineral(i % 3, K_SCV_X + i * 64, ROW_Y);
+        addWorker(spawn(SCV, P1, K_SCV_X + i * 64, WORKER_Y), m, 1);
+    }
+    spawn(CC, P1, K_SCV_X + 96, DEPOT_Y);
+    for (var e = 0; e < 4; e++) {
+        var kind = DRAGOON;
+        if (e == 1 || e == 2) kind = ARCHON;
+        addEnemy(spawn(kind, P2, K_SCV_X + e * 64, ENEMY_Y));
+    }
+}
+
+// Tracks live projectiles via 0x64DEBC (Bullet Pool In-Use Count).
+function scanBullets(count) {
+    var cur = dwread(BULLET_CNT);
+    if (count != 0) {
+        if (cur > peakBullets) peakBullets = cur;
+        if (cur > prevBullets) {
+            var delta = cur - prevBullets;
+            if (stock) sparks += delta;
+            else bulletsModded += delta;
+        }
+    }
+    prevBullets = cur;
+}
+
+function resetCounters() {
+    bulletsModded = 0;
+    peakBullets = 0;
+    sparks = 0;
+    drained = 0;
+    hpLost = 0;
+    harvested = 0;
+    harvestBase = dwread(HARVESTED);
+    ready = 0;
+    age = 0;
+}
+
+// Frame 1: weapons and units are cleared. Frame 2: the new scene is built. Frame 3: workers start mining.
+function startScene(n, useStock) {
+    scene = n;
+    stock = useStock;
+    clearScene();
+    applyWeapons();
+    tablesOk = checkTables();
+    resetCounters();
+    scanBullets(0);
+    pendingSetup = 1;
+    aimCamera();
+}
+
+function buildScene() {
+    pendingSetup = 0;
+    if (scene == 1) setupMissiles();
+    else setupEmp();
+    pendingGather = 1;
+}
+
+// The stock harvest order, written the way a right-click on the patch leaves it.
+function gather(u, m) {
+    if (!alive(u) || m == 0) return;
+    dwwrite(u + 0x58, dwread(m + 0x28));     // Order Target X/Y = the patch
+    dwwrite(u + 0x5C, m);                    // Order Target Unit
+    bwrite(u + 0x4E, 0);                     // Main Order State
+    bwrite(u + 0x4D, MOVE_TO_MINERALS);      // Main Order ID: Move to Harvest Minerals
+}
+
+function startMining() {
+    pendingGather = 0;
+    for (var i = 0; i < workers; i++) gather(worker[i], patch[i]);
+    var want = 4;
+    if (scene == 1) want = 6;
+    if (workers == want && errors == 0) ready = 1;
+    if (scene == 2 && enemies != 4) ready = 0;
+}
+
+function tickWorkers() {
+    var scvs = 0;
+    var lost = 0;
+    for (var i = 0; i < workers; i++) {
+        var u = worker[i];
+        if (u == 0) continue;
+        if (!alive(u)) {
+            errors += 1;                         // nothing in this map may kill a worker
+            worker[i] = 0;
+            continue;
+        }
+        if (isScv[i]) scvs += 1;
+        var hp = dwread(u + 0x08);
+        if (hp < workerHp[i]) lost += workerHp[i] - hp;
+    }
+    scvAlive = scvs;
+    hpLost = lost / 256;
+    for (var k = 0; k < mineralCount; k++) {
+        var m = minerals[k];
+        if (m != 0 && wread(m + 0xD0) < 1000) wwrite(m + 0xD0, 1500);
+    }
+}
+
+function tickEnemies() {
+    var total = 0;
+    var living = 0;
+    for (var i = 0; i < enemies; i++) {
+        var u = enemy[i];
+        if (u == 0) continue;
+        if (!alive(u)) {
+            errors += 1;                         // EMP takes shields and energy, never hit points
+            enemy[i] = 0;
+            continue;
+        }
+        living += 1;
+        if (bread(u + 0x4D) != HOLD) {
+            dwwrite(u + 0x5C, 0);
+            bwrite(u + 0x4E, 0);
+            bwrite(u + 0x4D, HOLD);
+        }
+        var sh = dwread(u + 0x60) / 256;         // Shield Points
+        total += sh;
+        if (sh == 0 && enemyDrain[i] == 0) {
+            enemyDrain[i] = 1;
+            drained += 1;
+        }
+    }
+    shieldTotal = total;
+    enemiesAlive = living;
+}
+
+function stepStage() {
+    tick += 1;
+    readInput();
+    if (tick == 8) startScene(1, 0);
+    if (scene == 0) return;
+    if (request != 0) {
+        var r = request;
+        request = 0;
+        if (r == 3) startScene(scene, 1 - stock);
+        else startScene(r, 0);
+        return;
+    }
+    if (pendingSetup) {
+        buildScene();
+        return;
+    }
+    if (pendingGather) startMining();
+    age += 1;
+    scanBullets(1);
+    tickWorkers();
+    tickEnemies();
+    harvested = dwread(HARVESTED) - harvestBase;
+    if (tick % 4 == 0) tablesOk = checkTables();
+}
+
+function initStage() {
+    T.saveHarvestWeapon(T.SCV_HARVEST);
+    T.saveHarvestWeapon(T.PROBE_HARVEST);
+    T.saveHarvestWeapon(T.EMP_WEAPON);
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+    RemoveUnit("(any unit)", P12);
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Ally);            // the Protoss line never shoots back
+    setcurpl(cp);
+    wwrite(ALLIES + 6, 0);
+    // Place revealers outside the arena footprint so buildings (CC/Nexus) never collide with them.
+    setloc(WORK, 688, 896, 720, 928);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setloc(WORK, 1296, 896, 1328, 928);
+    CreateUnit(1, REVEALER, WORK, P1);
+    setloc(WORK, 984, 656, 1016, 688);
+    CreateUnit(1, REVEALER, WORK, P1);
+    // Off-screen invincible buildings keep both players in the game while scenes swap units.
+    const d1 = make(DEPOT, P1, 160, 160);
+    if (d1 != 0) dwwrite(d1 + 0xDC, dwread(d1 + 0xDC) | INVINCIBLE);
+    const d2 = make(PYLON, P2, 288, 160);
+    if (d2 != 0) dwwrite(d2 + 0xDC, dwread(d2 + 0xDC) | INVINCIBLE);
+    tablesOk = checkTables();
+    aimCamera();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,          200);
+    SetDeaths(P8, SetTo, scene,         201);
+    SetDeaths(P8, SetTo, ready,         202);
+    SetDeaths(P8, SetTo, 1 - stock,     203);
+    SetDeaths(P8, SetTo, bulletsModded, 204);
+    SetDeaths(P8, SetTo, peakBullets,   205);
+    SetDeaths(P8, SetTo, sparks,        206);
+    SetDeaths(P8, SetTo, harvested,     207);
+    SetDeaths(P8, SetTo, shieldTotal,   208);
+    SetDeaths(P8, SetTo, drained,       209);
+    SetDeaths(P8, SetTo, scvAlive,      210);
+    SetDeaths(P8, SetTo, hpLost,        211);
+    SetDeaths(P8, SetTo, tablesOk,      212);
+    SetDeaths(P8, SetTo, errors,        213);
+    SetDeaths(P8, SetTo, enemiesAlive,  214);
+    SetDeaths(P8, SetTo, age,           215);
+}
+
+function drawHud() {
+    observe();
+    if (scene == 0) return;
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        if (stock) hud.printfAt(9, "\x03Mode: \x04Stock Sparks | Sparks: {} | Minerals: +{}", sparks, harvested);
+        else hud.printfAt(9, "\x03Mode: \x07Missile V-Split\x04 | Bullets: {} (Peak {}) | Minerals: +{}",
+            bulletsModded, peakBullets, harvested);
+    } else {
+        if (stock) hud.printfAt(9, "\x03Mode: \x04Stock Sparks | Sparks: {} | Minerals: +{} | Enemy Shield: {}/860",
+            sparks, harvested, shieldTotal);
+        else hud.printfAt(9, "\x03Mode: \x07EMP Harvest\x04 | Bullets: {} | Minerals: +{} | Enemy Shield: {}/860",
+            bulletsModded, harvested, shieldTotal);
+    }
+    if (stock) hud.printAt(10, "\x04[J] Mining Missiles   \x04[K] Mining EMP   \x07[L] Stock / Reset");
+    else if (scene == 1) hud.printAt(10, "\x07[J] Mining Missiles   \x04[K] Mining EMP   \x04[L] Stock / Reset");
+    else hud.printAt(10, "\x04[J] Mining Missiles   \x07[K] Mining EMP   \x04[L] Stock / Reset");
+    setcurpl(cp);
+}

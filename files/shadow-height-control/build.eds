@@ -1,0 +1,8 @@
+[main]
+input: shadow-height-control-base.scx
+output: shadow-height-control.scx
+
+[freeze]
+freeze : 0
+
+[main.eps]

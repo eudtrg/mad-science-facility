@@ -1,0 +1,367 @@
+// Death-Frame Domino — 2-Scene Interactive Stage
+//   [J] Combat Kill Chain : allied Marines shoot only E0; the death cleanup cascades
+//                           Marine -> Hydralisk -> Zealot -> Dragoon -> Siege Tank -> Archon
+//                           at one frame per hop with zero kill actions
+//   [K] Control vs Domino : one kill per row; the unlinked row keeps 5/6, the linked row drops 6 -> 0
+//   [L] Reset             : rebuilds the current scene
+import tech as T;
+
+const VK_ARRAY  = 0x596A18;
+const LOC_WORK  = $L("Location 1");
+const LOC_DST   = $L("Location 2");
+
+const CAM_X     = 1032;
+const CAM_Y     = 992;
+
+// Arena box (everything stays above the two bottom HUD lines)
+const ARENA_L   = 700;
+const ARENA_T   = 800;
+const ARENA_R   = 1364;
+const ARENA_B   = 1060;
+
+// [J] layout: zigzag chain across the arena, unlinked twins parked in the gaps
+const ALLY_X    = 748;
+const ALLY_Y    = [916, 952, 988];
+const J_UID     = [0, 38, 65, 66, 5, 68];               // Marine, Hydralisk, Zealot, Dragoon, Tank, Archon
+const J_X       = [900, 980, 1060, 1140, 1220, 1300];
+const J_Y       = [952, 872, 952, 872, 952, 872];
+const CTRL_UID  = [65, 66];                             // unlinked Zealot / Dragoon
+const CTRL_X    = [1060, 1140];
+const CTRL_Y    = [872, 952];
+const E0_HP     = 20;                                   // two allied volleys
+const J_FIRE_AT = 30;                                   // scripted attack-move tick
+
+// [K] layout: top row unlinked control, bottom row linked domino
+const K_X0      = 840;
+const K_DX      = 80;
+const K_TOP_Y   = 872;
+const K_BOT_Y   = 952;
+const K_KILL_AT = 40;
+
+const hud       = StringBuffer(1024);
+const keyPrev   = EUDArray(3);
+
+const allyU     = EUDArray(3);
+const jU        = EUDArray(6);
+const jFired    = EUDArray(6);
+const jDeathT   = EUDArray(6);
+const ctrlU     = EUDArray(2);
+const ctrlGone  = EUDArray(2);
+
+const kTopU     = EUDArray(6);
+const kTopGone  = EUDArray(6);
+const kBotU     = EUDArray(6);
+const kFired    = EUDArray(6);
+const kDeathT   = EUDArray(6);
+
+var tick        = 0;
+var scene       = 1;
+var actTick     = 0;
+var pendingAct  = 0;
+var resetCount  = 0;
+
+// [J] telemetry
+var jDown       = 0; // chain units gone (0..6)
+var jStart      = 0; // E0 death frame
+var jEnd        = 0; // Archon death frame
+var jOk         = 0; // all six down at exactly +1 frame per hop
+var jCtrlAlive  = 0; // unlinked twins still alive (0..2)
+var jKillCalls  = 0; // kill actions issued while [J] is active (stays 0)
+var jSurvive    = 0; // frames survived after the last hop
+var jRetreated  = 0;
+
+// [K] telemetry
+var kCtrlAlive  = 0;
+var kDomAlive   = 0;
+var kStart      = 0;
+var kEnd        = 0;
+var kOk         = 0;
+var kRounds     = 0;
+
+function lookAt(x, y) {
+    T.boxLoc(LOC_DST, x, y, 16);
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    CenterView(LOC_DST);
+    setcurpl(cp);
+}
+
+function keyPressed(slot, vk) {
+    if (bread(VK_ARRAY + vk) != 0) {
+        if (keyPrev[slot] == 0) { keyPrev[slot] = 1; return 1; }
+        return 0;
+    }
+    keyPrev[slot] = 0;
+    return 0;
+}
+
+// +1 frame per hop across the whole chain
+function chainStepOk(deathT: EUDArray) {
+    for (var i = 1; i < 6; i++) {
+        if (deathT[i - 1] == 0 || deathT[i] != deathT[i - 1] + 1) return 0;
+    }
+    return 1;
+}
+
+function clearArena() {
+    setloc(LOC_WORK, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+    RemoveUnitAt(All, "Terran Marine", LOC_WORK, P1);
+    RemoveUnitAt(All, "(any unit)", LOC_WORK, P2);
+    for (var i = 0; i < 6; i++) {
+        jU[i]       = 0;
+        jFired[i]   = 0;
+        jDeathT[i]  = 0;
+        kTopU[i]    = 0;
+        kTopGone[i] = 0;
+        kBotU[i]    = 0;
+        kFired[i]   = 0;
+        kDeathT[i]  = 0;
+    }
+    for (var i = 0; i < 3; i++) allyU[i] = 0;
+    for (var i = 0; i < 2; i++) {
+        ctrlU[i]    = 0;
+        ctrlGone[i] = 0;
+    }
+    jDown = 0; jStart = 0; jEnd = 0; jOk = 0; jCtrlAlive = 0; jKillCalls = 0; jSurvive = 0; jRetreated = 0;
+    kCtrlAlive = 0; kDomAlive = 0; kStart = 0; kEnd = 0; kOk = 0;
+}
+
+function startSceneJ() {
+    clearArena();
+    scene = 1;
+    actTick = 0;
+
+    // Allies first: older units are updated after the enemy chain each frame
+    for (var i = 0; i < 3; i++) {
+        allyU[i] = T.spawnUnitAt(T.UID_MARINE, P1, LOC_WORK, ALLY_X, ALLY_Y[i]);
+    }
+
+    // Chain in link order: every next link is newer, so it has already been updated
+    // in the frame its predecessor's death cleanup kills it (exactly 1 frame per hop)
+    for (var i = 0; i < 6; i++) {
+        const u = T.spawnUnitAt(J_UID[i], P2, LOC_WORK, J_X[i], J_Y[i]);
+        jU[i] = u;
+        T.holdStill(u);
+    }
+    if (jU[0] != 0) dwwrite(jU[0] + 0x08, E0_HP * 256);
+
+    // Unlinked twins right next to linked units of the same type
+    for (var i = 0; i < 2; i++) {
+        const c = T.spawnUnitAt(CTRL_UID[i], P2, LOC_WORK, CTRL_X[i], CTRL_Y[i]);
+        ctrlU[i] = c;
+        T.holdStill(c);
+    }
+    jCtrlAlive = 2;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function startSceneK() {
+    clearArena();
+    scene = 2;
+    actTick = 0;
+
+    for (var i = 0; i < 6; i++) {
+        const c = T.spawnUnitAt(T.UID_MARINE, P2, LOC_WORK, K_X0 + i * K_DX, K_TOP_Y);
+        kTopU[i] = c;
+        T.holdStill(c);
+    }
+    for (var i = 0; i < 6; i++) {
+        const m = T.spawnUnitAt(T.UID_MARINE, P2, LOC_WORK, K_X0 + i * K_DX, K_BOT_Y);
+        kBotU[i] = m;
+        T.holdStill(m);
+    }
+    kCtrlAlive = 6;
+    kDomAlive = 6;
+    lookAt(CAM_X, CAM_Y);
+}
+
+function tickSceneJ() {
+    // Scripted volley: allied Marines attack-move onto E0 (the player may also do it by hand)
+    if (actTick == J_FIRE_AT) {
+        setloc(LOC_WORK, ARENA_L, ARENA_T, J_X[0] - 48, ARENA_B);
+        T.boxLoc(LOC_DST, J_X[0], J_Y[0], 8);
+        Order("Terran Marine", P1, LOC_WORK, Attack, LOC_DST);
+    }
+
+    // Death-frame links (combat death of E0 starts the cascade)
+    T.pollDeathDominoChain(jU, jFired, 6);
+    for (var i = 0; i < 6; i++) {
+        if (jDeathT[i] == 0 && jFired[i] != 0) {
+            jDeathT[i] = tick;
+            jDown += 1;
+        }
+    }
+
+    // E0 is down: walk the allies back so they never engage the unlinked twins
+    if (jRetreated == 0 && jFired[0] != 0) {
+        jRetreated = 1;
+        setloc(LOC_WORK, ARENA_L, ARENA_T, ARENA_R, ARENA_B);
+        T.boxLoc(LOC_DST, ALLY_X, ALLY_Y[1], 8);
+        Order("Terran Marine", P1, LOC_WORK, Move, LOC_DST);
+    }
+
+    // Keep the enemy targets passive
+    for (var i = 0; i < 6; i++) T.holdStill(jU[i]);
+    var alive = 0;
+    for (var i = 0; i < 2; i++) {
+        if (ctrlGone[i] == 0 && T.isAlive(ctrlU[i]) == 0) ctrlGone[i] = 1;
+        if (ctrlGone[i] == 0) alive += 1;
+        T.holdStill(ctrlU[i]);
+    }
+    jCtrlAlive = alive;
+
+    if (jStart == 0 && jDeathT[0] != 0) jStart = jDeathT[0];
+    if (jEnd == 0 && jDown == 6) {
+        jEnd = jDeathT[5];
+        jOk = chainStepOk(jDeathT);
+    }
+    if (jEnd != 0) jSurvive = tick - jEnd;
+}
+
+// The only kill action in the stage ([K] uses it twice per round, [J] never)
+function killMarineAt(x, y) {
+    if (scene == 1) jKillCalls += 1;
+    T.boxLoc(LOC_WORK, x, y, 12);
+    KillUnitAt(1, "Terran Marine", LOC_WORK, P2);
+}
+
+function tickSceneK() {
+    // One kill action per row: control C0 and domino M0 on the same frame
+    if (actTick == K_KILL_AT) {
+        killMarineAt(K_X0, K_TOP_Y);
+        killMarineAt(K_X0, K_BOT_Y);
+    }
+
+    // Only the bottom row is linked; M1..M5 are killed by the death cleanup alone
+    T.pollDeathDominoChain(kBotU, kFired, 6);
+    var domAlive = 0;
+    for (var i = 0; i < 6; i++) {
+        if (kDeathT[i] == 0 && kFired[i] != 0) kDeathT[i] = tick;
+        if (kFired[i] == 0) domAlive += 1;
+    }
+    kDomAlive = domAlive;
+
+    var ctrlAlive = 0;
+    for (var i = 0; i < 6; i++) {
+        if (kTopGone[i] == 0 && T.isAlive(kTopU[i]) == 0) kTopGone[i] = 1;
+        if (kTopGone[i] == 0) ctrlAlive += 1;
+        T.holdStill(kTopU[i]);
+        T.holdStill(kBotU[i]);
+    }
+    kCtrlAlive = ctrlAlive;
+
+    if (kStart == 0 && kDeathT[0] != 0) kStart = kDeathT[0];
+    if (kEnd == 0 && kDomAlive == 0) {
+        kEnd = kDeathT[5];
+        kOk = chainStepOk(kDeathT);
+        kRounds += 1;
+    }
+}
+
+function initStage() {
+    RemoveUnit("(any unit)", P1);
+    RemoveUnit("(any unit)", P2);
+
+    const cp = getcurpl();
+    setcurpl(P1);
+    SetAllianceStatus(P2, Enemy);
+    setcurpl(P2);
+    SetAllianceStatus(P1, Enemy);
+    setcurpl(cp);
+
+    // Invincible off-screen keep-alive depots (the first one stays at the head of the unit list)
+    const k1 = T.spawnUnitAt(T.UID_DEPOT, P1, LOC_WORK, 160, 160);
+    if (k1 != 0) dwwrite(k1 + 0xDC, dwread(k1 + 0xDC) | T.FLAG_INVINCIBLE);
+    const k2 = T.spawnUnitAt(T.UID_DEPOT, P2, LOC_WORK, 288, 160);
+    if (k2 != 0) dwwrite(k2 + 0xDC, dwread(k2 + 0xDC) | T.FLAG_INVINCIBLE);
+
+    // Full vision over the arena
+    for (var i = 0; i < 4; i++) {
+        T.boxLoc(LOC_WORK, 780 + i * 172, 920, 16);
+        CreateUnit(1, T.UID_REVEALER, LOC_WORK, P1);
+    }
+
+    lookAt(CAM_X, CAM_Y);
+}
+
+function stepStage() {
+    tick += 1;
+
+    if (tick < 8) return;
+    if (tick == 8) {
+        startSceneJ();
+        return;
+    }
+
+    // Pure manual key selector: [J] scene 1, [K] scene 2, [L] reset the current scene
+    if (keyPressed(0, 0x4A) == 1) pendingAct = 1; // J
+    if (keyPressed(1, 0x4B) == 1) pendingAct = 2; // K
+    if (keyPressed(2, 0x4C) == 1) pendingAct = 3; // L
+
+    if (pendingAct != 0) {
+        var nextA = pendingAct;
+        pendingAct = 0;
+        if (nextA == 3) {
+            resetCount += 1;
+            nextA = scene;
+        }
+        if (nextA == 1) startSceneJ();
+        else            startSceneK();
+        return;
+    }
+
+    actTick += 1;
+    if (scene == 1) tickSceneJ();
+    else            tickSceneK();
+}
+
+function observe() {
+    SetDeaths(P8, SetTo, tick,       200);
+    SetDeaths(P8, SetTo, scene,      201);
+    SetDeaths(P8, SetTo, jDown,      202);
+    SetDeaths(P8, SetTo, jStart,     203);
+    SetDeaths(P8, SetTo, jEnd,       204);
+    SetDeaths(P8, SetTo, jOk,        205);
+    SetDeaths(P8, SetTo, jCtrlAlive, 206);
+    SetDeaths(P8, SetTo, jKillCalls, 207);
+    SetDeaths(P8, SetTo, jSurvive,   208);
+    SetDeaths(P8, SetTo, kCtrlAlive, 209);
+    SetDeaths(P8, SetTo, kDomAlive,  210);
+    SetDeaths(P8, SetTo, kStart,     211);
+    SetDeaths(P8, SetTo, kEnd,       212);
+    SetDeaths(P8, SetTo, kOk,        213);
+    SetDeaths(P8, SetTo, kRounds,    214);
+    SetDeaths(P8, SetTo, resetCount, 215);
+}
+
+function drawHud() {
+    observe();
+    const cp = getcurpl();
+    setcurpl(getuserplayerid());
+    if (scene == 1) {
+        if (jStart == 0) {
+            hud.printfAt(9, "\x03[J] Combat Chain \x04Marine > Hydralisk > Zealot > Dragoon > Tank > Archon  |  Unlinked: \x07{}/2",
+                jCtrlAlive);
+        } else if (jOk == 1) {
+            hud.printfAt(9, "\x03[J] Combat Chain \x04| Down: \x07{}/6 \x04| Span: \x07{}f \x04(f{} -> f{}, \x071f/hop\x04) | Unlinked: \x07{}/2 \x04| KillUnit: \x07{}",
+                jDown, jEnd - jStart, jStart, jEnd, jCtrlAlive, jKillCalls);
+        } else {
+            hud.printfAt(9, "\x03[J] Combat Chain \x04| Down: \x07{}/6 \x04| E0 down at f{} | Unlinked: \x07{}/2 \x04| KillUnit: \x07{}",
+                jDown, jStart, jCtrlAlive, jKillCalls);
+        }
+        hud.printAt(10, "\x07[J] Combat Cross-Species Chain   \x04[K] Control vs Domino   \x04[L] Reset");
+    } else {
+        if (kStart == 0) {
+            hud.printfAt(9, "\x03[K] Control vs Domino \x04| Top (unlinked): \x07{}/6 \x04| Bottom (linked): \x07{}/6 \x04| one kill per row",
+                kCtrlAlive, kDomAlive);
+        } else if (kOk == 1) {
+            hud.printfAt(9, "\x03[K] Control vs Domino \x04| Control: \x07{}/6 \x04| Domino: \x07{}/6 \x04| Span: \x07{}f \x04(f{} -> f{}, \x071f/hop\x04)",
+                kCtrlAlive, kDomAlive, kEnd - kStart, kStart, kEnd);
+        } else {
+            hud.printfAt(9, "\x03[K] Control vs Domino \x04| Control: \x07{}/6 \x04| Domino: \x07{}/6 \x04| M0 down at f{}",
+                kCtrlAlive, kDomAlive, kStart);
+        }
+        hud.printAt(10, "\x04[J] Combat Cross-Species Chain   \x07[K] Control vs Domino   \x04[L] Reset");
+    }
+    setcurpl(cp);
+}
