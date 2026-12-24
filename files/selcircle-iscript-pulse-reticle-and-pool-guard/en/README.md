@@ -12,7 +12,7 @@ A Marine, Hydralisk, Dragoon, Siege Tank, Ultralisk and Battlecruiser (selection
  ① Find the tier         ── unit → flingy → sprite → selection circle tier (0-9) → image 561 + tier
         │
         ▼ change that image's iscript ID (read once when the circle is created)
- ② Static cure 244       ── forces frame 0 on the first tick, so leftover frame numbers in recycled slots cannot hide it
+ ② Static cure 244       ── forces frame 0 on the first tick, so leftover frame numbers in the 80 dedicated slots cannot hide it
  ③ Seven pulse scripts   ── alternate frame 0 and frame 1+ with fixed waits
         │                  on frame 1+ ticks the clip size is 0, so both HD and SD skip drawing
         ▼
@@ -39,7 +39,7 @@ function getUnitSelTier(uid) {
 ### ② Static cure 244 — stop circles vanishing from the recycled pool
 → Concept card: [Images and iscript](concepts/iscript.md)
 
-The selection circle graphic has a single frame (`frame 0`). The stock circle script `289` has no `playfram`, so when a circle reuses a pool slot that previously held frame 1 or higher, the leftover frame number is not cleared. When the frame bounds update meets an index outside the 1-frame graphic, it writes a clip width and height of 0, and the static circle disappears entirely.
+The selection circle graphic has a single frame (`frame 0`), and selection circles and dashed rings share a dedicated 80-slot pool separate from the general image pool. Reused slots do not clear their leftover frame number, and the stock circle script `289` has no `playfram`. In an unmodified game every image using these 80 slots runs `289` and stays on frame 0, but in a map that mixes in blinking scripts (`playfram` 1 or higher), reusing a slot left on frame 1 or higher exceeds the 1-frame graphic bounds, writes a clip width and height of 0, and makes a static circle disappear entirely.
 - Switching all 10 tiers to `244` (`playfram 0; wait 125`) forces frame 0 on the first tick and prevents this. Write it once at map start.
 
 ### ③ Seven pulse scripts — blinking on their own, no triggers

@@ -9,7 +9,7 @@ A Guardian, a High Templar and an Ultralisk stand stock on the left and with a s
 ## Concepts
 ```
  Warp flash (17) ── brightness counter 48 → +1 every 3 frames → transparent at 63 → Death forced at frame 48
-        │             (if a body's main image ends this way, the game crashes)
+        │             (if a live unit has only that one image, its list empties and the game crashes)
         │  when the script sets the image frame again, or the direction sector changes, the counter goes back to 48
         ▼
  ① Zero-frame creation window ── change the drawing function (and script) only around CreateUnit, restore in the same frame
@@ -20,7 +20,7 @@ A Guardian, a High Templar and an Ultralisk stand stock on the left and with a s
 ### ① Zero-frame creation window — tables changed only at creation
 → Concept card: [Images and iscript](concepts/iscript.md)
 
-An image born with drawing function 17 starts with a brightness counter of `48`. Every 3 frames the engine raises it by 1 up to `63`, and both SD and HD lower the white shader's opacity from 100% to 0% based on it. At frame 45 it hits `63` and goes transparent; at frame 48 the engine forces that image's `Death` animation. A shadow just disappears, but if a live unit's main body image ends, its sprite is freed and the game crashes.
+An image born with drawing function 17 starts with a brightness counter of `48`. Every 3 frames the engine raises it by 1 up to `63`, and both SD and HD lower the white shader's opacity from 100% to 0% based on it. At frame 45 it hits `63` and goes transparent; at frame 48 the engine forces that image's `Death` animation. A shadow just disappears, but if a live unit's main body image ends, the body vanishes, and if that unit has no other image (such as a shadow or overlay), its image list empties, its sprite is cleared, and the game crashes.
 - Right before `CreateUnit`, set the target image's [Images.dat - Drawing Function](reference.md#eud-669e28) to `17` (and [Images.dat - Iscript ID](reference.md#eud-66ec48) if needed), and restore them in the same frame right after `CreateUnit`. Existing units and units produced later are unaffected.
 
 ### ② Shadow aura — back to full brightness on every redraw
@@ -66,6 +66,6 @@ wwrite(u + 0x1E, ty);
 
 ## Caveats
 - **The tables changed are shared by every unit using the same image.** Drawing Function and Iscript ID are map-wide tables. Wrapping `CreateUnit` with save and restore in the same frame leaves other units unaffected, but another unit using the same image created inside that window gets the same change.
-- **Never use it on sprites that do not belong to a unit.** If drawing function 17 expires after 48 frames on a sprite with no unit being processed, such as fog afterimages or doodads, the game crashes immediately. Attach it only to the shadow or body of mobile units through the zero-frame creation window.
+- **Never use it on standalone sprites that do not belong to a unit or bullet.** If drawing function 17 expires after 48 frames on a standalone sprite with no unit being processed, such as map doodads or effects, the game crashes immediately. (Fog afterimages are not updated every frame, so they do not crash through this path.) Attach it only to the shadow or body of mobile units through the zero-frame creation window.
 - **Use the shadow aura only on shadows with full iscript off.** Only shadows with [Images.dat - Use Full Iscript](reference.md#eud-66d4d8) `0` ignore move and attack animation calls, so no rock (left by calling a missing animation) appears. On death, both `275` and `370` clean up in one frame, so the image pool does not leak. Use script `370` only on units whose shadow graphic has 34 frames or more (Ultralisk, High Templar, Arbiter, Overlord and others) so it does not flicker every other frame.
 - **Flash phantoms only work on mobile units with per-direction frames.** Do not use them on Archons or buildings. If Lockdown, Stasis, Maelstrom or a power outage holds the unit for more than 48 frames, the turn path is blocked and the body self-destructs ([Status timers and disable checks](concepts/status-timers.md)). Release it within 45 frames, or use the shadow aura on units likely to be disabled.

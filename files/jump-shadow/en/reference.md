@@ -123,32 +123,6 @@ Holds the detailed progress step inside the current main order (Main Order ID). 
 - Forcing an order restart: resets Main Order State to 0 together when writing Main Order ID, so the order starts from its first step.
 - Merging conditions on a shared 4-byte word: checks the adjacent Player ID, Main Order ID and Main Order State with one masked comparison to cut unit traversal cost.
 
-<a id="cunit-85"></a>
-
-## Order Queue Timer
-
-`0x59CD2D` · 1B × 1700 · RW
-
-A countdown timer that controls the target search and condition recheck period of the current order. When it reaches 0, the engine evaluates the attack target, range and direction conditions again.
-
-**Behavior**
-
-- It goes down during the unit movement, state and order processing step of the frame update, and at 0 the target search or the recheck of spell conditions runs.
-- When the target goes beyond the weapon attack angle limit, this value becomes 0 and the check runs again on the next frame.
-- Writing 0 to this timer can trigger a target search immediately on the next frame and update Order Target Unit.
-- Every 150 frames this value is scattered again to 0–7 for all active units, so even units under the same conditions recheck on different frames.
-- In the frame a spell is cast, this value is refilled to 8, and a random number from -1 to +2 is added to the spell cooldown (CUnit+0x57).
-
-**Caveats**
-
-- When a spell or move order is issued directly while this timer remains, there can be a response delay of up to about 9 frames.
-- Even if setting the timer to 0 brings reevaluation forward, firing or casting does not happen at once unless the turning time, range and script conditions are met.
-
-**Uses**
-
-- Shortening order response delay and immediate target search: when giving move, attack or spell orders through EUD, resets Order Queue Timer to 0 together so the unit responds on the next frame.
-- Appearance re-creation helper: sets the timer to 0 together with the tileset-based image update order for turrets, Vespene Geysers and the like so reevaluation runs at once.
-
 <a id="cunit-4d"></a>
 
 ## Main Order ID
@@ -343,6 +317,32 @@ The Y coordinate of the unit's current move destination (pixels, 16-bit). With t
 
 - It is a pixel (×1) coordinate, a different unit from Halt Y Coordinate (CUnit+0x30), which is in 256× fixed point.
 - When the destination pair is read or written as a 32-bit DWORD at CUnit+0x10, the high 16 bits are the Y coordinate.
+
+<a id="cunit-85"></a>
+
+## Order Queue Timer
+
+`0x59CD2D` · 1B × 1700 · RW
+
+A countdown timer that controls the target search and condition recheck period of the current order. When it reaches 0, the engine evaluates the attack target, range and direction conditions again.
+
+**Behavior**
+
+- It goes down during the unit movement, state and order processing step of the frame update, and at 0 the target search or the recheck of spell conditions runs.
+- When the target goes beyond the weapon attack angle limit, this value becomes 0 and the check runs again on the next frame.
+- Writing 0 to this timer can trigger a target search immediately on the next frame and update Order Target Unit.
+- Every 150 frames this value is scattered again to 0–7 for all active units, so even units under the same conditions recheck on different frames.
+- In the frame a spell is cast, this value is refilled to 8, and a random number from -1 to +2 is added to the spell cooldown (CUnit+0x57).
+
+**Caveats**
+
+- When a spell or move order is issued directly while this timer remains, there can be a response delay of up to about 9 frames.
+- Even if setting the timer to 0 brings reevaluation forward, firing or casting does not happen at once unless the turning time, range and script conditions are met.
+
+**Uses**
+
+- Shortening order response delay and immediate target search: when giving move, attack or spell orders through EUD, resets Order Queue Timer to 0 together so the unit responds on the next frame.
+- Appearance re-creation helper: sets the timer to 0 together with the tileset-based image update order for turrets, Vespene Geysers and the like so reevaluation runs at once.
 
 <a id="cunit-c0"></a>
 

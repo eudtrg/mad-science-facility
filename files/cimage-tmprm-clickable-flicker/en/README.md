@@ -12,7 +12,7 @@
         ▼ restore right after creation
  ② Blink loop       ── the script turns the image's hide bit on and off at fixed intervals
         │
-        ├─▶ ③ Hide vs click ── drawing checks the hide bit, but click and drag checks only look at the clickable bit
+        ├─▶ ③ Hide vs click ── drawing checks hide, single click checks clickable, drag checks unit collision box
         │
         └─▶ ④ Init and Death only ── other animation requests are blocked, so moving and dying stay clean
 ```
@@ -44,7 +44,7 @@ The Terran add-on script repeats `tmprmgraphicstart` (sets the image hide bit `0
 - There is no `waitrand`, so units created in the same frame always blink on the same beat. With `109`, the ticks elapsed since creation alone tell whether this is a hidden tick.
 
 ### ③ Hide vs click — selectable even when not drawn
-Both HD and SD drawing skip images whose [flags](reference.md#cimage-0c) have `0x40` set. Single-click and drag-box checks, however, only look at the clickable bit `0x20` and ignore `0x40`. So the unit is selected by click and drag even on ticks when it is completely gone from the screen.
+Both HD and SD drawing skip images whose [flags](reference.md#cimage-0c) have `0x40` set. Single-click checks, however, only look at the clickable bit `0x20` and ignore `0x40`, while drag-box checks do not inspect images at all and only use the unit collision-box table. So the unit is selected by click and drag even on ticks when it is completely gone from the screen.
 
 ### ④ Init and Death only — why moving and dying stay clean
 An image with flag `0x10` cleared only accepts its Init and Death animations.

@@ -24,7 +24,7 @@
 
 테란 건물이 뜰 때 본체는 올라가고 그림자는 땅에 남게 하는 루틴이 [Lift Off (Building)](reference.md#dat-orders-72) 오더 안에 있다. 이 루틴은 진짜 테란 건물인지 보지 않고 [Units.dat - Advanced Flags](reference.md#eud-664080)의 `0x20`(이륙 가능)과 [Status Flags](reference.md#cunit-dc)의 `0x02`(땅에 앉은 건물)만 본다. 그다음 스프라이트 맨 아래 이미지가 그림자 그리기 방식(`10`)이면 그 이미지에 세로 위치 고정 표시를 새긴다.
 - 도약 첫 프레임에 그 유닛 종류의 특성 플래그에 `0x20`을, 그 개체의 상태 비트에 `0x02`를 켠다.
-- [Main Order State](reference.md#cunit-4e) `0`, [Order Queue Timer](reference.md#cunit-85) `0`을 쓰고 [Main Order ID](reference.md#cunit-4d)에 `72`를 쓴다. 큐 타이머를 0으로 두면 9프레임을 기다리지 않고 다음 틱에 바로 실행된다.
+- [Main Order State](reference.md#cunit-4e) `0`을 쓰고 [Main Order ID](reference.md#cunit-4d)에 `72`를 쓴다. 오더 72는 큐 타이머와 상관없이 매 프레임 실행된다.
 
 ### ② 지상 복귀 — 다음 프레임에 이륙 상태만 걷어 낸다
 - 특성 플래그의 `0x20`을 원래대로 끄고, 상태 비트에서 `0x02`·`0x04`(공중)·`0x10000`(이륙한 건물)을 끈다.
@@ -36,7 +36,7 @@
 function beginJumpStamp(u) {
     dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x02);  // Status Flags: 땅에 앉은 건물
     bwrite(u + 0x4E, 0);                         // Main Order State
-    bwrite(u + 0x85, 0);                         // Order Queue Timer: 다음 틱에 바로
+    bwrite(u + 0x85, 0);                         // Order Queue Timer (오더 72는 매 프레임 실행)
     bwrite(u + 0x4D, 72);                        // Lift Off (Building)
 }
 // 다음 프레임: 이륙 상태만 걷어 내고 지상으로 (그림자 고정은 남는다)
@@ -56,7 +56,7 @@ function finishJumpStamp(u) {
 ### ④ 착지 정렬 — 착지 오더가 그림자 고정을 푼다
 착지 오더 [Land (Drone)](reference.md#dat-orders-70)는 상태 `2`에서 정지 좌표와 현재 좌표가 같은지 보고, 같으면 그림자의 세로 고정 표시를 끈다.
 - 착지 프레임에 [Position X](reference.md#cunit-28)·[Position Y](reference.md#cunit-2a) 값을 [Target Pos X](reference.md#cunit-10)·[Target Pos Y](reference.md#cunit-12)에 그대로 복사한다. 도착 판정이 바로 통과된다.
-- [Main Order State](reference.md#cunit-4e) `2`, 큐 타이머 `0`, 오더 `70`을 쓴다. 상태 2로 바로 들어가면 이동을 기다리지 않고 그림자 해제 단계로 직행한다.
+- [Main Order State](reference.md#cunit-4e) `2`, [Order Queue Timer](reference.md#cunit-85) `0`, 오더 `70`을 쓴다. 오더 70은 9프레임마다 돌므로 큐 타이머를 0으로 두어야 다음 틱에 실행되며, 상태 2로 바로 들어가면 이동을 기다리지 않고 그림자 해제 단계로 직행한다.
 - 착지 3프레임 뒤 `MoveUnit`으로 착지점보다 2픽셀 아래에 한 번, 정확한 착지점에 한 번 옮긴다. 모든 이미지 좌표가 새 지면 발밑에 오차 없이 다시 맞춰진다.
 
 ```eps

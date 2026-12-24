@@ -42,7 +42,7 @@ function spawnMutaAnchor(loc) {
 ```
 
 Script `151`'s Init is `imgulnextid 0, 42`, so it creates the image numbered right after itself (`37+1=38`, `242+1=243`) 42 pixels below. Since that image is set to follow the main graphic during those 0 ticks, a full-color, team-colored, 32-direction anchor hangs on.
-- Why not the shadow numbers (`39`, `244`): HD drawing always renders shadow image numbers with the black shadow texture. To be full color in both HD and SD, the body image number must be attached as the overlay.
+- Why not the shadow numbers (`39`, `244`): `39` and `244` share the body GRP in SD, but in HD they use dedicated shadow textures whose pixels are all black. To be full color in both HD and SD, the body image number must be attached as the overlay.
 
 ### ② Hold it in place — so the mirror unit does not act on its own
 → Concept card: [Current order](concepts/current-order.md)

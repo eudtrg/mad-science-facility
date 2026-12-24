@@ -24,7 +24,7 @@
 
 The routine that makes a Terran building's body rise while its shadow stays on the ground lives inside the [Lift Off (Building)](reference.md#dat-orders-72) order. It never checks for a real Terran building; it only checks `0x20` (can lift off) in [Units.dat - Advanced Flags](reference.md#eud-664080) and `0x02` (grounded building) in [Status Flags](reference.md#cunit-dc). Then, if the bottom image of the sprite uses the shadow drawing function (`10`), it stamps a vertical-position lock on that image.
 - On the jump's first frame, turn on `0x20` in that unit type's advanced flags and `0x02` in that unit's status flags.
-- Write `0` to [Main Order State](reference.md#cunit-4e) and [Order Queue Timer](reference.md#cunit-85), then `72` to [Main Order ID](reference.md#cunit-4d). With the queue timer at 0, the order runs on the next tick instead of waiting 9 frames.
+- Write `0` to [Main Order State](reference.md#cunit-4e) and `72` to [Main Order ID](reference.md#cunit-4d). Order 72 runs every frame regardless of the queue timer.
 
 ### ② Back to ground — the next frame strips only the lift-off state
 - Turn `0x20` in the advanced flags back off, and clear `0x02`, `0x04` (in air) and `0x10000` (lifted building) from the status flags.
@@ -36,7 +36,7 @@ The routine that makes a Terran building's body rise while its shadow stays on t
 function beginJumpStamp(u) {
     dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x02);  // Status Flags: grounded building
     bwrite(u + 0x4E, 0);                         // Main Order State
-    bwrite(u + 0x85, 0);                         // Order Queue Timer: run next tick
+    bwrite(u + 0x85, 0);                         // Order Queue Timer (order 72 runs every frame)
     bwrite(u + 0x4D, 72);                        // Lift Off (Building)
 }
 // Next frame: strip only the lift-off state, back to ground (shadow lock stays)
@@ -56,7 +56,7 @@ While the lock is on, the renderer updates only the shadow's horizontal position
 ### ④ Landing snap — the landing order releases the shadow lock
 In state `2`, the landing order [Land (Drone)](reference.md#dat-orders-70) checks whether the stop position equals the current position, and if so clears the shadow's vertical lock.
 - On the landing frame, copy the [Position X](reference.md#cunit-28) and [Position Y](reference.md#cunit-2a) values into [Target Pos X](reference.md#cunit-10) and [Target Pos Y](reference.md#cunit-12). The arrival check passes at once.
-- Write [Main Order State](reference.md#cunit-4e) `2`, queue timer `0` and order `70`. Entering state 2 directly skips waiting for movement and goes straight to the shadow release step.
+- Write [Main Order State](reference.md#cunit-4e) `2`, [Order Queue Timer](reference.md#cunit-85) `0` and order `70`. Order 70 runs every 9 frames, so setting the timer to 0 runs it on the next tick, and entering state 2 directly skips waiting for movement and goes straight to the shadow release step.
 
 ```eps
 function snapLanding(u) {
