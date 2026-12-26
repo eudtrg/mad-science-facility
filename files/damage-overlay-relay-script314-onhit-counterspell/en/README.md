@@ -18,7 +18,7 @@
         ▼
  ③ castspell ── casts the current order's (10 or 19) Targeting weapon at the target being aimed at
         │
- ④ repair or regeneration restores HP → damage stage restored → counters again on the next hit
+ ④ repair or regeneration restores HP → a counter also fires when large flames change to small ones, then it reloads
 ```
 
 ### ① A relay delayed by one tick — avoiding the empty context
@@ -59,7 +59,7 @@ The Barracks has no attack animation header, so giving it a normal weapon leaves
 - Weapon 129: [Weapons.dat - Target Flags](reference.md#eud-657998) `0x0003` (ground and air), [Weapons.dat - Minimum Range](reference.md#eud-656a18) `10000`, [Weapons.dat - Maximum Range](reference.md#eud-657470) `500`. With the minimum above the maximum, the Barracks grabs the attacker with order 10 and stops in range, but bails out at the minimum range check just before firing and only holds the target.
 - [Terran Barracks](reference.md#dat-units-111): set [Units.dat - Human Init Action](reference.md#eud-662268), [Computer Init Action](reference.md#eud-662ea0) and [Units.dat - Idle Order](reference.md#eud-664898) to [Guard (Player)](reference.md#dat-orders-3) (`3`), [Units.dat - Attack Unit Order](reference.md#eud-663320) to `10`, [Units.dat - Attack Move Order](reference.md#eud-663a50) to `14`, [Units.dat - Ground Weapon](reference.md#eud-6636b8) and [Units.dat - Air Weapon](reference.md#eud-6616e0) to `129` (1 hit), [Units.dat - Seek Range](reference.md#eud-662db8) to `10`, [Units.dat - Right-click Action](reference.md#eud-662098) to `1`, and add the auto-attack bit `0x10000000` to [Units.dat - Advanced Flags](reference.md#eud-664080).
 - After lift-off it is still completed and mechanical, so SCVs can repair it in the air ([Repair Unit (SCV)](reference.md#dat-orders-34)). For the Photon Cannon, add the HP regeneration bit `0x80`.
-- When HP comes back, the engine removes the damage overlay and restores [Building Overlay State](reference.md#cunit-a7). The next time the stage drops, a new overlay is created and another counter fires.
+- When HP comes back, the engine removes the damage overlay and restores [Building Overlay State](reference.md#cunit-a7). When large flames (`472`–`493`) change to small flames (`450`–`471`), a new overlay attaches and fires another counter, so a heavily damaged building being repaired or regenerating during a fight counters the enemy it is aiming at without being hit. The next time the stage drops, a new overlay is created and another counter fires.
 
 ## Caveats
 - **Set HP so the damage stage division never hits zero.** The overlay's stage count `N` (that image's entry in [Images Damage Overlay Frame](reference.md#eud-5240d0)) must be `2` or more, and `(max HP - max HP / 3) >= N + 1` must hold. The demo sets [Units.dat - Max HP](reference.md#eud-662350) to `1000 × 256` for the Photon Cannon and `900 × 256` for the Barracks. A building's current [HP](reference.md#cunit-08) must never exceed its max HP.

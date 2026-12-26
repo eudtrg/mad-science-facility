@@ -15,7 +15,7 @@ One friendly Battlecruiser is the mothership; the squadron is three Wraiths and 
  ② Docking and launch  ── give fighters the return order and the mothership the carrier attack order
         │                  the interceptor-only 50% HP check is skipped, and launching fills shields
         ▼ every 9 frames
- ③ Circling and mass recall ── shields are compared to the Interceptor max shield; short means return
+ ③ Circling and mass recall ── shields are compared to a quarter of the Interceptor max shield; short means return
         │                      raising that value to 65535 for 9 frames recalls everyone
         ▼
  ④ Death cleanup       ── stock hangar cleanup is skipped, so empty the links in the same tick
@@ -55,7 +55,7 @@ Once linked, the stock docking, launch and circling orders run on ordinary fight
 - Launched fighters get their max shields refilled at once. They then circle the enemy under [Move&Attack (Interceptor)](reference.md#dat-orders-64), firing their own original weapons.
 
 ### ③ Circling and mass recall — one global cell is the recall switch
-Every 9 frames ([Order Queue Timer](reference.md#cunit-85)), [Move&Attack (Interceptor)](reference.md#dat-orders-64) compares the fighter's current shields with the Interceptor (`73`) cell (`0x660E92`), a fixed entry inside the global [Units.dat - Shield Amount](reference.md#eud-660e00) table, and switches to the return order `69` if they fall short.
+Every 9 frames ([Order Queue Timer](reference.md#cunit-85)), [Move&Attack (Interceptor)](reference.md#dat-orders-64) compares the fighter's current shields with a quarter of the Interceptor (`73`) cell (`0x660E92`), a fixed entry inside the global [Units.dat - Shield Amount](reference.md#eud-660e00) table, and switches to the return order `69` if they fall short. At the stock `40` a fighter returns below `10` shields, so to set a custom return threshold write four times the desired shield value.
 - With the stock value, shieldless Wraiths return as soon as they engage. Setting this cell to `0` at map start lets shieldless fighters keep fighting.
 - Raising it to `65535` for 9 frames and then back to `0` catches every fighting squadron member on its next check and sends it home. The whole map's squadrons return at once without writing to each unit.
 

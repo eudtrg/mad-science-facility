@@ -53,7 +53,7 @@ flushCommandCard();  // Current Button Set = 0xFFFF
 → 개념 카드: [생산 대기열](concepts/build-queue.md)
 - 표준 생산 패킷은 건물인지 보지 않는다. 요구 조건만 통과하면 [Build Queue 1](reference.md#cunit-98)~[Build Queue 5](reference.md#cunit-a0)에 유닛을 넣고 [Secondary Order ID](reference.md#cunit-a6)에 [Train (Normal)](reference.md#dat-orders-38)를 켠다.
 - 이 보조 오더의 자식 생성 단계는 건물이 아닌 것 중 캐리어·리버 계열을 통과시킨다. 이 기법은 그중 캐리어 계열만 쓴다. 생성 단계는 숨은 자식 유닛을 만들어 [Unit beingBuilt](reference.md#cunit-ec)에 걸고, 시즈 탱크면 포탑 [Sub Unit](reference.md#cunit-70)도 같이 만든다.
-- 캐리어는 프로토스 유닛으로 판정돼 파일런 전력 검사 없이 돈다. 캐리어 상태창도 생산 대기열이 비어 있지 않으면 원판 그대로 다섯 칸 아이콘과 진행 막대를 그린다.
+- 캐리어는 파일런 전력 없이도 돈다. 캐리어 상태창도 생산 대기열이 비어 있지 않으면 원판 그대로 다섯 칸 아이콘과 진행 막대를 그린다.
 - 모든 생산·취소는 표준 동기 패킷이라 싱글·멀티플레이·리플레이에서 똑같이 돈다.
 
 ### ④ 생성 괄호 — 없는 작업 애니메이션을 막는다

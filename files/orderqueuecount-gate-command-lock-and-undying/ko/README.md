@@ -58,6 +58,6 @@ function unlockOrderQueue(u) {
 
 ## 주의 사항
 - **잠금 값은 16 이상, 권장 `20`을 쓴다.** 유닛에 Shift 예약 명령이 최대 8개까지 쌓여 있으면, 예약이 꺼내지면서 개수가 줄어도 `8` 이상을 지켜야 한다.
-- **죽이거나 지우기 전에 반드시 먼저 푼다.** 값이 `8` 이상인 채로 `KillUnit`이나 `RemoveUnit`을 부르면 사망 오더가 거부되어, 정상으로 죽는 대신 유닛만 숨겨진 유령으로 남는다. 직전에 `0`을 먼저 쓴다.
+- **죽이거나 지우기 전에 반드시 먼저 푼다.** 값이 `8` 이상인 채로 `KillUnit`을 부르면 사망 오더가 거부되어 유닛이 보이는 채 그대로 살아 있고, `RemoveUnit`을 부르면 유닛만 숨겨진 유령으로 남는다. 직전에 `0`을 먼저 쓴다.
 - **살아 있는지 볼 때 `HP > 0`을 쓰지 않는다.** 체력 0 불사 유닛은 [HP](reference.md#cunit-08)가 `0`이라 죽은 것으로 잘못 판단된다. [Main Order ID](reference.md#cunit-4d)가 0이 아니고 [Sprite](reference.md#cunit-0c)가 0이 아닌지로 본다.
 - **개수 칸만 바꾼다.** 실제 예약 목록([Order Queue Head](reference.md#cunit-74))이나 [AI Data](reference.md#cunit-134), 스프라이트의 [Elevation Level](reference.md#csprite-0d)·[Draw Flags](reference.md#csprite-0e)는 읽지도 쓰지도 않는다.

@@ -20,7 +20,7 @@ function beforeTriggerExec() {
         S.defeatRightBase();
     }
 
-    // 2막. 동맹, 치트, 토너먼트 저장 규칙을 실시간 잠금과 개방으로 전환한 뒤 원본으로 복원한다.
+    // 2막. 동맹, 치트, 토너먼트 잠금 규칙을 실시간 잠금과 개방으로 전환한 뒤 원본으로 복원한다.
     if (t == 228) {
         T.setAlliesAllowed(0);
         T.setCheatsAllowed(0);

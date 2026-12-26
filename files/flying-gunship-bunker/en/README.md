@@ -47,7 +47,7 @@ function armGunshipPassenger(u) {
 ### ② Bunker bit off — skips the muzzle flash lookup
 → Concept card: [Unit status and advanced flags](concepts/unit-flags.md)
 
-The bunker bit `0x20` in [Status Flags](reference.md#cunit-dc) is deliberately left off. Only when that bit is on does the fire handler look up the attack overlay coordinate table of the carrier's image to show the bunker muzzle flash. Dropships, Shuttles and Overlords have an empty table there, so turning it on reads a null pointer and crashes. With `0x20` at `0`, the muzzle lookup is skipped entirely and the bullet fires safely. The loaded state stays marked by the transport bit `0x40`.
+The bunker bit `0x20` in [Status Flags](reference.md#cunit-dc) is deliberately left off. Only when that bit is on does the fire handler look up the attack overlay coordinate table of the carrier's image to show the bunker muzzle flash. Dropships, Shuttles and Overlords have an empty table there, so with it on, the game crashes the moment the passenger starts its attack. With `0x20` at `0`, the muzzle lookup is skipped entirely and the bullet fires safely. The loaded state stays marked by the transport bit `0x40`.
 
 ### ③ Flying snap — the hidden soldier follows the transport
 → Concept card: [Flingy](concepts/flingy.md)
@@ -82,5 +82,5 @@ If a ground soldier runs movement state `7` with `0x20000` on in [Status Flags](
 - **Only nine soldiers fire.** The bunker guard fire handler only lets through Marine (`0`), Jim Raynor (Marine) (`20`), Firebat (`32`), Gui Montag (`10`), Ghost (`1`), Sarah Kerrigan (`16`), Samir Duran (`99`), Alexei Stukov (`100`) and Infested Duran (`104`). Other units such as Zealots and SCVs return without firing.
 - **Dropships, Shuttles and Overlords all work.** Non-building transports do not restrict the passenger's race, so all three carry Terran infantry for the same player. Overlords need the transport upgrade (Ventral Sacs) finished before they load.
 - **No bunker range bonus and no Firebat flames.** With the bunker bit off, the bunker's +64-pixel range bonus does not apply. Marines and Ghosts show hit sparks and gunfire sounds at the target normally, but Firebats, being hidden sprites, deal their three-hit splash damage and play the flame sound with no flame graphic.
-- **Never write `0` to the turn radius.** It causes a divide crash. Use only `127` while loaded and `40` after unloading.
-- **Never turn on the bunker bit `0x20`.** Transports have no muzzle coordinate table, so it crashes immediately. The nine allowed soldiers have every attack animation they need, so no rock appears, and if a transport is shot down mid-fire the engine cleans up its passengers normally.
+- **Never write `0` to the turn radius.** The game crashes on a frame within 32 pixels of the destination where the heading is off. Use only `127` while loaded and `40` after unloading.
+- **Never turn on the bunker bit `0x20`.** Transports have no muzzle coordinate table, so the game crashes the moment the passenger starts its attack. The nine allowed soldiers have every attack animation they need, so no rock appears, and if a transport is shot down mid-fire the engine cleans up its passengers normally.

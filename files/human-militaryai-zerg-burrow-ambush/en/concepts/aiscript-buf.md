@@ -16,7 +16,7 @@ Next frame ──▶ the new thread runs the tail ──▶ returns its slot at 
 
 ### AIScript pointer and the tail
 [AIScript pointer](../reference.md#eud-68c104) points to the loaded `aiscript.bin`. The pointer field is read-only, but the buffer it points to can be read and written.
-- The engine appends a 24,574-byte zero-filled tail (about 24KB after 4-byte alignment) after the file data. Bytecode goes here without touching the stock script body.
+- The engine appends a 24,574-byte zero-filled tail (about 24KB after 4-byte alignment) after the 62,050-byte file data. Bytecode goes here without touching the stock script body. Because 2-byte jump offsets (`0x27`, `goto`) top out at 65,535, keep jump targets within the first 3,486 bytes of the tail.
 - Each header table entry has a 4-byte start offset right after its 4-byte name. It is not 4-byte aligned, so read and write it 1 or 2 bytes at a time.
 
 ### Running under a borrowed name
@@ -28,7 +28,7 @@ Next frame ──▶ the new thread runs the tail ──▶ returns its slot at 
 Always end the commands with `stop` (`0x24`).
 - Live chat: `0x27` (debug), a 2-byte jump offset, the text, `0`. Sends text built during the game as a real chat line, then jumps to the `stop` at the offset.
 - Upgrades and research: `0x38` (start_campaign), `0x03` (start_town), then `0x07` (upgrade) or `0x08` (tech). A computer's building upgrades or researches through the engine's normal production path. It needs a town, so call it with `RunAIScriptAt`.
-- Attack and detection: `1F 01 24` (send_suicide 1, stop). That player's units each head for the nearest enemy, and on the next frame [Order Target X](../reference.md#cunit-58) and [Order Target Y](../reference.md#cunit-5a) hold enemy coordinates beyond the fog.
+- Attack and detection: `1F 01 24` (send_suicide 1, stop). Each of that player's units picks one enemy player at random and heads for that enemy's nearest unit, and on the next frame [Order Target X](../reference.md#cunit-58) and [Order Target Y](../reference.md#cunit-5a) hold enemy coordinates beyond the fog. With two or more enemies, they may not be the nearest enemy's coordinates.
 
 ### Returning slots and restoring
 An AI thread takes one of 100 slots shared by all players and gives it back only when it reaches `stop`.

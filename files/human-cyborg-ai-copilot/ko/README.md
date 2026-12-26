@@ -44,10 +44,10 @@ function disableCyborgCopilot(p) {
 
 ### ② 기존 유닛 — 맞으면 바로 반응한다
 켜기 전에 이미 있던 유닛은 AI 정보([AI Data](reference.md#cunit-134))가 비어 있다. 그래도 피격 반응 루틴은 [Player Type](reference.md#player-08)이 `1`이고 플레이어 번호가 8 미만인지만 보고 돈다.
-- 고스트·레이스: 에너지가 있으면 맞을 때 [Cloak](reference.md#dat-orders-109)을 쓴다.
+- 고스트·레이스: 은폐가 연구돼 있고 에너지가 있으면 맞을 때 [Cloak](reference.md#dat-orders-109)을 쓰며, 영웅 유닛은 연구 없이도 쓴다.
 - 럴커: 버로우 연구가 없어도 맞자마자 [Burrow](reference.md#dat-orders-116)한다.
 - 마법사 10종(하이 템플러, 사이언스 베슬, 배틀크루저, 메딕, 퀸, 디파일러, 커세어, 다크 아콘, 고스트, 아비터): 맞으면 전역 AI 시전 쿨다운을 건너뛰고 바로 주문을 쓴다. 하이 템플러는 적 점수 250 문턱까지 우회해서, 적 한 기에게 맞아도 주변에 아군만 없으면 [Use Ability (Psionic Storm)](reference.md#dat-orders-142)을 쓴다.
-- AI 정보가 없으므로 옮긴 뒤 원위치로 끌려가지 않는다. 마음대로 조종된다.
+- AI 정보가 없으므로 옮긴 뒤 원위치로 끌려가지 않는다. 마음대로 조종된다. 켜 둔 동안 명령을 마치고 새로 대기하게 된 비영웅 유닛은 다가온 적을 스스로 쏘지 않아 직접 공격을 시켜야 한다.
 
 ### ③ 새 유닛 — 경비 AI가 붙는다
 [Player Type](reference.md#player-08)이 `1`인 동안 새로 만들어지거나 훈련되거나 `GiveUnits`로 넘어온 원판 비건물 전투·수송 유닛에는 엔진이 경비 AI를 붙인다. [Units.dat - Computer AI Unit Type](reference.md#eud-660178)의 `0x02` 비트가 꺼진 종류만 해당한다. 원판에서 건물, 일꾼, 라바, 알, 오버로드는 이 비트가 켜져 있어 붙지 않는다.

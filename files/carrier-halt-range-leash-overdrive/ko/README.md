@@ -36,7 +36,7 @@
 function armCarrierFortress(u, accel, speed2, dir) {
     if (isCarrierAlive(u) == 0) return 0;            // 캐리어·간트리서, 공중, 살아 있음
     var safeAccel = clampAccel(accel);               // 1 이상 (0으로 나누기 방지)
-    var safeSpeed = clampSpeed2(speed2);             // 2048 이하 (제곱 넘침 방지)
+    var safeSpeed = clampSpeed2(speed2);             // 2048 이하 (가속도 1에서 +8,192px, 맵 전체 범위)
     bwrite(u + 0x97, 6);                             // Movement State: 정지 요새
     wwrite(u + 0x48, safeAccel);                     // Flingy Acceleration
     dwwrite(u + 0x3C, safeSpeed);                    // Move Speed
@@ -66,5 +66,5 @@ function cutLeashRecall(u) {
 ## 주의 사항
 - **같은 방향으로 도망가는 이동 표적에는 끈이 끊긴다.** 표적이 움직이면서 캐리어의 [Velocity Direction 1](reference.md#cunit-23)과 ±46.4도(`0x21` 미만) 안쪽 같은 방향으로 도망가면, 엔진이 보너스를 0으로 건너뛰어 끈이 바로 10타일로 끊긴다. 서 있는 표적이나 반대 방향 교전에서는 유지되므로, 움직이는 표적을 상대할 때는 Velocity Direction 1을 전선 반대 방향으로 맞춘다.
 - **정지 요새 캐리어는 스스로 보지 못한다.** 이동 상태 6에서는 캐리어 자체 시야가 0타일이 된다. 멀리 있는 표적을 비춰 줄 옵저버나 정찰 유닛이 꼭 있어야 한다.
-- **가속도와 속도 범위를 지킨다.** Flingy Acceleration은 1 이상(0이면 0으로 나눠 게임이 꺼진다), Move Speed는 2048 이하(제곱이 정수 범위를 넘친다)로 자른다. [Order Queue Head](reference.md#cunit-74), [AI Data](reference.md#cunit-134), 스프라이트의 [Elevation Level](reference.md#csprite-0d)·[Draw Flags](reference.md#csprite-0e)는 건드리지 않는다.
+- **가속도와 속도 범위를 지킨다.** Flingy Acceleration은 1 이상(0이면 0으로 나눠 게임이 꺼진다), Move Speed는 2048 이하(이 값으로도 맵 전체가 닿는다)로 자른다. [Order Queue Head](reference.md#cunit-74), [AI Data](reference.md#cunit-134), 스프라이트의 [Elevation Level](reference.md#csprite-0d)·[Draw Flags](reference.md#csprite-0e)는 건드리지 않는다.
 - **공중 제자리 속도 예열 기법과는 같이 쓸 수 없다.** 캐리어가 인터셉터를 내보낼 때 엔진이 Movement Flags 비트 4(`0x10`)를 지운다.

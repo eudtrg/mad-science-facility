@@ -19,7 +19,7 @@
  ② 명령 카드   ── 그 버튼과 이륙·착륙 버튼을 카드에 놓는다
         │
         ▼ 버튼을 누르면
- ③ 건물 변태   ── 같은 유닛이 '대상 종류의 짓는 중'으로 바뀐다
+ ③ 건물 변태   ── 같은 유닛이 원래 종류인 채 변태하고, 완료 때 새 종류로 바뀐다
         │
         ▼ 다 지어지는 순간
  ④ 모습 바꾸기 ── 대상 종류의 flingy대로 테란 건물 모습·비행 속도를 얻는다
@@ -56,10 +56,10 @@ function writeReq6(addr, selfUid, source) {
 - 바꾼 뒤 [Current Button Set](reference.md#eud-68c14c)에 `0xFFFF`를 써서 지금 보이는 카드를 바로 다시 그린다.
 
 ### ③ 건물 변태 — 같은 유닛을 다른 종류로 바꾼다
-변태 버튼은 오더 [Building Morph](reference.md#dat-orders-43)을 건다. 이 오더는 비용을 걷고 **같은 유닛**을 대상 종류의 짓는 중 상태로 바꾼다.
+변태 버튼은 오더 [Building Morph](reference.md#dat-orders-43)을 건다. 이 오더는 비용을 걷고 **같은 유닛**을 원래 종류 그대로 변태 상태로 두었다가, 다 지어지는 순간 새 종류로 바꾼다. 변태 대상은 Lair·Hive·Greater Spire·Spore Colony·Sunken Colony 다섯 종류뿐이라 다른 종류 번호를 단계로 쓰면 변태가 되지 않는다.
 - 같은 유닛이라 선택과 부대 지정이 남는다.
-- 취소하면 저그 건물이라 원래 종류로 되돌리고 비용 75%를 돌려준다.
-- 뿌리에서도 저그 고치가 뜨도록 감염된 커맨드 센터의 [Units.dat - Construction Animation](reference.md#eud-6610b0)을 저그 변태 고치 `103`으로 바꾼다. 취소했을 때 되돌아가는 동작이 있도록, 뿌리 본체 이미지의 [Images.dat - Iscript ID](reference.md#eud-66ec48)는 같은 그림을 쓰는 커맨드 센터 것(`102`)으로 바꾼다.
+- 취소하면 저그 건물이라 원래 모습으로 되돌리고 비용 75%를 돌려준다.
+- 변태 중 고치 그림은 원래 종류의 [Units.dat - Construction Animation](reference.md#eud-6610b0)을 쓰므로, 뿌리에서도 저그 고치가 뜨도록 감염된 커맨드 센터의 이 값을 저그 변태 고치 `103`으로 바꾼다. 취소했을 때 되돌아가는 동작이 있도록, 뿌리 본체 이미지의 [Images.dat - Iscript ID](reference.md#eud-66ec48)는 같은 그림을 쓰는 커맨드 센터 것(`102`)으로 바꾼다.
 
 ### ④ 모습 바꾸기 — 다 지어지면 테란 건물이 된다
 → 개념 카드: [flingy](concepts/flingy.md), [유닛 상태와 특성 플래그](concepts/unit-flags.md)

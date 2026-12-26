@@ -20,7 +20,7 @@
 ### ① 사슬 수리 — 빈 대기열의 캐리어는 사슬의 첫 부상자를 고친다
 → 개념 카드: [탑승 칸과 보조 유닛](concepts/transport-and-subunits.md), [생산 대기열](concepts/build-queue.md)
 
-캐리어의 보조 오더 [Training (Subunit)](reference.md#dat-orders-63)은 [Build Queue 1](reference.md#cunit-98)부터 [Build Queue 5](reference.md#cunit-a0)까지 다섯 칸이 모두 빈 칸(`0xE4`)이면 스스로 수리 단계(상태 3)로 들어간다. 원래는 격납고 안 인터셉터를 고치는 단계다.
+캐리어의 보조 오더 [Training (Subunit)](reference.md#dat-orders-63)은 [Build Queue 1](reference.md#cunit-98)~[Build Queue 5](reference.md#cunit-a0) 가운데 지금 차례 칸(`CUnit+0xA4`가 가리키는 칸)이 빈 칸(`0xE4`)이면 스스로 수리 단계(상태 3)로 들어간다. 원래는 격납고 안 인터셉터를 고치는 단계다.
 - 수리 단계는 격납고 안 수([Carrier/Reaver - In Hangar Count](reference.md#cunit-c8))를 보지 않고, 격납고 사슬 첫 칸에서 출발해 다음 칸을 따라간다.
 - 사슬에서 현재 [HP](reference.md#cunit-08)가 인터셉터의 [Units.dat - Max HP](reference.md#eud-662350) `[73]` 미만인 첫 유닛 하나에 틱당 `+0.5 HP`(`0x80`)를 더하고, 그 유닛 자기 종류의 최대 체력으로 자른다.
 - 사슬에 인터셉터 대신 드라군이나 건물을 걸어 두면 그 유닛들이 고쳐진다. 거리 제한도 없고 자원·일꾼도 쓰지 않는다.

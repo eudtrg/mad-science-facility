@@ -26,7 +26,7 @@ A Command Center with a Nuclear Silo and a Ghost sit in the middle, with an enem
 The Nuclear Silo ([Terran Nuclear Silo](reference.md#dat-units-108)) order 124 ([Idle (Nuclear Silo)](reference.md#dat-orders-124)) checks neither the type nor the owner of the unit written in [Unit beingBuilt](reference.md#cunit-ec).
 - On tick 1 it links that unit to the silo's payload slot ([Resource - Resource Count](reference.md#cunit-d0)) and to the payload's [Connected Unit](reference.md#cunit-80).
 - On tick 2 it checks only the completed state and sets [Silo - Ready](reference.md#cunit-d4) to `1`.
-- Before loading, clear `0x1000` (no-break) in the payload's [Status Flags](reference.md#cunit-dc). If its current order cannot be interrupted ([Orders.dat - Can Be Interrupted](reference.md#eud-665040) is `0`), switch it to the interruptible order 107 ([Hold Position (Normal)](reference.md#dat-orders-107)). The Spider Mine's default order 20 ([Script (Spider Mine)](reference.md#dat-orders-20)) and order 23 ([Nothing 2 (Normal)](reference.md#dat-orders-23)) cannot be interrupted, so left as is they keep the launch order from starting.
+- Before loading, clear `0x1000` (no-break) in the payload's [Status Flags](reference.md#cunit-dc). If its current order cannot be interrupted ([Orders.dat - Can Be Interrupted](reference.md#eud-665040) is `0`), switch it to the interruptible order 107 ([Hold Position (Normal)](reference.md#dat-orders-107)). The Spider Mine's default order 20 ([Script (Spider Mine)](reference.md#dat-orders-20)) cannot be interrupted, so left as is it keeps the launch order from starting.
 
 ```eps
 // Load any unit payload into silo as a nuke

@@ -14,8 +14,8 @@
                                                     ▼
                                                   shooter owner P2 → P1   (the bullet is not updated)
 
- ② Follows the owner of source (new owner) ── Glave Wurm's next target, Broodling owner, unit Kill Count
- ③ Follows the bullet's player (old owner) ── enemy splash immunity, attack upgrades, kill score and kill counts
+ ② Follows the owner of source (new owner) ── Glave Wurm's next target, Broodling owner and kill credit, unit Kill Count
+ ③ Follows the bullet's player (old owner) ── enemy splash immunity, attack upgrades, normal-damage kill score and kill counts
  ④ When to transfer                        ── catch the firing frame from cooldown or energy, transfer before the first hit
 ```
 
@@ -45,12 +45,12 @@ function transferP2ToP1At(u, uid, loc) {
 ### ② What follows the new owner — bounce targets, Broodlings, unit kill count
 - Each time the Glave Wurm hits, it decrements its remaining bounces and picks as its next target a unit within 96 pixels of the impact point that is an enemy of the shooter's current owner, passes the cloak detection check, and is not one of the last two targets hit. After the transfer it bounces to P1's enemies, that is, units of its former ally P2, skipping closer P1 units.
 - When a [Use Ability (Spawn Broodling)](reference.md#dat-orders-121) bullet hits, it creates two Broodlings under the shooter's owner number and kills the target outright.
-- A unit's [Kill Count](reference.md#cunit-8f) goes up by 1 only if the shooter sees the victim as an enemy.
+- For normal and splash damage, a unit's [Kill Count](reference.md#cunit-8f) goes up by 1 only if the shooter sees the victim as an enemy. Spawn Broodlings always raises it by 1.
 
 ### ③ What follows the old owner — splash immunity, upgrades, score
 - Enemy splash, both the normal effect and the Lurker spine handler, exempts units belonging to the player number on the bullet unless they are the main target. So the former ally P2 is untouched as the spines pass, while the new ally P1 is hit.
 - The attack upgrade level added to damage is also read from the number on the bullet.
-- The global per-player tables [Score Kill Total](reference.md#game-2e14), [Number of Units Killed](reference.md#game-2db4) and [Killed Unit Counts Table](reference.md#game-87b4) are credited to the player on the bullet when it differs from the victim's owner.
+- For normal and splash damage, the global per-player tables [Score Kill Total](reference.md#game-2e14), [Number of Units Killed](reference.md#game-2db4) and [Killed Unit Counts Table](reference.md#game-87b4) are credited to the player on the bullet when it differs from the victim's owner. Spawn Broodlings credits the shooter's current owner, so in `[K]` the Queen's kill goes to the new owner P1 and does not count if the victim belongs to P1.
 - So in `[L]`, killing P1 SCVs goes to P2's score and the transferred Lurker's kill count stays the same (P1 does not see P1 as an enemy). Killing one P3 SCV gives P2 +100 kill score and the P1 Lurker +1 kill count together, while P1's kill score does not rise.
 
 ### ④ When and how to transfer — before the first hit

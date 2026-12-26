@@ -23,7 +23,7 @@
 → 개념 카드: [무기 동작과 주문 오더 공격](concepts/spell-weapons.md), [이미지와 iscript](concepts/iscript.md)
 공통 주문 처리기는 오더 142([Use Ability (Psionic Storm)](reference.md#dat-orders-142))에서 사이오닉 스톰 사거리(9타일, 288px)와 기술 비용([Psionic Storm](reference.md#dat-techdata-19), 에너지 75)을 확인한 뒤 [Orders.dat - Animation](reference.md#eud-664d40)의 번호를 상한 검사 없이 iscript 애니메이션 번호로 넘긴다.
 - 이 값을 원판 `7`에서 `232`로 바꾼다. 하이 템플러·태사다르·알다리스가 같이 쓰는 iscript `158`의 232번 자리는 프레임 전환이나 난수 호출 없이 `useweapon 82`와 `sigorder 1`만 실행하고 대기 반복으로 넘어간다.
-- 그래서 스캐럽 유닛을 만들지 않고, 찍은 좌표([Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a))에 [Scarab](reference.md#dat-weapons-82) 탄을 바로 만든다. 탄 스크립트(`292`)는 7프레임 뒤 폭발 피해를 주고 8프레임 뒤 스스로 사라진다.
+- 그래서 스캐럽 유닛을 만들지 않고, 찍은 좌표([Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a))에 [Scarab](reference.md#dat-weapons-82) 탄을 바로 만든다. 탄 스크립트(`292`)는 5프레임 뒤 폭발 피해를 주고 6프레임 뒤 스스로 사라진다.
 - 착탄 원형 표식은 원판에서 숨겨져 있다(보이지도 들리지도 않음). 스프라이트 `370`의 [Sprites.dat - Visible](reference.md#eud-665c48)을 `1`로 켜면 화면에 드러난다.
 
 ```eps
@@ -61,5 +61,5 @@ function releaseCasterIfDone(u) {
 
 ## 주의 사항
 - **두 칸 모두 맵 전체가 같이 쓴다.** Animation은 모든 플레이어의 사이오닉 스톰 시전에 걸린다. 스프라이트 `370`의 Visible `1`은 같은 탄 flingy `172`([White Circle (Invisible)](reference.md#dat-flingy-172))를 쓰는 무기 19종(스캐럽, 화염방사기, 워프 블레이드, 스파이더 마인, 디스럽션 웹, 스테이시스, 이레디에이트 등) 전체에 6프레임 원형 착탄 표식을 같이 보이게 한다. 원판 동작이 필요하면 백업한 값(`7`, `0`)으로 되돌리거나 표식만 끈다.
-- **인페스티드 케리건은 막는다.** 원판에서 사이오닉 스톰 버튼을 가진 템플러 아닌 유일한 유닛인데, iscript `20`을 써서 232번이 유효 범위 밖으로 뛰어 게임이 꺼진다. 시전자를 하이 템플러(`67`)·태사다르(`79`)·알다리스(`87`)로 제한하고, 케리건이 나오는 맵이면 매 프레임 케리건이 오더 142에 들어가는 즉시 오더 2로 돌려 취소한다.
+- **인페스티드 케리건은 막는다.** 원판에서 사이오닉 스톰 버튼을 가진 템플러 아닌 유일한 유닛인데, iscript `20`을 써서 에너지만 빠지고 스톰도 폭발도 나가지 않는다. 시전자를 하이 템플러(`67`)·태사다르(`79`)·알다리스(`87`)로 제한하고, 케리건이 나오는 맵이면 매 프레임 케리건이 오더 142에 들어가는 즉시 오더 2로 돌려 취소한다.
 - **자기 유닛을 직접 찍거나 동맹 근처에 떨구면 맞는다.** 땅이나 적을 찍으면 붙어 있는 같은 플레이어의 비표적 유닛은 무사하다. 하지만 자기 유닛을 표적으로 찍거나 동맹 플레이어(P2 등) 유닛 근처에 떨구면 100~125 피해가 그대로 들어간다.

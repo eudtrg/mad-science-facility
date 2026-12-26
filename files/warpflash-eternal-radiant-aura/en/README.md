@@ -26,7 +26,7 @@ An image born with drawing function 17 starts with a brightness counter of `48`.
 ### ② Shadow aura — back to full brightness on every redraw
 Right after the engine processes the counter each frame, if the script sets the image frame again, the engine resets the brightness counter to the initial pure white state (`48`) whenever the drawing function is 17. The shadow image is made to keep triggering this reset on its own.
 - The stock shadow script `275` redraws to follow the body frame whenever it changes. For units whose body frame moves every 1-2 frames while idle, moving and attacking, such as the Guardian, Mutalisk and Dragoon, changing only the shadow's drawing function to `17` is enough.
-- For units whose body frame freezes when standing still, such as the Ultralisk, High Templar and Arbiter, `275` alone lets the shadow go out after 48 frames. Also stamp the stock script `370` (alternating `engframe 0` and `17` one frame each) into the shadow's Iscript ID; it resets the counter to `48` every frame with no change check, so the glow stays even when idle or disabled.
+- An Ultralisk's body frame freezes when standing still, and an Arbiter stays on one frame both when idle and when flying straight. A High Templar still cycles every 2-3 frames while standing idle, but freezes when stopped in its post-attack or post-cast pose, so `275` alone lets the shadow go out after 48 frames on all three. Also stamp the stock script `370` (alternating `engframe 0` and `17` one frame each) into the shadow's Iscript ID; it resets the counter to `48` every frame with no change check, so the glow stays even when idle or disabled.
 - After creation, triggers have nothing to do for this aura.
 
 ```eps
@@ -34,7 +34,7 @@ Right after the engine processes the counter each frame, if the script sets the 
 function beginAuraSpawn(shadowImg, forceEngframe) {
     if (bread(0x66D4D8 + shadowImg) != 0) return 0;  // only shadows with Use Full Iscript 0
     bwrite(0x669E28 + shadowImg, 17);                 // Drawing Function: warp flash
-    if (forceEngframe != 0) {                         // units whose body frame freezes when idle
+    if (forceEngframe != 0) {                         // units whose body frame can freeze
         dwwrite(0x66EC48 + shadowImg * 4, 370);       // Iscript ID: engframe 0 / 17 loop
     }
     return 1;
@@ -45,7 +45,7 @@ function beginAuraSpawn(shadowImg, forceEngframe) {
 → Concept card: [Flingy](concepts/flingy.md)
 
 For units with per-direction frames ([Images.dat - Graphics Turns](reference.md#eud-66e860)), the engine resets the brightness counter to `48` whenever the 33-step direction sector `(direction + 4) / 8` changes. With 17 on the body's main image, it flashes white on its own while turning and moving. The problem is standing still facing one way, or walking in a straight line, for more than 48 frames. Watch the sector every frame, and if it has not changed for 36 frames, re-ignite as below.
-- Idle units: editing [Current Direction 1](reference.md#cunit-21) directly does not make the engine call the sprite direction update, so it does not reset. Instead, set [Next Movement Waypoint X](reference.md#cunit-18) and [Y](reference.md#cunit-1a) to the unit's own position ([Position X](reference.md#cunit-28) and [Y](reference.md#cunit-2a)), and write a point 16 pixels east or west to [Next Target Waypoint X](reference.md#cunit-1c) and [Y](reference.md#cunit-1e). If that direction falls in the current sector, nudge Y by ±8 pixels. Ground and air units alike turn in place while moving 0 pixels (the turn angle depends on the current heading), go through the engine's direction update path and light up white again.
+- Idle units: idle air units still run the direction update from [Current Direction 1](reference.md#cunit-21) every frame, but on an idle ground unit editing that field directly does not make the engine call the sprite direction update, so it does not reset. Instead, set [Next Movement Waypoint X](reference.md#cunit-18) and [Y](reference.md#cunit-1a) to the unit's own position ([Position X](reference.md#cunit-28) and [Y](reference.md#cunit-2a)), and write a point 16 pixels east or west to [Next Target Waypoint X](reference.md#cunit-1c) and [Y](reference.md#cunit-1e). If that direction falls in the current sector, nudge Y by ±8 pixels. Ground and air units alike turn in place while moving 0 pixels (the turn angle depends on the current heading), go through the engine's direction update path and light up white again.
 
 ```eps
 // Idle branch of pulsePhantomFlash(u) (curX/curY = own position, mapW/mapH = map size in pixels)

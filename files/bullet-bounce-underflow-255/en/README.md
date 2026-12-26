@@ -63,7 +63,7 @@ function enableUnderflowAssets() {
 - The bounce state subtracts 1 from the remaining count on each hit and stops at 0. Starting from 0, the first hit makes it 255 so it does not stop; it bounces 255 times from 255 down to 1, and with the final hit that makes 256 hits.
 - The next target is one enemy within 96 pixels, excluding the current and the previous target. Three units in a triangle with sides of 96 pixels or less get cycled A, B, C forever.
 - While charging the bullet is frozen, so speed does not matter there, but bullet speed sets how long the 256 hits take. With the Glave Wurm bullet's [Flingy.dat - Top Speed](reference.md#eud-6c9ef8) at `16384` (64 pixels per frame) and sides of about 56 pixels, each bounce takes about 1 frame, so one shot including charge and approach ends in about 335 frames (about 14 seconds). At `2048` the 256 hits alone take about 85 seconds.
-- Set [Weapons.dat - Remove After](reference.md#eud-657040) to `255` so the bullet does not vanish during the long chain.
+- Set [Weapons.dat - Remove After](reference.md#eud-657040) to `255`. The lifetime does not decrease while bouncing, so all 256 hits finish.
 
 ### ④ Decay — effect 1 divides by powers of 3
 → Concept card: [Damage multipliers, armor and upgrades](concepts/damage-armor.md)

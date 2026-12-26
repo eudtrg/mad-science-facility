@@ -55,7 +55,7 @@ function launchSpellMine(mine, target) {
 ### ③ Blast and self-destruct — skips cast checks and creates the bullet
 The Spider Mine's contact animation raises `sigorder 1` right after `castspell`, so it self-destructs in state `6` on the next frame.
 - `castspell` runs the can-cast check with the weapon in entry 65 of [Orders.dat - Targeting](reference.md#eud-665880). With Use Weapon Targeting at `0` and Energy Technology at `44`, it skips the target flags, tech research and energy checks entirely and creates the bullet.
-- If the target is alive, [Order Target Unit](reference.md#cunit-5c) is passed straight to the bullet, so both area and single-target spells land centered on the target.
+- If the target is alive, [Order Target Unit](reference.md#cunit-5c) is passed straight to the bullet, so both area and single-target spells land centered on the target. The scarab (`82`) and nuke (`31`) detonate at the mine's position.
 - If the target dies mid-chase, the engine clears only the target pointer to `0` and leaves the last movement position. The mine arrives there, sets off area spells and self-destructs.
 - Because the mine self-destructs the frame after detonating, the bullet's attacker pointer is cleared to `0`. So weapons that need an attacker (`57` Broodlings, `61` Consume) do not go off.
 - The Spider Mine's main image, shadow and self-destruct overlay either have every animation order 65 calls or have the extra calls blocked, so no rock appears.

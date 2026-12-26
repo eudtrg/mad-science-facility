@@ -8,10 +8,10 @@
 ## Concepts
 ```
  ① Hit that leaves shields → shield ripple overlay is created
-        │  Terran and Zerg have an empty ripple table (.los) and crash here
-        │  but right before calling the ripple it checks "weapon damage type != 0"
-        ▼  set every weapon that can hit to damage type 0 → the ripple is skipped
- ② Enable shields ── regen, shield bar, EMP and batteries only read the two shield fields, so they work
+        │  Terran and Zerg units and buildings have a ripple table (.los), so the ripple draws
+        │  only Map Revealers, doors/traps and Start Locations lack one and crash here
+        ▼  checks "weapon damage type != 0" right before the ripple → 0 skips it
+ ② Enable shields ── regen, shield bar, EMP and order-66 recharge only read the two shield fields, so they work as is
         │
  ③ Multiplier cell for a type-0 weapon = table[0 × 5 + size] = table[size]
         12 of the 24 cells are never read by stock combat: 0–5, 9, 10, 14, 15, 19, 20
@@ -20,13 +20,13 @@
 ```
 
 ### ① The ripple gate — damage type 0 skips the shield ripple
-When a unit with shields left is hit, the engine tries to draw a ripple overlay on the shield. Terran and Zerg units have an empty ripple position table (`.los`), so the game crashes on the spot.
+When a unit with shields left is hit, the engine draws a ripple overlay on the shield. Terran and Zerg unit and building graphics also have a ripple position table (`.los`), so the ripple appears. Graphics for Map Revealers, doors and traps, and Start Locations lack this table, so the game crashes on the spot.
 - Both the real damage path and the hallucination (0-damage) hit path check whether [Weapons.dat - Damage Type](reference.md#eud-657258) is non-zero right before calling the ripple. The real damage path enters the ripple when shields remain after [Shield Points](reference.md#cunit-60) are reduced.
-- So setting every weapon that can hit the unit (normal attacks, hallucinations, splash, EMP) to damage type `0` skips the ripple entirely and nothing crashes. The ripple table is left alone.
+- Setting every weapon that can hit the unit (normal attacks, hallucinations, splash) to damage type `0` skips the ripple entirely, so units whose graphics lack a ripple table can also take hits with shields on. EMP zeroes shields directly, so it never triggers a ripple. The ripple table is left alone.
 
 ### ② Enabling shields — every other shield feature keeps working
 Before creating the unit, set [Units.dat - Has Shields](reference.md#eud-6647b0) to `1` and [Units.dat - Shield Amount](reference.md#eud-660e00) to the value you want (9999 or less; above that the wireframe numbers no longer show), and it spawns with full shields.
-- Automatic regeneration (`7/256` per tick), the HD and SD shield bar, shield drain from [Use Ability (EMP Shockwave)](reference.md#dat-orders-122) and Shield Battery recharge via [Recharge Shields (Unit)](reference.md#dat-orders-66) only read these two fields, so they work as they do for Protoss.
+- Automatic regeneration (`7/256` per tick), the HD and SD shield bar, shield drain from [Use Ability (EMP Shockwave)](reference.md#dat-orders-122), and Shield Battery recharge when [Recharge Shields (Unit)](reference.md#dat-orders-66) is issued directly by a trigger only read these two fields, so they work as they do for Protoss. Right-clicking a Shield Battery or having it call nearby units only recharges units whose race flag in `Units.dat - Group Flags` is Protoss.
 
 ```eps
 function setWeaponDamageTypeZero(wid) {
@@ -66,8 +66,8 @@ function setDamageFactor(idx, val) {     // first multiplier cell = 0x515B88
 ```
 
 ## Caveats
-- **Set every weapon that can hit to damage type 0, without exception.** If a weapon with a non-zero damage type hits and shields remain, it enters the ripple path and crashes at once. When restoring, remove the non-Protoss shielded units first, then restore the tables.
+- **When shielding graphics without a ripple table (such as doors and traps), set every weapon that can hit them to damage type 0.** If a weapon with a non-zero damage type hits and shields remain, it enters the ripple path and crashes at once. When restoring, remove those shielded units first, then restore the tables.
 - **A weapon switched to damage type 0 reads its HP multiplier from row 0 (cells 0–3).** That is not its original row, so if you need the weapon's original firepower, check and set cells 0–3.
-- **Never read or write cell 24 (`0x515BE8`) or beyond.** Right after the multiplier table comes [Button Set Records (98 sets)](reference.md#buttons-sets-summary). Keep targets with size 5 or more isolated so only damage-type-0 weapons hit them, preserving `damage type × 5 + size < 24`. For example, a normal (3) weapon hitting size 9 lands on cell 24.
-- **Keep multipliers at 4096 or below.** The multiplication stays linear without overflow only while `remaining HP damage × multiplier < 8,388,608`.
-- **Direct Shield Battery recharge has conditions.** Use it only with a powered [Protoss Shield Battery](reference.md#dat-units-172) and units of stock size (0–3). The changed weapons, units and multiplier cells are shared by every player and every unit of the same type.
+- **Never read or write cell 24 (`0x515BE8`) or beyond.** [Button Set Records (98 sets)](reference.md#buttons-sets-summary) starts at EUD address `0x515BE8`, and when the game reads cell 24, it gets a non-multiplier value. Keep targets with size 5 or more isolated so only damage-type-0 weapons hit them, preserving `damage type × 5 + size < 24`. For example, a normal (3) weapon hitting size 9 lands on cell 24.
+- **Keep multipliers at 4096 or below.** The multiplication is unsigned 32-bit, so it stays linear without overflow while `remaining HP damage × multiplier < 16,777,216`.
+- **Shield Battery recharge has conditions.** It needs a powered [Protoss Shield Battery](reference.md#dat-units-172), and units with changed sizes recharge too. To let players recharge by right-clicking the battery, also set the target's `Units.dat - Group Flags` to Protoss. The changed weapons, units and multiplier cells are shared by every player and every unit of the same type.

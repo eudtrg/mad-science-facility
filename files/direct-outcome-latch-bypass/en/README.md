@@ -3,7 +3,7 @@
 ## What the video shows
 P1's window is on the left and P2's on the right. A runner (Vulture) steps on the three pads at the bottom in turn.
 
-- Stepping on pad 1 puts P2 into a brief soft defeat. The Marines and the slot stay; only the triggers pause, then they run again.
+- Stepping on pad 1 puts P2 into a brief soft defeat. The Marines and the slot stay while the triggers pause, then they run again.
 - Stepping on pad 2 shows a victory screen in P1's window only. P2 does not lose and keeps moving its Marines.
 - P2's runner steps on pad 3 and P2 wins too. Instead of turning into a draw, both windows show a victory screen.
 
@@ -15,7 +15,7 @@ P1's window is on the left and P2's on the right. A runner (Vulture) steps on th
  ② Own-field screens    ── each screen reads only its own result field to show a victory or defeat screen
         │
         ▼ every frame's trigger pass
- ③ Trigger filter       ── only players whose result field is 2 have their triggers skipped → soft defeat and revive
+ ③ Trigger filter       ── players with result field 2 are skipped in triggers and group targets → soft defeat and revive
 ```
 
 ### ① Direct result write — skips the standard post-processing
@@ -47,8 +47,8 @@ Once every 46 frames, the engine reads only the local player's own result field.
 - Writing `3` for P2 afterwards shows victory screens on both, since there is no step that turns it into a draw.
 - The victory screen does not end the game. Choosing Continue lets the player keep moving units and playing.
 
-### ③ Trigger filter — a defeat value only pauses triggers
-The player trigger pass checks the result field first for each human or computer slot ([Player Type](reference.md#player-08)) and skips that player's triggers on `2`. Slot type changes, unit cleanup and trigger freeing exist only in the standard post-processing from ①, so a directly written `2` only stops trigger execution.
+### ③ Trigger filter — a defeat value pauses triggers and excludes the player from group targets
+The player trigger pass checks the result field first for each human or computer slot ([Player Type](reference.md#player-08)) and skips that player's triggers on `2`. Slot type changes, unit cleanup and trigger freeing exist only in the standard post-processing from ①, so a directly written `2` stops trigger execution. While the value is `2`, that player is also left out of group targets such as `All Players`, `Force 1–4`, `Foes` and `Allies`, as well as ranking conditions like `CommandMost`; conditions and actions targeting `P1–P8` individually still apply.
 - Units and the slot stay as they are. When another player whose triggers are running writes `0` back, execution resumes from that player's turn in the same frame's pass.
 - A soft defeat meant to be revived must start and end between two 46-frame checks. The demo writes `2` when [Game Frame Counter](reference.md#game-14c) modulo 46 is `7`, and restores `0` 30 frames later (remainder `37`), leaving 10 frames before the next check.
 
@@ -57,4 +57,4 @@ The player trigger pass checks the result field first for each human or computer
 - **Players `0..7` only, values `0`, `2` and `3` only.** The leaderboard computer-inclusion field follows right after the result fields, so numbers `8` and up (including negatives) are rejected. `1` and `4` are internal engine states and `5` is the draw value.
 - **Each outcome screen shows only once per game.** Once the defeat screen appears, the player is dropped from the game 20 seconds later, and closing it or pressing Continue never brings a victory screen back in that game. A closed victory screen does not reappear either. Leaving `2` in place past a check leads to a real defeat screen and the 20-second drop.
 - **Do not pause the player running the main code.** In plugin-built maps the whole main code runs inside the first active player's (usually P1) triggers. Writing `2` for that player also stops the code that would revive it, so use soft defeat only on other players. The victory value `3` does not stop triggers.
-- **Do not mix with the standard actions.** Standard post-processing decides cascade defeats and draws from the pending array only, not from the result fields. Mixing standard Victory, Defeat or Draw with direct writes in one map can drag a player who already has a victory value into a cascade defeat, so use one method only.
+- **Do not mix with the standard actions.** Standard post-processing decides cascade defeats and draws from the pending array only, not from the result fields. Mixing standard Victory, Defeat or Draw with direct writes in one map can clear the trigger list in multiplayer even for a player who already has a victory value, so use one method only.

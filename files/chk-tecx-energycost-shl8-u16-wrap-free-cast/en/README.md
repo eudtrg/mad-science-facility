@@ -19,7 +19,7 @@
 ### ① Map load — the TECx value goes into the table as is
 → Concept card: [CHK chunks and map load order](concepts/chk-chunks.md)
 
-The Brood War UMS loader copies the 16-bit energy cost (0 to 65535) of every tech whose use-default flag is `0` from the 396-byte `TECx` section into [Techdata.dat - Energy Cost](reference.md#eud-656380) without loss. Not a single byte of memory is written during the game.
+The UMS map loader copies the 16-bit energy cost (0 to 65535) of every tech whose use-default flag is `0` from the 396-byte `TECx` section into [Techdata.dat - Energy Cost](reference.md#eud-656380) without loss. Not a single byte of memory is written during the game.
 - Sections inside `TECx`: use-default flags (44×1) `0x000`, minerals (44×2) `0x02C`, gas (44×2) `0x084`, research time (44×2) `0x0DC`, energy cost (44×2) `0x134`.
 - For tech `t`, write `0` at `0x000 + t` and the cost at `0x134 + 2t`. Psionic Storm (19) gets `256` and Yamato Gun (8) gets `281` (256 + 25).
 
@@ -53,5 +53,5 @@ Write per-player availability and research into the 1,672-byte `PTEx` section. I
 ## Caveats
 - **A research time of 0 crashes the game.** If a tech with its default turned off in `TECx` has a research time of `0`, the research progress UI divides by zero and crashes. Set the research time of all 44 techs, not just the edited ones, to 1 or more.
 - **The AI uses the same cut value.** The computer's cast path shares the same 8-bit shift. If a tech that costs nothing is open to a computer player, its units spam it at 0 energy too, so block that tech for computer slots in `PTEx` with available `0` and researched `0`.
-- **Only Brood War UMS maps read it.** `TECx` (396B) and `PTEx` (1672B) load only in maps whose `VER` is 205 or 206.
+- **How `TECx` and `PTEx` load depends on the map version.** `VER` 59, 63 and 64 read the older sections (`TECS`, `PTEC`) first and overwrite them if `TECx` (396B) and `PTEx` (1672B) are present, while `VER` 205 and 206 require these sections to load.
 - **It applies per tech, map-wide.** The energy cost table is shared by all players, so every unit using that tech gets the same tooltip and the same real cost.

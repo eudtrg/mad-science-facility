@@ -8,7 +8,7 @@ One Corsair moves between three pads on the left, center and right of the screen
 
 ## Concepts
 ```
- ① Sound ID swap    ── write the sound ID (1–1143) into the Corsair's "Ready" sound slot
+ ① Sound ID swap    ── write the sound ID (1–1645) into the Corsair's "Ready" sound slot
         │
  ② Order arm        ── in the same frame, set the Archon-merge completion order at its completion step
         │
@@ -24,7 +24,7 @@ One Corsair moves between three pads on the left, center and right of the screen
 
 ### ① Sound ID swap — borrows the ready sound slot for one tick
 [Units.dat - "Ready" Sound](reference.md#eud-661fc0) is a 2-byte ready sound ID per unit type. In the frame the sound should play, write the chosen ID into the slot of the emitter type (the demo uses the Corsair, `60`, original value `1041`), then restore it at the start of the next frame.
-- The sound effect table has 1144 entries, `0..1143`. None of the three playback paths checks the upper bound, so `1144` or above reads past the table and crashes. `0` plays nothing but still leaves the ping and portrait.
+- The Remastered sound effect table has 1,646 entries, `0..1645`. Entries `0..1143` are the 1,144 stock sounds, `1144` is the rank-up alert, and `1145..1645` are announcer voices. None of the three playback paths checks the upper bound, so `1646` or above reads past the table and crashes; `0` plays nothing and leaves only the ping and portrait.
 - Ready sound playback reads this slot only when the emitter's owner is this window's player and [Unit Voice Mute Flag](reference.md#eud-64086c) is `0`. This path sets a 100% volume floor, so it is not cut by distance falloff like ordinary sound effects. If the unit is yours and in vision, it plays at full volume even more than two screens from the camera.
 - Left/right pan comes from the unit's X relative to the camera's X, clamped to `-1..+1`. Put the Corsair on the left, center or right of the screen and the sound comes from that side.
 
@@ -76,7 +76,7 @@ A sound effect not yet in memory is read from disk when playback is requested. T
 
 ## Caveats
 - **The ready sound slot is shared by all players.** If a unit of the same type finishes training or another Archon merge completes during the swapped tick, that unit also plays the swapped sound. Use an emitter type your map does not actually use, and always restore the original value at the start of the next frame.
-- **Filter sound IDs and emitter units.** Use only IDs `1..1143`. Ready sound slots exist only for types `0..105`, and the engine skips sound for the Interceptor (`73`) and Scarab (`85`). Also exclude types with a turret ([Units.dat - Subunit 1](reference.md#eud-6607c0) not `228`, such as the Goliath and Siege Tank) and turret objects ([Sub Unit](reference.md#cunit-70) not 0). Use a dedicated unit with an empty order queue so the queue count stays `0`, and make it invincible with bit `0x04000000` of [Status Flags](reference.md#cunit-dc).
+- **Filter sound IDs and emitter units.** Use only IDs `1..1645`. Ready sound slots exist only for types `0..105`, and the engine skips sound for the Interceptor (`73`) and Scarab (`85`). Also exclude types with a turret ([Units.dat - Subunit 1](reference.md#eud-6607c0) not `228`, such as the Goliath and Siege Tank) and turret objects ([Sub Unit](reference.md#cunit-70) not 0). Use a dedicated unit with an empty order queue so the queue count stays `0`, and make it invincible with bit `0x04000000` of [Status Flags](reference.md#cunit-dc).
 - **The first call of a first-use sound may be silent.** Fire it again at least 3 frames later, or fire it once right after the map starts. Sounds already loaded can be fired every 2 frames.
 - **Do not combine with `MuteUnitSpeech`.** Speech mute blocks ready sound playback itself. `Transmission` shows its own minimap ping and pauses trigger progress, so it does not work for ping hiding. `TalkingPortrait` changes no game state other than switching the console portrait to the given unit's face.
 - **Inside the local branch, only write the sound ID.** Arming the order, counting and restoring run with the same values in every window. The sound plays only in the emitter owner's window, so give each player one emitter of their own and arm them together in the same frame.

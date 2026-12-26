@@ -18,7 +18,7 @@
         ▼
  ③ castspell ── 지금 오더(10 또는 19)의 Targeting 무기를 조준 중인 표적에 시전
         │
- ④ 수리·재생으로 체력 회복 → 손상 단계 복원 → 다음 피격 때 다시 반격
+ ④ 수리·재생으로 체력 회복 → 큰 불꽃이 작은 불꽃으로 바뀔 때도 반격 발동, 그 뒤 다시 장전
 ```
 
 ### ① 1틱 늦춘 중계 — 빈 문맥에서 터지지 않게
@@ -59,7 +59,7 @@ function installCounterspellRelay() {
 - 무기 129: [Weapons.dat - Target Flags](reference.md#eud-657998) `0x0003`(지상·공중), [Weapons.dat - Minimum Range](reference.md#eud-656a18) `10000`, [Weapons.dat - Maximum Range](reference.md#eud-657470) `500`. 최소 사거리가 최대보다 커서, 배럭은 공격자를 오더 10으로 붙잡고 사거리 안에서 멈춰 서지만 쏘기 직전 최소 사거리 검사에서 빠져나와 표적만 쥐고 있는다.
 - [Terran Barracks](reference.md#dat-units-111): [Units.dat - Human Init Action](reference.md#eud-662268)·[Computer Init Action](reference.md#eud-662ea0)·[Units.dat - Idle Order](reference.md#eud-664898)를 [Guard (Player)](reference.md#dat-orders-3)(`3`), [Units.dat - Attack Unit Order](reference.md#eud-663320) `10`, [Units.dat - Attack Move Order](reference.md#eud-663a50) `14`, [Units.dat - Ground Weapon](reference.md#eud-6636b8)·[Units.dat - Air Weapon](reference.md#eud-6616e0) `129`(타격 수 `1`), [Units.dat - Seek Range](reference.md#eud-662db8) `10`, [Units.dat - Right-click Action](reference.md#eud-662098) `1`로 두고 [Units.dat - Advanced Flags](reference.md#eud-664080)에 자동 공격 비트 `0x10000000`을 더한다.
 - 이륙해도 완성·기계 속성이 남아 SCV 공중 수리([Repair Unit (SCV)](reference.md#dat-orders-34))를 받는다. 포톤 캐논에는 체력 재생 비트 `0x80`을 더한다.
-- 체력이 돌아오면 엔진이 손상 겹그림을 지우고 [Building Overlay State](reference.md#cunit-a7)를 되돌린다. 다음에 단계가 다시 내려가면 겹그림이 새로 생겨 반격이 또 나간다.
+- 체력이 돌아오면 엔진이 손상 겹그림을 떼며 [Building Overlay State](reference.md#cunit-a7)를 되돌린다. 큰 불꽃(`472`~`493`)이 작은 불꽃(`450`~`471`)으로 바뀔 때는 새 겹그림이 붙어 반격이 한 번 더 나가므로, 많이 부서진 건물이 싸우면서 수리나 재생을 받으면 맞지 않아도 조준하던 적에게 반격한다. 단계가 다시 내려가면 새 겹그림이 생겨 반격이 또 나간다.
 
 ## 주의 사항
 - **손상 단계 나눗셈이 0이 되지 않게 체력을 맞춘다.** 겹그림의 단계 수 `N`([Images Damage Overlay Frame](reference.md#eud-5240d0)의 그 이미지 칸)이 `2` 이상이고, `(최대 체력 - 최대 체력 / 3) >= N + 1`이어야 한다. 시연은 [Units.dat - Max HP](reference.md#eud-662350)를 포톤 캐논 `1000 × 256`, 배럭 `900 × 256`으로 둔다. 건물 현재 [HP](reference.md#cunit-08)는 최대 체력을 넘기지 않는다.

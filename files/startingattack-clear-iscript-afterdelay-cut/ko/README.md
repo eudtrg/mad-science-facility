@@ -37,7 +37,7 @@ function cutAfterdelay(u) {
 ### ② 중단 금지 비트 — 이동 명령을 다시 받게 한다
 → 개념 카드: [유닛 상태와 특성 플래그](concepts/unit-flags.md)
 
-공격 애니메이션은 발사 앞뒤를 `nobrkcodestart`·`nobrkcodeend`로 감싸 그동안 [Status Flags](reference.md#cunit-dc) 비트 13(`0x2000`)을 켠다. 후딜을 매번 끊으면 애니메이션이 끝부분의 `nobrkcodeend`에 영영 닿지 못해 이 비트가 계속 켜져 있다.
+공격 애니메이션이 발사 앞뒤를 `nobrkcodestart`·`nobrkcodeend`로 감싸는 유닛은 그동안 [Status Flags](reference.md#cunit-dc) 비트 13(`0x2000`)이 켜진다. 후딜을 매번 끊으면 끝부분의 `nobrkcodeend`에 영영 닿지 못해 이 비트가 계속 켜져 있다. 드라군처럼 두 명령이 없는 공격 스크립트에서는 이 비트가 켜지지 않는다.
 - 비트가 켜져 있는 동안 오더 교체 관문은 사용자의 이동·정지·홀드 명령을 전부 거부한다. 공격 대상이 살아 있는 한 유닛이 제자리에 박힌다.
 - 끊을 때마다 `& 0xFFFFDFFF`로 이 비트를 같이 지우면 바로 풀려, 연사 도중에도 이동 명령으로 공격을 끊고 움직일 수 있다.
 
@@ -68,5 +68,5 @@ function cutAfterdelayPeriodic(u, period, slot) {
 ## 주의 사항
 - **중단 금지 비트는 반드시 같이 지운다.** 빼면 공격 대상이 살아 있는 동안 이동·정지·홀드 명령이 전부 막혀 유닛이 제자리에 박힌다.
 - **여러 발 쏘는 유닛은 탄환 목록을 아껴 쓴다.** 발키리는 한 번에 로켓 2발을 만들어, 1프레임 끊기나 여러 기 동시 적용이면 탄환 100개짜리 목록이 금방 바닥난다. 발키리는 최소 2프레임 주기로 두고 한두 기씩만 쓴다.
-- **멈출 때는 중단 금지 비트만 정리하고 호출을 끊는다.** 위상 칸을 비우고 [Status Flags](reference.md#cunit-dc) 비트 13을 지운 뒤 더 부르지 않으면, 6프레임 안에 남은 스크립트가 저절로 끝나고 스프라이트 내부 플래그도 정리되어 원래 공격 속도로 돌아온다.
+- **멈출 때는 중단 금지 비트만 정리하고 호출을 끊는다.** 위상 칸을 비우고 [Status Flags](reference.md#cunit-dc) 비트 13을 지운 뒤 더 부르지 않으면 남은 스크립트가 저절로 끝나고 스프라이트 내부 플래그도 정리되어 원래 공격 속도로 돌아온다. 마린은 6프레임 안에 끝나고, 발키리는 마지막으로 끊은 뒤 40프레임이 지나야 끝나며 그동안 로켓을 세 번 더 쏜다.
 - **다른 칸은 건드리지 않는다.** [AI Data](reference.md#cunit-134), [Order Queue Head](reference.md#cunit-74), [Elevation Level](reference.md#csprite-0d), [Draw Flags](reference.md#csprite-0e)에는 손대지 않는다.

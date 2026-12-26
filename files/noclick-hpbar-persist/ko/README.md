@@ -67,7 +67,7 @@ function stepFriendlyRinglessHpBar(step, viewer, u, unitType, owner, workLoc) {
 - 같은 적 플레이어 소속이어도 개체마다 다른 색 선택원과 체력바가 남고, 각인이 끝나면 매 프레임 갱신할 필요가 없다.
 
 ## 주의 사항
-- **무적 비트는 그 종류 전체가 같이 쓴다.** [Units.dat - Advanced Flags](reference.md#eud-664080)는 전역 표라 2단계 한 프레임 동안 같은 종류 유닛이 모두 무적이 된다. 3단계에서 바로 `0`으로 되돌린다.
+- **무적 비트는 그 종류 전체가 같이 쓴다.** [Units.dat - Advanced Flags](reference.md#eud-664080)는 전역 표라 2단계 한 프레임 사이에 새로 생기거나 변신한 같은 종류 유닛은 무적으로 남는다. 3단계에서 바로 `0`으로 되돌린다.
 - **로컬로 쓸 것과 공유로 쓸 것을 나눈다.** [Player Alliances](reference.md#game-e544) 갱신, `GiveUnits`, Advanced Flags 쓰기는 모든 플레이어가 같이 도는 구간에서 하고, [Current Player Selection](reference.md#eud-6284b8)과 [Selection Status Refresh Flag](reference.md#eud-59723c) 쓰기만 [Local Nation ID](reference.md#eud-512684) 가드 안에 둔다. 2인 이상 멀티플레이는 시연에서 다루지 않았다.
 - **붙이는 동안 오더와 선택이 바뀐다.** P12 왕복으로 대상 유닛의 기존 오더가 대기로 초기화되고, 붙이는 동안 플레이어가 골라 둔 선택이 덮인다.
 - **색을 새긴 적 유닛은 지우기 전에 먼저 정리한다.** 아군 쪽은 2단계에서 스프라이트 선택 비트가 `0`이 되어 그냥 죽거나 지워져도 안전하다. 적 쪽은 선택 비트가 `1`로 남아, 로컬 선택 배열이 빈 채 제거·사망·소유 변경을 겪으면 선택 배열을 줄여 복사하는 길이가 언더플로해 바로 튕긴다. 각인한 적 유닛을 없애거나 전투로 죽게 두기 전에 반드시 한 프레임짜리 해제(무적 비트 끄기 → 로컬 선택 → P12 왕복 → 선택 비우기)를 거치고, 2단계 `GiveUnits` 직전의 로컬 선택 다시 쓰기도 빼지 않는다.

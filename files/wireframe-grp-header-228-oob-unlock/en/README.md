@@ -60,7 +60,7 @@ When the status panel picks a unit graphic, it compares the unit ID with the fra
 ### ④ Transport slot size — the loaded unit sets the box
 → Concept card: [Transport slots and subunits](concepts/transport-and-subunits.md)
 
-The transport slot box is sized separately from its graphic, by the loaded unit's [Units.dat - Transport Space Required](reference.md#eud-664410). `1` is 32×32, `2` is 32×64, `4` is 64×64, and any other value draws as 32×32. If the linked stock graphic does not match the box size, it sits off the slot, so pick a stock unit graphic of the same size. The demo map sets Nexus 4, Gateway 2, Pylon 1 and Crystal 1 to fill all 8 Shuttle slots.
+The transport slot box is sized separately from its graphic, by the loaded unit's [Units.dat - Transport Space Required](reference.md#eud-664410). `1` is 32×32, `2` is 32×64, `4` is 64×64, and units with any other value are not drawn in the transport slots. If the linked stock graphic does not match the box size, it sits off the slot, so pick a stock unit graphic of the same size. The demo map sets Nexus 4, Gateway 2, Pylon 1 and Crystal 1 to fill all 8 Shuttle slots.
 
 ### ⑤ Per-window theme — buffers outside the sync check
 → Concept card: [Local branches and multiplayer sync](concepts/local-vs-sync.md)

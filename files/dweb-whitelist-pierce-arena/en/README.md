@@ -62,7 +62,7 @@ bwrite(0x6636B8 + 1, 50);   // Ground Weapon
 
 ## Caveats
 - **The data used is shared by the whole map.** Orders 121 (Broodling) and 180 (Restoration), weapon 30 (Yamato) and the Disruption Web collision box change for stock spells, weapons and every Disruption Web too. If stock spells are needed, substitute another spell order your map does not use (such as `142`, `145`, `185` or `186`).
-- **The enlarged box is also the collision box for creating ground units.** When creating ground units inside the barrier, briefly restore the stock size `[60, 40, 59, 39]` and widen it again in the same tick.
+- **The enlarged box can trip spawn placement checks.** When creating another web, or when creating ground units in that area after moving a widened web with `MoveUnit` or similar, briefly restore the stock size `[60, 40, 59, 39]` and widen it again in the same tick.
 - **Use only ground casters with a stock cast animation as shooters:** Ghost, Stukov, Duran, Kerrigan, High Templar, Tassadar, Defiler, Dark Archon, Medic. Other units call a missing animation and leave a rock.
-- **Single-target weapons need [Weapons.dat - Behavior](reference.md#eud-656670) `1` (homing).** With `0` they miss.
-- **Keep each box side at 8192 or less.** Beyond that the signed 16-bit value flips.
+- **Single-target weapons need [Weapons.dat - Behavior](reference.md#eud-656670) `1` (homing).** With `0`, damage lands, but the bullet graphic explodes at the initial position and looks like a miss.
+- **Keep the web's coordinate plus each box side at 32,767 or less.** Beyond that the signed 16-bit value flips.

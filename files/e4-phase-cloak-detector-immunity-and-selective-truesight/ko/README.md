@@ -21,7 +21,7 @@
         │  값이 바뀌었으니 엔진이 표적·예약 명령을 떼고 은폐 그림을 바꾼다
         ▼
  ③ T+1   실명과 Parasite Flags를 0으로 되돌린다
-    이후  매 틱 Secondary Order Timer = 30 → 다시 계산하지 않아 마스크가 잠긴다
+    이후  매 틱 Secondary Order Timer = 30 → 마스크가 바뀌면 커밋을 다시 한다
 ```
 
 ### ① 탐지 갱신의 재료 — 31프레임마다 다시 계산하는 마스크
@@ -57,7 +57,7 @@ function executeCommitNow() {
 ### ③ 안개 틱 피하기와 잠금 — 흔적 없이 고정한다
 안개 재계산은 [Fog of War Update Counter](reference.md#eud-51ce98)가 `1`인 틱에 돈다. 그 틱에 디텍터가 실명이면 디텍터의 지형 시야가 2칸으로 줄어 깜빡일 수 있다. 그래서 카운터가 `0`이나 `1`인 틱에는 커밋을 한 틱 미룬다.
 - `T+1`에는 모든 디텍터의 [Blind State](reference.md#cunit-123)와 표적의 [Parasite Flags](reference.md#cunit-121)를 `0`으로 되돌린다. 시야 깜빡임이나 패러사이트 표시가 남지 않는다.
-- 그 뒤로는 매 틱 [Secondary Order Timer](reference.md#cunit-91)를 `30`으로 고정한다. 갱신이 다시 돌지 않으니 새로 들어온 옵저버나 스캐너 스윕도 마스크를 바꾸지 못한다.
+- 그 뒤로는 매 틱 [Secondary Order Timer](reference.md#cunit-91)를 `30`으로 고정한다. 엔진이 300프레임마다 모든 유닛의 이 타이머를 다시 나눠 주고, 그때 `0`을 받은 유닛은 그 프레임에 갱신되어 둘레 디텍터의 비트가 들어간다. 매 틱 [Visibility Status](reference.md#cunit-e4)가 정한 값인지 보고 다르면 커밋을 다시 한다.
 - 잠금을 풀 때는 패러사이트를 `0`으로 두고, 다시 `0x80000000`을 OR로 쓰고 타이머를 `0`으로 둔다. 평소 디텍터 탐지가 바로 다시 계산되고 31프레임 주기로 돌아간다.
 
 ```eps

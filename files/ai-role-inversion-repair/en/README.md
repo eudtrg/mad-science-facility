@@ -55,15 +55,15 @@ bwrite(UNIT_AI_FLAGS + uid, origAi);
 
 ### ③ Repairing a flying Battlecruiser — idle SCVs walk the building list
 An idle computer worker walks the town's building list and only checks that [Connected Unit](reference.md#cunit-80) is `0`, that the spot is safe, that the building is complete and that it is damaged. It never rechecks the building bit and orders [Repair Unit (SCV)](reference.md#dat-orders-34) at any distance. So it follows the Battlecruiser to the edge of the map.
-- AI repair stops when the target is moving ([Status Flags](reference.md#cunit-dc) `0x20000`). Clear that bit every frame.
+- When the target's can-move bit ([Status Flags](reference.md#cunit-dc) `0x20000`) is set, an AI SCV keeps repairing only if the target's order target is that SCV. This bit is always set even on a stationary Battlecruiser, so clear it once. If the unit moves far away or dies with the bit cleared, a value that pushes other flyers away stays at its original spot.
 - [Connected Unit](reference.md#cunit-80) is the lock that allows only one repairer. While health is not full, set it to `0` so every idle SCV latches on at once.
-- The Battlecruiser flies with [Movement State](reference.md#cunit-97) at `7` (direct air movement) and the target written to [Target Pos X](reference.md#cunit-10), [Next Movement Waypoint X](reference.md#cunit-18) and [Next Target Waypoint X](reference.md#cunit-1c). This movement does not set `0x20000`.
+- The Battlecruiser flies with [Movement State](reference.md#cunit-97) at `7` (direct air movement) and the target written to [Target Pos X](reference.md#cunit-10), [Next Movement Waypoint X](reference.md#cunit-18) and [Next Target Waypoint X](reference.md#cunit-1c).
 - Welding range is 5 pixels, so lower [Flingy Top Speed](reference.md#cunit-34) to around `180` to fly slower than an SCV.
 
 ```eps
 function keepAirRepairable(u, maxHpFixed) {
     if (isAliveUnit(u) == 0) return;
-    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF); // clear the moving bit
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF); // clear the can-move bit
     if (dwread(u + 0x08) < maxHpFixed) {
         dwwrite(u + 0x80, 0);                         // release the repair lock
     }

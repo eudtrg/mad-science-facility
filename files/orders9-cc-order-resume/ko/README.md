@@ -3,7 +3,7 @@
 ## 영상 설명
 `[J]`·`[K]`는 원판을 먼저 보여 준 뒤 기법을 켠 결과를 이어 보여 준다.
 
-- `[J]`: 파일런을 치던 드라군과 캐리어, 순찰하던 질럿, 이동하던 벌처가 락다운·스테이시스·마엘스트롬에 걸린다. 원판에서는 풀린 뒤 멈춰 서지만, 기법을 켜면 풀리자마자 공격·인터셉터 출격·순찰·이동을 그대로 잇는다.
+- `[J]`: 파일런을 치던 드라군과 캐리어, 순찰하던 질럿, 이동하던 벌처가 락다운·스테이시스·마엘스트롬에 걸린다. 원판에서는 풀린 뒤 드라군·캐리어·벌처가 멈춰 서고 질럿은 출발한 쪽으로 되돌아가 왕복하지만, 기법을 켜면 풀리자마자 공격·인터셉터 출격·순찰·이동을 그대로 잇는다.
 - `[K]`: 야마토 건을 쏘려던 배틀크루저, 사이오닉 스톰을 쓰려던 하이 템플러, 락다운을 쏘려던 고스트가 시전 직전에 상태이상에 걸린다. 원판에서는 마나만 빠진 채 굳지만, 기법을 켜면 배틀크루저·하이 템플러는 풀린 뒤 다시 쏘고 고스트는 굳지 않고 빠져나온다.
 - `[L]`: 광물로 가던 SCV와 커맨드 센터를 감염하러 가던 퀸이 풀려도 멀리서 캐거나 감염하지 않고, 실제로 다가가서 한다.
 
@@ -44,8 +44,8 @@ function enableOrders9Whitelist() {
 → 개념 카드: [현재 오더](concepts/current-order.md)
 
 매 프레임 [First Unit Pointer](reference.md#eud-628430)에서 [Next Unit](reference.md#cunit-04)을 따라 돌면서 [Lockdown Timer](reference.md#cunit-117)·[Stasis Timer](reference.md#cunit-119)·[Maelstrom Timer](reference.md#cunit-124) 중 하나라도 켜진 유닛만 고친다.
-- 이동형 오더(이동 [Ignore (Normal)](reference.md#dat-orders-6), [Attack Move](reference.md#dat-orders-14), [Move (Carrier&Reaver)](reference.md#dat-orders-51), [Build (SCV)](reference.md#dat-orders-30), [Recharge Shields (Unit)](reference.md#dat-orders-66))와 [Patrol (Normal)](reference.md#dat-orders-152)은 이동이 끊긴 채 상태 1에 머물러 있으면 풀린 뒤 그대로 멈춘다.
-- 걸려 있는 동안 [Main Order State](reference.md#cunit-4e)를 `0`으로 내려 두면 풀린 직후 길찾기를 다시 부른다.
+- 이동형 오더(이동 [Ignore (Normal)](reference.md#dat-orders-6), [Attack Move](reference.md#dat-orders-14), [Move (Carrier&Reaver)](reference.md#dat-orders-51), [Build (SCV)](reference.md#dat-orders-30), [Recharge Shields (Unit)](reference.md#dat-orders-66))는 이동이 끊긴 채 상태 1에 머물러 있으면 풀린 뒤 그대로 멈춘다. [Patrol (Normal)](reference.md#dat-orders-152)은 풀린 뒤 걸린 자리에서 출발한 쪽으로 되돌아간다.
+- 걸려 있는 동안 [Main Order State](reference.md#cunit-4e)를 `0`으로 내려 두면 풀린 직후 길찾기를 다시 불러, 순찰도 원래 목적지로 이어 간다.
 - 순찰은 [Order Queue Count](reference.md#cunit-84)가 `8` 미만(0개 포함)인지만 본다. 트리거 순찰이든 유저 순찰이든 A-B 왕복이 그대로 남는다.
 
 ### ③ 시전 직전 굳음 풀기 — 마나를 돌려주거나 안전하게 끝낸다

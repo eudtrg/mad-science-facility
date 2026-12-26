@@ -15,7 +15,7 @@ P1's window is on the left and P2's on the right. In each window, clicking the F
         │no
  ① pause field ≠ 0 ? ──yes──▶ draw only, no countdown
         │no
-   subtract 1; at 0 seconds, run the triggers once more
+   subtract 1; at 0 seconds, run triggers on the next frame
 
  ② value written straight to the remaining-time field ── shown unclipped as M:SS / H:MM:SS
  ③ both fields are outside the sync calculation       ── each window may write its own value
@@ -24,7 +24,7 @@ P1's window is on the left and P2's on the right. In each window, clicking the F
 ### ① Pause lock — a display that does not count down
 On entering the game, the engine always creates the top-center countdown widget. So even on a map that never uses `SetCountdownTimer`, a value in [Countdown Timer](reference.md#game-e604) shows up right away.
 - Every 16 frames the timer adds 1 to [Elapsed Time](reference.md#game-e608) and reads the remaining time. If it is `0`, it hides the widget and stops there.
-- Otherwise it checks [Time Pause State](reference.md#game-ff5c). Only when that is `0` does it subtract 1, and on reaching 0 seconds it runs the triggers once more on the spot. When it is not `0`, it skips both steps entirely and just turns the current value into text and draws it.
+- Otherwise it checks [Time Pause State](reference.md#game-ff5c). Only when that is `0` does it subtract 1, and on reaching 0 seconds it makes triggers run on the next frame. When it is not `0`, it skips both steps entirely and just turns the current value into text and draws it.
 - At game start, every player writes `1` to the pause field once in the same frame. After that, write `hours × 3600 + minutes × 60 + seconds` to the remaining-time field. Write only when the value changes; the engine redraws it every 16 frames.
 
 ### ② Unclipped display — past 99 hours
@@ -57,7 +57,7 @@ The sync check hashes only units, resources, the shared random number, tiles and
 
 ## Caveats
 - **The map gives up the stock countdown feature entirely.** Both fields are single game-wide fields, not per-player ones. Do not use the `SetCountdownTimer`, `PauseTimer` or `UnpauseTimer` actions or the `CountdownTimer` condition anywhere in the map.
-- **Every player writes the pause in the same frame and never turns it back off.** Set it back to `0` and each window's different value starts counting down, so the frame that hits 0 seconds and the trigger re-run differ per window, causing a desync. `UnpauseTimer` also writes `0` to that field. The write functions write nothing and return `0` while the pause is off.
+- **Every player writes the pause in the same frame and never turns it back off.** Set it back to `0` and each window's different value starts counting down, so the frame that hits 0 seconds and when triggers run differ per window, causing a desync. `UnpauseTimer` also writes `0` to that field. The write functions write nothing and return `0` while the pause is off.
 - **Do not read a locally written value back into synced logic.** Keep it out of trigger conditions and unit-creation branches and use it only for that window's display.
 - **The screen updates up to 16 frames late.** That goes for changing, hiding and showing again. Changes faster than 16 frames are not visible, so it suits per-second counters and status numbers.
 - **`writeLocalTriHud` writes nothing for minutes or seconds of `60` or more, or past `1193046:28:15`.** To write a raw 32-bit value, use `writeLocalRawCountdown`.

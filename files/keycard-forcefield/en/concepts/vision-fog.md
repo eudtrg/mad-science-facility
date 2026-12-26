@@ -10,7 +10,7 @@ One vision source (unit · Scanner Sweep · Map Revealer)
      ▼
 Tile vision ── cleared and repainted when Fog of War Update Counter hits 0 (about 100 frames)
                a moving unit repaints when it crosses a 32px tile boundary
-Cloaked · burrowed unit ── that player's tile vision + Visibility Status (players that detect it, every 30 frames)
+Cloaked · burrowed unit ── that player's tile vision + Visibility Status (players that detect it, every 31 frames)
 
 Player Alliances ── enemy or ally only · does not open vision
 ```
@@ -31,7 +31,7 @@ Player Alliances ── enemy or ally only · does not open vision
 - [Fog of War Masks](../reference.md#eud-657aa0) is not linked to real vision. Fog is handled only through shared vision, vision sources and this counter.
 
 ### Cloak detection
-[Visibility Status](../reference.md#cunit-e4) holds the bits of the players that detect a cloaked or burrowed unit, recalculated every 30 frames. A unit that is not cloaked always reads `0xFFFFFFFF`, so it cannot be used to judge vision.
+[Visibility Status](../reference.md#cunit-e4) holds the bits of the players that detect a cloaked or burrowed unit, recalculated every 31 frames. A unit that is not cloaked always reads `0xFFFFFFFF`, so it cannot be used to judge vision.
 - A cloaked unit is shown and selectable where its detection bit and that client's vision overlap.
 - A player receiving shared vision sees the provider's cloaked units without a detector. A unit a detector detects is also visible to players who get vision from the detector's owner.
 
@@ -39,4 +39,4 @@ Player Alliances ── enemy or ally only · does not open vision
 - **Shared Vision sets the receiver's bit in the giver's entry.** Swap entry and bit, and vision flows the other way.
 - **Keep sight range at 11 or less.** 12 or more is ignored by the vision writer, so from the next recalculation the unit's vision and even its own sprite disappear.
 - **Changed vision does not shrink at once.** When turning sharing off or removing a vision source, also write `1` to Fog of War Update Counter.
-- **Turning sharing off hides the cloaked units it showed.** Without detection or Parasite, they drop out of selection and vanish at once.
+- **Turning sharing off hides the cloaked units it showed.** Without detection or Parasite, they stay visible and selected until their next detection update (up to 31 frames), then vanish.

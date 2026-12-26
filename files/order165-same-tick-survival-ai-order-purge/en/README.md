@@ -62,7 +62,7 @@ function rescuePurgedUnits() {
 ```
 
 ### ③ The AI never takes it back — the owner never changes
-The computer AI order handler and the suicide-attack dispatch script both handle only units whose AI pointer is nonzero. A unit whose AI pointer is 0 stays computer-owned and may pass through [Guard (Normal)](reference.md#dat-orders-2) to show the [Script (Computer)](reference.md#dat-orders-156) idle state, but real AI commands ([Guard (Computer)](reference.md#dat-orders-160) or a suicide dispatch) never pick it up again.
+The computer AI order handler and `Send All Units on Strategic Suicide Missions` (`Suic`) handle only units whose AI pointer is nonzero. A unit whose AI pointer is 0 stays computer-owned and may pass through [Guard (Normal)](reference.md#dat-orders-2) to show the [Script (Computer)](reference.md#dat-orders-156) idle state, and [Guard (Computer)](reference.md#dat-orders-160) or `Suic` never picks it up again. `Send All Units on Random Suicide Missions` (`SuiR`) sends every unit owned by that player, so detached units are sent along too.
 - Unlike handing the unit to a spare player with `GiveUnits` and back, the owner never changes, so the original owner and its production and upgrade state stay as they were.
 - Detached units can freely take new commands. When they later die in combat, the AI pointer is already 0, so nothing is freed twice and they disappear normally.
 

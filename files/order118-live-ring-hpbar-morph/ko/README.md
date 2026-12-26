@@ -40,7 +40,7 @@
 [Status Flags](reference.md#cunit-dc)에 `0x1000`(이 오더를 끊지 못하게)을 켜고 `0x2000`을 꺼서 공격 중에도 1틱에 끝나게 한다. 그다음 [Main Order State](reference.md#cunit-4e) `2`, [Order Signal](reference.md#cunit-4f)에 `4`, [Order Queue Timer](reference.md#cunit-85) `0`을 쓰고 [Main Order ID](reference.md#cunit-4d)에 `118`([Unburrow](reference.md#dat-orders-118))을 쓴다.
 - 상태 2로 바로 들어가면 상태 0의 일(언버로우 애니메이션 26, 고도, 충돌, 소리)을 통째로 건너뛴다.
 - 주 이미지·애니메이션, [Unit Type](reference.md#cunit-64), 공중 여부는 건드리지 않고 [Sprite ID](reference.md#csprite-08)와 SD·HD 선택원·체력바·점선 고리만 새 스프라이트 기준으로 바로 다시 만든다. 체력바 폭은 생성 때 보정되어 설정값보다 1~2픽셀 좁게 나온다.
-- 다음 프레임 상태 3에서 기본 대기 오더로(그 1틱 사이 사용자가 내린 명령이 있으면 그 명령으로) 돌아간다. 경로가 초기화되며 0이 된 [Movement State](reference.md#cunit-97)도 다음 틱에 지상·공중·건물·방어 포탑에 맞게 저절로 돌아온다.
+- 상태 3에서도 [Order Queue Timer](reference.md#cunit-85)를 `0`으로 써야 다음 프레임에 기본 대기 오더로(그 1틱 사이 사용자가 내린 명령이 있으면 그 명령으로) 돌아가고, 안 쓰면 9프레임 뒤에 돌아간다. 경로가 초기화되며 0이 된 [Movement State](reference.md#cunit-97)도 다음 틱에 지상·공중·건물·방어 포탑에 맞게 저절로 돌아온다.
 - 애니메이션을 바꾸지 않으므로 바위(고인돌)가 생기지 않는다. 한 번 기록된 Sprite ID는 flingy를 되돌린 뒤에도 이동·공격·선택 해제 후 재선택까지 계속 남는다.
 
 ```eps
@@ -59,12 +59,12 @@ function morphRing(u, targetSprite) {
 
 ### ④ 원복과 보정 — 150프레임 재분배를 넘긴다
 엔진은 150프레임마다 모든 유닛의 [Order Queue Timer](reference.md#cunit-85)를 `0`~`7`로 다시 나눈다.
-- 매 프레임 오더가 아직 `118`·상태 `2`로 남아 있으면 Order Queue Timer를 다시 `0`으로 맞춘다.
+- 매 프레임 오더가 아직 `118`이고 상태가 `2`나 `3`이면 Order Queue Timer를 `0`으로 맞춘다.
 - 상태 `3`으로 넘어갔거나 도중에 죽은 것을 확인하면 참조 수를 줄이고, 0이 되면 [Flingy.dat - Sprite](reference.md#eud-6ca318)를 원래 값으로 되돌린다.
 
 ## 주의 사항
-- **번호는 `130`~`516` 안에서, 체력바 폭이 있는 것만 쓴다.** 선택원·체력바 생성은 Sprite ID에서 130을 뺀 값을 범위 검사 없이 쓰므로 범위 밖이면 게임이 꺼진다. [Sprites.dat - HP Bar Length](reference.md#eud-665e50)가 0인 스프라이트 210개(장식물 `387`~`479` 등)는 HD 체력바가 안 보이고 안개 처리에서도 예외가 생긴다.
-- **위험한 상태의 유닛은 미리 거른다.** 잠복하지 않은 유닛에 [Matrix Timer](reference.md#cunit-114)·[Ensnare Timer](reference.md#cunit-116)·[Lockdown Timer](reference.md#cunit-117)·[Irradiate Timer](reference.md#cunit-118)·[Stasis Timer](reference.md#cunit-119)·[Plague Timer](reference.md#cunit-11a)·[Maelstrom Timer](reference.md#cunit-124)·[Acid Spore Count](reference.md#cunit-126) 중 하나라도 켜진 채 실행하면 기존 덧그림을 지우지 않고 새로 겹쳐 만들어 이미지 풀이 샌다([상태이상 타이머와 행동 불가 조건](concepts/status-timers.md)). 특수 스프라이트 4종(`140`, `194`, `239`, `489`)은 건물 47종과 저그 알 3종(`36`, `59`, `97`)에서 없는 애니메이션을 부른다. 잠복·탑승·미완성·행동 불가·포탑 보조 유닛·생산이나 업그레이드 중인 건물도 뺀다.
+- **번호는 `130`~`516` 안에서, 체력바 폭이 있는 것만 쓴다.** 선택원·체력바 생성은 Sprite ID에서 130을 뺀 값을 범위 검사 없이 쓰므로 범위 밖이면 엉뚱한 값이 체력바 폭과 선택원 번호가 되고, `517` 이상은 그 사이 새로 만들어지는 유닛이 없는 이미지 번호를 받아 위험하다. [Sprites.dat - HP Bar Length](reference.md#eud-665e50)가 0인 스프라이트 210개는 HD 체력바가 안 보이고, 장식물 `387`~`479`와 `1`~`128`은 관전자·리플레이 화면의 안개 처리에서도 예외가 생긴다.
+- **위험한 상태의 유닛은 미리 거른다.** 잠복하지 않은 유닛에 [Matrix Timer](reference.md#cunit-114)·[Ensnare Timer](reference.md#cunit-116)·[Lockdown Timer](reference.md#cunit-117)·[Irradiate Timer](reference.md#cunit-118)·[Stasis Timer](reference.md#cunit-119)·[Plague Timer](reference.md#cunit-11a)·[Maelstrom Timer](reference.md#cunit-124)·[Acid Spore Count](reference.md#cunit-126) 중 하나라도 켜진 채 실행하면 기존 덧그림을 지우지 않고 새로 겹쳐 만들어 이미지 풀이 샌다([상태이상 타이머와 행동 불가 조건](concepts/status-timers.md)). 특수 스프라이트 4종(`140`, `194`, `239`, `489`)은 건물 43종과 저그 알 3종(`36`, `59`, `97`)에서 없는 애니메이션을 부른다. 잠복·탑승·미완성·행동 불가·포탑 보조 유닛·생산이나 업그레이드 중인 건물도 뺀다.
 - **바꿔 둔 flingy 칸은 모든 플레이어가 같이 쓴다.** 바뀐 1프레임(150프레임 재분배와 겹치면 최대 2프레임) 동안 같은 flingy를 쓰는 유닛(마린 `0`과 레이너 마린 `20`, 배틀크루저 `12`와 영웅 4종 등)이 새로 만들어지거나 [Unit Morph](reference.md#dat-orders-42)로 변신하면 임시 스프라이트로 만들어질 수 있다. 이미 필드에 있는 유닛과 이동 물리는 영향이 없다.
-- **은폐장 안에서는 1틱 깜빡인다.** 상태 2가 무료 은폐 비트를 꺼서 아비터 은폐장 안의 유닛은 1틱 보였다가 다시 은폐된다(직접 켠 은폐는 유지). 바꾼 직후 1틱 동안 이동 경로도 초기화된다.
+- **은폐장 안에서도 깜빡이지 않는다.** 상태 2가 무료 은폐 비트를 끄지만 아비터 은폐장 안의 유닛은 그대로 은폐된 채이고(직접 켠 은폐도 유지), 그동안 고스트·레이스가 한 프레임 몫의 에너지를 쓸 뿐이다. 바꾼 직후 1틱 동안 이동 경로도 초기화된다.
 - **엔진이 스프라이트를 다시 정하면 원판 크기로 돌아간다.** 저그 잠복·해제, 시즈 모드 전환, Unit Morph 변신, 저그 건물 변태 같은 일이 생기면 다시 걸어야 한다.

@@ -48,7 +48,7 @@ bwrite(u + 0x97, 0x09);     // Movement State: 경로 없는 직선 활주
 
 활주 중인 유닛의 [Main Order ID](reference.md#cunit-4d)에 [Hold Position (Normal)](reference.md#dat-orders-107)을 건다. [Main Order State](reference.md#cunit-4e)와 [Order Queue Timer](reference.md#cunit-85)도 `0`으로 같이 써서 첫 단계부터 시작한다.
 - 위치 사수 오더는 들어온 첫 틱에 이동을 멈추는 처리를 부른다. 그런데 이 처리는 [Movement Flags](reference.md#cunit-20)의 `0x04`를 먼저 보고 바로 돌아가서 활주가 끊기지 않는다.
-- 이어지는 무기 각도 검사에서 [Weapons.dat - Attack Angle](reference.md#eud-656990)이 `128`이면 시선과 표적의 각도 차(`0~128`)가 언제나 통과한다. 이동을 멈추지 않고 공격 애니메이션이 나간다.
+- 이어지는 무기 각도 검사에서 [Weapons.dat - Attack Angle](reference.md#eud-656990)이 `128`이면 시선과 표적의 각도 차(`0~128`)가 언제나 통과해 이동을 멈추지 않고 공격 애니메이션이 나간다. 드라군 무기 `66`은 원판부터 `128`이고, 마린·골리앗·시즈 탱크처럼 원판이 `16`인 무기에서 `128`로 바꾼다.
 - [Movement Flags](reference.md#cunit-20)의 `0x02`가 켜져 있고 `0x01`이 꺼져 있으면 시선이 표적 쪽으로 돌지 않는다. [Current Direction 1](reference.md#cunit-21)에 써 둔 시선(`0` 위, `128` 아래)을 유지한 채 쏜다.
 
 ```eps
@@ -85,7 +85,7 @@ function launchChasmLeap(u, speed, vx, vy) {
 - 그 뒤 보통 이동 명령을 주면 잔상이나 끼임 없이 걷기로 돌아간다.
 
 ## 주의 사항
-- **사격 각도는 전역 무기 표다.** [Weapons.dat - Attack Angle](reference.md#eud-656990)을 바꾸면 그 무기(드라군 무기 `66` 등)를 쓰는 모든 플레이어의 같은 무기가 한꺼번에 바뀐다. 달리며 쏘기가 끝나면 원래 값으로 되돌린다.
+- **사격 각도는 전역 무기 표다.** 원판이 `16`인 무기(마린·골리앗·시즈 탱크 등)의 [Weapons.dat - Attack Angle](reference.md#eud-656990)을 바꾸면 그 무기를 쓰는 모든 플레이어에게 한꺼번에 적용된다. 달리며 쏘기가 끝나면 원래 값으로 되돌린다.
 - **움직이는 유닛의 회전 반경을 `0`으로 두지 않는다.** 가까이서 돌 때 감속 계산에서 0으로 나누어 게임이 꺼진다. 늘 `1` 이상을 쓴다.
 - **[Pathing Pointer](reference.md#cunit-100)는 읽지도 쓰지도 않는다.** EUD로 건드릴 수 없는 칸이다. 활주 판단은 [Movement State](reference.md#cunit-97), [Current Speed 1](reference.md#cunit-38), [Movement Flags](reference.md#cunit-20)만으로 한다.
 - **비트 20은 걸을 수 있는 평지 위에서만 되돌린다.** 건물·유닛·절벽·공허를 모두 지나가므로, 장애물 안에서 되돌리면 그 안에 끼인다.

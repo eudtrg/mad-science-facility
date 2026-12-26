@@ -29,10 +29,10 @@
 ### 비건물 영웅의 입력 채널
 영웅의 버튼셋에 생산 버튼을 넣고, 버튼이 가리키는 채널 유닛(0~105)의 [Units.dat - Dat Requirement Offset](../reference.md#eud-660a70)을 늘 참인 항목으로 둔다. 클릭은 게임 명령으로 모든 플레이어에게 같이 들어와 칸에 번호로 남는다.
 - 트리거가 매 프레임 Build Queue 1을 읽어 번호에 맞는 스킬을 쓰고, 그 칸을 `228`로, Build Queue Slot을 `0`으로 되돌린다.
-- 영웅 종류의 [Units.dat - Group Flags](../reference.md#eud-6637a0)에 저그 비트 `0x01`을 켜면 비건물 유닛은 생산을 시작하지 않는다. 숨은 유닛이 생기지 않고 지금 오더도 끊기지 않으며, 다섯 칸이 클릭 순서대로 쌓이는 선입력 줄이 된다. 다섯 칸이 차면 버튼이 저절로 숨는다.
+- 영웅 종류의 [Units.dat - Group Flags](../reference.md#eud-6637a0)에 저그 비트 `0x01`을 켠다. 비건물 유닛은 생산을 시작하지 않아 숨은 유닛이 생기지 않고 지금 오더도 끊기지 않으며, 다섯 칸이 클릭 순서대로 쌓이는 선입력 줄이 된다. 다섯 칸이 차면 버튼이 저절로 숨는다. 저그 비트를 켜지 않으면 칸을 `228`로 비울 때 질럿 같은 유닛은 본체 그림이 깨진다.
 
 ## 주의 사항
 - **채널 유닛의 광물·가스·보급은 `0`으로 둔다.** 누르는 순간 비용이 빠지고 트리거로 비운 칸은 돌려받지 못한다. 비용을 남긴 채 칸을 쌓아 두면 플레이어가 취소로 비용을 돌려받고 입력도 사라진다.
-- **번호만 비우면 이미 시작한 생산이 남는다.** [Unit beingBuilt](../reference.md#cunit-ec)의 숨은 유닛이 유닛 칸을 차지한 채 남고 버튼도 막힌다. 그 유닛도 [Main Order ID](../reference.md#cunit-4d) `0`이나 `KillUnit`으로 같이 치운다.
+- **번호만 비우면 이미 시작한 생산이 끝까지 간다.** 남은 시간이 다 되면 [Unit beingBuilt](../reference.md#cunit-ec)의 숨은 유닛이 완성돼 나온다. 그 유닛도 [Main Order ID](../reference.md#cunit-4d) `0`이나 `KillUnit`으로 같이 치운다.
 - **변태 칸에 228 이상을 쓰면 게임이 곧 꺼진다.** 0~227만 쓴다.
 - **Build Queue Slot은 [Uniqueness Identifier](../reference.md#cunit-a5)·[Secondary Order ID](../reference.md#cunit-a6)와 같은 4바이트에 붙어 있다.** 4바이트로 쓸 때는 마스크로 다른 칸을 지킨다.

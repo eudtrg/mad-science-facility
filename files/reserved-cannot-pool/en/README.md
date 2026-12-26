@@ -3,7 +3,7 @@
 ## What the video shows
 The map starts with 16 slots detached and the rest filled up to 1,700 with off-screen P8 Map Revealers. The on-screen text is the used slot count and the free reserved slot count.
 
-- `[J]`: On the left, a normal Marine creation fails with "Cannot create more units". On the right, a Siege Tank (hull and turret) appears in two reserved slots.
+- `[J]`: On the left, a normal Marine creation fails with "Unable to create unit." On the right, a Siege Tank (hull and turret) appears in two reserved slots.
 - `[K]`: Two Battlecruisers in reserved slots are killed together. One returns its slot only after playing its full death animation; the other leaves just a hallucination death puff and returns its slot in 2 frames. An Archon appears right away in that returned slot.
 - `[L]`: On the right, a Battlecruiser, an Archon and a Dragoon keep replacing each other in the same slot.
 

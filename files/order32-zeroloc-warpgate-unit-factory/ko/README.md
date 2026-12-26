@@ -22,7 +22,7 @@
 
 시전자에게 [Create Building (Probe)](reference.md#dat-orders-32)를 걸면 그 자리에서 [Build (Probe)](reference.md#dat-orders-31)의 상태 2를 바로 실행한다. 이 단계가 플레이어의 [Player Minerals](reference.md#game-00)·[Player Gas](reference.md#game-30)·프로토스 보급([Protoss Psi Available](reference.md#game-3174)·[Protoss Psi Used](reference.md#game-31a4)·[Protoss Psi Max](reference.md#game-31d4))을 확인하고 빼낸 뒤, [Build Queue 1](reference.md#cunit-98)에 적힌 종류의 유닛을 만들어 그 주소를 시전자의 [Order Target Unit](reference.md#cunit-5c)에 남긴다.
 - 지을 종류는 [Build Queue 1](reference.md#cunit-98)에, 위치는 [Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a)에 쓰고 [Build Queue Slot](reference.md#cunit-a4)은 `0`으로 둔다.
-- 시전자가 움직이는 중이면 상태 2에서 떨어진다. [Target Pos X](reference.md#cunit-10)·[Next Movement Waypoint X](reference.md#cunit-18)·[Next Target Waypoint X](reference.md#cunit-1c)를 현재 위치로 맞추고 [Movement Flags](reference.md#cunit-20)를 `0xF9`로 마스킹해 이동 중 비트를 지운다.
+- 시전자가 움직이는 중이면 상태 2에 머물며 멈출 때까지 기다렸다가 짓는다. 같은 프레임에 바로 짓도록 [Target Pos X](reference.md#cunit-10)·[Next Movement Waypoint X](reference.md#cunit-18)·[Next Target Waypoint X](reference.md#cunit-1c)를 현재 위치로 맞추고 [Movement Flags](reference.md#cunit-20)를 `0xF9`로 마스킹해 이동 중 비트를 지운다.
 - [Order Queue Timer](reference.md#cunit-85)를 `0`으로 두면 다음 오더로 넘어가는 지연이 생기지 않는다. [Order Target Unit](reference.md#cunit-5c)은 미리 `0`으로 비워 두면, 다음 프레임에 여전히 0일 때 생성 실패로 알아챌 수 있다.
 - 배치 상자가 32픽셀보다 작은 6종(프로브 `64`, 질럿 `65`, 하이 템플러 `67`, 페닉스 질럿 `77`, 태사다르 `79`, 알다리스 `87`)은 타일 검사 반복이 한 번도 돌지 않아 지상 유닛이 선 자리에서도 통과한다. 나머지 15종은 건설 가능하고 탐사가 끝났으며 지상 유닛이 없는 1×1 타일이 필요하다(캐리어 `72`·간트리서 `82`는 2×2).
 

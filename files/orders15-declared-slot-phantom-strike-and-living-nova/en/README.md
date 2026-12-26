@@ -59,7 +59,7 @@ function finishLivingNova(u) {
 ```
 
 ## Caveats
-- **The order table is shared by the whole map.** Animation and Energy Technology apply to all players and every unit type that uses those orders. Changing order 146 turns the Queen's Ensnare into a harmless 0-damage spit motion (no crash), 144 replaces the Defiler's Plague, and 113 replaces the Battlecruiser's Yamato Gun. When you need the original behavior, restore the 5 backed-up bytes.
+- **The order table is shared by the whole map.** Animation and Energy Technology apply to all players and every unit type that uses those orders. With order 146 changed, every time a Queen casts Ensnare it leaves a rock on the spot and uses up a bullet slot; once all 100 slots fill up, no new bullets spawn anywhere on the map (no crash). Order 144 replaces the Defiler's Plague, and 113 replaces the Battlecruiser's Yamato Gun. When you need the original behavior, restore the 5 backed-up bytes.
 - **Write only declared slots `0`–`27` as animation numbers.** The engine does not check an upper limit on this number. Results for undeclared slots vary by script and number, and the Infested Terran's slot `145` crashes the game at once. Guard writes to 27 or below, as in the function above.
 - **The melee strike needs an enemy unit clicked directly.** Clicking empty ground leaves Order Target Unit at 0, so it is spent for 0 damage; clicking a friendly unit damages that friendly.
 - **The nova only hits within 60px of its feet, and it hits friendlies.** Damage is 500 within the inner 20px, 250 within the middle 40px and 125 within the outer 60px. Cast at a distant target, it blows up harmlessly at its feet for 0 damage. Friendly ground units inside the radius also take 500 damage, so keep them more than 60px away.

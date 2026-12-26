@@ -14,7 +14,7 @@
                                                               │
  ② Lobby    ── draws only Force 1–4 rows → force 0 shows no row at all ◀──┤
  ③ Triggers ── Force1–4 targets skip it; Foes, AllPlayers and P2–P8 catch it ◀──┤
- ④ Team color ── 0 − 1 = −1 → negative falls back to the last color (7) ◀────┘
+ ④ Team color ── players use alliances (foe/ally), observers/replays get color 7 ◀─┘
 ```
 
 ### ① 8-bit wrap — FORC `0xFF` becomes force 0
@@ -52,7 +52,7 @@ Order("(any unit)", Foes, "Anywhere", Move, dstLoc);
 ```
 
 ### ④ Team color, observers and scoreboard — force 0 reads safely too
-The `Shift+Tab` team color lookup subtracts 1 from the team number and, if the result is negative, falls back to the last slot `7` of the 8-entry color table. Team 0 gives `0 − 1 = −1` and safely gets color 7. The observer view (`Tab`) and the UMS scoreboard also handle team 0 without reading out of range.
+On a player's screen, `Shift+Tab` colors follow alliances using three colors for self, ally and foe, so hidden AIs show in the foe color (or the ally color when allied). In observer and replay views, the team color lookup subtracts 1 from the team number and, if the result is negative, falls back to the last slot `7` of the 8-entry color table. Team 0 gives `0 − 1 = −1` and safely gets color 7. The observer view (`Tab`) and the UMS scoreboard also handle team 0 without reading out of range.
 
 ## Caveats
 - **Open the room in UMS mode only.** In Team Melee, team 0 reads out of range in the 1-based team-name string array and the game crashes. In Top vs Bottom, computers with team 0 are left out of the team count and the game refuses to start.

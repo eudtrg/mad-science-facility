@@ -23,7 +23,7 @@ P3 creation -> one handoff -> P9–P11 retain ownership
 
 `CreateUnit` rejects P9–P11. Create the unit on P3 and use `GiveUnits` once during spawning. The [owner](reference.md#cunit-4c) then stays at its assigned index of `8–10` through attacks, detection, casting, burrowing, turret fire and the Scarab's entire flight and explosion. On reset, call `RemoveUnit` directly on that player.
 
-On frame 0, set the [alliance table](reference.md#game-e544) entry at `0x58D634 + p*12 + p` to `1`. Without that diagonal entry the player treats its own Zergling and Zealots as enemies, blocking Consume and Recall. Set both relations with P1 to `0` and unlock the relevant [base technologies](reference.md#game-de54) and [expansion technologies](reference.md#game-10050) in each player's row.
+On frame 0, set the [alliance table](reference.md#game-e544) entry at `0x58D634 + p*12 + p` to `1`. Set both relations with P1 to `0` and unlock the relevant [base technologies](reference.md#game-de54) and [expansion technologies](reference.md#game-10050) in each player's row.
 
 ### ② Eight bits for sight, 32 for detection
 → Concept card: [Current order](concepts/current-order.md) · [Unit status and advanced flags](concepts/unit-flags.md)

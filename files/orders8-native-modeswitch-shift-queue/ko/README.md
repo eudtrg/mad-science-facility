@@ -51,6 +51,6 @@ function enableOrderShiftQueue(ord, guardIcon) {
 
 ## 주의 사항
 - **두 표는 맵 전체가 같이 쓴다.** [Orders.dat - Can Be Queued](reference.md#eud-665700)와 [Orders.dat - Highlight Button](reference.md#eud-664ec0)은 모든 플레이어와 그 오더를 쓰는 모든 유닛에 걸린다. 구간이 바뀌어 원래 규칙이 필요하면 `disableNativeShiftQueue()`로 되돌린다.
-- **강조 아이콘을 비워 두지 않는다.** 원판 값이 `0xFFFF`인 오더에 예약 플래그만 켜면 유닛당 8개 상한이 풀린다. 전역 명령 풀 사용량이 90%에 이르면 엔진이 더 받지 않지만, 그때는 다른 유닛의 Shift 예약까지 거절된다. 반드시 유효 아이콘 번호를 함께 쓴다.
+- **강조 아이콘을 비워 두지 않는다.** 원판 값이 `0xFFFF`인 오더에 예약 플래그만 켜면 유닛당 8개 상한이 풀린다. 전역 명령 풀 사용량이 90%에 이르면 엔진이 더 받지 않고, 그때는 다른 유닛도 아무 명령을 듣지 않는다. 반드시 유효 아이콘 번호를 함께 쓴다.
 - **하차 오더는 빼 둔다.** 오더 111([Unload Unit (Transport)](reference.md#dat-orders-111))은 벙커뿐 아니라 수송선도 이동 후 하차([Move&Unload Unit (Transport)](reference.md#dat-orders-112))할 때 쓰는 하차 오더라 이번 해금 대상에서 뺀다.
 - **즉시 버튼은 명령 카드를 Shift+클릭해야 한다.** `Shift+O` 같은 키보드 단축키는 클라이언트가 무시한다. 시즈·언시즈는 7번 칸, 버로우는 9번 칸 버튼을 Shift+좌클릭한다.

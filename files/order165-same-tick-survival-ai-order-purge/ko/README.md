@@ -62,7 +62,7 @@ function rescuePurgedUnits() {
 ```
 
 ### ③ AI가 다시 잡지 않는다 — 소유자는 한 번도 바뀌지 않는다
-컴퓨터 AI 오더 처리기와 자살 공격 출동 스크립트는 둘 다 AI 포인터가 0이 아닌 유닛만 다룬다. AI 포인터가 0이 된 유닛은 컴퓨터 소속인 채 [Guard (Normal)](reference.md#dat-orders-2)을 거쳐 [Script (Computer)](reference.md#dat-orders-156) 대기 표시를 띠더라도, 실제 AI 명령([Guard (Computer)](reference.md#dat-orders-160)이나 자살 출동)에 다시 잡히지 않는다.
+컴퓨터 AI 오더 처리기와 `Send All Units on Strategic Suicide Missions`(`Suic`)는 AI 포인터가 0이 아닌 유닛만 다룬다. AI 포인터가 0이 된 유닛은 컴퓨터 소속인 채 [Guard (Normal)](reference.md#dat-orders-2)을 거쳐 [Script (Computer)](reference.md#dat-orders-156) 대기 표시를 띠더라도, [Guard (Computer)](reference.md#dat-orders-160)나 `Suic` 출동에 다시 잡히지 않는다. `Send All Units on Random Suicide Missions`(`SuiR`)는 그 플레이어의 모든 유닛을 보내므로 떼어 낸 유닛도 함께 출동한다.
 - `GiveUnits`로 빈 플레이어에게 넘겼다가 되돌리는 방법과 달리 소유자가 한 번도 바뀌지 않으므로, 원래 소유자와 생산·업그레이드 상태가 그대로다.
 - 떼어 낸 유닛에는 자유롭게 새 명령을 줄 수 있다. 나중에 전투로 죽어도 AI 포인터가 이미 0이라 두 번 해제되지 않고 정상으로 사라진다.
 

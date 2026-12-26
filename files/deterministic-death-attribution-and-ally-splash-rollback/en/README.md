@@ -30,8 +30,8 @@ When a new death frame is caught ([Main Order ID](reference.md#cunit-4d) is 0), 
 - If [HP](reference.md#cunit-08) is 0, it is a combat death and the killer is the last attacker.
 - If HP remains and [Status Flags](reference.md#cunit-dc) has `0x80000000` set, it is a suicide: [Zerg Scourge](reference.md#dat-units-47), [Infested Terran](reference.md#dat-units-50) or [Protoss Scarab](reference.md#dat-units-85). The victim's `Deaths` do not go up.
 - If it is a [Spider Mine](reference.md#dat-units-13) with `1` (`sigorder 1`) set in [Order Signal](reference.md#cunit-4f), it is a mine detonation. This bit separates it even when a `KillUnit` lands on the same tick.
-- If `Deaths` ([Death Table Start](reference.md#game-b274)) for that unit type and owner went up this tick, it is an instant-kill spell such as Consume, Broodlings or Infestation.
-- Everything else is a trigger path. If [Sprite](reference.md#cunit-0c) is 0 on the next tick it was `RemoveUnit`; if the sprite remains during the death animation it was `KillUnit`.
+- If `Deaths` ([Death Table Start](reference.md#game-b274)) for that unit type and owner went up this tick, it is an instant-kill spell such as Consume, Broodlings or Infestation. Units loaded inside a transport shot down in combat also keep HP while raising `Deaths`, so they fall into this branch.
+- Everything else is a trigger path. If [Sprite](reference.md#cunit-0c) is 0 on the next tick it was `RemoveUnit`; if the sprite remains during the death animation it was `KillUnit`. Units whose remove timer runs out, such as Broodlings, also look the same as trigger deaths.
 
 ```eps
 function classifyDeathTick(u, uid, deathsDelta) {
@@ -73,7 +73,7 @@ function rollbackAllyKill6Tables(killer, victimOwner, uid) {
 ```
 
 ### ③ Posthumous hits — finding kills with an empty killer cell
-If the unit that fired a bullet disappears before it hits, the engine clears the bullet's shooter pointer ([source](reference.md#cbullet-64)) to 0. A unit killed by that bullet keeps [Last Attacking Player](reference.md#cunit-90) at `8`, yet the kill count table and the unit kill count and score still go up on the shooting player's side.
+If the unit that fired a bullet disappears before it hits, the engine clears the bullet's shooter pointer ([source](reference.md#cbullet-64)) to 0. That bullet does not touch [Last Attacking Player](reference.md#cunit-90), so only a unit that was never hit before stays at `8`, while the kill count table and the unit kill count and score still go up on the shooting player's side. A unit already hit by another enemy keeps that enemy's number, so the check below either fails to roll back the tables or subtracts from the wrong player.
 - For a combat death whose last attacker is `8` or more, compare that unit type's cell of [Killed Unit Counts Table](reference.md#game-87b4) with the previous tick's record for each allied player.
 - The player whose count went up is the killer. Roll back that player's tables on the same tick, the same way as in ②.
 - For this, record the kill count cells (players 0–7) of the tracked unit types at the end of every frame.

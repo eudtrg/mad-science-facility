@@ -40,32 +40,6 @@ orders.dat · 178
 - **Ends** Does not end on its own. While healing, puts Return To Idle After Heal(179) at the front of the order queue
 - **Runs** every frame
 
-<a id="game-10050"></a>
-
-## BW Technologies Researched (24-43)
-
-`0x58F140` · 240B · RW
-
-A table that stores, one byte each, whether each of the 12 players has finished researching each Brood War expansion tech (ID 24–43, 20 techs).
-
-**Behavior**
-
-- At map load it is initialized from the expansion tech chunk (PTEx, 12×44 entries) with either the shared value or the per-player value.
-- For expansion techs 24–43, the availability table and the completion table have different write conditions at initialization. The completion table is written when the expansion mode condition is met.
-- Unit production requirements and tech use checks read this research completion value. After changing the research value and requirements, refreshing the display cache makes the button color follow the new state too.
-
-**Caveats**
-
-- When reading all 44 techs or saving and restoring them as a snapshot, handle both the classic tech array (0–23) and this expansion array (24–43).
-- If the display cache is not refreshed after changing a research value, the command card button color may not change at once. Whether production actually passes is separate from the button color.
-- The research-complete value is checked only when a production command is received, so a unit already in the build queue is still produced even if the value is changed to 0.
-
-**Uses**
-
-- Read it together with the classic tech array (0–23) to save and restore a per-player snapshot of tech state.
-- Makes unit production rules or custom button conditions follow whether an expansion tech has been researched.
-- Detect players who have just finished a research, consume the flag and send one notice per target.
-
 <a id="eud-514a48"></a>
 
 ## Tech Use Req Data

@@ -16,7 +16,7 @@ One screen split into five zones: High Templar top left, Battlecruiser top right
         │                   no spell to cast → 156 (Script (Computer)) → back to 160
         ▼
  ③ Spell conditions     ── energy · tech tables · target rules met → caster's own spell order
-        │                   human units leave no global cast cooldown, so casts chain
+        │                   units with no AI leave no global cast cooldown, so casts chain
         ▼
  ④ Arbiter exception    ── leave Human Init at 130 to keep the cloaking field
 ```
@@ -51,9 +51,9 @@ Unit orders run their slow processing on a 9-frame cycle: each time [Order Queue
 ### ③ Spell conditions — energy, tech, target
 The spell logic issues the caster's own spell order when [Energy](reference.md#cunit-a2), the tech tables and the target rules line up: [Use Ability (Psionic Storm)](reference.md#dat-orders-142), [Use Ability (Yamato Gun)](reference.md#dat-orders-113), [Use Ability (Defensive Matrix)](reference.md#dat-orders-141), [Use Ability (Irradiate)](reference.md#dat-orders-143), [Use Ability (Stasis Field)](reference.md#dat-orders-147), [Use Ability (Plague)](reference.md#dat-orders-144).
 - Tech is checked in two tables, available and researched. Original techs (`0`–`23`) use [SC Technologies Available (0-23)](reference.md#game-dd34) and [SC Technologies Researched (0-23)](reference.md#game-de54); expansion techs (`24`–`43`) use [BW Technologies Available (24-43)](reference.md#game-ff60) and [BW Technologies Researched (24-43)](reference.md#game-10050). Set both to `1` for each tech to cast.
-- The shared spell execution routine sets the global AI cast cooldown only for computer units that have [AI Data](reference.md#cunit-134). Human units skip that record, so several casters cast back to back without being blocked.
+- The shared spell execution routine sets the global AI cast cooldown for any unit with [AI Data](reference.md#cunit-134); only units without AI skip it and cast back to back. If a caster with AI that belongs to the same human player casts even once, all autocasting for that player stops from then on, because that cooldown counts down only for a computer player with an open AI town.
 - Defensive Matrix: an uncloaked ally in combat ([Order Target Unit](reference.md#cunit-5c) not `0`) with max HP `100` or more and current HP `75` or less.
-- Yamato Gun: prefers attackable defensive buildings, bunkers with units inside, and non-invincible units whose HP plus shields is `200`–`450`.
+- Yamato Gun: picks the nearest enemy among attackable defensive buildings, bunkers with units inside, and non-hero units whose HP plus shields is `200`–`450`. While idle it searches visible enemies across the whole map, and when hit it searches within 512 pixels.
 - Storm, Stasis and Plague: need an enemy score of `250` or more within 96 pixels plus a friendly-damage ratio check. Stasis also needs a non-building enemy fighting an ally.
 - Irradiate: on UMS maps the engine turns on the AI tactics flag for every player, so it only reacts to organic workers (Drone, SCV), Overlords and Medics.
 

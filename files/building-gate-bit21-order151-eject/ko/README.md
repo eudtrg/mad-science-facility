@@ -64,7 +64,7 @@ function closeBuildingGate(bldg) {
 오더 151은 주 오더만 바꾸고 생산 쪽은 건드리지 않는다. [Secondary Order ID](reference.md#cunit-a6)의 [Train (Normal)](reference.md#dat-orders-38), [Build Queue 1](reference.md#cunit-98)부터 다섯 칸의 [생산 대기열](concepts/build-queue.md), 지금 만들고 있는 [Unit beingBuilt](reference.md#cunit-ec)가 그대로 남아 생산이 이어진다. 애니메이션도 부르지 않으므로 없는 애니메이션을 불러 생기는 고인돌도 없다.
 
 ## 주의 사항
-- **닫기는 주 오더가 대기·포탑 오더일 때만 한다.** [Is Researching Technology](reference.md#dat-orders-75), [Is Performing Upgrade](reference.md#dat-orders-76), [Place Add-On](reference.md#dat-orders-36), [Land (Building)](reference.md#dat-orders-71), [Lift Off (Building)](reference.md#dat-orders-72)처럼 주 오더로 하는 일이 돌고 있는 건물에 오더 151을 쓰면 그 일이 취소된다. 행동 불가 건물도 거른다.
+- **닫기는 주 오더가 대기·포탑 오더일 때만 한다.** [Is Researching Technology](reference.md#dat-orders-75), [Is Performing Upgrade](reference.md#dat-orders-76), [Place Add-On](reference.md#dat-orders-36), [Land (Building)](reference.md#dat-orders-71), [Lift Off (Building)](reference.md#dat-orders-72)처럼 주 오더로 하는 일이 돌고 있는 건물에 오더 151을 쓰면 그 일이 끊기고, 연구·업그레이드는 자원이 돌아오지 않은 채 진행 중으로 멈춘다. 행동 불가 건물도 거른다.
 - **못 움직이는 유닛이 겹쳐 있으면 닫지 않는다.** 시즈 모드 탱크(`0x20000` 꺼짐)나 버로우 유닛(`0x10` 켜짐)은 밀어내기 표시를 받아도 움직이지 못해 닫힌 건물 안에 끼인다. 먼저 시즈를 풀거나 언버로우시킨다.
 - **한 번에 다 겹치지는 않는다.** 열린 건물 한가운데로 8기를 모아도 서로 밀치느라 한 번에 겹치는 건 6~7기 정도다. 닫으면 겹친 유닛은 모두 밖으로 나온다.
 - **열기와 닫기 사이는 2프레임 이상 둔다.** 오더 151은 다음 틱에 비트를 지우고 대기 오더로 돌아가므로, 같은 틱에 열기와 닫기를 겹쳐 부르지 않는다.

@@ -51,6 +51,7 @@ Script `120` (the stock Missile Turret) waits 1 frame, then repeats `turn1cwise`
 Script `92` (the stock Siege Mode Tank) writes `0` to [Flingy Top Speed](reference.md#cunit-34) with `setflspeed 0` after 1 frame.
 - Units whose [Flingy Movement Type](reference.md#cunit-27) is `0` (flingy control: Vultures, workers, air units and so on) have their current speed capped at top speed every frame and stop. Mechanical units take `0` damage from Irradiate, so they just stop moving without being hurt.
 - Units whose [Flingy Movement Type](reference.md#cunit-27) is `2` (iscript-driven walkers such as Marines, Zealots and Zerglings) never read top speed, so they do not stop.
+- This script also sends one transform-complete signal 64 frames after attaching, so a Siege Mode Tank returning to tank mode finishes transforming early.
 
 ### ③ Defensive Matrix — a dash more than nine times faster
 Script `160` (the stock Scarab) needs [Images.dat - Use Full Iscript](reference.md#eud-66d4d8) set to `1` so the move animation gets through. From the moment the unit starts moving, it then runs `setflspeed 2048`, `move 16` and trail creation every frame.

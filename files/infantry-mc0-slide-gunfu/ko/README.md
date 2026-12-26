@@ -15,7 +15,7 @@
  ① 이동 방식 전환   ── 45도 정지 선회를 건너뛰고 제동 활주 경로로
  ② 제동 거리        ── v² / (512 × a) 픽셀 앞을 활주 목표점으로 잡는다
  ③ 쏘면서 미끄러짐  ── 목표점에 닿을 때까지 이동 비트 유지 · 감속과 충돌 처리 계속
- ④ 드리프트 U턴     ── 반대 방향 명령에도 속도를 유지한 채 회전 반경만큼씩 돈다
+ ④ 드리프트 U턴     ── 반대 방향 명령에도 속도를 유지한 채 회전 반경의 절반씩 돈다
 ```
 
 ### ① 이동 방식 전환 — 보병을 flingy 이동으로
@@ -28,7 +28,7 @@
 // 생성 최소 1틱 뒤, 보병 u에 한 번
 function enableSlideGunfu(u, accel) {
     if (dwread(u + 0x34) == 0) return 0;   // Flingy Top Speed가 아직 안 채워짐
-    if (bread(u + 0x22) < 1) return 0;     // Flingy Turn Radius 0인 유닛은 제외
+    if (bread(u + 0x22) < 2) return 0;     // Flingy Turn Radius 2 미만인 유닛은 제외
     if (accel < 1) accel = 1;              // 0이면 제동 거리 계산이 0으로 나눈다
     bwrite(u + 0x27, 0);                   // Flingy Movement Type: flingy 이동
     wwrite(u + 0x48, accel);               // Flingy Acceleration: 16~64
@@ -47,11 +47,11 @@ function enableSlideGunfu(u, accel) {
 - 길에 파일런 같은 장애물이 있으면 충돌 보정 단계에서 뚫거나 끼지 않고 그 앞에서 멈춘다.
 
 ### ④ 드리프트 U턴 — 제자리 회전 대신 곡선
-이동 오더([Ignore (Normal)](reference.md#dat-orders-6)) 중에 180도 반대 방향을 찍어도 45도 정지 선회를 건너뛴다. 이동 속도를 유지한 채 [Flingy Turn Radius](reference.md#cunit-22)만큼씩 방향을 틀어 곡선 U턴을 그린다.
+이동 오더([Ignore (Normal)](reference.md#dat-orders-6)) 중에 180도 반대 방향을 찍어도 45도 정지 선회를 건너뛴다. 이동 속도를 유지한 채 프레임마다 [Flingy Turn Radius](reference.md#cunit-22)의 절반(내림)씩 가는 방향을 틀어 곡선 U턴을 그린다.
 
 ## 주의 사항
 - **가속도에 `0`을 쓰지 않는다.** 제동 거리 계산이 0으로 나눠 바로 튕긴다. 늘 `1` 이상으로 막는다.
 - **생성한 그 틱에는 쓰지 않는다.** 엔진은 생성 직후 첫 틱에 [Flingy Top Speed](reference.md#cunit-34) 초기값(마린 `1024`)을 채운다. 최소 1틱 뒤 이 값이 `0`이 아닌지 보고 쓴다.
-- **회전 반경이 `1` 이상인 유닛만 바꾼다.** [Flingy Turn Radius](reference.md#cunit-22)가 `0`인 유닛은 전환하지 않는다.
+- **회전 반경이 `2` 이상인 유닛만 바꾼다.** 이동 방식 `0`에서는 회전 반경의 절반(내림)씩 돌아 [Flingy Turn Radius](reference.md#cunit-22)가 `0`이나 `1`인 유닛은 방향이 돌지 않는다.
 - **원래대로 돌릴 때는 세 칸을 같이 쓴다.** 이동 방식 `2`, 가속도 `1`, 최고 속도는 원래 값(마린 `1024`)이다. 히드라리스크·드라군처럼 기본 속도가 다른 보병은 원래 속도를 저장해 두었다가 쓴다.
 - **내부 포인터와 스프라이트 칸은 건드리지 않는다.** [Order Queue Head](reference.md#cunit-74), [AI Data](reference.md#cunit-134), 스프라이트의 [Elevation Level](reference.md#csprite-0d)·[Draw Flags](reference.md#csprite-0e)는 읽지도 쓰지도 않는다.

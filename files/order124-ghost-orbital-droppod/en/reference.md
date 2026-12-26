@@ -170,16 +170,6 @@ orders.dat · 20
 - **Ends** When the explosion animation ends, clears the queued orders and goes on to Die(0)
 - **Runs** every 9 frames
 
-<a id="dat-orders-23"></a>
-
-## Nothing 2 (Normal)
-
-orders.dat · 23
-
-- **Does** Does nothing and waits for a queued order. AI-controlled burrowed units insert an in-place Unburrow(118) before the next order
-- **Ends** Stays if there is no queued order. If there is one, goes on to that order
-- **Runs** every 9 frames
-
 <a id="dat-orders-128"></a>
 
 ## Attack Ground (Nuke)

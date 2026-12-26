@@ -29,7 +29,7 @@ Same frame, inside a trigger
 ### Cleanup on death
 Death cleanup reads union fields by the type at that moment. In the [Resource - Resource Count](../reference.md#cunit-d0) spot, a Pylon frees a power sprite, Ghost types see a nuke dot, and a Nuke Silo or Nydus Canal sees an attached nuke or exit partner and kills it too.
 - If a value written while borrowing means something else to the original type, the trigger clears it before the unit dies.
-- When a unit dies, the engine only clears other units' [Order Target Unit](../reference.md#cunit-5c) and workers' harvest targets pointing at it. Links made while borrowing must be cut by the trigger when the partner dies.
+- When a unit dies, the engine clears other units' [Order Target Unit](../reference.md#cunit-5c), auto-target, move target, Connected Unit, unit being built, add-on and rally unit fields, workers' harvest targets and projectile targets that point at it. It does not clear Sub Unit (`+0x70`), nuke, Nydus or Pylon links at `+0xD0`, or hangar links, so links borrowed through those must be cut by a trigger when the partner dies.
 
 ## Caveats
 - **Restore within the same trigger.** If the unit dies or changes owner while swapped, unit counts and supply are taken off the borrowed type and drift; across a frame, unit processing runs as the borrowed type too.

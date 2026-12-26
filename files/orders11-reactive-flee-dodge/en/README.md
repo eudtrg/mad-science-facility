@@ -60,7 +60,7 @@ function clearReactiveFleeLock(u) {
 ```
 
 ## Caveats
-- **It is global data, so it applies to every player.** Allies, enemies and computer AI all get the changed orders. Units that can shoot air, such as Marines, Dragoons and Hydralisks, fight back against visible air enemies and only flee when hit by undetected cloaked enemies. Restoring the stock values brings back stock behavior from the next hit.
+- **It is global data, so it applies to every player.** Allied and enemy units without AI attached all get the changed orders. Computer AI units always flee when hit by attacks they cannot answer. Units that can shoot air, such as Marines, Dragoons and Hydralisks, fight back against visible air enemies and only flee when hit by undetected cloaked enemies. Restoring the stock values brings back stock behavior from the next hit.
 - **Opening the move order also bends manual moves.** You gain flee-on-ambush while marching and repeated scattering under chase, but units the player right-clicked somewhere also veer toward the flee direction when hit by an unanswerable attack. To keep manual moves first, leave only the move order (`6`) at `0`. Hold is released when fleeing, and after the flee the unit returns to [Guard (Player)](reference.md#dat-orders-3).
 - **Do not open uninterruptible orders.** Orders whose [Orders.dat - Can Be Interrupted](reference.md#eud-665040) is `0`, such as [Die](reference.md#dat-orders-0), [Idle (Burrowed)](reference.md#dat-orders-117) and [Enter/Exit Gas Mine](reference.md#dat-orders-83), and numbers 189 and above are rejected by the setter.
 - **Leave harvesting-related orders (`79`–`91`) alone.** Workers are always treated as unable to fight back regardless of weapons, so opening these makes harvesting workers scatter.

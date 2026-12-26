@@ -62,7 +62,7 @@ dwwrite(ba, ob); bwrite(ga, og);                 // restore in the same tick
 
 ### ③ The decay queue — how fast terrain comes back
 Tiles in the queue return one at a time to the backed-up original terrain, starting with those that have fewer creep neighbors.
-- With 1 to 127 tiles waiting, one tile is restored every 10 frames. So when many tiles are erased at once, a single tile can wait longer than 10 frames.
+- With 1 to 256 tiles waiting, one tile is restored every 10 frames; above that it gets faster, and from 897 tiles on one tile is restored every 2 frames. When many tiles are erased at once, a single tile can wait longer than 10 frames.
 - The decay queue holds up to 1024 tiles. When full, only new entries stop, safely. Painting creep again on a waiting tile takes it out of the queue at once.
 
 ## Caveats

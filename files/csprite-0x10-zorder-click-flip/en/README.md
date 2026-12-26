@@ -5,7 +5,7 @@ There is one pair of a Battlecruiser and a Carrier overlapping at the same eleva
 
 - Pressing `[J]` sends the left pair's Battlecruiser behind the Carrier, and clicking the overlap now selects the Carrier. The right pair stays as it was.
 - `[K]` flips the right pair the same way, and `[L]` resets the layout.
-- The Battlecruiser sent behind is still selected by clicking its exposed part, and its selection circle and HP bar still show.
+- The Battlecruiser sent behind is still selected by clicking its exposed part outside the front unit's image, and its selection circle and HP bar still show.
 
 ## Concepts
 ```
@@ -46,11 +46,11 @@ When drawing sprites, the engine builds a sort key `(elevation << 27) | (ground 
 A single click compares sort keys first when two candidates overlap, and if the opaque GRP pixel of the larger-key unit is hit, that unit is picked right away. So clicking an opaque point in the overlap picks the new front unit.
 - A candidate whose opaque pixels are not hit falls back to an area comparison: its area computed from [Units.dat - Building Dimensions](reference.md#eud-662860) is compared with a stored baseline.
 - The baseline starts from this placement-size table, and when the front candidate is replaced by a pixel hit, that sprite's area (Width × Height) is stored as the baseline.
-- The unit sent behind is still picked by clicking its exposed part, and its selection circle and HP bar are unchanged.
+- The unit sent behind is picked by clicking its exposed part only outside the front unit's image rectangle; clicking an empty pixel of the front image inside that rectangle ignores the rear unit's pixels and picks the unit with the smaller placement-size area. Its selection circle and HP bar are unchanged.
 
 ## Caveats
 - **It cannot be undone.** There is no write path that restores Index to its old number. Even after the unit dies and its sprite slot is reused, only Width and Height return to match the new GRP; Index stays `0` until the game ends.
-- **Index alone decides front and back only in narrow cases.** Ground units (elevation `4` or less) have Y in the sort key, so Index only breaks ties when Y is exactly equal. Zeroing both overlapping units causes no flicker but fixes their order to the engine's tile list order. Drag selection of 12 or fewer stays the same; only drags over 12 let larger-key units push out units with Index `0`.
-- **Do not use it on buildings under construction or decorative sprites.** A Terran building under construction gets Width and Height `0`, so the building SCV sticks to its center instead of circling it. Unit-less sprites used for decorations or bullets are skipped by the vision tile pass, vanish from the screen and drop out of click checks.
+- **Index alone decides front and back only in narrow cases.** Ground units (elevation `4` or less) have Y in the sort key, so Index only breaks ties when Y is exactly equal. Zeroing both overlapping units causes no flicker while both stand still. When two units share a sort key, sprites appearing or moving nearby can flip which is in front. It does not flip when no other sprite shares that key and none drawn in front of them exist on screen or in the 4 tile rows above and below. Drag selection of 12 or fewer stays the same; only drags over 12 let larger-key units push out units with Index `0`.
+- **Do not use it on buildings under construction or decorative sprites.** A Terran building under construction gets Width and Height `0`, so the building SCV sticks to its center instead of circling it. Effect (standalone) sprites used for decorations are skipped by the vision pass and vanish from the screen, whereas bullet sprites check vision on their own tile and do not vanish, and neither is clickable to begin with (click checks use Width and Height only for building remnants left in fog).
 - **In multiplayer, never branch on the Index value.** The write itself applies identically to the same unit for every player, but local fog remnants and Pylon power displays use the same sprite free list, so the Index value can differ per player. Do not drive synced actions such as unit creation or orders from the value read.
 - **Extended sprite slots are out of reach.** Sprite slots beyond 2,500 lie outside the writable range, so always check that the [Sprite](reference.md#cunit-0c) value is within the base sprite slots.

@@ -30,7 +30,7 @@
 ### ② 요구 조건 — 피연산자 한 워드만 바꾼다
 → 개념 카드: [요구 조건 표](concepts/unit-reqs.md)
 
-테란 건설·수리 경로에는 유닛 번호를 직접 비교하는 코드가 없다. [Order Req Data](reference.md#eud-514cf8)와 [Unit Reqs data](reference.md#eud-514178)의 "현재 유닛이 SCV" 블록만이 SCV를 고른다.
+짓고 고칠 수 있는지를 정하는 데에는 유닛 번호를 직접 비교하는 코드가 없다. [Order Req Data](reference.md#eud-514cf8)와 [Unit Reqs data](reference.md#eud-514178)의 "현재 유닛이 SCV" 블록만이 SCV를 고른다. 짓는 동안 다른 명령을 막아 주는 것은 SCV(`7`)뿐이라, 레이스는 짓는 중에 우클릭이나 이동 명령을 받으면 짓기가 끊긴다.
 - [Build (SCV)](reference.md#dat-orders-30), [Is Building (SCV)](reference.md#dat-orders-33), [Repair Unit (SCV)](reference.md#dat-orders-34), [Repair Unit (Obscured)](reference.md#dat-orders-35)의 오더 요구 조건과 테란 건물 12종(`106`~`125`)의 유닛 요구 조건에서 피연산자 `7`(SCV)만 `8`(레이스)로 바꾼다.
 - 블록 앞뒤 구조와 길이는 그대로라 엔진이 미리 계산해 둔 요구 조건 위치도 그대로 맞는다.
 

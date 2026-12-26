@@ -46,7 +46,7 @@ function writeHeroGaugeRaw(u, techId, upgId, rem) {
 [Unit Information](reference.md#eud-5193a0) is a global table with one 12-byte row per unit type. Each row holds a check function that decides whether to redraw the status panel and a display function that draws it.
 - Swap the check function for the stock one that returns `1` every frame for owned units or replays, so gauge changes are redrawn each frame.
 - Swap the display function for the shared building panel function. For a completed, non-transport unit with an empty production queue, it goes to the research layout when the tech id is not `44` and to the upgrade layout when the upgrade id is not `61`.
-- Keep the original display function value to restore later. This table is only used for drawing.
+- Keep the original check and display function values to restore later. This table is only used for drawing.
 
 ### ③ Gauge and icon — borrows unused tech and upgrade slots
 The research and upgrade layouts draw a `(total − rem) × 100 / total` progress bar and a `cmdicons.grp` icon (0 to 389).
@@ -60,9 +60,9 @@ Left-clicking the gauge icon sends a cancel-research or cancel-upgrade command. 
 - Cancel is a standard synced command, so every client refuses it the same way.
 
 ### ⑤ Restoring — back to the combat panel without touching hit points
-The original check function value of normal combat units is registered in the EUD write allow-list under a button tag by mistake, so writing it back does not change the real memory.
-- So first restore only the display function to the original combat panel and leave the check function on per-frame refresh. Next frame, the combat panel with kills and attack/armor icons comes right back.
-- One or more frames later, switch the check function to another stock check function that is allowed to be written. It matches the normal combat check except for the Archon merge order, and it turns off per-frame refresh.
+The original check function value of normal combat units is registered in the EUD write allow-list as a status panel function, so writing it back restores the real memory.
+- First restore only the display function to the original combat panel and leave the check function on per-frame refresh. Next frame, the combat panel with kills and attack/armor icons comes right back.
+- One or more frames later, restore the check function to its saved original value to turn off per-frame refresh.
 
 ## Caveats
 - **Panel functions apply to the whole unit type.** While active, clicking an enemy or allied unit of the same type also hides its kills and attack/armor icons. Use it on hero-only unit types, and borrow only unused tech (35 to 43) and upgrade (55 to 60) slots.

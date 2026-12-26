@@ -23,7 +23,7 @@ P3 생성 -> 한 번만 이관 -> P9~P11 소유 유지
 
 `CreateUnit`은 P9~P11을 직접 받지 않는다. P3에 만든 뒤 생성 절차에서만 `GiveUnits`로 한 번 넘긴다. 이후 공격, 탐지, 시전, 잠복, 포탑 사격, 스캐럽 추적과 폭발까지 [소유자](reference.md#cunit-4c)는 처음 넘겨받은 번호 `8~10` 그대로다. 장면을 지울 때도 해당 플레이어에게 직접 `RemoveUnit`을 쓴다.
 
-프레임 0에 [동맹 표](reference.md#game-e544) `0x58D634 + p*12 + p`를 `1`로 고친다. 이 칸이 비어 있으면 자기 저글링을 먹거나 자기 질럿을 불러오는 주문이 막힌다. P1과 양방향 칸에는 `0`을 쓰고 [기본 기술](reference.md#game-de54)과 [확장 기술](reference.md#game-10050)을 각 플레이어 행에서 연다.
+프레임 0에 [동맹 표](reference.md#game-e544) `0x58D634 + p*12 + p`를 `1`로 고친다. P1과 양방향 칸에는 `0`을 쓰고 [기본 기술](reference.md#game-de54)과 [확장 기술](reference.md#game-10050)을 각 플레이어 행에서 연다.
 
 ### ② 시야는 8비트, 은폐 탐지는 32비트
 → 개념 카드: [현재 오더](concepts/current-order.md) · [유닛 상태와 특성 플래그](concepts/unit-flags.md)

@@ -99,5 +99,5 @@ function unlockBuildingMindControl(targetUid) {
 ## Caveats
 - **The tables used apply to the whole type.** The Observer row of [s_button Offset](reference.md#eud-5187e8), [Techdata.dat - Dat Requirement Offset](reference.md#eud-6562f8) and [Units.dat - Advanced Flags](reference.md#eud-664080) affect all players and the whole unit type. Only the Dark Archon completed count cell is per player, so the switch applies to that player's Observers only.
 - **Restore the building bit before creating new buildings.** Creating a building of the same type while the global building bit is lowered leaves the new unit without the ground building state. Restore the bit right before placing new ones, and lower it again once placement and Bunker loading are done.
-- **Pick production buildings with care.** If the transferred building is training a unit or upgrading, target buildings that have an idle-return animation (Command Center, Nuclear Silo, Nydus Canal) or the Bunker, which has no production.
+- **Taking over a building that is training, researching or upgrading cancels its work.** Buildings training units, such as a Barracks or Gateway, can also be targeted.
 - **Fill the 44 offsets all at once at the start tick.** If a tech whose offset is still `0xFFFF` is looked up on someone's screen, the table reinitializes and can lead to a desync.

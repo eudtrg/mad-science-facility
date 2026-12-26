@@ -44,7 +44,7 @@ wwrite(relayT + 0xC4 + slotIdx * 2, handle);   // 핸들 쓰기
 wwrite(relayT + 0x64, origUid);                // 같은 틱에 되돌리기
 ```
 
-- 중계 유닛 자신이나 수송 공간이 0보다 큰 유닛(수송선·다른 중계 유닛)은 넣지 않는다. 소유 이전처럼 승객을 되짚는 경로가 돌고 돌아 스택 오버플로가 날 수 있다.
+- 중계 유닛 자신이나 수송 공간이 0보다 큰 유닛(수송선·다른 중계 유닛)은 넣지 않는다. `KillUnitAt`·`RemoveUnitAt`·`SetInvincibility`·`MoveLocation`이 승객까지 거듭 따라가다 끝없이 돌아 스택 오버플로가 난다.
 
 ### ③ 원격 이레디에이트 — 거리·시야 검사 없이 11기를 동시에 지진다
 → 개념 카드: [상태이상 타이머와 행동 불가 조건](concepts/status-timers.md)
@@ -72,7 +72,7 @@ bwrite(emitterS + 0x118, duration);        // Irradiate Timer (250)
 - 더미는 무적을 꺼 두고 죽인다. 유닛 제거 단계가 지난 뒤(시연은 2틱 뒤) 수송 공간 값을 원래대로 되돌린다.
 
 ## 주의 사항
-- **순환 연결을 막는다.** 중계 유닛 자신이나 수송 공간이 0보다 큰 유닛을 11칸에 넣으면 소유 이전 같은 재귀 경로에서 스택 오버플로가 날 수 있다. 칸에 쓰기 전에 걸러 낸다.
+- **순환 연결을 막는다.** 중계 유닛 자신이나 수송 공간이 0보다 큰 유닛은 11칸에 쓰기 전에 걸러 낸다. 중계 유닛이 로케이션에 걸리면 `KillUnitAt`·`RemoveUnitAt`·`SetInvincibility`·`MoveLocation`은 멀리 있는 11칸 유닛도 종류와 플레이어가 맞으면 함께 다룬다.
 - **발사 중계 유닛 S는 지우기 전에 해제한다.** S를 없애기 전에 [Irradiate Timer](reference.md#cunit-118)·[Connected Unit](reference.md#cunit-80)을 0으로, `0x40` 비트를 끈다. 켜 둔 채면 수송선 해제 경로가 엉뚱하게 돈다. S는 건물이 아니고 잠복하지 않은 살아 있는 유닛이어야 한다.
 - **이레디에이트 무기의 쿨다운을 0으로 두지 않는다.** 이레디에이트 무기(`34`)의 [Weapons.dat - Cooldown](reference.md#eud-656fb8)은 1 이상을 유지한다.
 - **수송 공간은 맵 전체가 같이 쓴다.** [Units.dat - Transport Space Provided](reference.md#eud-660988)는 그 종류 전체의 값이므로 중계용으로 맵에서 쓰지 않는 비수송 종류(예: 시빌리언 `15`) 하나를 따로 떼어 쓴다. 2바이트 0 쓰기에서 바꾼 대상 종류의 값은 반드시 원래대로 되돌린다.

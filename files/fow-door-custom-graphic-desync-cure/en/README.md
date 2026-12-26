@@ -15,7 +15,7 @@ Two windows side by side: P1 on the left toggles fog on and off, while P2 on the
         └─ ① if that image's Init has waitrand → only that window consumes more shared random → desync
 
  ② Doors (205–208)  custom image only at creation → switch back to 742 in the same pass
-                     body keeps the custom graphic · ghost starts from 742 → 0 random calls
+                     body and ghost keep the custom graphic · only temp Init runs 742 → 0 random calls
 
  ③ Normal buildings  turn off Status Flags 0x02 (grounded building) after creation → ghost creation is skipped
                      turn 0x02 back on right before removal → tile occupancy is released normally
@@ -25,7 +25,7 @@ Two windows side by side: P1 on the left toggles fog on and off, while P2 on the
 → Concept card: [Shared vision, fog and detection](concepts/vision-fog.md)
 
 When a building or door (203–213) leaves the local player's vision, the engine creates a temporary fog-ghost sprite only on that player's client.
-- It does not copy the living body's image. It builds a new temporary image from the image number currently written in [Sprites.dat - Image](reference.md#eud-666160), a global table with 2 bytes per sprite, and runs its `Init` animation from tick 0.
+- First, it builds a temporary image from the image number currently written in [Sprites.dat - Image](reference.md#eud-666160), a global table with 2 bytes per sprite, and runs its `Init` animation from tick 0; then it deletes that image right away and copies the images on the living body, including their IDs and frames, as the ghost.
 - If the custom image used to create the door is still in that table, and that image's `Init` has a random wait `waitrand` on its first tick (for example the Marine, `239`), only the window that went into fog consumes extra shared random ([Last Random Number](reference.md#eud-51ca14)). Other windows with vision create no ghost, so the random numbers split at once and the game desyncs. A single entry into fog is enough to advance the random number several extra times.
 
 ### ② Doors — custom image only at the moment of creation
@@ -33,7 +33,7 @@ When a building or door (203–213) leaves the local player's vision, the engine
 
 - Doors (205–208) have the creation bit off in stock [Units.dat - Staredit Availability Flags](reference.md#eud-661518), so set it to `0x1CF` (including bit `0x2`) before the first creation.
 - Right before creating, write the desired image number into the door's own sprite slot in [Sprites.dat - Image](reference.md#eud-666160), call `CreateUnit`, then switch it back to `742` **inside the same trigger pass**. Each door has a different slot: door 205 in the demo is slot 381, and 206 is slot 382.
-- The iscript of image `742` ([Left Upper Level Door](reference.md#dat-images-742)) is just `playfram 0 → wait 125`, with no random calls, child sprites or overlays. The door body already created keeps the custom image it was created with, and whoever goes into fog afterwards gets a ghost that starts from `742`, which uses no shared random at all.
+- The iscript of image `742` ([Left Upper Level Door](reference.md#dat-images-742)) is just `playfram 0 → wait 125`, with no random calls, child sprites or overlays. The door body already created keeps the custom image it was created with, and no matter who goes into fog afterwards, only the temporary `Init` from the step above runs on `742` and uses no shared random, and the ghost left behind keeps the body's custom look.
 - The table packs two 2-byte slots into each aligned 4 bytes, and when it is applied it checks that both values are below `999`. So before writing, check that both the target slot and its neighbor (`sprId ^ 1`) are below `999`.
 
 ```eps

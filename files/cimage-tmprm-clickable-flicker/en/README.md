@@ -7,7 +7,7 @@
 
 ## Concepts
 ```
- ① Swap at creation ── only while one unit is created: Iscript ID to an add-on blink script, Use Full Iscript to 0
+ ① Swap at creation ── only while one unit is created: Iscript ID to a work-light blink script, Use Full Iscript to 0
         │
         ▼ restore right after creation
  ② Blink loop       ── the script turns the image's hide bit on and off at fixed intervals
@@ -30,7 +30,7 @@ When an image is created, the engine sets its script start from [Images.dat - Is
 function spawnBlinking(uid, loc, imgId, scriptId) {
     const oldScript = dwread(0x66EC48 + imgId * 4); // Iscript ID
     const oldFull = bread(0x66D4D8 + imgId);        // Use Full Iscript
-    dwwrite(0x66EC48 + imgId * 4, scriptId);        // add-on blink script (103, 109 …)
+    dwwrite(0x66EC48 + imgId * 4, scriptId);        // work-light blink script (103, 109 …)
     bwrite(0x66D4D8 + imgId, 0);                    // Init and Death only
     CreateUnit(1, uid, loc, P1);
     dwwrite(0x66EC48 + imgId * 4, oldScript);       // restore in the same trigger
@@ -38,8 +38,8 @@ function spawnBlinking(uid, loc, imgId, scriptId) {
 }
 ```
 
-### ② Blink loop — borrowing the stock Terran add-on script
-The Terran add-on script repeats `tmprmgraphicstart` (sets the image hide bit `0x40`) and `tmprmgraphicend` (clears `0x40`, sets redraw `0x01`) with fixed `wait`s.
+### ② Blink loop — borrowing stock Terran building work-light scripts
+The light overlay scripts attached while Terran buildings are working (Command Center `103`, Control Tower `109`, Covert Ops `115`, Science Facility `127`, Nuclear Silo `130`) repeat `tmprmgraphicstart` (sets the image hide bit `0x40`) and `tmprmgraphicend` (clears `0x40`, sets redraw `0x01`) with fixed `wait`s.
 - `109`, `115`, `127` and `130` hide for 5 ticks out of every 10. `103` shows for 31 of its 43 ticks and inserts a 1-tick hide 12 times.
 - There is no `waitrand`, so units created in the same frame always blink on the same beat. With `109`, the ticks elapsed since creation alone tell whether this is a hidden tick.
 
@@ -48,7 +48,7 @@ Both HD and SD drawing skip images whose [flags](reference.md#cimage-0c) have `0
 
 ### ④ Init and Death only — why moving and dying stay clean
 An image with flag `0x10` cleared only accepts its Init and Death animations.
-- The add-on script's walking, landing, lift-off, work-end and disabled animations are either `wait 1` then `end` or empty. Receiving one would end the image while the unit is still alive, so they must be blocked.
+- These light scripts' walking, landing, lift-off, work-end and disabled animations are either `wait 1` then `end` or empty. Receiving one would end the image while the unit is still alive, so they must be blocked.
 - Death is `wait 1` then `end`, so a killed unit releases even its unit slot cleanly.
 - Units the engine moves directly, such as the Shuttle and Observer, fly without animations and so keep moving while they blink.
 - For turning-graphics images ([Images.dat - Graphics Turns](reference.md#eud-66e860) is `1`), directions 0 to 16 are added to the blink script's `playfram 0`. The GRP needs at least 17 frames; the Shuttle (17 frames) works.

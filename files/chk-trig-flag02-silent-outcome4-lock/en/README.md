@@ -14,7 +14,7 @@ The left window is P1, the right window is the opponent. The on-screen text show
                                               └ bit 0x02
         │ conditions met (not a single victory/defeat action)
         ▼
- ① Trigger executor  ── pending result of the executing player = 4, popup counter = 45
+ ① Trigger executor  ── pending result of the executing player = 4
         │
         ▼ end of the same frame
  ② Outcome pass      ── if anyone's pending is 3 or more, every other active player with pending 0 = 2 (defeat)
@@ -27,14 +27,14 @@ The left window is P1, the right window is the opponent. The on-screen text show
 ### ① Execution flag bit `0x02` — result 4 without any outcome action
 → Concept card: [CHK chunks and map load order](concepts/chk-chunks.md)
 A CHK TRIG record (2400 bytes) has 16 conditions (320 bytes) and 64 actions (2048 bytes), followed by 4 bytes of execution flags at position `0x940` and a 27-byte execution player array at position `0x944`. Ordinary map editors use only about two bits of those flags: `0x04` (preserve) and `0x08` (disabled).
-- When the conditions of a trigger with bit `0x02` set are met, the engine's trigger executor puts `4` into that executing player's pending result and sets the popup counter to `45`, even if the action list has no `Victory`, `Defeat` or `Draw`.
+- When the conditions of a trigger with bit `0x02` set are met, the engine's trigger executor puts `4` into that executing player's pending result, even if the action list has no `Victory`, `Defeat` or `Draw`.
 - Turning on only P1 (cell 0) in the execution player array locks P1 alone; turning on All Players (cell 17) gives every starting participant a pending result of `4` in the same frame.
 - Not a single byte of memory is written in game. Only the TRIG record in the map file changes.
 
 ### ② The outcome pass at the end of the same frame — everyone else loses
 At the end of the same frame, the outcome pass checks for any player with a pending result of `3` or more; if there is one, every other active player whose pending result is `0` becomes `2` (defeat).
 - When P1 alone gets `4`, P2, the computers and every other active participant become `2` immediately.
-- The losers' [Player Type](reference.md#player-08) changes to a dropped state (`10`/`11`), and their units' [Player ID](reference.md#cunit-4c) moves to neutral (P12). The counter was set to `45` when the trigger fired, so the defeat popup appears 46 frames later.
+- The losers' [Player Type](reference.md#player-08) changes to a dropped state (`10`/`11`), and their units' [Player ID](reference.md#cunit-4c) moves to neutral (P12). At the end of that frame, the engine sets the popup counter to `45`, so the defeat popup appears 46 frames later.
 
 ### ③ The player with result 4 — no popup, no stop
 The popup side opens a dialog only for results `2`, `3` and `5`. The side that schedules trigger execution skips only players whose result is `1` or `2`. So a player with `4` gets no popup, and unit control and the trigger loop keep running without a break.

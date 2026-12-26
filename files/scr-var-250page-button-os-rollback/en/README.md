@@ -4,7 +4,7 @@
 P1's window, using the custom command card, is on the left; P2's window, using the stock card, is on the right. Both select a Marine.
 
 - The left Marine card is a 9-button first page; the right is the stock 6-button Marine card.
-- On the left, slot 7 opens page 240 and pressing Patrol makes the Marine patrol while the card stays on page 240. Without reselecting, slot 8 opens page 248 and Hold is pressed.
+- On the left, slot 7 opens page 240 and targeting Patrol makes the Marine patrol while the on-screen text shows `Page #0` and the card returns to the first page. Pressing slot 8 on the first page then opens `Page #248`, where Hold is pressed.
 - After pressing Back and then `[J]`, the stock Marine card returns without reselecting, and the stock Stop button works. Pressing `[J]` again brings the 9-button custom card straight back, and slot 9 opens page 241. Meanwhile P2 on the right uses Hold from the stock card.
 
 ## Concepts
@@ -17,7 +17,7 @@ P1's window, using the custom command card, is on the left; P2's window, using t
    any read fails ──▶ restore the whole table from the stock cards saved at boot (custom arrays stay)
    all OK         ──▶ copy and use the custom arrays
 
- ② Page flip ── stock change-card action, no packet, page kept across order changes
+ ② Page flip ── stock change-card action, no packet, instant buttons keep the page · targeting buttons return to the default card
  ③ Current Button Set = 0xFFFF on every tick that changes the table
 ```
 
@@ -44,7 +44,7 @@ function writeVarButton(addr, pos, icon, reqFn, actFn, reqVar, actVar, enaStr, d
 
 ### ② Page flip — in this window only, with no packet
 The change-card action used by the stock build menu (Basic Buildings) and Cancel buttons, given an action value below `250`, writes that value to an internal temporary page number and switches the card at once without sending a network packet.
-- The temporary page number is not reset when the unit's order changes. So after ordering a patrol on page 240, you can go to page 248 without reselecting.
+- Pressing an instant button such as Hold keeps the current page. Targeting buttons such as Patrol return to the unit's default card (the first page in the demo) when you click a target or cancel. So slot 8 on the first page also has a button that goes to page 248.
 - With an action value of `250` or more, the temporary page number returns to its default (`228`) and the card goes back to the selected unit's default card. Putting `250` on the Back button (slot 7) avoids getting stuck on an empty high page right after switching back to stock.
 
 ### ③ Sentinel row 249 — 4 bytes switch between stock and custom

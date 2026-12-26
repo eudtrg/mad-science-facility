@@ -39,7 +39,7 @@ For units that cannot turn, like the sieged Siege Tank (30), or where there is n
 → Concept card: [Images and iscript](concepts/iscript.md)
 
 Order 129 calls the caster's `Anim 13` in state 0 to create the red dot, and calls `Anim 12` when it finishes in state 6. A non-Ghost unit taking that path as-is breaks two things.
-- **Rock**: 82 stock units, including the Battlecruiser, Observer, Marine and Siege Tank, have no `Anim 13` in their main image, and the Archon and Dark Archon lack it in a child overlay. Walk in as-is and a rock appears over their heads; a Vulture blows itself up.
+- **Rock**: 82 stock units, including the Battlecruiser, Observer, Marine and Siege Tank, have no `Anim 13` in their main image, and the Archon and Dark Archon lack it in a child overlay. Walk in as-is and a rock appears over their heads; a Vulture loses its body image.
 - **Dot leak**: state 0 records the dot pointer in the [Resource - Resource Count](reference.md#cunit-d0) slot. If a non-Ghost dies holding it, the engine never frees it, so the dot pool leaks, and units that use that slot for something else (workers, silos, pylons) crash.
 
 So right before state 0 the caster's [Main Order State](reference.md#cunit-4e) is set to `6`, skipping `Anim 13` and the dot record entirely. The six types that also lack `Anim 12` (sieged Siege Tanks 25/30, Zerg eggs 36/59/97, Map Revealer 101) and everything from the building range (106 and up) jump to `7` instead. State 7 calls no closing animation, but it also never ends by itself, so once the nuke explodes or disappears the per-frame check sends the caster back to its default order ([Units.dat - Human Init Action](reference.md#eud-662268)).
@@ -66,7 +66,7 @@ if (st == 0) {
 Give order 129 state 0 to another unit whose `Anim 12` and `Anim 13` are sound (the dot anchor), so it creates and removes only the red dot on the caster's behalf. The anchor's [Connected Unit](reference.md#cunit-80) holds the caster.
 - Units that work as anchors: Scanner Sweep (33), Medic (34), landed Terran ground buildings (106, 111, 113, 114, 116, 122), invincible power-ups (128, 129, 215–227) and Ghost-type units (1, 16, 99, 100, 104).
 - **Why tie it to the caster, not the missile**: after climbing, the nuclear missile enters its hidden stage (order 125 state 2), clears every link pointing at it and restores only the caster. An anchor tied to the missile loses its dot right after launch. Tied to the caster, the dot stays until just before impact, hidden missile or not.
-- **When the caster dies**: the engine's cleanup zeroes the [Connected Unit](reference.md#cunit-80) of both the missile and the anchor. Cancelling the nuke in flight and removing the dot happen in one go.
+- **When the caster dies**: the engine's cleanup zeroes the [Connected Unit](reference.md#cunit-80) of both the missile and the anchor. Cancelling the nuke in flight and removing the dot happen in one go. The engine does not zero the Connected Unit of a Scanner Sweep (33) anchor, so the per-frame check sees the dead caster and writes `0` to that field.
 - **Scanner Sweep anchor**: when order 129 ends it returns to its default order 140 ([Idle (Scanner Sweep)](reference.md#dat-orders-140)) and a self-destruct signal can be left behind. Each frame, clear bit `0x04` of [Order Signal](reference.md#cunit-4f) and switch it to order 23 ([Nothing 2 (Normal)](reference.md#dat-orders-23)).
 
 ## Caveats

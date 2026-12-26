@@ -26,7 +26,7 @@
 ### ② 그림자 오라 — 프레임을 따라 그릴 때마다 처음 밝기로
 엔진은 매 프레임 카운터를 처리한 직후 스크립트가 이미지 프레임을 다시 설정하면, 그리기 방식이 17일 때 밝기 카운터를 맨 처음 순백 상태(`48`)로 되돌린다. 이 리셋을 그림자 이미지가 알아서 계속 일으키게 만든다.
 - 원판 그림자 스크립트 `275`는 본체 프레임이 바뀔 때마다 따라 그린다. 가디언·뮤탈리스크·드라군처럼 대기·이동·공격 모두 1~2프레임마다 본체 프레임이 움직이는 유닛은 그림자의 그리기 방식만 `17`로 바꾸면 된다.
-- 울트라리스크·하이 템플러·아비터처럼 멈춰 있을 때 본체 프레임이 고정되는 유닛은 `275`만으로는 48프레임 뒤 그림자가 꺼진다. 그림자의 Iscript ID에 원판 스크립트 `370`(`engframe 0`과 `17`을 1프레임씩 반복)을 같이 새기면, 변화 검사 없이 매 프레임 카운터를 `48`로 되돌려 멈춰 있거나 상태이상에 걸려도 계속 빛난다.
+- 울트라리스크는 멈춰 있을 때 본체 프레임이 고정되고, 아비터는 멈춰 있거나 곧게 날 때도 프레임이 하나다. 하이 템플러도 그냥 서 있을 때는 2~3프레임마다 바뀌지만 공격이나 주문을 마친 자세로 멈추면 고정돼, 셋 다 `275`만으로는 48프레임 뒤 그림자가 꺼진다. 그림자의 Iscript ID에 원판 스크립트 `370`(`engframe 0`과 `17`을 1프레임씩 반복)을 같이 새기면, 변화 검사 없이 매 프레임 카운터를 `48`로 되돌려 멈춰 있거나 상태이상에 걸려도 계속 빛난다.
 - 이 오라는 생성 뒤 트리거가 할 일이 전혀 없다.
 
 ```eps
@@ -34,7 +34,7 @@
 function beginAuraSpawn(shadowImg, forceEngframe) {
     if (bread(0x66D4D8 + shadowImg) != 0) return 0;  // Use Full Iscript가 0인 그림자만
     bwrite(0x669E28 + shadowImg, 17);                 // Drawing Function: 워프 섬광
-    if (forceEngframe != 0) {                         // 멈추면 본체 프레임이 고정되는 유닛
+    if (forceEngframe != 0) {                         // 본체 프레임이 고정되는 구간이 있는 유닛
         dwwrite(0x66EC48 + shadowImg * 4, 370);       // Iscript ID: engframe 0·17 반복
     }
     return 1;
@@ -45,7 +45,7 @@ function beginAuraSpawn(shadowImg, forceEngframe) {
 → 개념 카드: [flingy](concepts/flingy.md)
 
 방향별 프레임([Images.dat - Graphics Turns](reference.md#eud-66e860))이 켜진 유닛은 33단계 방향 섹터 `(방향 + 4) / 8`이 바뀔 때마다 엔진이 밝기 카운터를 `48`로 되돌린다. 본체 주 이미지에 17을 붙이면 방향을 꺾으며 움직이는 동안은 알아서 하얗게 번쩍인다. 문제는 48프레임 넘게 같은 방향으로 멈춰 있거나 일직선으로 걸을 때다. 매 프레임 섹터를 지켜보다가 36프레임 동안 바뀌지 않으면 아래처럼 다시 켠다.
-- 멈춘 유닛: [Current Direction 1](reference.md#cunit-21)을 직접 고쳐도 엔진이 스프라이트 방향 갱신을 부르지 않아 리셋되지 않는다. 대신 [Next Movement Waypoint X](reference.md#cunit-18)·[Y](reference.md#cunit-1a)를 자기 좌표([Position X](reference.md#cunit-28)·[Y](reference.md#cunit-2a))로 맞추고, [Next Target Waypoint X](reference.md#cunit-1c)·[Y](reference.md#cunit-1e)에 동쪽이나 서쪽 16픽셀 지점을 쓴다. 그 방향이 지금과 같은 섹터면 Y를 ±8픽셀 비튼다. 지상·공중 유닛 모두 0픽셀 이동한 채 제자리에서 돌며(회전각은 현재 방위에 따라 다르다) 엔진의 방향 갱신 경로를 타고 다시 하얗게 켜진다.
+- 멈춘 유닛: 공중 유닛은 서 있어도 매 프레임 [Current Direction 1](reference.md#cunit-21)으로 방향을 갱신하지만, 멈춘 지상 유닛은 이 칸을 직접 고쳐도 엔진이 스프라이트 방향 갱신을 부르지 않아 리셋되지 않는다. 대신 [Next Movement Waypoint X](reference.md#cunit-18)·[Y](reference.md#cunit-1a)를 자기 좌표([Position X](reference.md#cunit-28)·[Y](reference.md#cunit-2a))로 맞추고, [Next Target Waypoint X](reference.md#cunit-1c)·[Y](reference.md#cunit-1e)에 동쪽이나 서쪽 16픽셀 지점을 쓴다. 그 방향이 지금과 같은 섹터면 Y를 ±8픽셀 비튼다. 지상·공중 유닛 모두 0픽셀 이동한 채 제자리에서 돌며(회전각은 현재 방위에 따라 다르다) 엔진의 방향 갱신 경로를 타고 다시 하얗게 켜진다.
 
 ```eps
 // pulsePhantomFlash(u)의 멈춘 유닛 갈래 (curX·curY = 자기 좌표, mapW·mapH = 맵 픽셀 크기)

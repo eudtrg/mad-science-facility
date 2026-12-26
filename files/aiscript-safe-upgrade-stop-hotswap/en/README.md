@@ -27,19 +27,19 @@ In Remastered, when an upgrade (order `76`, [Is Performing Upgrade](reference.md
 In the writable tail of the buffer that [AIScript pointer](reference.md#eud-68c104) points at, write `start_campaign` (`0x38`) → `start_town` (`0x03`) → `upgrade` (`0x07`, level, 2-byte upgrade ID, priority) / `tech` (`0x08`, 2-byte tech ID, priority). Point only `"PB3F"`'s start position at the tail for zero frames and launch with `RunAIScriptAt`. Town commands need a location.
 - The engine's AI scheduler (order [Script (Computer)](reference.md#dat-orders-156)) then takes the building through the proper registration path. Neither finishing nor having the building destroyed mid-progress crashes the game.
 - If the Academy is destroyed mid-research, the town's request stays, so a new Academy restarts the same research and finishes it.
-- In a town with no minerals or workers, the engine raises the worker-refill priority to `150` and starves normal upgrade requests. Always put `start_campaign` first and give a priority of `151` or more (the demo uses `200`–`220`).
+- The demo puts `start_campaign` first and uses a priority of `200`–`220`.
 
 ```eps
 var cur = tailBase;
-bwrite(aiBase + cur, 0x38); cur += 1;      // start_campaign: blocks the worker-priority takeover
+bwrite(aiBase + cur, 0x38); cur += 1;      // start_campaign
 bwrite(aiBase + cur, 0x03); cur += 1;      // start_town
 bwrite(aiBase + cur + 0, 0x07);            // upgrade
 bwrite(aiBase + cur + 1, 1);               //   level 1
 bwrite(aiBase + cur + 2, 0); bwrite(aiBase + cur + 3, 0);  // Infantry Armor (0)
-bwrite(aiBase + cur + 4, 210); cur += 5;   //   priority > 150
+bwrite(aiBase + cur + 4, 210); cur += 5;   //   priority 210
 bwrite(aiBase + cur + 0, 0x08);            // tech
 bwrite(aiBase + cur + 1, 0); bwrite(aiBase + cur + 2, 0);  // Stim Packs (0)
-bwrite(aiBase + cur + 3, 200); cur += 4;   //   priority > 150
+bwrite(aiBase + cur + 3, 200); cur += 4;   //   priority 200
 ```
 
 ### ③ 1-byte stop — getting a running thread's slot back
@@ -68,6 +68,7 @@ Overwrite the 3 patch bytes with `00 <offset low> <offset high>` and the running
 ## Caveats
 - **The tail buffer is shared by all players.** Restore `"PB3F"`'s start position to its original 4 bytes in the same tick, right after `RunAIScriptAt`. To stop or swap per player, give each player its own patch points. Thread slots and their results are sync state, so every client calls it in the same frame.
 - **In a mineral-less town, Terran Infantry Weapons (`7`) is silently dropped.** The engine's AI request filter ignores the request type and only compares the ID with the race's worker ID (SCV `7`, Drone `41`), so it gets cut by the mineral-less town's worker cap (`0`). Use another upgrade ID (`0`, `16`, etc.) or place minerals within the town's radius.
-- **Three things end the game:** using `call` (`0x40`) and `return` (`0x41`) together (they collide over a single global return slot), `GiveUnits` on a building that is upgrading or researching (observer tracker mismatch), and `RunAIScript` for P9–P12 (player number 8 or above, out of array range).
+- **Two things end the game:** overlapping `call` (`0x40`) and `return` (`0x41`) across multiple scripts (they collide over a single global return slot), and `RunAIScript` for P9–P12 (player number 8 or above, out of array range).
+- **Handing over an upgrading or researching building with `GiveUnits` cancels the progress and refunds the cost to the old owner.**
 - **The upgrade and research commands only run in computer slots (P1–P8).** They do not run in human slots.
 - **Keep jump targets inside the tail within 16 bits (below `0xFFF0`).**

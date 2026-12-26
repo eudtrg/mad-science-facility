@@ -51,6 +51,7 @@ function applyOverlaySlot(slot, img, scr, full) {
 스크립트 `92`(원판 시즈 모드 탱크)는 1프레임 뒤 `setflspeed 0`으로 [Flingy Top Speed](reference.md#cunit-34)에 `0`을 쓴다.
 - [Flingy Movement Type](reference.md#cunit-27)이 `0`인 비행체 방식 유닛(벌처, 일꾼, 공중 유닛 등)은 매 프레임 현재 속도가 최고 속도로 묶여 멈춘다. 기계 유닛은 이레디에이트 지속 피해가 `0`이라 다치지 않고 이동만 멈춘다.
 - [Flingy Movement Type](reference.md#cunit-27)이 `2`인 스크립트 보행 유닛(마린, 질럿, 저글링 등)은 최고 속도를 읽지 않으므로 멈추지 않는다.
+- 이 스크립트는 붙은 지 64프레임 뒤에 변신 완료 신호도 한 번 보내므로, 탱크 모드로 돌아가는 중인 시즈 모드 탱크는 변신이 일찍 끝난다.
 
 ### ③ 디펜시브 매트릭스 — 9배 넘게 빠른 돌진
 스크립트 `160`(원판 스캐럽)은 [Images.dat - Use Full Iscript](reference.md#eud-66d4d8)를 `1`로 켜서 이동 동작이 전해지게 해야 한다. 그러면 이동을 시작하는 순간부터 매 프레임 `setflspeed 2048`, `move 16`, 잔상 생성을 실행한다.

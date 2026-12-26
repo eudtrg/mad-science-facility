@@ -19,7 +19,7 @@ Infested Command Center (root)
  ② Command card      ── puts that button and Lift Off / Land on the card
         │
         ▼ button pressed
- ③ Building morph    ── the same unit turns into "target type, under construction"
+ ③ Building morph    ── the same unit stays its original type while morphing, then switches to the new type on completion
         │
         ▼ the moment it finishes
  ④ Look swap         ── the target type's flingy gives it a Terran building's look and flight speed
@@ -56,10 +56,10 @@ function writeReq6(addr, selfUid, source) {
 - After the change, write `0xFFFF` to [Current Button Set](reference.md#eud-68c14c) to redraw the card on screen right away.
 
 ### ③ Building morph — turns the same unit into another type
-The morph button issues the [Building Morph](reference.md#dat-orders-43) order. It takes the cost and turns **the same unit** into the target type under construction.
+The morph button issues the [Building Morph](reference.md#dat-orders-43) order. It takes the cost, keeps **the same unit** as its original type while morphing, and switches it to the new type the moment it finishes. Only five types can be morph targets (Lair, Hive, Greater Spire, Spore Colony and Sunken Colony), so a stage that uses any other unit ID does not morph.
 - Because it is the same unit, selection and control groups stay.
-- Cancelling returns it to the original type with a 75% refund, as with any Zerg building.
-- So the root also shows the Zerg cocoon, the Infested Command Center's [Units.dat - Construction Animation](reference.md#eud-6610b0) is set to the Zerg morph cocoon `103`. So cancelling has an animation to go back to, the root's main image [Images.dat - Iscript ID](reference.md#eud-66ec48) is set to the Command Center's (`102`), which uses the same graphic.
+- Cancelling returns it to its original state with a 75% refund, as with any Zerg building.
+- The morph cocoon uses the original type's [Units.dat - Construction Animation](reference.md#eud-6610b0). So the root also shows the Zerg cocoon, the Infested Command Center's value is set to the Zerg morph cocoon `103`. So cancelling has an animation to go back to, the root's main image [Images.dat - Iscript ID](reference.md#eud-66ec48) is set to the Command Center's (`102`), which uses the same graphic.
 
 ### ④ Look swap — becomes a Terran building when finished
 → Concept card: [flingy](concepts/flingy.md), [Unit status and advanced flags](concepts/unit-flags.md)

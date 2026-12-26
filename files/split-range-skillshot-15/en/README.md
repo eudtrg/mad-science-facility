@@ -11,7 +11,7 @@ A Marine with no energy bar has three skill buttons, `[W]`, `[E]` and `[T]`, on 
  ① Button and cursor     ── tech energy 0 + Use Tech button → a 0-energy unit opens the stock targeting cursor
         │  click (unit · empty ground · black fog, Shift queue included)
         ▼
- ② Order table setup     ── fog clicks allowed · requirement passes at once · queueing allowed → sent as a standard command
+ ② Order table setup     ── fogged buildings treated as ground · requirement passes at once · queueing allowed → sent as a standard command
         │
         ▼ when the unit gets the skill order
  ③ Split-range weapon    ── max range covers the map, so no walking;
@@ -30,7 +30,7 @@ A Marine with no energy bar has three skill buttons, `[W]`, `[E]` and `[T]`, on 
 → Concept card: [Requirement table](concepts/unit-reqs.md)
 
 Set seven Orders.dat fields for each order used as a skill.
-- [Orders.dat - Obscured Order](reference.md#eud-665400) `0xBD`: clicks on unexplored black fog or gray fog pass like ground clicks.
+- [Orders.dat - Obscured Order](reference.md#eud-665400) `0xBD`: sends clicks on a building image left in the fog as ground clicks.
 - [Orders.dat - Use Weapon Targeting](reference.md#eud-664b00) `0`: skips the weapon's target-type limits, so both ground and units are accepted.
 - [Orders.dat - Can Be Queued](reference.md#eud-665700) `1`: the order can be queued with `Shift` while moving.
 - [Orders.dat - Energy Technology](reference.md#eud-664e00) `0x2C` (no tech): command validation checks the order requirement table instead of a tech requirement. With [Orders.dat - Dat Requirement Offset](reference.md#eud-665580) at `3`, it points at a spot in [Order Req Data](reference.md#eud-514cf8) that is immediately the `0xFFFF` terminator, so every non-hallucinated unit passes with no research or unit-type limit.
@@ -46,7 +46,7 @@ function setupSkillOrder(ord, tech, icon) {
     bwrite(ORD_TECH + ord, 0x2C);        // order requirement table instead of tech
     wwrite(ORD_HILITE + ord * 2, icon);  // icon so the queue count updates
     wwrite(ORD_REQ + ord * 2, 3);        // requirement that ends at once
-    bwrite(ORD_OBSCURED + ord, 0xBD);    // let fog clicks through
+    bwrite(ORD_OBSCURED + ord, 0xBD);    // fogged buildings click as ground
 }
 ```
 

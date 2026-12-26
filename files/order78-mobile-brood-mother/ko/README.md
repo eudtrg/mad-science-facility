@@ -25,7 +25,7 @@
 
 [Secondary Order ID](reference.md#cunit-a6)가 [Is Spawning Larva](reference.md#dat-orders-78)이면, 이 처리는 유닛 종류나 건물 비트를 보지 않는다. [Order Queue Timer](reference.md#cunit-85)가 0이 되는 9프레임마다 돌고, 중립 P12만 뺀다.
 - 모체 중심에서 사방 256픽셀 상자 안에 [Connected Unit](reference.md#cunit-80)이 모체인 유충이 3기 미만이면 [Building - Larva Spawn Timer](reference.md#cunit-ca)를 줄이고, 0이 되면 크립 가장자리에 모체의 [Player ID](reference.md#cunit-4c) 소유 유충을 만든다.
-- 유충이 모체를 쫓는 속도는 프레임당 약 1.8픽셀(초당 약 43픽셀)이다. 이보다 빠른 모체가 256픽셀 넘게 옮겨 가면 옛 유충이 상자 밖으로 빠지므로, 모체 하나가 해처리의 3기 제한을 넘어 넷 이상을 거느린다.
+- 유충이 모체를 쫓는 속도는 프레임당 2픽셀(초당 약 48픽셀)이다. 이보다 빠른 모체가 256픽셀 넘게 옮겨 가면 옛 유충이 상자 밖으로 빠지므로, 모체 하나가 해처리의 3기 제한을 넘어 넷 이상을 거느린다.
 - 한 번 쓰면 지속 트리거 없이 엔진이 계속 낳는다. 멈추려면 [Secondary Order ID](reference.md#cunit-a6)에 [Nothing 2 (Normal)](reference.md#dat-orders-23)인 `23`을 쓴다.
 
 ### ② 부착 전 0틱 해처리 바꾸기 — 공용 칸을 안전하게 비운다
@@ -60,7 +60,7 @@ function attachBroodMother(u) {
 - 유충에 [Build Queue 1](reference.md#cunit-98)로 목표(오버로드 `42`, 저글링 `37`)를 적고 [Main Order ID](reference.md#cunit-4d)에 `42`를 써서 변태시킨다.
 
 ## 주의 사항
-- **일꾼과 격납고 유닛은 절대 모체로 쓰지 않는다.** SCV(`7`)·드론(`41`)·프로브(`64`)는 산란 대기와 같은 자리를 살아 있는 자원 포인터로 쓰고, 인터셉터·스캐럽은 부모 포인터로 쓴다. 보조 오더 78이 산란 대기를 1씩 줄이면 포인터가 깨져 튕긴다. 캐리어·리버 본체도 막는다.
+- **일꾼과 격납고 유닛은 절대 모체로 쓰지 않는다.** SCV(`7`)·드론(`41`)·프로브(`64`)는 산란 대기와 같은 자리를 살아 있는 자원 포인터로 쓰고, 인터셉터·스캐럽은 같은 격납고의 앞 유닛 포인터로 쓴다. 보조 오더 78이 산란 대기를 1씩 줄이면 포인터가 깨져 튕긴다. 캐리어·리버 본체도 막는다.
 - **생산 건물과 특수 건물도 막는다.** 배럭·게이트웨이 같은 생산 건물 12종은 [Train (Normal)](reference.md#dat-orders-38) 보조 오더와 랠리 처리가 부딪친다. 사일로·나이더스·파일런·자원·파워업은 공용 칸에 포인터나 원점 좌표를 담고 있다.
 - **저그가 아닌 건물은 크기가 맞아야 유충을 낳는다.** 이런 건물은 크립 밖에 놓이므로, 산란 위치 검사(충돌 경계에서 10픽셀과 32픽셀 바깥)가 옆 크립 타일에 닿으려면 충돌 반경에 10픽셀을 더한 값이 건물 타일 반경보다 커야 한다. 아카데미(`112`)는 네 면 모두 넘어서 크립 가장자리에서 안정적으로 낳고, 벙커(`125`)는 북쪽 한 면만 넘는다.
 - **은폐·잠복·탑승·행동 불가·중립 유닛은 거른다.** 은폐에 들어가면 엔진이 보조 오더를 [Cloak](reference.md#dat-orders-109)으로 덮어쓰고, 중립 P12는 산란 처리 첫머리에서 바로 돌아간다. [Status Flags](reference.md#cunit-dc)와 [Lockdown Timer](reference.md#cunit-117)·[Stasis Timer](reference.md#cunit-119)·[Maelstrom Timer](reference.md#cunit-124)로 걸러 낸다.

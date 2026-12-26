@@ -26,7 +26,7 @@
 핵 사일로([Terran Nuclear Silo](reference.md#dat-units-108))의 오더 124([Idle (Nuclear Silo)](reference.md#dat-orders-124))는 [Unit beingBuilt](reference.md#cunit-ec)에 적힌 유닛의 종류도 소유자도 보지 않는다.
 - 1틱에 그 유닛을 사일로의 탑재 칸([Resource - Resource Count](reference.md#cunit-d0))과 탑재 유닛의 [Connected Unit](reference.md#cunit-80)으로 서로 잇는다.
 - 2틱에 완성 상태만 보고 [Silo - Ready](reference.md#cunit-d4)를 `1`로 켠다.
-- 장전 전에 탑재 유닛의 [Status Flags](reference.md#cunit-dc)에서 `0x1000`(중단 금지)을 끈다. 지금 오더가 중단 불가([Orders.dat - Can Be Interrupted](reference.md#eud-665040)가 `0`)이면 중단 가능한 오더 107([Hold Position (Normal)](reference.md#dat-orders-107))로 바꿔 둔다. 스파이더 마인의 기본 오더 20([Script (Spider Mine)](reference.md#dat-orders-20))이나 오더 23([Nothing 2 (Normal)](reference.md#dat-orders-23))은 중단 불가라, 그대로 두면 핵 발사 오더가 바로 걸리지 않는다.
+- 장전 전에 탑재 유닛의 [Status Flags](reference.md#cunit-dc)에서 `0x1000`(중단 금지)을 끈다. 지금 오더가 중단 불가([Orders.dat - Can Be Interrupted](reference.md#eud-665040)가 `0`)이면 중단 가능한 오더 107([Hold Position (Normal)](reference.md#dat-orders-107))로 바꿔 둔다. 스파이더 마인의 기본 오더 20([Script (Spider Mine)](reference.md#dat-orders-20))은 중단 불가라, 그대로 두면 핵 발사 오더가 바로 걸리지 않는다.
 
 ```eps
 // 사일로 silo에 아무 유닛 payload를 핵으로 장전

@@ -16,7 +16,7 @@
  ③ Docking             ── the add-on completion routine plugs it in and syncs the owner
         │
         ▼ during the game
- ④ Following and breaking ── giving the main building moves the add-on; lift-off or death breaks the link
+ ④ Following and breaking ── giving the main building moves the add-on; lift-off, death, MoveUnit or infestation breaks the link
 ```
 
 ### ① Link queue — two records point at each other
@@ -63,7 +63,7 @@ function isRemoteDocked(parent, addon) {
 - With the Machine Shop docked, the Factory queues and builds Siege Tanks as usual. The button stays live even across empty space.
 - `GiveUnits` never transfers an add-on on its own. Instead, when it gives away a main building it also gives the add-on in that field to the same owner, again with no distance or location check. A small box around one main building is enough to pull in an add-on on the far side of the map.
 - The ownership change path has no step that moves the warhead inside a silo. The warhead the silo's [Resource - Resource Count](reference.md#cunit-d0) field points at stays with the old owner; only the silo and its [Silo - Ready](reference.md#cunit-d4) loaded state go to the new owner.
-- When the main building lifts off or dies, the detach routine clears the field and turns the add-on neutral. When the add-on dies, the engine walks every landed building and clears any field pointing at it. Destroying only the Machine Shop across the void locks the Factory's Siege Tank button.
+- When the main building lifts off or dies, when the `MoveUnit` trigger moves it, or when a Command Center is infested, the detach routine clears the field and turns the add-on neutral (P12). When the add-on dies, the engine walks every landed building and clears any field pointing at it. Destroying only the Machine Shop across the void locks the Factory's Siege Tank button.
 
 ### Demo staging
 The link is built from the map file before the game starts, and the functions that read it only read. To pace the demo, a few units' fields are written separately.
@@ -74,6 +74,6 @@ The link is built from the map file before the game starts, and the functions th
 ## Caveats
 - **Both records of each pair must point at each other.** If one partner serial is 0, the combo is not one of the stock six, or the main building is placed lifted, the link just drops out with no error.
 - **The add-on's owner becomes the main building's, whatever the map file says.** The demo's diagonal Control Tower is written as P2 in the map file but becomes P1's when it docks to the P1 Starport.
-- **A broken remote link cannot be rebuilt in game.** When a lifted main building lands again, only an add-on sitting in the usual add-on spot right next to it docks.
+- **A broken remote link cannot be rebuilt in game.** When lift-off, `MoveUnit` or infestation breaks the link, the add-on turns neutral (P12). When a lifted main building lands again, only an add-on sitting in the usual add-on spot right next to it docks.
 - **Avoid giving away a main building with a loaded remote silo.** The silo and its loaded state go to the new owner, but the warhead stays the old owner's. How nuke launch and supply count behave for the new owner in that state has not been verified.
 - **The link itself uses only the map data at game start.** Every player gets the same link from the same map file, so it does not desync in multiplayer. When writing extra fields for staging, do it in triggers that run for every player.

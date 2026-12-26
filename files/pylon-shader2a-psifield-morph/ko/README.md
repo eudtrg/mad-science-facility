@@ -21,7 +21,7 @@
 
 ### ① 그리기 방식 4칸 — 4바이트 한 번으로 네 사분면 모드를 정한다
 파일런 전력장은 이미지 `584`~`587` 네 장(사분면)으로 되어 있고, 이 네 장의 [Images.dat - Drawing Function](reference.md#eud-669e28) 칸은 4바이트 정렬 주소 `0x66A070`에 나란히 붙어 있다.
-- 네 바이트 모두 유효 범위(`0`~`17`) 안의 같은 모드 값을 한 번에 쓴다. `0x11111111`(17), `0x06060606`(6), `0x09090909`(9, 원판), `0x0A0A0A0A`(10), `0x0C0C0C0C`(12) 다섯 가지를 쓴다.
+- 네 바이트 모두 유효 범위(`0`~`17`) 안의 같은 모드 값을 한 번에 쓴다. `0x11111111`(17), `0x06060606`(6), `0x09090909`(9, 원판), `0x0A0A0A0A`(10) 네 가지를 쓴다.
 - 다음 프레임 트리거 맨 앞에서 원판 `0x09090909`로 되돌린다. 이미 만들어진 네 장은 생길 때 받은 모드를 그대로 지닌다.
 
 ```eps
@@ -68,7 +68,7 @@ bwrite(u + 0x4D, 15);                 // Building Is Being Infested
 - `17`(원래 순백 워프 플래시): 흰 실루엣 대신 원본 청록 텍스처가 48프레임 동안 부드럽게 투명해지고, 끝나면 사망 동작(`wait 1; end`)으로 네 장 모두 저절로 사라진다.
 - `6`: 50% 반투명 청록 장판이 계속 남는다.
 - `9`(원판): 100% 선명한 청록.
-- `12`: HD에서만 20단계 정밀 알파가 걸린다.
+- `12`: HD에서는 완전히 투명해 안 보이고 SD에서는 불투명하게 그려진다.
 
 ### ④ 일식 그림자 — 그리기 방식 10만 셰이더를 다시 바꾼다
 그리기 방식 분기 가운데 `10`(그림자)만 가로챈 전력장 셰이더를 다시 그림자 셰이더로 덮는다. 그래서 같은 504×308픽셀 윤곽이 거대한 검은 그림자 장판이 된다.
@@ -76,6 +76,6 @@ bwrite(u + 0x4D, 15);                 // Building Is Being Infested
 ## 주의 사항
 - **쓰는 표는 모든 플레이어가 같이 쓴다.** 그리기 방식 4칸, Infestation Unit, Construction Animation, Use Full Iscript는 맵 전체 표다. 다음 프레임 맨 앞에서 바로 되돌리므로 원판 파일런 전력장은 그대로지만, 붙이는 그 1프레임에 새 파일런이 완성되면 임시 모드가 복사될 수 있다. 한 프레임에 한 기씩만 붙인다.
 - **클로킹 계열 그리기 방식 `2`·`4`·`5`·`7`은 쓰지 않는다.** 끝날 때 유닛의 클로킹 비트를 바꾸거나 게임이 꺼진다.
-- **모드 `17`은 살아 있는 유닛에 붙인 덧그림으로만 쓴다.** 48프레임이 끝날 때 주인 유닛의 오더 신호(`sigorder 1`) 비트를 켜므로, 유닛이 아닌 스프라이트에 붙이면 안 된다. 이 신호를 기다리는 오더를 하고 있는 유닛도 뺀다: [Train (Normal)](reference.md#dat-orders-38), [Zerg Birth](reference.md#dat-orders-41), [Building Is Constructed (Protoss)](reference.md#dat-orders-48), [Land (Building)](reference.md#dat-orders-71), [Lift Off (Building)](reference.md#dat-orders-72), [Is Lifting Off](reference.md#dat-orders-74), [Siege Mode](reference.md#dat-orders-98), [Tank Mode](reference.md#dat-orders-99), [Move and Morph Archon](reference.md#dat-orders-105), [Burrow](reference.md#dat-orders-116), [Unburrow](reference.md#dat-orders-118), [Dark Archon Meld](reference.md#dat-orders-183).
+- **모드 `17`은 살아 있는 유닛에 붙인 덧그림으로만 쓴다.** 48프레임이 끝날 때 주인 유닛의 오더 신호(`sigorder 1`, 비트 0)를 켜므로, 유닛이 아닌 스프라이트에 붙이면 안 된다. 이 신호를 기다리는 오더를 하고 있는 유닛도 뺀다: [Script (Spider Mine)](reference.md#dat-orders-20), [Building Is Constructed (Protoss)](reference.md#dat-orders-48), [Move&Attack (Scarab)](reference.md#dat-orders-65), [Siege Mode](reference.md#dat-orders-98), [Tank Mode](reference.md#dat-orders-99), [Attack (Nuke)](reference.md#dat-orders-125), [Attack Unit (Infested Terran)](reference.md#dat-orders-134), [Attack Ground (Infested Terran)](reference.md#dat-orders-135), [Open Door](reference.md#dat-orders-168), [Close Door](reference.md#dat-orders-169), [Stop (Trap)](reference.md#dat-orders-170), [Attack (Trap)](reference.md#dat-orders-171), [Warp In (Unused)](reference.md#dat-orders-174), [Use Ability (Heal)](reference.md#dat-orders-176), [Hold Position&Heal (Medic)](reference.md#dat-orders-178).
 - **붙이면 안 되는 유닛을 거른다.** [Vulture - Spider Mines](reference.md#cunit-c0) 칸을 마인·격납고 목록으로 쓰는 벌처·캐리어·리버, [Units.dat - Advanced Flags](reference.md#eud-664080)의 `0x10`으로 가리는 포탑 보조 유닛, 착지 건물과 탑승 중인 유닛, [Build Queue 1](reference.md#cunit-98)이 진행 중인 유닛, [Lockdown Timer](reference.md#cunit-117)·[Stasis Timer](reference.md#cunit-119)·[Maelstrom Timer](reference.md#cunit-124)가 켜진 유닛, 죽는 중이거나 업그레이드 중인 유닛은 건너뛴다. 붙인 직후 대상은 [Units.dat - Idle Order](reference.md#eud-664898)로 바뀌므로 명령은 그 뒤에 내린다.
-- **HD와 SD는 보이는 밝기가 다를 수 있다.** `17`·`6`·`9`·`10`은 HD와 SD 모두 같은 셰이더 가로채기·자동 소멸 경로를 타지만, HD 텍스처와 SD 팔레트 그림의 밝기 차이는 있다. `12`는 HD에서만 20단계 알파가 걸리고 SD에서는 100% 불투명으로 그려진다. 어느 쪽이든 게임 진행 동기에는 영향이 없다.
+- **HD와 SD는 보이는 밝기가 다를 수 있다.** `17`·`6`·`9`·`10`은 HD와 SD 모두 같은 셰이더 가로채기·자동 소멸 경로를 타지만, HD 텍스처와 SD 팔레트 그림의 밝기 차이는 있다. `12`는 HD에서 안 보이므로 장판으로 쓰지 않는다. 어느 쪽이든 게임 진행 동기에는 영향이 없다.

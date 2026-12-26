@@ -56,8 +56,8 @@ function finishRegisterEngineerVulture(v) {
 ```
 
 ### ③ Zone marking — stamps the minefield over two frames
-The Vulture AI's mine spot search only considers regions whose state is `4` or `5` and whose flag bits `0x41` are on. `5C` stamps `0x41` only on regions whose state is `0` or `4` and where a friendly unit is standing right now.
-- Frame T, `2F 5C 2F 24` (`Anywhere`): the first `2F` drops every existing zone state to `0` so `5C` can stamp again, `5C` stamps the regions where markers stand, and the second `2F` resets every state to `0` again while keeping `0x41`. At least one friendly marker unit must be standing in the target zone.
+The Vulture AI's mine spot search only considers regions whose state is `4` or `5` and where either flag bit `0x01` or `0x40` is on. In UMS maps, `5C` stamps `0x01` only on regions whose state is `0` or `4` and where a friendly unit is standing right now.
+- Frame T, `2F 5C 2F 24` (`Anywhere`): the first `2F` drops every existing zone state to `0` so `5C` can stamp again, `5C` stamps the regions where markers stand, and the second `2F` resets every state to `0` again while keeping that mark. At least one friendly marker unit must be standing in the target zone.
 - Frame T+1, `2A 24` (target zone location): promotes only the single region at the center of that location to state `5`.
 - Running the same two steps on another zone moves the minefield cleanly from zone A to zone B.
 

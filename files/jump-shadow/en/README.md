@@ -16,7 +16,7 @@
  ③ In the air      ── the body moves up and down, the shadow only follows sideways
         │
         ▼ landing frame
- ④ Landing snap    ── the landing order releases the lock, two MoveUnits align it to the new ground
+ ④ Landing snap    ── the landing order releases the lock and reattaches the shadow on the new ground
 ```
 
 ### ① Lift-off stamp — lends a ground unit the building lift-off routine for one frame
@@ -27,7 +27,7 @@ The routine that makes a Terran building's body rise while its shadow stays on t
 - Write `0` to [Main Order State](reference.md#cunit-4e) and `72` to [Main Order ID](reference.md#cunit-4d). Order 72 runs every frame regardless of the queue timer.
 
 ### ② Back to ground — the next frame strips only the lift-off state
-- Turn `0x20` in the advanced flags back off, and clear `0x02`, `0x04` (in air) and `0x10000` (lifted building) from the status flags.
+- Turn `0x20` in the advanced flags back off, and clear `0x02` and `0x04` (in air) from the status flags.
 - Set order state and queue timer to `0` and switch the order to `150` ([Reset Collision (2 Units)](reference.md#dat-orders-150)) to restore ground collision.
 - None of this touches the vertical lock stamped on the shadow image. The unit is an ordinary ground unit again, but its shadow stays locked.
 
@@ -36,12 +36,11 @@ The routine that makes a Terran building's body rise while its shadow stays on t
 function beginJumpStamp(u) {
     dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x02);  // Status Flags: grounded building
     bwrite(u + 0x4E, 0);                         // Main Order State
-    bwrite(u + 0x85, 0);                         // Order Queue Timer (order 72 runs every frame)
     bwrite(u + 0x4D, 72);                        // Lift Off (Building)
 }
 // Next frame: strip only the lift-off state, back to ground (shadow lock stays)
 function finishJumpStamp(u) {
-    dwwrite(u + 0xDC, dwread(u + 0xDC) & (0xFFFFFFFF - (0x02 | 0x04 | 0x10000)));
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & (0xFFFFFFFF - (0x02 | 0x04)));
     bwrite(u + 0x4E, 0);
     bwrite(u + 0x85, 0);
     bwrite(u + 0x4D, 150);                       // Reset Collision (2 Units)
@@ -51,7 +50,7 @@ function finishJumpStamp(u) {
 ### ③ In the air — only the body rises and falls, the shadow follows sideways
 While the lock is on, the renderer updates only the shadow's horizontal position to match the body each frame and leaves its vertical position on the ground it left. Moving the body along a parabola with `MoveUnit` lifts only the body while the shadow slides along the ground.
 - Only when the unit has to clear a wall, turn on status bits `0x200000` (ignore collision) and `0x04` (counted as air) right after order 150 in ②. Clear both just before the landing order.
-- In the air, write `30` to [Ground Weapon Cooldown](reference.md#cunit-55) so the unit does not stall trying to shoot enemies in range. The demo writes `30` every 2 frames during the act 2 flight and restores `0` on the tick the landing correction finishes.
+- In the air, write `30` to [Ground Weapon Cooldown](reference.md#cunit-55) so the unit does not stall trying to shoot enemies in range. The demo writes `30` every 2 frames during the act 2 flight and restores `0` after landing.
 
 ### ④ Landing snap — the landing order releases the shadow lock
 In state `2`, the landing order [Land (Drone)](reference.md#dat-orders-70) checks whether the stop position equals the current position, and if so clears the shadow's vertical lock.
@@ -66,7 +65,7 @@ function snapLanding(u) {
     bwrite(u + 0x4D, 70);                // Land (Drone)
 }
 ```
-- Three frames after landing, `MoveUnit` it once to 2 pixels below the landing point and once to the exact point. Every image coordinate realigns under the unit on the new ground with no offset.
+- On landing, the shadow attaches to the new ground. Units with a stock 0-pixel shadow gap (Ultralisk, Dragoon, Hydralisk, Zealot and Reaver) have their shadow drawn 7 pixels below after landing.
 
 ## Caveats
 - **Advanced flags are shared by all players.** On the frame `0x20` is on, every player's units of that type can lift off. When units of the same type jump one frame apart, fix the order: clear `0x20` at the start of every frame and turn it back on only if a unit starts a jump that frame, or the flags get tangled.

@@ -25,7 +25,7 @@ For pacing, the video shortens creep spread, the wait before the second and late
 
 When [Secondary Order ID](reference.md#cunit-a6) is [Is Spawning Larva](reference.md#dat-orders-78), the handler checks neither unit type nor the building bit. It runs every 9 frames when [Order Queue Timer](reference.md#cunit-85) hits 0, and only skips neutral P12.
 - If fewer than 3 larvae whose [Connected Unit](reference.md#cunit-80) is the mother are inside a 256-pixel box in every direction from the mother, it counts [Building - Larva Spawn Timer](reference.md#cunit-ca) down and, at 0, creates a larva owned by the mother's [Player ID](reference.md#cunit-4c) at the creep edge.
-- Larvae chase the mother at about 1.8 pixels per frame (about 43 pixels per second). A faster mother that moves more than 256 pixels leaves its old larvae outside the box, so one mother goes past the Hatchery's 3-larva limit to four or more.
+- Larvae chase the mother at 2 pixels per frame (about 48 pixels per second). A faster mother that moves more than 256 pixels leaves its old larvae outside the box, so one mother goes past the Hatchery's 3-larva limit to four or more.
 - Written once, the engine keeps spawning with no ongoing trigger. To stop, write `23`, [Nothing 2 (Normal)](reference.md#dat-orders-23), to [Secondary Order ID](reference.md#cunit-a6).
 
 ### ② Zero-tick Hatchery swap — clear the shared fields safely
@@ -60,7 +60,7 @@ The morph order [Unit Morph](reference.md#dat-orders-42) checks the owner's Zerg
 - Morph a larva by writing the target (Overlord `42`, Zergling `37`) to [Build Queue 1](reference.md#cunit-98) and `42` to [Main Order ID](reference.md#cunit-4d).
 
 ## Caveats
-- **Never use workers or hangar units as mothers.** SCVs (`7`), Drones (`41`) and Probes (`64`) use the spawn timer's spot as a live resource pointer, and Interceptors and Scarabs use it as a parent pointer. Secondary order 78 counting the timer down by 1 breaks the pointer and crashes. Block Carrier and Reaver bodies too.
+- **Never use workers or hangar units as mothers.** SCVs (`7`), Drones (`41`) and Probes (`64`) use the spawn timer's spot as a live resource pointer, and Interceptors and Scarabs use it as a pointer to the previous unit in the same hangar. Secondary order 78 counting the timer down by 1 breaks the pointer and crashes. Block Carrier and Reaver bodies too.
 - **Block production and special buildings.** The 12 production buildings such as Barracks and Gateway clash with the [Train (Normal)](reference.md#dat-orders-38) secondary order and rally handling. Silos, Nydus Canals, Pylons, resources and power-ups keep pointers or origin coordinates in the shared fields.
 - **Non-Zerg buildings need the right size to spawn larvae.** They sit off creep, so for the spawn position check (10 and 32 pixels outside the collision edge) to reach an adjacent creep tile, the collision radius plus 10 pixels must exceed the building's tile radius. The Academy (`112`) clears it on all four sides and spawns reliably at the creep edge; the Bunker (`125`) only on the north side.
 - **Filter cloaked, burrowed, loaded, disabled and neutral units.** Entering cloak makes the engine overwrite the secondary order with [Cloak](reference.md#dat-orders-109), and neutral P12 returns at the very start of the spawn handler. Filter with [Status Flags](reference.md#cunit-dc) and [Lockdown Timer](reference.md#cunit-117), [Stasis Timer](reference.md#cunit-119) and [Maelstrom Timer](reference.md#cunit-124).

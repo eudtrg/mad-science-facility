@@ -3,14 +3,14 @@
 ## What the video shows
 - P1's Marines, Siege Tanks and Photon Cannons shoot each other under green selection circles. The on-screen kill score stays at +0.
 - Restoring only the alliance cell to 1 leaves the Marines, tank turrets, Cannons and bunkered Marine that already have targets still firing. Turning the civil war back on and calling the amnesty stops them all at once.
-- The F11 alliance window overwriting the cell to 1 is simulated three times, and each time it is locked back into civil war.
+- A pre-opened alliance window overwriting the cell to 1 is simulated three times, and each time it is locked back into civil war.
 
 ## Concepts
 ```
  ① Own alliance cell 0  ── writing 0 only to cell p→p of the alliance table makes p's units see same-owner units as enemies
         │                    ownership is unchanged, so green circles, vision, supply and victory conditions stay
         ▼ during the war
- ② Relock every frame   ── even if the F11 alliance window overwrites that row's 12 cells, the next frame sets 0 again
+ ② Relock every frame   ── even if a pre-opened alliance window overwrites that row's 12 cells, the next frame sets 0 again
         │
         ▼ when ending it
  ③ Restoring the cell alone does not stop it ── units with a target never recheck alliances and keep firing
@@ -44,8 +44,8 @@ function enableCivilWar(p) {
 }
 ```
 
-### ② Relock every frame — blocks the F11 alliance window
-If the player opens and changes the F11 alliance window during the war, the alliance packet overwrites all 12 cells in that player's row and the own cell goes back to `1`. While the civil war is on, write `0` to the own cell again every frame.
+### ② Relock every frame — blocks the alliance window
+The alliance window (the left button above the minimap) sends the 12 cells as they were when it opened. Confirming a window opened before the war restores the own cell to its value at open, so write `0` to the own cell again every frame while the civil war is on. A window opened during the war cannot form new alliances.
 
 ### ③ Restoring the cell alone does not stop it — targets already held
 → Concept card: [Current order](concepts/current-order.md)
@@ -76,5 +76,5 @@ function endCivilWarWithAmnesty(p) {
 - **It applies to every unit of that player.** It changes one own cell of the global alliance table, so you cannot put only some units at war. No DAT table is touched.
 - **Keep the amnesty call's target as `CurrentPlayer`.** With `CurrentPlayer`, no alliance cell is written whether the second argument is `Enemy` or `AlliedVictory`. Passing another player number can change the alliance cell with that player.
 - **Use it only on human slots (P1–P8, slot type `2`).** Computer slots do not exclude their own slot when searching for enemies and wrongly pick their own base and territory as attack targets. Check the slot type with [Player Type](reference.md#player-08).
-- **Right-clicking your own units turns into an attack during the war.** Loading into transports and bunkers, SCV repair and Medic healing get intercepted by the attack order, so issue them with the hotkeys `L`, `R` and `H`. In `Shift+Tab` team color mode, the minimap reads the own cell as is and your dots turn red; they return to normal after the amnesty.
+- **Right-clicking your own units turns into an attack during the war.** Loading into transports and bunkers, SCV repair and Medic healing get intercepted by the attack order, so issue them with the hotkeys `L`, `R` and `H`. In `Shift+Tab` team color mode, your own unit dots on the minimap do not change color.
 - **Turret units with a minimum range of 0 can shoot their own hull.** In tank-mode Siege Tanks and Goliaths, turret and hull are separate unit slots, so the turret can target its own hull. The amnesty clears this target too. Units on Hold Position, on the other hand, do not count as running a weapon-target order and are skipped by the amnesty cleanup, so use it while units are idle, attacking, or in turret or bunker orders.

@@ -15,7 +15,7 @@ The Marine hero's command card has Move, Stop and Attack plus five skill buttons
         │ only the secondary order switches to training; the main order stays
         ▼
  ③ Channel setup      ── set cost, availability table and requirements for each channel
- ④ No-op train tick   ── for a hero with the Zerg bit, the training handler ends right away every tick
+ ④ No-op train tick   ── a hero with the Zerg bit keeps its sprite intact when the queue empties
         │
         ▼
  ⑤ Popping inputs     ── when the cooldown ends, pop the front channel and cast it; buttons hide when all 5 slots are full
@@ -52,10 +52,10 @@ function configureChannel(p, ch, minCost, gasCost, supply) {
 }
 ```
 
-### ④ No-op train tick — one Zerg bit stops the spawn
-The per-tick handler of the secondary order [Train (Normal)](reference.md#dat-orders-38) only goes on to actually create a unit when the non-Zerg check is true or the unit type is the Infested Command Center (`130`).
-- Turning on bit 0 (Zerg) of the hero type's [Units.dat - Group Flags](reference.md#eud-6637a0) makes the non-Zerg check always `0`, so the handler ends right away every tick.
-- [Unit beingBuilt](reference.md#cunit-ec) stays `0`, no unit spawns, and no extra resources or supply are taken.
+### ④ No-op train tick — one Zerg bit prevents sprite corruption
+Production for the secondary order [Train (Normal)](reference.md#dat-orders-38) starts only on landed buildings, Carriers, Reavers and Eggs. Putting numbers into a hero's queue spawns no unit, spends no resources or supply, and leaves [Unit beingBuilt](reference.md#cunit-ec) at `0`.
+- Turning on bit 0 (Zerg) of the hero type's [Units.dat - Group Flags](reference.md#eud-6637a0) blocks animation 20 when the queue empties.
+- Without this bit, units such as the Zealot get a corrupted sprite and spawn a rock when the queue empties.
 - The non-building combat status panel does not read the build queue, so no progress bar flickers at the bottom.
 
 ```eps

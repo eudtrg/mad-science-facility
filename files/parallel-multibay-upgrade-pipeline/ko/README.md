@@ -67,6 +67,6 @@ function writeUpgradeTargetTier(bldg, tier) {
 ## 주의 사항
 - **쓰는 칸마다 범위를 지킨다.** 전역 데이터 표(Upgrades.dat, [s_button Offset](reference.md#eud-5187e8) 등)는 한 바이트도 고치지 않는다. [BW Upgrade In Progress](reference.md#game-102f0)와 [Player Minerals](reference.md#game-00)·[Player Gas](reference.md#game-30)는 플레이어별로 나뉜 공유 상태라 모든 창에서 같은 프레임에 같은 값을 쓴다. [Selection Status Refresh Flag](reference.md#eud-59723c)(전역 고정 주소 `0x59723C`)는 로컬 상태창 갱신 전용이라 소유자 화면에서만 `1`을 쓴다. 그래야 모든 플레이어와 관전자 창에서 동기가 유지된다.
 - **남은 시간은 줄이기만 한다.** 진행바가 `원판 총 시간 - 남은 시간`을 부호 없이 계산하므로, [Building - Upgrade/Research Time](reference.md#cunit-c6)을 현재 단계 원판 총 시간([Upgrades.dat - Time Base](reference.md#eud-655b80) + 단계 × [Upgrades.dat - Time Factor](reference.md#eud-655940))보다 크게 올리면 안 된다.
-- **업그레이드 중인 건물은 넘기지 않는다.** 진행 번호 칸이 `61`이 아닌 건물을 `GiveUnits`로 넘기면 관전자 탭 제거 경로에서 튕긴다. 넘기기 전에 쉬고 있는지 확인한다.
+- **업그레이드 중인 건물을 `GiveUnits`로 넘기면 진행이 취소되고 비용이 옛 소유자에게 돌아온다.** 환불은 넘기는 시점의 단계로 계산되므로 경제 가드로 차액을 정산한다. 오더 `76`을 직접 써서 시작한 건물은 넘기면 게임이 꺼진다.
 - **업그레이드는 원판 버튼으로만 시작한다.** [Is Performing Upgrade](reference.md#dat-orders-76) 오더를 직접 넣지 않는다.
 - **경제 가드는 늘 켜 둔다.** 가드를 끄면 고단계 예약을 취소할 때 자원이 불어나고, 최대 단계 뒤에 시작한 베이가 환불 없이 증발한다.

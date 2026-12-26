@@ -36,5 +36,5 @@ The script header has a start entry per animation, and animations the script lac
 ## Caveats
 - **The rock never goes away.** Giving a cast order to a unit with no cast animation, or a Scarab attack to an Interceptor, creates one that stays on the map.
 - **Images.dat values are shared by every unit and effect using that image.** Left changed, every later instance of that image changes.
-- **Drawing Function `11` closes the game at once, and `17` (WarpFlash) closes it 48 frames later if used on a standalone graphic outside a unit or bullet (such as a doodad or fog remnant).**
+- **Drawing Function `11` closes the game at once, and `17` (WarpFlash) closes it 48 frames later if used on a standalone graphic outside a unit or bullet (doodads and effects).** It does not close the game on fog remnants.
 - **The Death animation must reach `end`.** Otherwise the dead unit's unit, sprite and image slots are never returned and pile up.

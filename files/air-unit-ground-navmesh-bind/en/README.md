@@ -13,10 +13,10 @@
  ① Ground state machine ── Status Flags 0x100000 · Pathing Flags 0x01 · Movement State 11
         │                    pathfinding, terrain and unit collision never check the in-air bit
         ▼
- ② Mode choice          ── 0x800000 on: passes units, blocked only by terrain and buildings (mode A)
+ ② Mode choice          ── 0x800000 on: passes units while moving, blocked only by terrain and buildings (mode A)
         │                    0x800000 off: air units push each other by collision box (mode B)
         ▼
- ③ Repulse grid parking ── move the unit's air repulse count to the off-map corner cell (170,170)
+ ③ Repulse grid parking ── move the unit's air repulse count to the corner cell (170,170)
         │
         ▼ to undo
  ④ Back to free flight  ── clear 0x100000 first → order 151 → movement state 7 again
@@ -49,12 +49,12 @@ function bindAirToGroundNav(u, ghostPassGroundUnits) {
 → Concept card: [Unit collision boxes and building footprints](concepts/collision-box.md)
 
 Air units are registered in the shared spatial tree when they spawn too. Once in the ground collision state, they go through the usual [Units.dat - Unit Dimensions](reference.md#eud-6617c8) box checks against other units.
-- With [Status Flags](reference.md#cunit-dc) `0x800000` on (mode A), only landed buildings and unwalkable terrain block them; regular units are passed through.
+- With [Status Flags](reference.md#cunit-dc) `0x800000` on (mode A), only landed buildings and unwalkable terrain block them while they move; regular units are passed through. Ground units without that bit are blocked when walking into a mode A unit.
 - With it off (mode B), air units push each other by their real boxes (44×44 pixels for a Mutalisk) and never overlap.
 
-### ③ Repulse grid parking — moves the leftover count off the map
+### ③ Repulse grid parking — moves the leftover count to the corner cell
 The air repulse grid ([repulseMap Pointer](reference.md#eud-6d5cd8)), which nudges flyers apart, is a 171×171 array of one-byte counts over 48-pixel cells. Once a unit leaves free-flight state `7`, the engine stops updating its cell. Left alone, the count stays in the old cell and causes phantom repulsion that pushes other flyers away.
-- When binding, subtract 1 from the old cell, add 1 to the off-map corner cell `(170, 170)`, and set [Drift X](reference.md#cunit-14e) and [Drift Y](reference.md#cunit-14f) to `170`.
+- When binding, subtract 1 from the old cell, add 1 to the corner cell `(170, 170)`, and set [Drift X](reference.md#cunit-14e) and [Drift Y](reference.md#cunit-14f) to `170`.
 - Then whether the unit dies while bound or returns to free flight, the engine subtracts exactly 1 from the corner cell. No count leaks.
 
 ### ④ Back to free flight — clear the bit first, then order the cleanup
@@ -75,8 +75,8 @@ function unbindAirFromGroundNav(u) {
 ```
 
 ## Caveats
-- **Mode B also collides with ground units.** By the same rule that blocks air units from each other, it blocks and is blocked by ground units. To pass over ground troops and avoid only terrain and buildings, use mode A.
-- **The repulse grid is shared by every player's flyers.** The corner cell is one byte, so at most 255 air units can be bound at once; when it reaches 255, no more are bound. The pointer value can differ per client, so use it only for zero checks and address math.
+- **Mode B also collides with ground units.** By the same rule that blocks air units from each other, it blocks and is blocked by ground units. To pass over ground troops and avoid only terrain and buildings, use mode A. A mode A unit standing still also blocks ground troops' path.
+- **The repulse grid is shared by every player's flyers.** The corner cell is one byte, so at most 255 air units can be bound at once; when it reaches 255, no more are bound. On a 256×256 map, the corner cell overlaps the bottom-right 32 pixels, so a flyer sent into that corner by writing its movement target fields (`CUnit+0x10`, `+0x18`) directly is pushed away. The pointer value can differ per client, so use it only for zero checks and address math.
 - **Bind over walkable flat ground.** Bound over water, cliffs or landed buildings, the unit is caught by terrain collision at once and gets shoved or loops on failed paths.
 - **Bind only eligible units.** They must be alive, at altitude 12 or more, and not a building or Interceptor. Under lockdown, stasis, maelstrom or disable ([Lockdown Timer](reference.md#cunit-117), [Stasis Timer](reference.md#cunit-119), [Maelstrom Timer](reference.md#cunit-124)) the engine skips order 151, so neither bind nor unbind them. The full conditions are in [Status timers and disable checks](concepts/status-timers.md).
 - **Give no other order for 2 frames after unbinding.** Overwriting it with a move or other order in the same frame cancels order 151.

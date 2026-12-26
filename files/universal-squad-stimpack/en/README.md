@@ -53,13 +53,13 @@ For each target card, copy its original buttons, add a Stim Packs button in slot
 
 The stim body ignores shields and invincibility and subtracts only 10 from [HP](reference.md#cunit-08) (HP must be above 10), sets [Stim Timer](reference.md#cunit-115) to `37` and recomputes speed. [Shield Points](reference.md#cunit-60) are untouched.
 - Regular flying movers get their boosted value raised to a floor of `853`, so the Overlord's [Flingy Top Speed](reference.md#cunit-34) jumps from `213` to `853` (4×).
-- Units that walk by movement animation (Zealot, Reaver) take double-length steps.
+- Units that walk by movement animation (Zealot, Reaver) take 1.5× steps, with any step under 3.33 pixels raised to 3.33 pixels, making Zealots 1.5× as fast and Reavers about 2.3× as fast.
 - The Photon Cannon has an empty movement animation, so that part just ends without a crash, and only its attack interval halves (`22` → `11` frames). The Battlecruiser goes from `30` to `15` frames.
-- The timer drops by 1 every 8 frames, nominally 37 × 8 = 296 frames. The first decrement can land right away depending on the status cycle boundary, so in practice it hits 0 after 288–292 frames and the engine restores the original speed. No per-frame trigger is needed to watch it.
+- The timer drops by 1 every 8 frames, nominally 37 × 8 = 296 frames. The first decrement lands 0–7 frames later depending on where the unit is in its own 8-frame cycle, so in practice it hits 0 after 288–295 frames and the engine restores the original speed. No per-frame trigger is needed to watch it.
 
 ## Caveats
 - **The changed tables are shared by the whole map.** The tech 0 use requirement and the nine [s_button Offset](reference.md#eud-5187e8) rows apply to every player and every unit of those types. If the stock rules are needed again, back them up with `saveOriginals()` at map start and restore the seven cells and nine rows at once with `restoreOriginals()`.
 - **Write exactly 28 bytes.** Overwriting the terminator `0x514A68` (`0xFFFF`) breaks the boundary of the next tech (Lockdown) and can run past the offset table. Even in always-pass mode (`0xFF1EFF1E`) the per-player tech 0 availability cell must be `1` to pass.
 - **Protoss buildings like the Photon Cannon must be complete and powered.** Without Pylon power, neither stim nor attacks work.
 - **10 HP is a hard floor.** The Archon, whose max HP is exactly 10, fails the `HP > 10` check and can never use it, and a Photon Cannon worn down to 10 HP stops responding to the button.
-- **Some things it does not reach.** Siege Tanks and Goliaths only get faster hull movement; their turret attack speed is unchanged. The Reaver only gets 2× movement speed. Every unit plays the stock Marine stim voice.
+- **Some things it does not reach.** Siege Tanks and Goliaths only get faster hull movement; their turret attack speed is unchanged. The Reaver only gets about 2.3× movement speed. Every unit plays the stock Marine stim voice.

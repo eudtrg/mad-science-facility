@@ -56,7 +56,7 @@ function triggerAbduction(carrier, vic, retX, retY) {
 
 When the carrier is shot down or removed with `RemoveUnit`, death cleanup moves the target in the carry slot to the crash point (or to the stored position if the ground there is unlandable), gives it [Idle (Power-Up)](reference.md#dat-orders-97) again, and clears the carrier's [Resource Type](reference.md#cunit-e0) and carry slot.
 - While carrying, write `8` to the target's [Order Queue Timer](reference.md#cunit-85) every frame.
-- Right after the order changes, this timer resets to `0`. The watching trigger refills it with `8` when it sees `0`. Left alone, the unit could be picked up again by a carrier right next to it.
+- Right after the order changes, this timer resets to `0`. The watching trigger refills it with `8` when it sees `0`, delaying the next abduction. At the moment the unit comes down this timer has no effect, so if another carrier's collision box reaches within 24 pixels of it on any side, the unit is picked right back up.
 - While the order unhides the unit in hidden-unit processing, `8` does not count down; on the first frame after the unit joins the visible list it becomes `7`. That value tells you the return is complete.
 - Then set [Order Target X](reference.md#cunit-58) / [Y](reference.md#cunit-5a) to the current position, write `0` to [Main Order State](reference.md#cunit-4e) and [Order Queue Timer](reference.md#cunit-85), and give [Guard (Player)](reference.md#dat-orders-3) or [Hold Position (Normal)](reference.md#dat-orders-107) to make it a normal unit again.
 

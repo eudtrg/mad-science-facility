@@ -317,6 +317,28 @@ A countdown timer that counts the periodic check and wait interval inside the cu
 
 - Per-unit period and wait updates: updates the period value together with the attack cooldown setting when the unit type or upgrade level changes.
 
+<a id="cunit-57"></a>
+
+## Spell Cooldown
+
+`0x59CCFF` · 1B × 1700 · RW
+
+Holds the remaining spell (skill) cooldown (in frames). Each update cycle it goes down by 1 while positive, and at 0 the next spell can be cast.
+
+**Behavior**
+
+- While positive, it goes down by 1 together with Main Order Timer, the ground weapon cooldown (CUnit+0x55) and the air weapon cooldown (CUnit+0x56) whenever the unit update function is called. Units in the hidden list (loaded in a transport, etc.) count down the same way when they reach that decrement function.
+- Units inside a transport also go through the per-frame decrement, so this field drops by 1 every frame just as for ordinary units.
+
+**Caveats**
+
+- It is sometimes labeled with the same name as the ground (CUnit+0x55) and air (CUnit+0x56) weapon cooldowns, but this field is for the spell cooldown only.
+- 4-byte writes need a matching top-byte mask and bit shift so the preceding cooldown bytes are not overwritten.
+
+**Uses**
+
+- Spell cooldown management for certain unit types: adjusts the spell cooldown only for the selected types, cutting the cost of periodic writes to all unit slots.
+
 <a id="cunit-55"></a>
 
 ## Ground Weapon Cooldown
@@ -374,28 +396,6 @@ Stores the remaining cooldown of the air weapon (in frames). It is filled just b
 
 - Per-unit anti-air attack speed: overwrites the air weapon cooldown right after firing to tune the anti-air fire rate per unit type and upgrade level.
 - Per-target anti-air fire suppression: keeps the air weapon cooldown up to block firing when aiming at air targets of certain owners or conditions.
-
-<a id="cunit-57"></a>
-
-## Spell Cooldown
-
-`0x59CCFF` · 1B × 1700 · RW
-
-Holds the remaining spell (skill) cooldown (in frames). Each update cycle it goes down by 1 while positive, and at 0 the next spell can be cast.
-
-**Behavior**
-
-- While positive, it goes down by 1 together with Main Order Timer, the ground weapon cooldown (CUnit+0x55) and the air weapon cooldown (CUnit+0x56) whenever the unit update function is called. Units in the hidden list (loaded in a transport, etc.) count down the same way when they reach that decrement function.
-- Units inside a transport also go through the per-frame decrement, so this field drops by 1 every frame just as for ordinary units.
-
-**Caveats**
-
-- It is sometimes labeled with the same name as the ground (CUnit+0x55) and air (CUnit+0x56) weapon cooldowns, but this field is for the spell cooldown only.
-- 4-byte writes need a matching top-byte mask and bit shift so the preceding cooldown bytes are not overwritten.
-
-**Uses**
-
-- Spell cooldown management for certain unit types: adjusts the spell cooldown only for the selected types, cutting the cost of periodic writes to all unit slots.
 
 <a id="cunit-117"></a>
 

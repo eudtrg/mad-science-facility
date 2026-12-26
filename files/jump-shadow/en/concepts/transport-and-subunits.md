@@ -17,15 +17,15 @@ Carrier / Reaver   In Hangar Count (inside) · Out Hangar Count (outside)
 
 ### Loading links
 Give the [Move/Enter Transport](../reference.md#dat-orders-92) order with the transport in [Order Target Unit](../reference.md#cunit-5c) and the unit boards. The link is written on both units.
-- Passenger: [Connected Unit](../reference.md#cunit-80) points at the transport or Bunker, and [Status Flags](../reference.md#cunit-dc) gets `0x40` (transport) or `0x20` (building).
+- Passenger: [Connected Unit](../reference.md#cunit-80) points at the transport or Bunker. [Status Flags](../reference.md#cunit-dc) gets `0x40` on either one and also `0x20` when inside a building like a Bunker, so mimicking a Bunker load requires both bits for unloading to work.
 - Transport: 8 slots from [Loaded Unit Index 1](../reference.md#cunit-b0) fill with 2-byte numbers naming the passengers. They are not pointers.
 - Space: the passengers' [Units.dat - Transport Space Required](../reference.md#eud-664410) must not add up to more than [Units.dat - Transport Space Provided](../reference.md#eud-660988).
-- The status panel reads the transport's slots; unloading reads the passenger's Connected Unit, loaded bit and owner. When the transport dies, the engine cleans up its passengers too.
+- The status panel reads the transport's slots; unloading reads the passenger's Connected Unit, loaded bit and owner. When a transport dies, the engine cleans up its passengers too; when a Bunker dies, the units inside come out, and only those with no room to exit die.
 
 ### Body and turret
 A unit whose [Units.dat - Subunit 1](../reference.md#eud-6607c0) names a turret type takes two unit slots in a row when created. The body's and turret's [Sub Unit](../reference.md#cunit-70) point at each other.
 - Turret types have `0x10` set in [Units.dat - Advanced Flags](../reference.md#eud-664080), so clicks and drags skip them, and selecting one picks the body.
-- The turret follows the body. Writing the turret's direction or order fields directly gets overwritten by the engine to match the body.
+- The turret follows the body. Writing the turret's direction directly gets overwritten by the engine to match the body. Its order is overwritten when the body returns to its default idle order, but with `0x1000` set in Status Flags on both body and turret, the turret's order runs properly.
 
 ### Hangar
 [Carrier/Reaver - In Hangar Count](../reference.md#cunit-c8) is the number inside and [Carrier/Reaver - Out Hangar Count](../reference.md#cunit-c9) the number outside. Each is 1 byte.

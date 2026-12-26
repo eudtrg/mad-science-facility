@@ -18,10 +18,10 @@
         └─ effects that burst at the target coordinate 11·12·13·17·22 → collapse to the center
 ```
 
-### ① Skip the hit check — only behavior 8 never rolls a miss
+### ① Skip the hit check — among homing bullets, only behavior 8 never rolls a miss
 → Concept card: [Weapon behaviors and spell-order attacks](concepts/spell-weapons.md)
 - Bullet creation branches on [Weapons.dat - Behavior](reference.md#eud-656670). Flying bullets (`0`, `1`, `7`) and bullets that appear on the target (`2`, `4`) all roll misses for Dark Swarm (100%) and for firing from low to high ground (about 47%), and set a miss mark.
-- Only `8`, the behavior Valkyrie rockets use, skips this check entirely. So with [Weapons.dat - Effect](reference.md#eud-6566f8) at `1` (Normal Hit), it becomes a direct shot that pierces Dark Swarm and high ground 100% of the time.
+- Behaviors `3`, `5`, `6`, `8` and `9` all skip this check. Among them, only `8`, the behavior Valkyrie rockets use, works as a homing bullet, so with [Weapons.dat - Effect](reference.md#eud-6566f8) at `1` (Normal Hit), it becomes a direct shot that pierces Dark Swarm and high ground 100% of the time.
 - Only two fields change, and no trigger loop is needed. The video changes the Dragoon weapon `66` (Phase Disruptor).
 
 ```eps
@@ -67,5 +67,5 @@ function armBeh8OrbitRing(wepId, expType) {
 ## Caveats
 - **Weapon tables are shared by every player.** Behavior, Effect, the three splash radii and Cooldown apply to every unit using that weapon. Give the technique its own dedicated weapon so allies and enemies do not share it, and restore the original values as soon as you are done.
 - **For the ring, use only effects `2`, `3`, `5`, `8`, `10` and `24`.** `11`, `12`, `13`, `17` and `22` collapse to the center when aimed at a unit, and unhandled values (`19`, `20`, `23`, 25 and up) crash the game when damage is processed.
-- **Use only weapons whose bullet graphic is a verified homing missile.** Bullets with [Weapons.dat - Graphics](reference.md#eud-656ca8) `158`, `159`, `160` or `162` have a start script that sends `sigorder 1` after `wait 1`. Instant graphics without that order change state before the offset is set and behave erratically.
+- **Use only weapons whose bullet graphic is a verified homing missile.** Bullets with [Weapons.dat - Graphics](reference.md#eud-656ca8) `158`, `159`, `160` or `162` have a start script that sends `sigorder 1` after `wait 1`. Using a graphic that sends `sigorder 1` without waiting leaves the bullet stuck at the firing spot without bursting.
 - **Do not use the Valkyrie weapon `103`.** The 80% bullet-pool limit applies to that weapon only.

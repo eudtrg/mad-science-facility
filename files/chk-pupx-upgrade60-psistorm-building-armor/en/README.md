@@ -3,7 +3,7 @@
 ## What the video shows
 - Act 1: three High Templars each cast Psionic Storm on a Battlecruiser (500 HP). The top one at level 0 survives with 388 HP, the middle one at level 50 dies as the storm ends, and the bottom one at level 255 blows up on the second hit.
 - Act 2: identical squads of 6 Marines fire at a Command Center on the left (armor 1) and one on the right (armor 51). While the left one loses 310, the right one loses only 31.
-- Act 3: cast storms yourself with level-50 High Templars, then select the boosted Bunker or Command Center and hover over the armor icon at the bottom. Neither HD nor SD crashes.
+- Act 3: cast storms yourself with level-50 High Templars and select the boosted Bunker. The High Templar shows an armor icon, while the Bunker's status panel shows no armor icon.
 
 ## Concepts
 ```
@@ -12,7 +12,7 @@
         ▼
  Slot 60 of the extended upgrade table (1 byte per player)
         │
-        ├─▶ ② the upgrade Psionic Storm's weapon reads = 60 → 14 + L per tick
+        ├─▶ ② the upgrade Psionic Storm and SCV weapons read = 60 → Storm 14 + L per tick, SCV 5 + L
         └─▶ ③ the upgrade read by 135 unit types (95 buildings) without their own armor upgrade = 60 → armor + L
  Map file PTEx ── also store Psionic Storm as researched and it can be cast from the first frame
 ```
@@ -49,7 +49,7 @@ The 135 unit types without their own armor upgrade (including 95 buildings) all 
 - A Marine shot (6) deals 5 against armor 1, but only the minimum 0.5 against armor 51. That is a tenfold difference.
 
 ## Caveats
-- **Only Brood War UMS maps read it.** `PUPx` and `PTEx` are loaded only on maps whose `VER` is 205 or 206.
-- **Storm and armor share one level.** A player's slot 60 level changes that player's Psionic Storm damage and the armor of all 135 unit types at once. To raise only one of them, put the storm casters and the buildings in different player slots.
-- **The upgrade has no name or icon.** Upgrade 60 has name and icon index 0. Selecting a building with the armor bonus and hovering over its armor icon does not crash in HD or SD, but the name shown is blank.
+- **How `PUPx` and `PTEx` are loaded depends on map revision.** Maps with `VER` 59, 63 or 64 read the classic sections first and apply `PUPx` and `PTEx` on top if present; maps with `VER` 205 or 206 require these sections.
+- **Storm, armor and SCV attack share one level.** A player's slot 60 level changes that player's Psionic Storm damage, the armor of all 135 unit types and SCV attack damage (1 per level) at once. To raise only one of them, put the roles in different player slots.
+- **No armor icon appears on the status panel.** Upgrade 60 has name and icon index 0, and buildings whose armor upgrade is 60 have no armor icon on the status panel.
 - **The Psionic Storm weapon itself is not changed.** It keeps stock damage 14 and upgrade bonus 1, so changing weapon 84's upgrade slot or bonus elsewhere changes the math.

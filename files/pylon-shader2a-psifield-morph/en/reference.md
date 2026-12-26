@@ -396,25 +396,15 @@ Holds the Order ID (0–188) of the main order the unit is currently carrying ou
 - Appearance reset and cinematic effects: gives specific orders such as warp-in, construction, landing and nuke launch to control sprite re-creation, tileset-dependent frame updates and the progress of effect stages.
 - Order-based behavior separation: uses initial and idle order settings or the split between order entry and holding states to control decoration unit creation and movement, defensive behavior and computer burrow orders.
 
-<a id="dat-orders-38"></a>
+<a id="dat-orders-20"></a>
 
-## Train (Normal)
+## Script (Spider Mine)
 
-orders.dat · 38
+orders.dat · 20
 
-- **Does** Has no handler. Does nothing as a main order. Used as the secondary order of buildings that train units
-- **Ends** Does not end on its own
-- **Runs** not processed
-
-<a id="dat-orders-41"></a>
-
-## Zerg Birth
-
-orders.dat · 41
-
-- **Does** Hatches from the egg. When the egg animation ends, completes the unit, and makes one more for units that come two per egg. Air units rise slightly
-- **Ends** Goes on to the default order when the egg animation ends (the units.dat Computer Init Action · Human Init Action, 161 · 162 for rescuable · neutral players)
-- **Runs** every frame
+- **Does** Spider Mine behavior. Waits briefly, then buries itself in the ground and hides. When an enemy comes in, pops out, chases it and explodes on getting within 30. Buries itself again if it loses the enemy
+- **Ends** When the explosion animation ends, clears the queued orders and goes on to Die(0)
+- **Runs** every 9 frames
 
 <a id="dat-orders-48"></a>
 
@@ -426,35 +416,15 @@ orders.dat · 48
 - **Ends** When the last graphic stage ends, is completed and goes on to the default order (the units.dat Computer Init Action · Human Init Action, 161 · 162 for rescuable · neutral players)
 - **Runs** once
 
-<a id="dat-orders-71"></a>
+<a id="dat-orders-65"></a>
 
-## Land (Building)
+## Move&Attack (Scarab)
 
-orders.dat · 71
+orders.dat · 65
 
-- **Does** A flying Terran building flies to the target position (CUnit+0x58), checks the spot and lands. Some units overlapping the landing spot get Die(0), and an addon next to it is attached
-- **Ends** Goes on to the next order once fully landed (keeps only Place Add-On(36) among the queued orders). Goes on to the next order if the spot is blocked. If already landed, changes to Lift Off (Building)(72) and 71 is queued
+- **Does** The Scarab caps its lifetime at 90, sets off briefly without collision, then chases the target (CUnit+0x5C) or the target position. Starts the explosion animation on getting within half its ground weapon range
+- **Ends** Goes on to Die(0) when the explosion animation ends. Goes on to the next order if it gives up the chase because the target is not visible and is beyond 448
 - **Runs** every frame
-
-<a id="dat-orders-72"></a>
-
-## Lift Off (Building)
-
-orders.dat · 72
-
-- **Does** A building that can lift off starts lifting off. Detaches the attached addon (the addon gets Nothing 2 (Normal)(23))
-- **Ends** Changes to Is Lifting Off(74) right away once lift-off starts. Goes on to the next order if the building is not landed or cannot lift off
-- **Runs** every frame
-
-<a id="dat-orders-74"></a>
-
-## Is Lifting Off
-
-orders.dat · 74
-
-- **Does** A building lifting off. Sets its facing, then rises while playing the lift-off animation
-- **Ends** Goes on to the next order once fully lifted off
-- **Runs** every 9 frames
 
 <a id="dat-orders-98"></a>
 
@@ -476,44 +446,104 @@ orders.dat · 99
 - **Ends** Goes on to the next order when the animation ends. Goes on to the next order right away if it is not a Siege Mode type
 - **Runs** every frame
 
-<a id="dat-orders-105"></a>
+<a id="dat-orders-125"></a>
 
-## Move and Morph Archon
+## Attack (Nuke)
 
-orders.dat · 105
+orders.dat · 125
 
-- **Does** Two units of the same owner given this order targeting each other move toward each other. On getting within 2, this unit becomes an Archon and the other gets Die(0). Kill counts are combined
-- **Ends** Goes on to Completing Archon Summon(106) after merging. If the pair does not match or they cannot get any closer, stops and goes on to the next order
-- **Runs** every frame
-
-<a id="dat-orders-116"></a>
-
-## Burrow
-
-orders.dat · 116
-
-- **Does** Stops in place, turns to a set direction, then plays the burrowing animation. When done, becomes burrowed · cloaked and the secondary order becomes Cloak(109)
-- **Ends** Goes on to Idle (Burrowed)(117) when the burrowing animation ends
+- **Does** The Nuclear Missile rises out of the Silo and disappears, then shows up again 320 above the target position (CUnit+0x58) and comes down. Shows the nuclear launch message at launch, and starts the explosion animation on getting within 10
+- **Ends** Goes on to Die(0) when the explosion animation ends. Goes on to Die(0) if, before coming down, it has no link to the unit that fired it
 - **Runs** every 9 frames
 
-<a id="dat-orders-118"></a>
+<a id="dat-orders-134"></a>
 
-## Unburrow
+## Attack Unit (Infested Terran)
 
-orders.dat · 118
+orders.dat · 134
 
-- **Does** Plays the animation of coming up out of the ground and changes the secondary order to Nothing 2 (Normal)(23). When the animation ends, the burrowed · cloaked state is cleared
+- **Does** The Infested Terran chases the target (CUnit+0x5C), stops within range and starts the self-destruct animation. If the target cannot be attacked, moves to its position
+- **Ends** When the self-destruct animation ends, turns on the self-destruct flag and goes on to Die(0). Goes on to the next order if there is no target or it cannot get in range, and to Ignore (Normal)(6) for a target it cannot attack
+- **Runs** every 9 frames
+
+<a id="dat-orders-135"></a>
+
+## Attack Ground (Infested Terran)
+
+orders.dat · 135
+
+- **Does** The Infested Terran goes to the target position (CUnit+0x58) and starts the self-destruct animation on arrival
+- **Ends** When the self-destruct animation ends, turns on the self-destruct flag and goes on to Die(0). Goes on to the next order if it stops out of range
+- **Runs** every 9 frames
+
+<a id="dat-orders-168"></a>
+
+## Open Door
+
+orders.dat · 168
+
+- **Does** Opens the door when the animation-end signal comes. Turns off collision and lowers elevation to 1
+- **Ends** Goes on to the units.dat Idle Order when the signal comes
+- **Runs** every 9 frames
+
+<a id="dat-orders-169"></a>
+
+## Close Door
+
+orders.dat · 169
+
+- **Does** Closes the door when the animation-end signal comes. Turns collision back on, resets elevation to the type's default, then moves overlapping units out of the way
+- **Ends** Goes on to the units.dat Idle Order when the signal comes
+- **Runs** every 9 frames
+
+<a id="dat-orders-170"></a>
+
+## Stop (Trap)
+
+orders.dat · 170
+
+- **Does** The trap stops. If not disabled and it has a target, attacks again, otherwise plays the hiding animation
+- **Ends** When it finds a target, goes on to the units.dat Attack Unit Order and 170 is queued again. Goes on to the next order when the hiding animation ends
+- **Runs** every 9 frames
+
+<a id="dat-orders-171"></a>
+
+## Attack (Trap)
+
+orders.dat · 171
+
+- **Does** The trap plays the attack-ready animation
 - **Ends** Goes on to the next order when the animation ends
 - **Runs** every 9 frames
 
-<a id="dat-orders-183"></a>
+<a id="dat-orders-174"></a>
 
-## Dark Archon Meld
+## Warp In (Unused)
 
-orders.dat · 183
+orders.dat · 174
 
-- **Does** Two units of the same owner given this order targeting each other move toward each other. On getting within 20, this unit becomes a Dark Archon (50 energy) and the other gets Die(0). Kill counts are combined
-- **Ends** Goes on to Completing Archon Summon(106) after merging. If the pair does not match or they cannot get any closer, stops and goes on to the next order
+- **Does** Warp-in animation. Advances the warp-in graphic stage when a signal comes, and when finished, turns on cloak for units that are always cloaked
+- **Ends** Goes on to the next order when the last animation ends
+- **Runs** once
+
+<a id="dat-orders-176"></a>
+
+## Use Ability (Heal)
+
+orders.dat · 176
+
+- **Does** The Medic chases the target (CUnit+0x5C) and, within 30, spends energy to restore the target's HP
+- **Ends** Goes on to the next order if the target cannot be healed or the chase is given up. While healing, puts Return To Idle After Heal(179) at the front of the order queue
+- **Runs** every frame
+
+<a id="dat-orders-178"></a>
+
+## Hold Position&Heal (Medic)
+
+orders.dat · 178
+
+- **Does** The Medic stands in place and heals only units within range. Searches for a new target each time the order timer (CUnit+0x54) reaches 0
+- **Ends** Does not end on its own. While healing, puts Return To Idle After Heal(179) at the front of the order queue
 - **Runs** every frame
 
 <a id="cunit-c0"></a>

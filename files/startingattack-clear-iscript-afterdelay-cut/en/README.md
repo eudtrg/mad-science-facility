@@ -37,7 +37,7 @@ function cutAfterdelay(u) {
 ### ② No-break bit — lets the unit take move commands again
 → Concept card: [Unit status and advanced flags](concepts/unit-flags.md)
 
-Attack animations wrap the shot in `nobrkcodestart` and `nobrkcodeend`, turning on bit 13 (`0x2000`) of [Status Flags](reference.md#cunit-dc) in between. Cutting the afterdelay every time means the animation never reaches the `nobrkcodeend` near its end, so this bit stays on.
+In units whose attack animation wraps the shot in `nobrkcodestart` and `nobrkcodeend`, bit 13 (`0x2000`) of [Status Flags](reference.md#cunit-dc) is turned on in between. Cutting the afterdelay every time means the animation never reaches the `nobrkcodeend` near its end, so this bit stays on. In attack scripts without those two commands, such as the Dragoon's, the bit is never turned on.
 - While the bit is on, the order-replacement gate refuses every move, stop and hold command from the player. As long as the attack target lives, the unit is stuck in place.
 - Clearing this bit with `& 0xFFFFDFFF` on every cut releases it at once, so even mid-fire a move command breaks off the attack and the unit moves.
 
@@ -68,5 +68,5 @@ function cutAfterdelayPeriodic(u, period, slot) {
 ## Caveats
 - **Always clear the no-break bit too.** Without it, move, stop and hold commands are all blocked while the attack target lives, and the unit is stuck in place.
 - **Units that fire multiple shots eat into the bullet list.** A Valkyrie creates two rockets per shot, so a 1-frame cut or applying it to many at once quickly drains the 100-bullet list. Keep Valkyries at a cycle of at least 2 frames and use only one or two at a time.
-- **To stop, clean up the no-break bit and stop calling.** Clear the phase slot and bit 13 of [Status Flags](reference.md#cunit-dc), then stop calling; within 6 frames the remaining script ends by itself, the sprite's internal flags are cleaned up, and the stock attack speed returns.
+- **To stop, clean up the no-break bit and stop calling.** Clear the phase slot and bit 13 of [Status Flags](reference.md#cunit-dc), then stop calling; the remaining script ends by itself, the sprite's internal flags are cleaned up, and the stock attack speed returns. Marines finish within 6 frames, while Valkyries take 40 frames after the last cut and fire rockets three more times in the meantime.
 - **Leave other fields alone.** Do not touch [AI Data](reference.md#cunit-134), [Order Queue Head](reference.md#cunit-74), [Elevation Level](reference.md#csprite-0d) or [Draw Flags](reference.md#csprite-0e).

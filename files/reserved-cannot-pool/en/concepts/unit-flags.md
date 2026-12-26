@@ -15,7 +15,7 @@ Live unit = HP ≠ 0 · Sprite ≠ 0 · Main Order ID ≠ 0
 
 ### Status Flags
 [Status Flags](../reference.md#cunit-dc) holds 32 bits in 4 bytes for one unit. Writing it changes only that unit.
-- `0x01` completed, `0x04` in air, `0x10` burrowed, `0x20` in a building, `0x40` in a transport.
+- `0x01` completed, `0x04` in air, `0x10` burrowed, `0x20` in a building, `0x40` in a transport or building (units inside a Bunker have both `0x20` and `0x40` set).
 - `0x100` and `0x200` form the cloak stage (`0x300` means fully cloaked). A unit with `0x200000` set is left out of collision checks.
 - With `0x04000000` invincible, the unit takes no damage and is not a weapon target. `0x40000000` hallucination takes double damage.
 

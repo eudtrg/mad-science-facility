@@ -54,10 +54,10 @@ Orders like [Use Ability  (Lockdown)](reference.md#dat-orders-115) whose [Orders
 ### ③ A Map Revealer that cannot turn — open the cast angle and respect range
 The Map Revealer has a turn speed of `0` and cannot face its target. The 16 stock spell weapons have [Weapons.dat - Attack Angle](reference.md#eud-656990) `16` (±22.5°), so for targets in the 87.5% of directions outside the front 45°, it never casts and gets stuck.
 - Raising the used spell weapons' [Weapons.dat - Attack Angle](reference.md#eud-656990) to `128` (±180°) always passes the facing check, so it casts in every direction.
-- If the target is beyond [Weapons.dat - Maximum Range](reference.md#eud-657470), the move target gets overwritten and the immobile Map Revealer freezes. Before casting, check that the target is inside the range with an 8-pixel margin.
+- If the target is beyond [Weapons.dat - Maximum Range](reference.md#eud-657470), the immobile Map Revealer stays in that order without casting. Before casting, check that the target is inside the range with an 8-pixel margin.
 
 ## Caveats
 - **The changed tables are shared by the whole map.** Orders 180, 181 and 185 overlap the Medic's Restoration and Optical Flare and the Corsair's Disruption Web. If those spells are needed, move to other unused spell orders or restore the 14 changed bytes. The cast angle also applies to every unit using Yamato, Lockdown, EMP, Stasis and Storm.
 - **Use one unit family per order.** Animation numbers `32`, `150` and `177` are only valid in their own unit scripts. Giving the order to anything other than the Map Revealer (`101`), Vulture (`2`), Raynor's Vulture (`19`), Infested Terran (`50`), Dragoon (`66`) or Fenix's Dragoon (`78`) can cause odd behavior or a crash, so always filter by [Unit Type](reference.md#cunit-64).
 - **For back-to-back casts, swap the weapon after the previous cast ends.** [Orders.dat - Targeting](reference.md#eud-665880) is a global value read at the moment of `castspell`. For the Map Revealer, confirm the previous cast has returned to [Nothing 2 (Normal)](reference.md#dat-orders-23) before switching to the next weapon.
-- **Never skip the Map Revealer's range check.** One out-of-range target pollutes its move target and every cast after that stalls.
+- **Never skip the Map Revealer's range check.** An out-of-range target keeps the order from returning to [Nothing 2 (Normal)](reference.md#dat-orders-23), so every cast after that stalls. Re-issuing the order with an in-range target frees the Map Revealer and it casts.

@@ -45,10 +45,10 @@ function spliceHiddenAfterNode(u, node) {
 
 Create the transports, Bunkers and enemies first, load the passengers, then move them. Each passenger then sits right after the head and is processed before its own transport.
 - Unload and destruction handling detach the passenger node through its own previous and next links, then reinsert it after the active head. With the passenger already inside the active list, that detach lines up cleanly.
-- If a passenger came after its transport, the list walk would run over the head segment a second time in the same frame after reinsertion. Placing it right after the head avoids that double processing.
+- If a passenger sits right after its transport, the list walk runs over the head segment a second time in the same frame after reinsertion. Placing it right after the head avoids that double processing.
 
 ### ② Orders while hidden — doing its job without being a target
-Each frame, the engine walks only the active list from the head to process orders and movement; units loaded in transports or Bunkers are moved to the hidden list and skipped.
+The hidden list holding units loaded in transports or Bunkers also runs separately every frame, but aside from movement and cooldowns it only handles a few orders such as dying and Bunker firing, so attacks, spells, repair and healing do not run.
 - Put a passenger node back in the active list and its orders run while its hidden flag and hidden sprite stay as they are.
 - Hidden units are not in the spatial search table, so enemy target searches never find them.
 - On unload, or when the transport is shot down, the engine unloads the passenger or handles it along with the transport as usual.
@@ -59,20 +59,20 @@ Each frame, the engine walks only the active list from the head to process order
 Each frame, Shuttle passengers get these values.
 - Put the Shuttle's position in [Target Pos X](reference.md#cunit-10)/[Y](reference.md#cunit-12) and [Next Movement Waypoint X](reference.md#cunit-18)/[Y](reference.md#cunit-1a) so they head straight there with no pathfinding.
 - [Movement State](reference.md#cunit-97) `7` (straight line, ignoring collision), [Flingy Movement Type](reference.md#cunit-27) `1` (stop on arrival), [Flingy Top Speed](reference.md#cunit-34), [Current Speed 1](reference.md#cunit-38) and [Move Speed](reference.md#cunit-3c) `0x10000` (256 pixels per frame), and [Flingy Acceleration](reference.md#cunit-48) `0x7FFF` (top speed without acceleration). The passenger snaps to the Shuttle within one frame, and a [Sub Unit](reference.md#cunit-70) such as the Goliath's turret follows its body.
-- Clear the movable bit with [Status Flags](reference.md#cunit-dc) `& 0xFFFDFFFF`. Even if an order overwrites the movement target elsewhere, the position never leaves the Shuttle.
+- Clear the movable bit with [Status Flags](reference.md#cunit-dc) `& 0xFFFDFFFF` so the unit drops out of unit pushing and is not shoved away while overlapping the Shuttle. Rewriting the movement target to the Shuttle's coordinates every frame keeps the position on the Shuttle.
 - On unload, read [Flingy.dat - Top Speed](reference.md#eud-6c9ef8), [Flingy.dat - Acceleration](reference.md#eud-6c9c78) and [Flingy.dat - Movement Control](reference.md#eud-6c9858) for the flingy the type's [Units.dat - Graphics (Flingy ID)](reference.md#eud-6644f8) points at, and restore the movement fields.
 
 ### ④ Per-passenger orders — firing, casting, repairing, healing
 → Concept card: [Current order](concepts/current-order.md)
 - **Dragoon, Goliath, Archon**: give [Hold Position (Normal)](reference.md#dat-orders-107) every frame so they fire in place at enemies in range.
-- **High Templar**: after the Shuttle stops, give [Use Ability (Psionic Storm)](reference.md#dat-orders-142). The Storm order tries to move first if the movable bit is on or the movement target differs from the current position, so with the bit off and the movement target set to its own spot, it casts on the first frame.
+- **High Templar**: after the Shuttle stops, give [Use Ability (Psionic Storm)](reference.md#dat-orders-142). The Storm order delays the cast while the caster is moving, is not facing the right way, or is still on spell cooldown, so with the movement target set to its own spot, it casts on the first frame.
 - **Reaver**: before boarding, put a Scarab (`85`) in [Build Queue 1](reference.md#cunit-98) and set [Secondary Order ID](reference.md#cunit-a6) to [Training (Subunit)](reference.md#dat-orders-63) to build three real Scarabs. The demo cuts [Remaining Build Time](reference.md#cunit-ac) to `1` to fill them at once. After boarding, [Hold Position (Reaver)](reference.md#dat-orders-62) fires at enemies in range.
 - **Bunker SCV**: a Terran unit needing one slot, it boards a stock Bunker as is. Set [Order Target Unit](reference.md#cunit-5c) to its own Bunker and give [Repair Unit (SCV)](reference.md#dat-orders-34).
 - **Bunker Medic**: pin [Movement State](reference.md#cunit-97) at `6` (movement frozen), and give [Use Ability (Heal)](reference.md#dat-orders-176) only while the patient is within 30 pixels outside the Bunker.
 
 ## Caveats
 - **Never write either list's head field.** Keep the four sentinels invincible and off-screen. If a head unit changes or no node follows a head, the readiness check fails and nothing is moved.
-- **Do not turn on the in-building bit `0x20` for Dropship, Shuttle or Overlord passengers, and do not write `0` to [Flingy Turn Radius](reference.md#cunit-22).** Either one stops the game at once.
+- **Do not turn on the in-building bit `0x20` for Dropship, Shuttle or Overlord passengers, and do not write `0` to [Flingy Turn Radius](reference.md#cunit-22).** With `0x20` on, the game crashes the moment the passenger fires, and turn radius `0` crashes the game on a frame where facing is off near the target.
 - **Use movement freeze together with the heal order for Bunker Medics.** Left at movement state `7`, a Medic given [Move (Medic)](reference.md#dat-orders-177) drags its hidden position out of the Bunker.
 - **Full-HP checks assume 350 for the Bunker and 40 for Marines.** For maps with changed HP or patients other than Marines, change these values.
 - **Restore the movement fields right before unloading or in the frame of unloading.** Otherwise the unloaded unit stays at 256 pixels per frame and unable to move.

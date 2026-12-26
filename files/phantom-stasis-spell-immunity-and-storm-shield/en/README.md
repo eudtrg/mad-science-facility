@@ -2,7 +2,7 @@
 
 ## What the video shows
 - `[J]` The three stock Marines on top are wiped out by Psionic Storm, while the three storm-shielded Marines below take three storms in a row at full health, walk on and kill the High Templar.
-- `[K]` A walking Archon and a damaged Siege Tank get iceless stasis. Enemy Marine shots still hit them, but EMP leaves the Archon's shields intact (the stock Archon loses its shields), and Irradiate, Lockdown and SCV repair do nothing. Once it ends, they can be controlled and repaired again.
+- `[K]` A walking Archon and a damaged Siege Tank get iceless stasis. Enemy Marine shots still hit them, but EMP leaves the Archon's shields intact (the stock Archon loses its shields), Irradiate and SCV repair do nothing, and the computer Ghost only turns without firing Lockdown. Once it ends, they can be controlled and repaired again.
 - `[L]` An enemy Zealot made invincible by a trigger loses its invincibility in one tick and four Marines kill it.
 
 ## Concepts
@@ -35,7 +35,7 @@ function applyStormShield(u, ticks) {
 
 A real Stasis Field attaches the ice overlay and sets the invincible bit (`0x04000000`) in [Status Flags](reference.md#cunit-dc). Writing only `2..255` to [Stasis Timer](reference.md#cunit-119) leaves the invincible bit off.
 - Normal weapon attacks still hit.
-- EMP, single-target spells such as Irradiate and Lockdown, and SCV repair check whether the stasis timer is above 0 and refuse the target. The Yamato Gun is outside this check and is not blocked.
+- EMP, single-target spells such as Irradiate, and SCV repair check whether the stasis timer is above 0 and refuse the target. Yamato Gun, Lockdown, Parasite and Spawn Broodlings are outside this check and are not blocked. The Ghost in the demo is a computer unit, so it does not fire Lockdown at a target that is already stopped.
 - A real unit that has already started walking on an [Ignore (Normal)](reference.md#dat-orders-6) move keeps walking to its destination.
 - In exchange, while the timer runs, that unit's order processing, weapon fire, right-click control, drag selection and detection stop. It suits escort wagons, bosses on a fixed route and forced-march targets, not free combat.
 

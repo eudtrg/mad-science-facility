@@ -12,7 +12,7 @@ The text at the bottom shows, per act, the distance flown, loops and damage, sho
  ① Three writes          ── Order Target Unit = enemy · Main Order State = 3 · Main Order ID = 64
         │                   parent (+0xC0) 0 → shield and distance recalls off · the no-parent kill is only in state 0
         ▼
- ② Strafe and loop        ── state 3: fire on the move, within 50 px of the target → point ±128 px from it (state 4)
+ ② Strafe and loop        ── state 3: fire on the move, within 50 px + stopping distance of the target → point ±128 px from it (state 4)
         │                   state 4: within 50 px of that point → point ±256 px from the target (state 5) → on arrival, state 3
         ▼ when the target dies
  ③ Catch Order 69         ── 69 kills a unit with no parent on its next update
@@ -25,9 +25,9 @@ The text at the bottom shows, per act, the distance flown, loops and damage, sho
 → Concept card: [Current order](concepts/current-order.md)
 
 [Move&Attack (Interceptor)](reference.md#dat-orders-64) reads its parent Carrier straight from the [Vulture - Spider Mines](reference.md#cunit-c0) slot (`+0xC0`). A fighter that never came out of a hangar has 0 there.
-- With parent 0, two recall checks are off: returning when the current [Shield Points](reference.md#cunit-60) drop below 1/4 of the Interceptor's max shield ([Units.dat - Shield Amount](reference.md#eud-660e00)[73]), and returning when the target gets farther than the parent's sight range + 2 tiles.
+- With parent 0, two recall checks are off: returning when the current [Shield Points](reference.md#cunit-60) drop below 1/4 of the Interceptor's max shield ([Units.dat - Shield Amount](reference.md#eud-660e00)[73]), and returning when the target gets farther than the parent's seek range (Units.dat - Seek Range) + 2 tiles.
 - The code that kills a unit with parent 0 is only in state 0 (launch). Writing `3` to [Main Order State](reference.md#cunit-4e) skips the launch and goes straight to the fight.
-- The three fields are [Order Target Unit](reference.md#cunit-5c), Main Order State and [Main Order ID](reference.md#cunit-4d), with the order number written last. The order rewrites [Order Target X](reference.md#cunit-58) and [Order Target Y](reference.md#cunit-5a) to the target's position every frame.
+- The three fields are [Order Target Unit](reference.md#cunit-5c), Main Order State and [Main Order ID](reference.md#cunit-4d), with the order number written last. The order runs every 9 frames and rewrites [Order Target X](reference.md#cunit-58) and [Order Target Y](reference.md#cunit-5a) to the target's position.
 - If invincible (`0x04000000`) is on in the target's [Status Flags](reference.md#cunit-dc), Order 64 treats the target as lost.
 
 ```eps
@@ -43,7 +43,7 @@ function strafe(u, t) {
 ### ② Strafe, overshoot, loop — states 3 → 4 → 5 → 3
 → Concept card: [flingy](concepts/flingy.md)
 
-- State 3: while the target is in weapon range the fighter fires without stopping, using its air weapon on air targets and its ground weapon on ground targets. Within 50 px of the target it turns toward the target's position plus −127..128 px on each axis and moves to state 4.
+- State 3: while the target is in weapon range the fighter fires without stopping, using its air weapon on air targets and its ground weapon on ground targets. Once within 50 px plus its stopping distance of the target, it turns toward the target's position plus −127..128 px on each axis and moves to state 4.
 - State 4: within 50 px of that point it picks one twice as far (−254..256 px) and moves to state 5.
 - State 5: within 50 px of that point it flies back at the target and returns to state 3.
 - The points come from the game's random numbers and are flipped back if they fall off the map. Loop size and speed follow the unit's movement values (Top Speed, Turn Radius).

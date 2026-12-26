@@ -45,7 +45,7 @@ function spawnUnselectableNoCollide(uid, owner, loc) {
 Mouse clicks, drag-box selection, and ground unit collision and push-apart all look only for units in the position search list.
 - So this unit is never caught by clicks or drags, and it does not block the path of other units (stock or made the same way). It is not cloaked or invisible; it shows on screen as usual.
 - The terrain walkability check still applies, so it cannot cross cliffs or water.
-- Collision drops out one way only. When this unit walks into a wall of stock units that are in the list, collision from the stock units' side is still checked.
+- If a wall of stock units forms across its path while this unit is walking, it walks straight through.
 
 ### ③ Hotkey group tag — recall and command it with a number key
 Recalling a hotkey group does not go through the position search list. It decodes the tag in the hotkey slot straight into a unit address, checks only owner, hidden state and whether the unit can be multi-selected, and loads it into the selection array ([Player 1 Selection Group](reference.md#eud-6284e8)).

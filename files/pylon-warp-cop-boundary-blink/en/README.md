@@ -5,7 +5,7 @@ The lower bank has a Pylon and a Zealot outside its power field, the middle is a
 
 - The Zealot walks around outside the power field without shutting down. Pressing the new button lights up friendly Pylon power fields in blue, marks the river and unpowered ground red, and marks tiles inside the upper Pylon's field green.
 - Clicking a green tile moves the Zealot across the river at once; a flag drops on that spot and the two enemy flags vanish. The Zealot walks off the flag it just dropped without getting stuck.
-- Switching to pure blink mode with `[J]` brings it back to the lower Pylon without dropping a flag. Switching again with `[J]` to lockdown mode makes the placement view close immediately when the button is pressed.
+- Switching to pure blink mode with `[J]` brings it back to the lower Pylon without dropping a flag. After another `[J]` switches to lockdown mode, pressing the button opens the placement view with the power field lit for a moment before it closes, and the Zealot stays in place.
 
 ## Concepts
 ```
@@ -17,7 +17,7 @@ The lower bank has a Pylon and a Zealot outside its power field, the middle is a
         ▼ green tile clicked
     the Zealot moves to the target tile at once → order 153
         │
- ③ Elapsed-time boundary ── the ghost passes at 600 or less, the flag drop at 600 or more
+ ③ Elapsed-time boundary ── placement passes at 600 or less, the flag drop at 600 or more
         │                    500: blink only · 600: blink + flag + enemy flag removal · 601: lockdown
         ▼ at 600
  ④ Flag and order 154  ── the dropped flag has ground collision off,
@@ -34,16 +34,16 @@ Point the Zealot row of [s_button Offset](reference.md#eud-5187e8) at a 6-button
 ### ② Placement ghost — 1×1 tiles inside Pylon power
 → Concept card: [Requirement table](concepts/unit-reqs.md) · [Unit collision boxes and building footprints](concepts/collision-box.md)
 
-- **Requirement**: the order 155 entry in [Order Req Data](reference.md#eud-514cf8) allows only "current unit is a flag beacon (`197`)". Change that unit ID to the Zealot (`65`). `findPlaceCopReqWord()` scans the table to find its position. Without this, the ghost closes on the first frame and the placement command is rejected.
+- **Requirement**: the order 155 entry in [Order Req Data](reference.md#eud-514cf8) passes when the current unit is the Zerg, Terran or Protoss flag beacon (`197`, `198` or `199`). Of those, change `197` to the Zealot (`65`). `findPlaceCopReqWord()` scans the table to find its position. Without this, the placement view still opens, and the placement command on tile click is rejected.
 - **Footprint**: set the Zealot's [Units.dat - Building Dimensions](reference.md#eud-662860) to `32 × 32`. The stock value `[23, 27]` divided by 32 pixels is 0×0 tiles, so no green/red grid is drawn and the cliff, water and building collision checks are all skipped.
 - **Power requirement**: add RequiresPsi (`0x00080000`) to the Zealot's [Units.dat - Advanced Flags](reference.md#eud-664080). The Zealot is in the Protoss group, so the ghost lights up friendly Pylon fields in blue and blocks unpowered ground in red. Meanwhile, the building power-down update skips units without the grounded-building bit, so the Zealot keeps working outside power fields.
 - A placement click sends order 155 as a sync build packet with no resource check, moves the Zealot to the target tile at once and hands it to order 153 ([CTF COP (Initialize)](reference.md#dat-orders-153)).
 
 ### ③ Elapsed-time boundary — the conditions overlap only at 600
-Ghost upkeep and build validation pass when [Elapsed Time](reference.md#game-e608) is `600` or less. Order 153 creates a flag (`215`) and moves on to order 154 ([Idle (CTF COP)](reference.md#dat-orders-154)) when it is `600` or more. The only integer where both hold is `600`.
+Build validation for the tile-click placement command passes when [Elapsed Time](reference.md#game-e608) is `600` or less. Order 153 creates a flag (`215`) and moves on to order 154 ([Idle (CTF COP)](reference.md#dat-orders-154)) when it is `600` or more. The only integer where both hold is `600`.
 - Below `600` (demo value `500`): blink only. Order 153 skips the flag creation and the switch to order 154, and the blinked unit stays waiting in order 153.
 - `600`: blink, flag drop and enemy flag removal happen in one go.
-- `601` or more: ghost upkeep and build validation block the blink itself.
+- `601` or more: the placement view opens, and build validation blocks the blink when a tile is clicked.
 - The engine raises the elapsed time every 16 frames, so `tickClockGate()` resets it to the mode value every frame.
 
 ```eps

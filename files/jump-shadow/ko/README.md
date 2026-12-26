@@ -16,7 +16,7 @@
  ③ 체공        ── 본체는 위아래로 움직이고 그림자는 가로로만 따라온다
         │
         ▼ 착지 프레임
- ④ 착지 정렬   ── 착지 오더가 고정을 풀고, MoveUnit 2번으로 새 지면 발밑에 맞춘다
+ ④ 착지 정렬   ── 착지 오더가 고정을 풀고 그림자를 새 지면에 다시 붙인다
 ```
 
 ### ① 이륙 각인 — 지상 유닛에게 건물 이륙 루틴을 1프레임 빌려준다
@@ -27,7 +27,7 @@
 - [Main Order State](reference.md#cunit-4e) `0`을 쓰고 [Main Order ID](reference.md#cunit-4d)에 `72`를 쓴다. 오더 72는 큐 타이머와 상관없이 매 프레임 실행된다.
 
 ### ② 지상 복귀 — 다음 프레임에 이륙 상태만 걷어 낸다
-- 특성 플래그의 `0x20`을 원래대로 끄고, 상태 비트에서 `0x02`·`0x04`(공중)·`0x10000`(이륙한 건물)을 끈다.
+- 특성 플래그의 `0x20`을 원래대로 끄고, 상태 비트에서 `0x02`·`0x04`(공중)를 끈다.
 - 오더 상태와 큐 타이머를 `0`으로 두고 오더를 `150`([Reset Collision (2 Units)](reference.md#dat-orders-150))으로 바꿔 지상 충돌 판정을 되살린다.
 - 이 과정은 그림자 이미지에 새겨진 세로 고정 표시를 건드리지 않는다. 유닛은 다시 평범한 지상 유닛인데 그림자만 고정된 채로 남는다.
 
@@ -36,12 +36,11 @@
 function beginJumpStamp(u) {
     dwwrite(u + 0xDC, dwread(u + 0xDC) | 0x02);  // Status Flags: 땅에 앉은 건물
     bwrite(u + 0x4E, 0);                         // Main Order State
-    bwrite(u + 0x85, 0);                         // Order Queue Timer (오더 72는 매 프레임 실행)
     bwrite(u + 0x4D, 72);                        // Lift Off (Building)
 }
 // 다음 프레임: 이륙 상태만 걷어 내고 지상으로 (그림자 고정은 남는다)
 function finishJumpStamp(u) {
-    dwwrite(u + 0xDC, dwread(u + 0xDC) & (0xFFFFFFFF - (0x02 | 0x04 | 0x10000)));
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & (0xFFFFFFFF - (0x02 | 0x04)));
     bwrite(u + 0x4E, 0);
     bwrite(u + 0x85, 0);
     bwrite(u + 0x4D, 150);                       // Reset Collision (2 Units)
@@ -51,13 +50,13 @@ function finishJumpStamp(u) {
 ### ③ 체공 — 본체만 오르내리고 그림자는 가로로만 따라온다
 고정 표시가 켜진 동안 화면은 매 프레임 그림자의 가로 위치만 본체에 맞추고 세로 위치는 출발 지면에 그대로 둔다. 그래서 `MoveUnit`으로 본체를 포물선 위 좌표로 옮기면 몸통만 떠오르고 그림자는 땅을 따라 미끄러진다.
 - 방어선을 넘어야 할 때만 ②의 오더 150 직후에 상태 비트 `0x200000`(충돌 무시)과 `0x04`(공중 판정)를 켠다. 착지 오더를 걸기 직전에 둘 다 끈다.
-- 체공 중에는 [Ground Weapon Cooldown](reference.md#cunit-55)에 `30`을 써서 사거리 안의 적에게 쏘려고 멈칫하지 않게 한다. 시연은 2막 체공 동안 2프레임마다 `30`을 쓰고, 착지 보정을 마치는 틱에 `0`으로 되돌린다.
+- 체공 중에는 [Ground Weapon Cooldown](reference.md#cunit-55)에 `30`을 써서 사거리 안의 적에게 쏘려고 멈칫하지 않게 한다. 시연은 2막 체공 동안 2프레임마다 `30`을 쓰고, 착지한 뒤 `0`으로 되돌린다.
 
 ### ④ 착지 정렬 — 착지 오더가 그림자 고정을 푼다
 착지 오더 [Land (Drone)](reference.md#dat-orders-70)는 상태 `2`에서 정지 좌표와 현재 좌표가 같은지 보고, 같으면 그림자의 세로 고정 표시를 끈다.
 - 착지 프레임에 [Position X](reference.md#cunit-28)·[Position Y](reference.md#cunit-2a) 값을 [Target Pos X](reference.md#cunit-10)·[Target Pos Y](reference.md#cunit-12)에 그대로 복사한다. 도착 판정이 바로 통과된다.
 - [Main Order State](reference.md#cunit-4e) `2`, [Order Queue Timer](reference.md#cunit-85) `0`, 오더 `70`을 쓴다. 오더 70은 9프레임마다 돌므로 큐 타이머를 0으로 두어야 다음 틱에 실행되며, 상태 2로 바로 들어가면 이동을 기다리지 않고 그림자 해제 단계로 직행한다.
-- 착지 3프레임 뒤 `MoveUnit`으로 착지점보다 2픽셀 아래에 한 번, 정확한 착지점에 한 번 옮긴다. 모든 이미지 좌표가 새 지면 발밑에 오차 없이 다시 맞춰진다.
+- 착지하면 그림자가 새 지면에 붙는다. 원래 그림자 간격이 0픽셀인 울트라리스크·드라군·히드라리스크·질럿·리버는 착지 뒤 그림자가 7픽셀 아래에 그려진다.
 
 ```eps
 function snapLanding(u) {

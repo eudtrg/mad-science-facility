@@ -13,7 +13,7 @@
         │
         ▼ 해안 SCV에게 건설 오더
  ② 착공 승격         ── 사거리 128픽셀 안이면 이동 목적지를 제자리로 맞추고 상태 1로 올린다
-        │                 (안 하면 같은 틱에 길찾기 실패가 건설을 취소한다)
+        │                 (안 하면 가장 가까운 곳까지 걸어가 멈춘 뒤 건설이 취소된다)
         ▼ 착공 직후
  ③ 해안 고정         ── 꺼진 충돌 비트를 되살리고 시공 오더 상태를 7로 묶는다 → 해안에 선 채 용접
         │
@@ -27,11 +27,11 @@
 - 비트 0을 다시 `1`로 켜면 해협 너머 건설은 바로 다시 막힌다.
 - 비트만 끄고 끝내면 착공은 일어나지 않는다. SCV가 해안에서 158픽셀이나 벗어나 헤매고 한 채도 짓지 못한다. ②와 ③을 함께 써야 한다.
 
-### ② 착공 승격 — 길찾기 실패보다 먼저 착공시킨다
+### ② 착공 승격 — 걷기 전에 먼저 착공시킨다
 → 개념 카드: [현재 오더](concepts/current-order.md)
 
-해안 SCV가 물 너머 목표로 [Build (SCV)](reference.md#dat-orders-30) 상태 0을 받으면, 같은 틱 안에 길찾기 실패가 [Target Pos X](reference.md#cunit-10)·[Target Pos Y](reference.md#cunit-12)를 현재 좌표로 되돌리고 도달 불가 비트([Status Flags](reference.md#cunit-dc) 비트 19, `0x00080000`)를 세워 건설 오더를 취소한다.
-- 매 프레임 트리거에서 이 상태를 먼저 잡는다. SCV 좌표([Position X](reference.md#cunit-28)·[Position Y](reference.md#cunit-2a))가 건물 중심([Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a))에서 128픽셀 안이면, 이동 목적지를 현재 좌표로 맞추고 도달 불가 비트를 지운 뒤 [Main Order State](reference.md#cunit-4e)를 `1`로, [Order Queue Timer](reference.md#cunit-85)를 `0`으로 둔다. 그러면 경합을 건너뛰고 곧바로 착공한다.
+해안 SCV가 물 너머 이어지지 않은 땅으로 [Build (SCV)](reference.md#dat-orders-30) 상태 0을 받으면, 길찾기는 닿을 수 있는 가장 가까운 곳으로 길을 내어 [Target Pos X](reference.md#cunit-10)·[Target Pos Y](reference.md#cunit-12)를 그 자리로 바꾸고 도달 불가 비트([Status Flags](reference.md#cunit-dc) 비트 19, `0x00080000`)를 켠다. SCV가 거기까지 걸어가 멈추면 건설 오더가 취소된다. 길 자체를 못 만들었을 때만 약 10프레임 뒤 다시 찾다가 목표를 현재 좌표로 되돌린다.
+- 매 프레임 트리거에서 이 상태를 먼저 잡는다. SCV 좌표([Position X](reference.md#cunit-28)·[Position Y](reference.md#cunit-2a))가 건물 중심([Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a))에서 128픽셀 안이면, 이동 목적지를 현재 좌표로 맞추고 도달 불가 비트를 지운 뒤 [Main Order State](reference.md#cunit-4e)를 `1`로, [Order Queue Timer](reference.md#cunit-85)를 `0`으로 둔다. 그러면 걷기 전에 곧바로 착공한다.
 - 지을 건물은 [Build Queue Slot](reference.md#cunit-a4) `0`이 가리키는 [Build Queue 1](reference.md#cunit-98)에 [Terran Missile Turret](reference.md#dat-units-124)·[Terran Bunker](reference.md#dat-units-125)·[Terran Barracks](reference.md#dat-units-111) 번호로 넣는다.
 
 ```eps

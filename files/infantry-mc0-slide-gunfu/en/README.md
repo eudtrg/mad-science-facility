@@ -15,7 +15,7 @@
  ① Movement type switch ── skips the 45° stop-and-turn, takes the braking slide path
  ② Braking distance     ── sets the slide target v² / (512 × a) pixels ahead
  ③ Sliding while firing ── keeps the moving bit until the target is reached · deceleration and collision keep running
- ④ Drift U-turn         ── a reverse order keeps speed and turns by the turn radius each step
+ ④ Drift U-turn         ── a reverse order keeps speed and turns by half the turn radius each frame
 ```
 
 ### ① Movement type switch — puts infantry on flingy movement
@@ -28,7 +28,7 @@ Stock infantry have [Flingy Movement Type](reference.md#cunit-27) `2`, so the wa
 // Once, at least 1 tick after spawning, on infantry unit u
 function enableSlideGunfu(u, accel) {
     if (dwread(u + 0x34) == 0) return 0;   // Flingy Top Speed not filled yet
-    if (bread(u + 0x22) < 1) return 0;     // skip units with Flingy Turn Radius 0
+    if (bread(u + 0x22) < 2) return 0;     // skip units with Flingy Turn Radius under 2
     if (accel < 1) accel = 1;              // 0 divides by zero in the braking math
     bwrite(u + 0x27, 0);                   // Flingy Movement Type: flingy movement
     wwrite(u + 0x48, accel);               // Flingy Acceleration: 16-64
@@ -47,11 +47,11 @@ Even when the attack start mark and the ground attack animation kick in on the s
 - If an obstacle such as a Pylon is in the way, the collision correction step stops it in front without passing through or getting stuck.
 
 ### ④ Drift U-turn — a curve instead of turning in place
-Clicking the opposite direction during a move order ([Ignore (Normal)](reference.md#dat-orders-6)) also skips the 45° stop-and-turn. The unit keeps its speed and turns by [Flingy Turn Radius](reference.md#cunit-22) each step, drawing a curved U-turn.
+Clicking the opposite direction during a move order ([Ignore (Normal)](reference.md#dat-orders-6)) also skips the 45° stop-and-turn. The unit keeps its speed and turns its travel direction by half of [Flingy Turn Radius](reference.md#cunit-22) (rounded down) each frame, drawing a curved U-turn.
 
 ## Caveats
 - **Never write `0` as the acceleration.** The braking math divides by zero and crashes at once. Always clamp it to `1` or more.
 - **Do not write it on the spawn tick.** The engine fills the initial [Flingy Top Speed](reference.md#cunit-34) (Marine `1024`) on the first tick after spawning. Write at least 1 tick later, after checking that value is not `0`.
-- **Only switch units whose turn radius is `1` or more.** Do not switch units with [Flingy Turn Radius](reference.md#cunit-22) `0`.
+- **Only switch units whose turn radius is `2` or more.** Movement type `0` turns by half the turn radius rounded down, so units with [Flingy Turn Radius](reference.md#cunit-22) `0` or `1` cannot turn.
 - **Restore all three fields together.** Movement type `2`, acceleration `1`, and the original top speed (Marine `1024`). For infantry with a different base speed, such as Hydralisks and Dragoons, save the original speed and write it back.
 - **Do not touch internal pointer and sprite fields.** Never read or write [Order Queue Head](reference.md#cunit-74), [AI Data](reference.md#cunit-134), or the sprite's [Elevation Level](reference.md#csprite-0d) and [Draw Flags](reference.md#csprite-0e).

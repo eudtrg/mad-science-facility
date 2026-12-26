@@ -45,9 +45,9 @@ wwrite(hb + 4, oR); wwrite(hb + 6, oB);
 When a unit moves, the spatial index does not read [Units.dat - Unit Dimensions](reference.md#eud-6617c8) again. It just adds the movement delta to the four registered corners. So even with the table restored right after creation, the offset box moves with the boss as one rigid piece. No trigger has to realign it each frame.
 
 ### ③ Body immune, void hit — hit checks read the box, not the position
-Area splash, Psionic Storm, EMP, Plague, Mutalisk glaive bounces and the location `Bring` condition all find targets through the spatial index's rectangles, not unit positions.
-- There is no box over the visible body. Shells and storms landing squarely on it find no unit, so shields and hit points stay put.
-- Hitting or covering the empty ground away from it is what damages and debuffs the boss. A 1×1 location placed there also lets `Bring` tell whether something entered the weak point.
+EMP, Plague, Ensnare, Stasis, Maelstrom, bouncing shots such as Mutalisk glaives, and the location `Bring` condition all find targets through the spatial index's rectangles, not unit positions. Area splash and Psionic Storm re-measure distance from the unit's actual position.
+- There is no box over the visible body. With the box offset by more than `255 − radius` pixels (`159 − radius` downward), shells and storms landing squarely on the body leave shields and hit points untouched.
+- Only EMP, Plague, Ensnare, Stasis, Maelstrom and bouncing shots hit the offset empty-ground weak point. Splash and storms deal no damage when they land on the weak point. A 1×1 location placed there also lets `Bring` tell whether something entered the weak point.
 
 ### ④ Moving the weak point — a flag order re-registers the box
 → Concept card: [Current order](concepts/current-order.md) · [Command card](concepts/button-set.md)

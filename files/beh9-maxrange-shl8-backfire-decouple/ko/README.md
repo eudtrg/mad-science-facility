@@ -49,11 +49,11 @@ bwrite(WEP_ATK_ANGLE + w, 8);                          // 표적을 정면으로
   - `12`(Stasis Field): 표적 좌표에 걸린다. 등 뒤에서 터지는 순간 앞 표적 자리 주변이 얼고, 등 뒤 기폭 자리 유닛은 얼지 않는다. 앞 표적 둘레의 다른 유닛도 같이 언다. 걸렸는지는 [Stasis Timer](reference.md#cunit-119)가 0이 아닌지로 본다.
   - `15`(Yamato Gun): 표적 유닛에 바로 들어간다. D = 0이면 발밑에서 곧장 터지고, 피해는 얼마나 멀든 앞 표적에 들어가는 저격이 된다.
 - 피해량은 [Weapons.dat - Damage Amount](reference.md#eud-656eb0)로 정한다(영상은 후폭풍 `120`, 스테이시스 `0`, 저격 `140`).
-- 다시 보는 일은 기폭 순간 표적이 살아 있을 때만 일어난다. 날아가는 중에 표적이 죽거나 사라지면, 스테이시스 같은 원격 효과의 기준 좌표는 등 뒤 탄 자리로 남는다.
+- 다시 보는 일은 기폭 순간 표적이 살아 있을 때만 일어난다. 날아가는 중에 표적이 죽거나 사라지면, 스테이시스 같은 원격 효과는 표적이 마지막으로 있던 자리에서 일어난다.
 
 ### ③ 출발 조건 — 출발 전 한 프레임과 발사 각도
 → 개념 카드: [flingy](concepts/flingy.md)
-- 탄을 만들 때 iscript 첫 실행이 목적지 계산보다 먼저 돈다. 첫 명령에서 `wait 1` 없이 출발 신호 `sigorder 1`을 내면 목적지가 정해지기 전에 비행 처리가 돌아 제자리에서 터지거나 불발한다. [Weapons.dat - Graphics](reference.md#eud-656ca8)는 `wait 1` 뒤에 출발하는 야마토 탄(`158`), Phase Disruptor 탄(`159`), Fragmentation Grenade 탄(`145`), Subterranean Spines 탄(`203`) 가운데서 고른다.
+- 탄을 만들 때 iscript 첫 명령에서 `wait 1` 없이 출발 신호 `sigorder 1`을 내면 탄이 쏜 자리에 멈춘 채 터지지도 않는다. [Weapons.dat - Graphics](reference.md#eud-656ca8)는 `wait 1` 뒤에 출발하는 야마토 탄(`158`), Phase Disruptor 탄(`159`), Fragmentation Grenade 탄(`145`), Subterranean Spines 탄(`203`) 가운데서 고른다.
 - 탄 속도는 [Flingy.dat - Top Speed](reference.md#eud-6c9ef8)로 정한다. 256이 1픽셀/프레임이고, 영상은 `1536`으로 180픽셀을 약 30프레임에 날린다.
 - 탄의 첫 방향은 발사 순간 사수가 보는 방향이다. 무기 67의 원판 각도는 사수가 돌아서지 않고도 쏘게 두므로, [Weapons.dat - Attack Angle](reference.md#eud-656990)을 `8`로 좁힌다. 표적 방향과의 차이가 8단위 이내가 될 때까지 돌아선 뒤 쏘므로, 탄은 사수가 보는 방향의 정반대, 곧 표적과 거의 일직선인 등 뒤로 날아간다.
 - 맵 가장자리에서 등 뒤 지점이 맵 밖이면, 탄은 경계에 닿는 프레임에 맵 안으로 당겨진 자리에서 바로 터진다.

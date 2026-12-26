@@ -1,7 +1,7 @@
 # Vulture Torpedoes That Explode Twice
 
 ## What the video shows
-- Top left (`[J]`): a Vulture fires at three nearby Marines. After the first blast a smoking crater stays behind and glows white, and 48 frames later a second blast with an EMP shockwave look hits the Marines again. The Jim Raynor Vulture (stock weapon) on the top right only hits its main target.
+- Top left (`[J]`): a Vulture fires at three nearby Marines. After the first blast a crater flashes white and fades until only faint smoke remains, and 48 frames later a second blast with an EMP shockwave look hits the Marines again. The Jim Raynor Vulture (stock weapon) on the top right only hits its main target.
 - Bottom (`[K]`): a torpedo aimed at a distant Zealot bursts in mid-air on the way, hitting the Zerglings in between, then turns into a smoking second-stage torpedo that chases down the fleeing Zealot.
 - `[L]`: the arena resets and replays.
 
@@ -11,7 +11,7 @@
         │  slow homing flight (2.5 pixels/frame)
         │
         ├─ hits within 48 frames ──▶ first damage + leaves a crater (image 544)
-        │                            bullet waits to be removed · crater glows 48 frames ──▶ second damage + EMP look
+        │                            bullet waits to be removed · crater fades 48 frames ──▶ second damage + EMP look
         │
         └─ flies past 48 frames ──▶ first blast in mid-air + becomes a smoking torpedo (image 544), still homing
                                      on hit or when the 90-frame lifetime ends ──▶ second damage + EMP look
@@ -22,9 +22,9 @@
 ### ① Warp Flash on a bullet — a 48-frame self-fuse
 → Concept card: [Images and iscript](concepts/iscript.md)
 
-Drawing function `17` (Warp Flash) brightens one step every 3 frames and forces `Anim 1` (the destroy animation) at exactly frame 48. Set [Images.dat - Drawing Function](reference.md#eud-669e28) to `17` for both the stage-1 torpedo image 541 and the stage-2 image 544.
+Drawing function `17` (Warp Flash) is brightest white the moment it attaches, fades one step every 3 frames, and forces `Anim 1` (the destroy animation) at exactly frame 48. Set [Images.dat - Drawing Function](reference.md#eud-669e28) to `17` for both the stage-1 torpedo image 541 and the stage-2 image 544.
 - Bullet updates run images with the current bullet's address filled in. So a Warp Flash firing on a bullet does not hit a null-pointer crash.
-- **Short-range hit**: image 541 deals the first damage and disappears, leaving image 544 attached. The bullet stays in its waiting-for-removal state (state 5); 544 smokes and glows for 48 frames, then its own Warp Flash deals the second damage, shows the EMP shockwave image (556, 7 frames) and returns the bullet slot cleanly.
+- **Short-range hit**: image 541 deals the first damage and disappears, leaving image 544 attached. The bullet stays in its waiting-for-removal state (state 5); 544 flashes white and fades to smoke over 48 frames, then its own Warp Flash deals the second damage, shows the EMP shockwave image (556, 7 frames) and returns the bullet slot cleanly.
 - Change image 544's [Images.dat - Iscript ID](reference.md#eud-66ec48) to `249`. It loops smoke forever and, on `Anim 1`, produces the EMP-look image and the damage. The stock script `315` is a 28-frame smoke that ends before frame 48, so the second blast would be lost.
 - **The EMP is only a look.** The damage goes through [Weapons.dat - Effect](reference.md#eud-6566f8) `3` (enemy splash); there is no EMP effect removing shields or energy.
 - All three images (541 with 68 frames, 544 with 14, 556 with 7) only call animations within their frame range, so no rock appears.

@@ -44,7 +44,7 @@ wwrite(relayT + 0xC4 + slotIdx * 2, handle);   // write the handle
 wwrite(relayT + 0x64, origUid);                // restore in the same tick
 ```
 
-- Never put the relay itself, or any unit with a transport space above 0 (transports, other relays), into a slot. Paths that retrace passengers, such as ownership transfer, can loop back on themselves and overflow the stack.
+- Never put the relay itself, or any unit with a transport space above 0 (transports, other relays), into a slot. `KillUnitAt`, `RemoveUnitAt`, `SetInvincibility` and `MoveLocation` keep following passengers in an endless loop and overflow the stack.
 
 ### ③ Remote Irradiate — 11 units at once, no distance or vision check
 → Concept card: [Status timers and disable checks](concepts/status-timers.md)
@@ -72,7 +72,7 @@ When a sacrificial dummy with loaded bit `0x40` dies and reaches the unit remova
 - Turn off the dummy's invincibility before killing it. Restore the transport space value after the unit removal step has passed (the demo does it 2 ticks later).
 
 ## Caveats
-- **Block circular links.** Putting the relay itself or a unit with transport space above 0 into the 11 slots can overflow the stack in recursive paths such as ownership transfer. Filter them out before writing a slot.
+- **Block circular links.** Filter out the relay itself and any unit with transport space above 0 before writing a slot. When the relay falls inside a location, `KillUnitAt`, `RemoveUnitAt`, `SetInvincibility` and `MoveLocation` also act on distant units in the 11 slots if their unit type and player match.
 - **Disarm the firing relay S before removing it.** Before removing S, zero its [Irradiate Timer](reference.md#cunit-118) and [Connected Unit](reference.md#cunit-80) and turn off the `0x40` bit. Left on, the transport release path misbehaves. S must be a living unit that is not a building and not burrowed.
 - **Never set the Irradiate weapon's cooldown to 0.** Keep [Weapons.dat - Cooldown](reference.md#eud-656fb8) of the Irradiate weapon (`34`) at 1 or more.
 - **Transport space is shared by the whole map.** [Units.dat - Transport Space Provided](reference.md#eud-660988) applies to the whole type, so set aside one non-transport type your map does not use (such as Civilian `15`) for relays. Always restore the target type's value changed by the 2-byte zero writer.

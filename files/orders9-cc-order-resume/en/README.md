@@ -3,7 +3,7 @@
 ## What the video shows
 `[J]` and `[K]` first show stock behavior, then the result with the technique turned on.
 
-- `[J]`: A Dragoon and a Carrier attacking a Pylon, a patrolling Zealot and a moving Vulture get hit by Lockdown, Stasis and Maelstrom. In stock they stand still after it wears off; with the technique on, they pick up attacking, launching Interceptors, patrolling and moving right away.
+- `[J]`: A Dragoon and a Carrier attacking a Pylon, a patrolling Zealot and a moving Vulture get hit by Lockdown, Stasis and Maelstrom. In stock the Dragoon, Carrier and Vulture stand still after it wears off and the Zealot turns back toward where it started and patrols back and forth; with the technique on, they pick up attacking, launching Interceptors, patrolling and moving right away.
 - `[K]`: A Battlecruiser about to fire Yamato Gun, a High Templar about to cast Psionic Storm and a Ghost about to fire Lockdown are disabled right before casting. In stock they lose the energy and freeze; with the technique on, the Battlecruiser and High Templar cast again once free, and the Ghost gets out without freezing.
 - `[L]`: An SCV heading to minerals and a Queen heading to infest a Command Center do not mine or infest from afar once released; they actually walk up first.
 
@@ -44,8 +44,8 @@ function enableOrders9Whitelist() {
 → Concept card: [Current order](concepts/current-order.md)
 
 Every frame, walk from [First Unit Pointer](reference.md#eud-628430) along [Next Unit](reference.md#cunit-04) and fix only units with [Lockdown Timer](reference.md#cunit-117), [Stasis Timer](reference.md#cunit-119) or [Maelstrom Timer](reference.md#cunit-124) running.
-- Movement orders (move [Ignore (Normal)](reference.md#dat-orders-6), [Attack Move](reference.md#dat-orders-14), [Move (Carrier&Reaver)](reference.md#dat-orders-51), [Build (SCV)](reference.md#dat-orders-30), [Recharge Shields (Unit)](reference.md#dat-orders-66)) and [Patrol (Normal)](reference.md#dat-orders-152) left in state 1 with movement cut off just stand there after release.
-- Setting [Main Order State](reference.md#cunit-4e) to `0` while disabled makes them call pathfinding again right after release.
+- Movement orders (move [Ignore (Normal)](reference.md#dat-orders-6), [Attack Move](reference.md#dat-orders-14), [Move (Carrier&Reaver)](reference.md#dat-orders-51), [Build (SCV)](reference.md#dat-orders-30), [Recharge Shields (Unit)](reference.md#dat-orders-66)) left in state 1 with movement cut off just stand there after release. After release, [Patrol (Normal)](reference.md#dat-orders-152) turns back toward its starting point from where it was disabled.
+- Setting [Main Order State](reference.md#cunit-4e) to `0` while disabled makes them call pathfinding again right after release, so patrolling units continue to their original destination.
 - For patrol, only check that [Order Queue Count](reference.md#cunit-84) is below `8` (including 0). Both trigger and player patrols keep their A–B loop.
 
 ### ③ Unfreeze mid-cast — refund energy or end safely

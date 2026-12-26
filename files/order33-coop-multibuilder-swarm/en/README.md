@@ -44,7 +44,7 @@ function assignCoopBuilder(u, bldg, state) {
 ### ② State 1 — non-workers build remotely in place
 State 1 in the branch table is an unused slot. It calls neither movement nor the work animation and goes straight to the build progress code.
 - A Battlecruiser hovering on the far side of the map advances construction without moving a single pixel.
-- On completion it only calls animation 12, which ends the work, and returns to idle. Non-workers such as Battlecruisers and Marines have that animation declared.
+- On completion it only calls animation 12, which ends the work, and returns to idle. Most non-workers such as Battlecruisers and Marines have that animation declared, but Siege Mode Tanks (`25`, `30`) and Eggs, Cocoons and Lurker Eggs (`36`, `59`, `97`) do not.
 
 ### ③ Early release — keep completion from running twice
 Terran main buildings ([Building Is Constructed (Terran)](reference.md#dat-orders-44), not add-ons) run to completion on their own once builders are attached. Even with several builders in the same frame, the first to finish sets the completed bit and the rest exit at the order's entry, so it never completes twice.
@@ -64,7 +64,7 @@ if (isCompleted(bldg) == 1 || wread(bldg + 0xAC) <= th) {
 
 ## Caveats
 - **Always release early on add-ons, Protoss and Zerg buildings.** For add-ons, the parent's [Build Add-On](reference.md#dat-orders-37) calls completion again without re-checking, so the completed count goes up by 2. Protoss buildings lose the warp flash and shield finish; Zerg buildings lose the morph and creep spread.
-- **Use states 7 and 4 only for SCVs (`7`), Drones (`41`) and Probes (`64`).** Only these three declare stock animation 15. Putting a Battlecruiser or Marine in state 7 or 4 reads an undeclared animation and freezes the sprite. Non-workers must use state 1 only.
+- **Use states 7 and 4 only for SCVs (`7`), Drones (`41`) and Probes (`64`).** Only these three declare stock animation 15. Putting a Battlecruiser or Marine in state 7 or 4 reads an undeclared animation and freezes the sprite. Non-workers must use state 1 only; do not assign units without animation 12 (doing so spawns a rock or corrupts the graphic at completion).
 - **Do not let non-workers build their own gas buildings.** That means Refinery (`110`), Extractor (`149`) and Assimilator (`157`). The completion step has no worker check, so a unit that finishes its own player's gas building switches to [Move to Harvest](reference.md#dat-orders-79). A worker simply starts harvesting as in stock, but units like Carriers and Reavers get their internal fields corrupted.
 - **If the building is destroyed mid-construction, the engine clears the order target.** On the next frame every helper stops and returns to [Guard (Normal)](reference.md#dat-orders-2), so no manual cleanup is needed.
 - **No global data is written.** Only three fields on each builder change, so stock construction and other players are unaffected.

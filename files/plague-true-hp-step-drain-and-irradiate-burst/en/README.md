@@ -56,7 +56,7 @@ function setIrradiateBurst(dmg, cd) {
 - Plague works the same way: write the remaining tick count to [Plague Timer](reference.md#cunit-11a), and write `7` to [Cycle Counter](reference.md#cunit-122) to start right away.
 
 ## Caveats
-- **Irradiate's cooldown must be at least 1.** Each tick divides by this value, so `0` divides by zero the moment it goes off and crashes the game. Check this entry before writing the timer directly, too.
+- **Irradiate's cooldown must be at least 1.** Each tick divides by this value, so `0` divides by zero and crashes the game if any unit is irradiated. Check this entry before writing the timer directly, too.
 - **The weapon tables are shared by the whole map.** While [Weapons.dat - Damage Amount](reference.md#eud-656eb0) and [Weapons.dat - Cooldown](reference.md#eud-656fb8) are changed, every player's Plague and Irradiate use the same step and burst settings. Restore the original values when done.
 - **Plague does not leave exactly 1 HP.** The final health is some value between `1/256` and the step. Invincible units are not affected.
 - **To remove the sound too, write the timer directly.** A stock Irradiate plays its cast sound once on hit; only the tick damage is free of alerts and fog reveal.

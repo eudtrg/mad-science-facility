@@ -16,7 +16,7 @@ Three areas each hold one Nydus Canal pair, and `[J]`, `[K]` and `[L]` switch be
  ① Owner-blind link      ── finds the partner serial and writes each canal as the other's exit
         │
         ▼ during the game
- ② Entrance-only entry   ── if the unit and the entrance share an owner, it exits through anyone's canal
+ ② Entrance-only entry   ── a Zerg ground unit sharing the entrance's owner exits through anyone's canal
  ③ Shared life and owner ── entrance dies, the invincible exit dies; entrance changes hands, the far exit follows
 ```
 
@@ -31,13 +31,13 @@ The map file's UNIT section describes each preplaced unit in 36 bytes. Write the
 - A canal is a `2x2` building: center it at `tileX × 32 + 32`, `tileY × 32 + 32`, on walkable ground more than 64 pixels in from the map edge.
 
 ### ② Entrance-only entry — exits through someone else's canal
-The stock [Enter (Nydus Canal)](reference.md#dat-orders-47) order only checks that the entering unit and the entrance canal have the same [Player ID](reference.md#cunit-4c). It checks neither the exit's owner nor vision at the exit.
+The stock [Enter (Nydus Canal)](reference.md#dat-orders-47) order checks that the entering unit and the entrance canal have the same [Player ID](reference.md#cunit-4c), that both canals are completed and linked, and that the unit is a Zerg ground unit. It checks neither the exit's owner nor vision at the exit.
 - With a P1/P3 pair, each side enters its own canal and comes out in the other side's base: a Trojan wormhole straight into the enemy.
 - With a P1/P12 pair, only P1 can enter. The canal it comes out of is neutral, so it cannot go back in: a one-way escape.
-- Players just right-click their own entrance with ground units as usual.
+- Players just right-click their own entrance with Zerg ground units as usual. Terran and Protoss units that right-click their own canal only walk up and stop beside it without entering.
 
 ```eps
-// Entry is allowed when the unit and the entrance share an owner, whoever owns the exit
+// Entry is allowed when the entrance owner matches and the two canals are linked, whoever owns the exit (Zerg ground units only)
 function canUnitEnterNydus(unit, entrance) {
     if (isAliveUnit(unit) == 0) return 0;
     if (isAliveNydus(entrance) == 0) return 0;
@@ -58,6 +58,6 @@ function canUnitEnterNydus(unit, entrance) {
 ## Caveats
 - **Pick a partner owner whose slot actually spawns.** UNIT units belonging to an empty human slot (such as P2) are not created at game start, so the link breaks. Use a computer slot that always spawns even in single player (P3 in the demo) or neutral (P12).
 - **Align the placement.** If the center is off the 32-pixel grid, within 64 pixels of the map edge or on unwalkable ground, units cannot come out of the exit.
-- **Canals off creep lose HP.** A Nydus Canal can sit on bare ground, but unless invincible its HP slowly drains. For long-lived canals, refill with `ModifyUnitHitPoints` or turn on invincibility.
+- **Canals can be placed off creep.** A Nydus Canal does not lose HP even when placed on bare ground.
 - **Invincibility does not stop the partner's death.** An invincible exit still dies when its entrance dies. If the exit must survive, make the entrance invincible too.
 - **Ownership triggers spread to the partner.** A `GiveUnits` that hits one canal changes the owner of its partner outside the location too. Keep other ownership triggers in the map from touching the canals.

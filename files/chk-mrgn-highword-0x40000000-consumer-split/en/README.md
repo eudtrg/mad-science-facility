@@ -48,6 +48,6 @@ Adding `0x400003E8` and `0x400004B0` as 32-bit values gives `0x80000898`, which 
 ## Caveats
 - **Keep MRGN at exactly 5100 bytes and leave reserved slots alone.** Do not touch `Location 1–4` (indexes `0–3`) or `Anywhere` (index `63`); bake only into empty slots. If your map build process scrambles `MRGN` to hide it, turn that off so the baked bytes stay as is in the final map.
 - **Keep the sums even.** An odd high-word sum shifts the low 16-bit center by 32768, and an odd low-coordinate sum can cause truncation error. Keep elevation flags at `0`.
-- **Never use MoveLocation on the split slot.** Moving it even once clears the high word and the split is gone.
+- **Never use MoveLocation on the split slot.** Moving it once clears the high word and removes the split, but because its center has already overflowed negative, the engine clamps the result to `0` at the top-left corner `(0, 0)`. A second `MoveLocation` is needed to reach the anchor unit, whereas only the `0x20` unlock slot moves there in one call.
 - **Leave the map's top-left 6×6 tiles as empty buildable flat ground.** Buildings need room to be moved or built at the `(0, 0)` corner. If a building already stands on the `(0, 0)` tile, the next building `CreateUnit` fails placement, so clear the neighboring tiles too.
 - **Non-building creation fails silently.** Non-building units created at the split slot, or at the unlock slot before unlocking, come out as 0 units with no error. Triggers that rely on the creation result must account for this.

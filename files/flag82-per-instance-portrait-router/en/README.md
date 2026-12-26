@@ -4,7 +4,7 @@
 The left side is P1's window and the right side is P2's. Six identical Marines and one stock Firebat are clicked in turn.
 
 - The Firebat shows the stock Firebat portrait in both windows.
-- Selecting the Marines one by one shows Dark Archon, Corsair, Kakaru, Ragnasaur, Ursadon and Flag 9 in P1's window, and Corsair, Uraj, Khalis, Dark Archon, Flag 5 and Flag 9 for the same Marines in P2's window. The portrait changes the instant you click, and talking portraits animate normally.
+- Selecting the Marines one by one shows Dark Archon, Corsair, Scantid, Kakaru, Ursadon and Flag 9 in P1's window, and Corsair, Uraj, Khalis, Dark Archon, Flag 5 and Flag 9 for the same Marines in P2's window. The portrait changes the instant you click, and talking portraits animate normally.
 
 ## Concepts
 ```
@@ -14,7 +14,7 @@ The left side is P1's window and the right side is P2's. Six identical Marines a
  that unit's sprite Player ID (color slot 0–11)
         ├─ 0–7  ─▶ Player Color IDs[slot] = value     ← read only for display (may differ per window)
         │            ├ value 0     → 82 + slot  = 82–89    Flags 1–8
-        │            └ value 1–11  → 98 + value = 99–105   Dark Archon · Corsair · Kakaru · Ragnasaur
+        │            └ value 1–11  → 98 + value = 99–105   Dark Archon · Corsair · Scantid · Kakaru
         │                                                   · Ursadon · Uraj · Khalis
         │                                         106–109  Flags 9–12
         └─ 8–11 ─▶ 98 + slot = 106–109                     Flags 9–12
@@ -23,7 +23,7 @@ The left side is P1's window and the right side is P2's. Six identical Marines a
 ### ① Flag portrait 82 — picks the portrait by looking at the unit
 Set the target unit type's [Units.dat - Portrait](reference.md#eud-662f88) to `82`. When the portrait number is `82` and the selected unit is alive, the engine's portrait lookup reads that unit's sprite [Player ID](reference.md#csprite-0a) (0 to 11) instead of the owner [Player ID](reference.md#cunit-4c).
 - For slots 0 to 7 it looks up that entry of [Player Color IDs](reference.md#game-10352). A value of `0` returns `82 + slot` (Flags 1 to 8); any other value returns `98 + value` with no lower bound check.
-- So values 1 to 7 open portraits 99 to 105, the 7 Brood War portraits (Dark Archon, Corsair, Kakaru, Ragnasaur, Ursadon, Uraj, Khalis). Values 8 to 11 give 106 to 109 (Flags 9 to 12).
+- So values 1 to 7 open portraits 99 to 105, the 7 Brood War portraits (Dark Archon, Corsair, Scantid, Kakaru, Ursadon, Uraj, Khalis). Values 8 to 11 give 106 to 109 (Flags 9 to 12).
 - Slots 8 to 11 skip the table and go straight to 106 to 109 (Flags 9 to 12).
 
 ```eps

@@ -2,7 +2,7 @@
 
 ## What the video shows
 - A 0-energy Defiler floating in Probe form casts Consume on an enemy Carrier across a river, and the beam connects at once. Spores also spread to the escorting Corsair next to it.
-- Sending the Carrier group far away with `[J]` does not break the beam; it follows them, spores on both the Carrier and the Corsair stack to 9/9, and each hit rises to 9 damage.
+- Sending the Carrier group far away with `[J]` does not break the beam; it follows them, spores on both the Carrier and the Corsair stack to 9/9, and each hit on shields rises to 9 damage.
 - `[K]` stops it and the beam cuts out at once; `[L]` resets the arena. A stock Probe mining minerals nearby is shown for comparison.
 
 ## Concepts
@@ -45,8 +45,8 @@ Once in range, Consume plays the animation stored in entry 145 of [Orders.dat - 
 ### ④ Corrosive acid beam — a 0-damage weapon grows 18-fold
 The particle beam appears right on the target ([Weapons.dat - Behavior](reference.md#eud-656670) `2`) and its stock [Weapons.dat - Damage Amount](reference.md#eud-656eb0) is `0`. Change only [Weapons.dat - Effect](reference.md#eud-6566f8) to `18` (Corrosive Acid).
 - Damage calculation adds the target's [Acid Spore Count](reference.md#cunit-126) × 1 directly. With 0 spores the minimum 0.5 applies.
-- The spore step then adds one spore to every enemy air unit within ±64 pixels horizontally and vertically of the hit target, up to 9.
-- So each hit grows from 0.5 to 9 (18-fold), and nearby escorts stack up too.
+- The spore step then adds one spore to every enemy and allied air unit (all but the firing player's own) within ±64 pixels horizontally and vertically of the hit target, up to 9.
+- So against shields each hit grows from 0.5 to 9 (18-fold), and nearby escorts stack up too. Once shields are gone, armor is subtracted from HP damage, so a 4-armor Carrier takes 5 HP damage at 9 spores.
 
 ### All six fields at once
 None of the six can be skipped. Without the flingy there is no animation 15 and the unit freezes; without weapon targeting enemy casts are rejected; without the target flags mechanical air units are rejected; without the range the cast is cancelled; without the cast animation the unit freezes; without the Effect only the beam shows, with 0 damage and 0 spores.
@@ -66,5 +66,5 @@ function initPrismaticBeam(lockRange) {
 - **Disable Burrow, Dark Swarm and Plague for the Defiler's owner.** The Probe's iscript has an empty Cast Spell (animation 7) and no burrow animations (24–26). Block techs 11, 14 and 15 for that player in the map's tech settings so only Consume remains on the command card.
 - **Do not use Defilers that existed before the flingy change.** Stock Defilers pre-placed on the map have an empty animation 15 and freeze. Always create Defilers after changing the flingy.
 - **The changed tables are shared by the whole map and every player.** Every Defiler's look and Consume change, and the stock Consume that absorbs friendly Zerg can no longer be used.
-- **The stock Probe's mining beam becomes corrosive acid too.** Minerals are invincible ground targets, so no damage or spores build up on them, but spores do spread when enemy air units are within ±64 pixels horizontally and vertically of the mineral being mined.
+- **The stock Probe's mining beam becomes corrosive acid too.** Minerals are invincible ground targets, so no damage or spores build up on them, but spores do spread when another player's air units, enemy or allied, are within ±64 pixels horizontally and vertically of the mineral being mined.
 - The Probe body, the particle beam and the spore overlay all use their stock pairs, so no rock appears from calling a missing animation.

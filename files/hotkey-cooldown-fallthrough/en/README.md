@@ -66,6 +66,6 @@ function pollFallthroughCast(u) {
 ## Caveats
 - **The tables used are shared by all players.** [Tech Use Req Data](reference.md#eud-514a48), [Techdata.dat - Dat Requirement Offset](reference.md#eud-6562f8), the button array and the [s_button Offset](reference.md#eud-5187e8) row are global. The button array used in the demo is the stock Ghost's 9-button array, so in maps that also use Ghosts pick another unused array or restore the original values afterwards.
 - **The three borrowed techs lose their original use.** The requirements of Disruption Web, Mind Control and Dark Archon Meld change, and that player's BW tech available/researched bytes are tied to the skill cooldowns.
-- **This only works in letter-based hotkey modes.** Falling through on a shared description string works with standard and custom (string-based) hotkeys. Grid hotkey mode uses a fixed key per slot position, so it behaves differently.
+- **It works the same under every hotkey setting.** Command card hotkeys always come from each button's description string. Rebinding the key with custom hotkeys changes all three slots sharing that description string together.
 - **The hero must be selected alone.** The cancel-train handler only processes a single selected finished unit. In maps where several units are selected together, keep the hero selected alone or combine this with a different synced input path.
 - **Leave no `0xFFFF` in the 44 requirement offsets.** Otherwise lazy initialization overwrites the offsets the moment the mouse hovers over a button.

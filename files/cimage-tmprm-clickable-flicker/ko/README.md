@@ -7,7 +7,7 @@
 
 ## 개념
 ```
- ① 생성 순간 바꾸기 ── 유닛 하나를 만드는 동안만 Iscript ID를 애드온 점멸 스크립트로, Use Full Iscript를 0으로
+ ① 생성 순간 바꾸기 ── 유닛 하나를 만드는 동안만 Iscript ID를 작업 불빛 점멸 스크립트로, Use Full Iscript를 0으로
         │
         ▼ 만든 뒤 바로 원래 값으로
  ② 점멸 루프       ── 스크립트가 이미지 숨김 비트를 정해진 간격으로 켜고 끈다
@@ -30,7 +30,7 @@
 function spawnBlinking(uid, loc, imgId, scriptId) {
     const oldScript = dwread(0x66EC48 + imgId * 4); // Iscript ID
     const oldFull = bread(0x66D4D8 + imgId);        // Use Full Iscript
-    dwwrite(0x66EC48 + imgId * 4, scriptId);        // 애드온 점멸 스크립트(103, 109 …)
+    dwwrite(0x66EC48 + imgId * 4, scriptId);        // 작업 불빛 점멸 스크립트(103, 109 …)
     bwrite(0x66D4D8 + imgId, 0);                    // Init·Death만 받는다
     CreateUnit(1, uid, loc, P1);
     dwwrite(0x66EC48 + imgId * 4, oldScript);       // 같은 트리거에서 되돌린다
@@ -38,8 +38,8 @@ function spawnBlinking(uid, loc, imgId, scriptId) {
 }
 ```
 
-### ② 점멸 루프 — 원판 테란 애드온 스크립트를 빌린다
-테란 애드온 스크립트는 `tmprmgraphicstart`(이미지 숨김 비트 `0x40` 켬)와 `tmprmgraphicend`(`0x40` 끔, 다시 그리기 `0x01` 켬)를 고정 `wait`로 되풀이한다.
+### ② 점멸 루프 — 원판 테란 건물 불빛 스크립트를 빌린다
+테란 건물이 일하는 동안 얹는 불빛 덧그림 스크립트(커맨드 센터 `103`, 컨트롤 타워 `109`, 코버트 옵스 `115`, 사이언스 퍼실리티 `127`, 핵 격납고 `130`)는 `tmprmgraphicstart`(이미지 숨김 비트 `0x40` 켬)와 `tmprmgraphicend`(`0x40` 끔, 다시 그리기 `0x01` 켬)를 고정 `wait`로 되풀이한다.
 - `109`·`115`·`127`·`130`은 10틱마다 5틱씩 숨는다. `103`은 43틱 동안 31틱을 보인 뒤 1틱 숨김을 12번 끼운다.
 - `waitrand`가 없어서 같은 프레임에 만든 유닛끼리는 늘 같은 박자로 깜빡인다. `109`는 만든 프레임부터 지난 틱 수만으로 지금 숨은 틱인지 계산할 수 있다.
 
@@ -48,7 +48,7 @@ HD와 SD 그리기는 둘 다 이미지 [flags](reference.md#cimage-0c)의 `0x40
 
 ### ④ Init·Death만 받기 — 이동과 처치가 깨끗한 이유
 이미지 플래그 `0x10`이 꺼진 이미지는 Init과 Death 애니메이션만 받는다.
-- 애드온 스크립트의 걷기·착지·이륙·작업 끝·비활성 애니메이션은 `wait 1` 뒤 `end`이거나 비어 있다. 이것을 받으면 유닛은 살아 있는데 이미지가 끝나 버리므로 반드시 막아야 한다.
+- 이 불빛 스크립트의 걷기·착지·이륙·작업 끝·비활성 애니메이션은 `wait 1` 뒤 `end`이거나 비어 있다. 이것을 받으면 유닛은 살아 있는데 이미지가 끝나 버리므로 반드시 막아야 한다.
 - Death는 `wait 1` 뒤 `end`라서 처치하면 유닛 칸까지 깨끗하게 돌아온다.
 - 셔틀·옵저버처럼 엔진이 직접 움직이는 유닛은 애니메이션 없이도 날아다니므로 깜빡이면서 이동한다.
 - 회전 그래픽 이미지([Images.dat - Graphics Turns](reference.md#eud-66e860)이 `1`)는 점멸 스크립트의 `playfram 0`에 방향 0~16이 더해진다. GRP가 17프레임 이상이어야 하고, 셔틀(17프레임)은 된다.

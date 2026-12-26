@@ -29,10 +29,10 @@ Non-building hero's channel button ──▶ number enters a slot ──▶ trig
 ### Input channel for a non-building hero
 Put a build button in the hero's button set, and point the channel unit's (0–105) [Units.dat - Dat Requirement Offset](../reference.md#eud-660a70) at an always-true entry. The click arrives as a game command for every player alike and stays in a slot as a number.
 - Each frame, a trigger reads Build Queue 1, runs the skill for that number, and resets that slot to `228` and Build Queue Slot to `0`.
-- Turn on the Zerg bit `0x01` in the hero type's [Units.dat - Group Flags](../reference.md#eud-6637a0), and a non-building unit never starts production. No hidden unit appears, the current order is not interrupted, and the five slots become an input buffer filled in click order. When all five are full, the button hides by itself.
+- Turn on the Zerg bit `0x01` in the hero type's [Units.dat - Group Flags](../reference.md#eud-6637a0). A non-building unit never starts production, so no hidden unit appears, the current order is not interrupted, and the five slots become an input buffer filled in click order. When all five are full, the button hides by itself. Without the Zerg bit, clearing a slot to `228` breaks the body sprite on units like the Zealot.
 
 ## Caveats
 - **Set the channel unit's minerals, gas and supply to `0`.** The cost is spent on the click, and slots cleared by a trigger are not refunded. If costs remain and slots pile up, the player can cancel to get the cost back, and the input is lost.
-- **Clearing only the number leaves a started production behind.** The hidden unit in [Unit beingBuilt](../reference.md#cunit-ec) keeps holding a unit slot, and the buttons stay blocked. Remove that unit too, with [Main Order ID](../reference.md#cunit-4d) `0` or `KillUnit`.
+- **Clearing only the number lets a started production finish.** When its remaining time runs out, the hidden unit in [Unit beingBuilt](../reference.md#cunit-ec) finishes and spawns. Remove that unit too, with [Main Order ID](../reference.md#cunit-4d) `0` or `KillUnit`.
 - **Writing 228 or above into a morph slot crashes the game shortly after.** Use only 0–227.
 - **Build Queue Slot shares one 4-byte word with [Uniqueness Identifier](../reference.md#cunit-a5) and [Secondary Order ID](../reference.md#cunit-a6).** Mask the other fields when writing 4 bytes.

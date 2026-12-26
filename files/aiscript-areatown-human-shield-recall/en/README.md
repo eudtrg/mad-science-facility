@@ -70,13 +70,13 @@ function setBatteryRecallEnabled(u, on) {
 ### ③ Calling the wounded — whole squads every 45 ticks
 When a battery in order 156 has Pylon power and [Energy](reference.md#cunit-a2) of 50 or more (raw 12800 or more), it walks its owner's unit list from the front every 45 ticks.
 - It looks for the first Protoss unit with no combat target and shields at 40 or below but under maximum. The shield test shifts the raw [Shield Points](reference.md#cunit-60) value right by 8 bits and checks for 40 or less, which means a raw value of 10495 or less.
-- When found, the battery gives itself [Recharge Shields (Global)](reference.md#dat-orders-67). On the next tick that order gives [Follow](reference.md#dat-orders-49) to every wounded Protoss within ±128 pixels on each axis around that unit — a 256×256 square — and they switch to [Recharge Shields (Unit)](reference.md#dat-orders-66) on reaching the battery.
+- When found, the battery gives itself [Recharge Shields (Global)](reference.md#dat-orders-67). On the next tick that order gives [Follow](reference.md#dat-orders-49) to every wounded Protoss within ±128 pixels on each axis around that unit — a 256×256 square. When Follow starts, units that meet the recharge check switch straight to [Recharge Shields (Unit)](reference.md#dat-orders-66) and move up to the battery to recharge; if the battery has 0 energy or their shields are full at that moment, they stay on Follow and return to their default order within 96 pixels of the battery.
 
 ### ④ Cleanup — rides the engine's own cleanup path
 Because it follows the real town and building AI structures, when the battery leaves through `KillUnit`, `RemoveUnit` or `GiveUnits`, the engine's cleanup returns the building AI and the empty town slot too. No separate detach step is needed.
 
 ## Caveats
-- **Put only the battery in the location.** If a Probe, Nexus or other building overlaps, it joins the town as well, and the worker sweep that runs every 296 ticks drags Probes off to mine. Wrap only the battery's footprint (within 96×64) and place Pylons inside power range but outside the location.
+- **Put only the battery in the location.** If a Probe, Nexus or other building overlaps, it joins the town as well, and the town AI drags Probes off to mine every 60 game seconds. Wrap only the battery's footprint (within 96×64) and place Pylons inside power range but outside the location.
 - **One stranded wounded unit can tie up the battery.** The battery checks from the front of the unit list (most recently created first) and passes human units without checking whether a recharge was already tried. If a wounded Protoss trapped behind water or cliffs is at the front, it calls only that one unit every 45 ticks. Clear it by switching off (`23`), restoring that unit's shields (full or above 40), or using air units.
 - **The buffer is shared by all players.** Always restore the 4-byte `PB3F` start position within the same tick. Use only player numbers below 8 (P1–P8), and call it only in synced code outside local branches.
 - **Never read or write a unit's [AI Data](reference.md#cunit-134) field.** It causes an access error.

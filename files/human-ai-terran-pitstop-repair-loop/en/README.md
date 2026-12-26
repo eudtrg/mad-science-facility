@@ -82,5 +82,5 @@ From here it runs on the engine loop alone, with no triggers ordering movement o
 - **Keep pit stops more than 4 tiles from water, cliffs and space void.** [Follow](reference.md#dat-orders-49) parks air units within 96 pixels of the SCV's edge. If the SCV is within 2 tiles of water or a cliff, Battlecruisers and Dropships park over the water, the walkable regions no longer match, and repair never happens. Keep no buildings at all in a pit stop, map revealers included.
 - **Do not let minerals and gas run dry.** At 0, repair stops every 15 frames, and it resumes on its own once resources come back.
 - **Do not use it for a player who has real Dark Templar.** `26 24` gives military AI to all of that player's regular Dark Templar (`61`) and hero Dark Templar (`74`). If even one exists, the disguise attach is refused, and P9 to P12 (player number 8 and up) are refused at every tail call entry.
-- **A reserve SCV takes up to 15 frames to take over.** Right after the main SCV dies, the repair slot sits empty for that long.
+- **A reserve SCV takes up to 18 frames to take over.** It checks the repair slot once every 18 frames, so right after the main SCV dies, the repair slot sits empty for that long.
 - **No global unit tables change.** The disguise changes one unit's fields for one frame, and the human slot stays human. It stayed in sync in two-window multiplayer.

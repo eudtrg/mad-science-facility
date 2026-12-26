@@ -430,23 +430,23 @@ function drawHud() {
         } else if (t < 228) {
             eprintf("\x03[1/2] \x07Sudden Death Defeat  \x03Left Neutral: {}/7  \x07Right Alive: {}/7", leftNeutralLive, rightLive);
         } else if (t < 264) {
-            eprintf("\x03[2/2] \x07Rules Locked  \x04Allies: OFF  Cheats: OFF  Save: LOCKED");
+            eprintf("\x03[2/2] \x07Rules Locked  \x04Allies: OFF  Cheats: OFF");
         } else if (t < 296) {
-            eprintf("\x03[2/2] \x07CTF Rules Open  \x04Allies: ON  Cheats: ON  Save: OPEN");
+            eprintf("\x03[2/2] \x07CTF Rules Open  \x04Allies: ON  Cheats: ON");
         } else if (t <= PUBLIC_END) {
             eprintf("\x03[2/2] \x03Rules Restored  \x04Left Neutral: {}/7  Right Alive: {}/7", leftNeutralLive, rightLive);
         } else {
-            eprintf("\x03[Sandbox] \x04Victory: {}  Allies: {}  SaveLock: {}", bread(0x59686D), bread(0x596874), bread(0x596877));
+            eprintf("\x03[Sandbox] \x04Victory: {}  Allies: {}  AllyLock: {}", bread(0x59686D), bread(0x596874), bread(0x596877));
             if (keyFlashSlot == 0) {
-                printAt(10, "\x07[Q] Victory\x04   [W] SaveLock   [E] Allies   [R] Restore");
+                printAt(10, "\x07[Q] Victory\x04   [W] AllyLock   [E] Allies   [R] Restore");
             } else if (keyFlashSlot == 1) {
-                printAt(10, "\x04[Q] Victory   \x07[W] SaveLock\x04   [E] Allies   [R] Restore");
+                printAt(10, "\x04[Q] Victory   \x07[W] AllyLock\x04   [E] Allies   [R] Restore");
             } else if (keyFlashSlot == 2) {
-                printAt(10, "\x04[Q] Victory   [W] SaveLock   \x07[E] Allies\x04   [R] Restore");
+                printAt(10, "\x04[Q] Victory   [W] AllyLock   \x07[E] Allies\x04   [R] Restore");
             } else if (keyFlashSlot == 3) {
-                printAt(10, "\x04[Q] Victory   [W] SaveLock   [E] Allies   \x07[R] Restore");
+                printAt(10, "\x04[Q] Victory   [W] AllyLock   [E] Allies   \x07[R] Restore");
             } else {
-                printAt(10, "\x04[Q] Victory   [W] SaveLock   [E] Allies   [R] Restore");
+                printAt(10, "\x04[Q] Victory   [W] AllyLock   [E] Allies   [R] Restore");
             }
         }
         setcurpl(cp);

@@ -46,7 +46,7 @@ function loadScarabsIntoCarrier(carrier, count, owner, loc) {
 ```
 
 ### ③ Launch order swap — launched children attack as Scarabs
-The Carrier's combat order [Attack Unit (Carrier)](reference.md#dat-orders-56) takes one child out of the hangar every 7 frames, with no cap on how many are out, and gives it the Interceptor type's [Units.dat - Attack Unit Order](reference.md#eud-663320).
+The Carrier's combat order [Attack Unit (Carrier)](reference.md#dat-orders-56) takes one child out of the hangar every 9 frames, with no cap on how many are out, and gives it the Interceptor type's [Units.dat - Attack Unit Order](reference.md#eud-663320).
 - Change the Interceptor (`73`) entry from [Move&Attack (Interceptor)](reference.md#dat-orders-64) to [Move&Attack (Scarab)](reference.md#dat-orders-65). Launched Scarabs then make a Scarab attack.
 
 ### ④ Cleanup — clean even when mixed
@@ -57,5 +57,5 @@ Scarabs do not return like Interceptors; they explode and are gone. The Carrier'
 
 ## Caveats
 - **[Unit Reqs data](reference.md#eud-514178) and [Units.dat - Attack Unit Order](reference.md#eud-663320) apply to the whole map.** While the Interceptor entry holds the Scarab attack, a normal Interceptor Carrier in combat calls an animation Interceptors lack and leaves a permanent rock on the map. Recall all Interceptors of normal Carriers, keep them 500 pixels away, and set the Interceptor entry back to [Move&Attack (Interceptor)](reference.md#dat-orders-64) before they fight again.
-- **Fight over open ground.** Scarabs use ground pathing and blow up early where the way is blocked.
+- **Scarabs must reach the target within 90 frames of launch to explode.** Carrier-launched Scarabs move through the air and fly straight to the target without being blocked by units or terrain. If one does not reach the target within 90 frames, it vanishes without dealing damage.
 - **Each hangar child takes a unit slot.** It counts toward the map's 1700 units.

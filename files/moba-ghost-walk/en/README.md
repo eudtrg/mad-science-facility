@@ -15,7 +15,7 @@ In an arena ringed by Supply Depots, eight Dragoons stand in two rows as a wall 
  ② Three collision paths ── pathfinding, the movement collision check and push collection look at the mover's bit first
         │                    a normal unit in the way is passed through, a grounded building collides
         ▼
- ③ Persist and clear   ── non-workers never run the orders that clear this bit, so it stays; clearing it restores collision at once
+ ③ Persist and clear   ── non-workers run the orders that clear this bit only when Templar merge, so it stays; clearing it restores collision at once
 ```
 
 ### ① Turn the bit on — borrow the "gathering" mark
@@ -59,8 +59,8 @@ So the hero neither paths around nor pushes units; it walks straight through the
 ### ③ Persist and clear — set once it stays, cleared it returns
 → Concept card: [Current order](concepts/current-order.md)
 
-The only places the engine writes `0` to bit 23 are the collision reset orders workers call when finishing gathering or construction: [Reset Collision (2 Units)](reference.md#dat-orders-150) and [Reset Collision (Harvester&Mine)](reference.md#dat-orders-151).
-- Non-worker combat units never run these orders. So once set, the bit survives moves and commands such as [Hold Position (Normal)](reference.md#dat-orders-107). There is no need to set it again every frame.
+The only places the engine writes `0` to bit 23 are the collision reset orders [Reset Collision (2 Units)](reference.md#dat-orders-150) and [Reset Collision (Harvester&Mine)](reference.md#dat-orders-151), called when workers finish gathering or construction and when High or Dark Templar merge.
+- Non-worker combat units run these orders only when Templar merge. So once set, the bit survives moves and commands such as [Hold Position (Normal)](reference.md#dat-orders-107). There is no need to set it again every frame.
 - Clearing it with one mask line when the buff ends brings normal unit collision back immediately. It fits on/off abilities such as a phasing buff, a charge skill or a move that ignores body-blocks.
 
 ## Caveats

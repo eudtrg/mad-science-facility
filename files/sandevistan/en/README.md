@@ -23,7 +23,7 @@ A single Zealot at the top runs normally for comparison. Below it, a Zealot, an 
 → Concept card: [Unit collision boxes and building footprints](concepts/collision-box.md)
 - Set [Units.dat - Building Dimensions](reference.md#eud-662860) of the eight trap/door types `203`-`210` to `0`.
 - These slots normally have [Units.dat - Computer Init Action](reference.md#eud-662ea0), [Units.dat - Human Init Action](reference.md#eud-662268) and [Units.dat - Idle Order](reference.md#eud-664898) set to [Idle (Trap)](reference.md#dat-orders-167) (`203`, `209`, `210`) or [Nothing 2 (Normal)](reference.md#dat-orders-23) (`204`-`208`). Set all three to `2` ([Guard (Normal)](reference.md#dat-orders-2)) and [Units.dat - Ground Weapon](reference.md#eud-6636b8) to `130` (no weapon).
-- Without this, the unit falls back to idle on the swap frame, sinks to elevation 0, and either leaves an [Attack (Trap)](reference.md#dat-orders-171) rock (left by calling a missing animation) or stops moving.
+- Without this, the unit falls back to idle on the swap frame: `167` cloaks the unit and, on `203` and `209`, also drops its elevation to `0`, and an [Attack (Trap)](reference.md#dat-orders-171) rock (left by calling a missing animation) can appear. On `204`-`208`, `23` does nothing, so the unit only stops moving.
 
 ### ② One-frame type swap — making a fog afterimage on purpose
 → Concept card: [Temporary unit type swap](concepts/type-swap.md)
@@ -75,7 +75,7 @@ function finishRingStep() {                             // end of frame T+1
 When creating a fog afterimage, the engine runs tick 0 of the original main image's Init on a temporary image right before copying. This call happens while sync random is active, behind a local vision branch. For the 68 types with `waitrand` in Init tick 0 (Dragoon, Marine, Hydralisk, High Templar, Shuttle and others), only players who can see the spot consume sync random.
 - For these units, switch the image's [Images.dat - Iscript ID](reference.md#eud-66ec48) to the random-free script `340` (`playfram 0; wait 125`) during T only, and restore it on T+1.
 - The live unit keeps using the script position already attached to its image, so its animation is not interrupted.
-- The 158 types without random in Init (Zealot, Ultralisk, Dark Templar, Zergling, Vulture and others) can be stamped without this guard.
+- The 160 types without random in Init (Zealot, Ultralisk, Dark Templar, Zergling, Vulture and others) can be stamped without this guard.
 
 ## Caveats
 - **The tables changed are shared by all players.** Building Dimensions, the three init order cells and Ground Weapon for slots `203`-`210`, plus the image's Drawing Function and Iscript ID, apply to every unit or image of that type. If the map actually places traps or doors, use only unused slots for the ring, and do not create other units using the same image on swap frame T.

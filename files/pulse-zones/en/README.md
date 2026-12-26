@@ -64,4 +64,4 @@ function setEmpRadius(r) {
 - **Fields do not pick sides.** Only the shooter itself (and, for EMP, its subunit) and each effect's stock exclusions are skipped: Stasis, Maelstrom and Ensnare skip invincible, building and burrowed units, and EMP skips units in stasis. Allies and allied players outside those conditions are hit the same, and EMP and Maelstrom also remove friendly hallucinations at once.
 - **Keep the graphic at 157.** It must have both the field loop and the end animation. A normal projectile graphic lacks the loop animation and leaves a rock or makes the script run wild.
 - **Choose explosion effect numbers carefully.** `19`, `20`, `23` and `25` or above crash right away. `7` (Broodlings), `13` (Dark Swarm) and `17` (Disruption Web) create real units every 7 frames and clutter the unit list, so block them.
-- **Keep the EMP radius at 8192 or less.** It is compared as a signed 16-bit value and flips beyond that.
+- **Keep the EMP radius at 8192 or less.** 8192 already covers the whole map. If the bullet position plus the radius exceeds 32767, the signed 16-bit comparison flips.

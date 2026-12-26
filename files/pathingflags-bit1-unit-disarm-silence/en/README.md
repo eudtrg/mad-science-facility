@@ -1,7 +1,7 @@
 # Units That Move but Cannot Attack or Cast
 
 ## What the video shows
-- `[J]` A High Templar, a Battlecruiser, a Photon Cannon and a Siege Tank try to attack, cast Psionic Storm and fire the Yamato Gun at enemies, but nothing comes out and no energy is spent. Meanwhile all four move back and forth freely.
+- `[J]` A High Templar, a Battlecruiser, a Photon Cannon and a Siege Tank try to attack, cast Psionic Storm and fire the Yamato Gun at enemies, but nothing comes out and no energy is spent. The Photon Cannon stays in place while the other three move back and forth freely.
 - `[K]` Twelve Marines pass through a narrow Pylon choke without jittering and fire not a single shot at the enemy Archons right next to them.
 - `[L]` Clearing the bit brings back the Photon Cannon, the Siege Tank turret, the Yamato Gun, Psionic Storm and Marine fire all at once.
 
@@ -22,9 +22,10 @@
 ### ① Two firing gates — one bit stops attacks and spells
 → Concept card: [Current order](concepts/current-order.md)
 
-The engine's "can this unit attack now" check returns 0 when bit 1 (`0x02`) of [Pathing Flags](reference.md#cunit-105) is set. Exactly two places call that check.
+The "can this unit attack now" check returns 0 when bit 1 (`0x02`) of [Pathing Flags](reference.md#cunit-105) is set. Two paths go through that check.
 - Basic attack firing: [Attack Unit (Normal)](reference.md#dat-orders-10), [Attack In Range](reference.md#dat-orders-11), the interceptor's [Move&Attack (Interceptor)](reference.md#dat-orders-64) and the turret's [Attack (Subunit)](reference.md#dat-orders-22).
 - Shared spell firing, for 16 spells: Yamato Gun, Lockdown, Dark Swarm, Parasite, Broodlings, EMP, Psionic Storm, Irradiate, Plague, Consume, Ensnare, Stasis, Restoration, Disruption Web, Optical Flare and Maelstrom.
+- Units on Hold Position (except turreted Siege Tanks and Goliaths) and automatic attacks from Photon Cannons, Sunken Colonies, Missile Turrets and Bunkers still fire with this bit set. In the demo, the Photon Cannon is blocked because a trigger gives it the [Attack In Range](reference.md#dat-orders-11) order. Units on Hold Position are blocked by switching their order to `2` (guard).
 
 When the check returns 0, only the shot returns early. The order in [Main Order ID](reference.md#cunit-4d) is not cancelled, and neither the energy cost nor the cast-time movement lock happens. So the unit just walks around after an attack or cast command, and move, kite and retreat commands work as usual. No global table is touched, so other units of the same type are unaffected.
 
@@ -58,7 +59,7 @@ Apply `& 0xF9` to [Pathing Flags](reference.md#cunit-105) on both the body and t
 The bit on the Carrier body does not stop interceptor launches. Attacks are only blocked when each interceptor (unit `73`) keeps bit 1 set. For a Carrier, the [Vulture - Spider Mines](reference.md#cunit-c0) field is the head of the in-hangar interceptor list, the [Building - Addon Building Type](reference.md#cunit-c4) field is the head of the launched interceptor list, and the counts are in [Carrier/Reaver - In Hangar Count](reference.md#cunit-c8) and [Carrier/Reaver - Out Hangar Count](reference.md#cunit-c9). Walk both lists and write bit 1 every frame; to release, apply `& 0xF9` along the same lists.
 
 ## Caveats
-- **Abilities that skip these gates are not blocked.** Carrier interceptor launches, Reaver scarabs, Scourge and Infested Terran suicide attacks, Spider Mine laying and detonation, Medic Heal, Stim Packs, nuke drops and Scanner Sweep still work.
+- **Abilities that skip these gates are not blocked.** Carrier interceptor launches, Reaver scarabs, Infested Terran suicide attacks, Spider Mine laying and detonation, Medic Heal, Stim Packs, nuke drops and Scanner Sweep still work. Scourge suicide goes through the basic attack gate, so it is blocked.
 - **Siege Tanks and Goliaths need the turret written too.** Writing only the body leaves the turret firing.
 - **Bit 1 is cleared right after spawning and after state changes.** A value written on the first tick while [Movement State](reference.md#cunit-97) is `0` does not stay. Ground units and units that burrow, transform, lift off or land need it written every frame.
 - **One shot can slip out on the frame a unit stops on arrival.** On the frame a collision-handled ground unit stops after moving ([Movement State](reference.md#cunit-97) `0x0B` → `0x0C`), the movement step clears bit 1, which can open a one-shot window in that frame's attack step. If a chasing melee or ground attacker must be blocked without a single-tick gap, handle this window separately.

@@ -17,7 +17,7 @@
         │               then popped in turn
         ▼
  ③ Cancel / death   ── ignores the count, walks the whole list and releases everything
-                        blocks new queued orders once the global order pool is 90% full
+                        drops all new commands and orders once the global order pool is 90% full
 ```
 
 ### ① Limit check — reset a single count byte
@@ -44,10 +44,10 @@ When the engine takes an order, it attaches a real order node to the end of the 
 
 ### ③ Cancel and death — walk the whole list and release
 A normal right-click cancel and unit death both ignore the count, walk the entire real list and release every node. If subtracting would take the count below `0`, it is clamped to `0`, so it never wraps to `0xFF`.
-- Right before handing out a new node, the allocator refuses once the global 2,000-slot order pool reaches 90% (1,800). The pool never runs dry and crashes.
+- Once the global 2,000-slot order pool reaches 90% (1,800), the engine stops accepting new orders. The pool never runs dry and crashes, and in the meantime Shift-queued orders and immediate commands like move and attack are dropped for every unit.
 
 ## Caveats
-- **Register only heroes or small squads.** Once the global order pool reaches 90%, new queued orders for other units are rejected too. Do not apply it to every unit.
+- **Register only heroes or small squads.** Once the global order pool reaches 90%, other units stop taking any commands too. Do not apply it to every unit.
 - **It only works for orders the stock game lets you Shift-queue.** [Orders.dat - Can Be Queued](reference.md#eud-665700) is not changed, so it applies to orders that already queue: move, targeted attack, attack-move, hold, repair, heal, transport unload and so on.
 - **Clear the count before removing unregistered units.** When round cleanup removes a unit that hit the stock limit of 8 with `RemoveUnit`, reset its count to `0` with `clearQueueCount(u)` first.
 - **Do not touch the internal order list pointers.** The only field written is the 1-byte [Order Queue Count](reference.md#cunit-84); everything else is alive-check reads.

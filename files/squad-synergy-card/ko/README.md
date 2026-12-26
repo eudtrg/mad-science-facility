@@ -30,7 +30,7 @@
 - 둘 다 아니면 기본 혼합 카드 `0xF4`(244)를 쓰지만, 루프를 멈추지 않고 SI도 그대로 둔다.
 - 그래서 마린(0)·메딕(34) 줄의 연결 칸에 파이어뱃 번호 `32`를 써 두면, `[메딕, 마린, 파이어뱃]` 순서로 골라 앞 두 기가 `0xF4`를 먼저 써도 마지막 파이어뱃에서 "메딕 줄의 연결 칸 = 32"가 맞아 대표가 `32`로 덮인다. 분대원 하나만 고르면 각자 원래 카드 그대로다.
 - 허브 줄은 [s_button Offset](reference.md#eud-5187e8) 표 안 32번 줄(전역 표의 고정 칸 `0x518968`)이다. 쓰지 않는 버튼 배열 자리에 만든 6버튼 배열을 가리키게 하고 연결 칸은 `0xFFFF`로 둔다. 원판 마린과 파이어뱃은 버튼 배열 하나를 같이 쓰므로 허브에는 따로 배열을 단다.
-- 허브의 [Units.dat - Advanced Flags](reference.md#eud-664080)에서 은폐·잠복 비트를 끈다(`& 0xFFEBFFFF`). 섞인 선택에서 특수 카드가 허브 카드를 덮지 못한다.
+- 특수 카드는 고른 유닛이 모두 일꾼이거나, 모두 은폐할 수 있거나([Units.dat - Advanced Flags](reference.md#eud-664080)의 `0x200`), 모두 땅의 저그일 때만 허브 카드를 덮는다. `Units.dat - Rank`가 가장 높은 유닛을 허브로 두고 나머지를 모두 허브로 이으면 그때도 덮이지 않는다.
 
 ```eps
 // 허브 줄 (initSquadSynergyCard 안)
@@ -38,8 +38,6 @@ const row = S_BUTTON + hubUid * 12;
 dwwrite(row, 6);                     // 버튼 6개
 dwwrite(row + 4, ARR_SYN);           // 시너지 버튼 배열
 dwwrite(row + 8, 0xFFFF);            // 허브 자신은 연결 없음
-const flagPtr = UNIT_FLAGS + hubUid * 4;
-dwwrite(flagPtr, dwread(flagPtr) & 0xFFEBFFFF);   // 은폐·잠복 비트 끄기
 
 function linkSquadMember(memberUid, hubUid) {
     dwwrite(S_BUTTON + memberUid * 12 + 8, hubUid);   // 분대원 → 허브
@@ -57,7 +55,7 @@ function linkSquadMember(memberUid, hubUid) {
 ### ③ 기술 조건 표 — 마린·메딕 판별 항목과 시작 위치
 → 개념 카드: [요구 조건 표](concepts/unit-reqs.md)
 - [Tech Use Req Data](reference.md#eud-514a48) 표 뒤쪽(표 시작에서 `0x22C`바이트 뒤)에 세 항목을 깐다. 기술 23은 조건 없이 늘 참, 기술 21은 "현재 유닛이 마린"(`0xFF02 0`), 기술 22는 "현재 유닛이 메딕"(`0xFF02 34`)이고, 끝에 `0xFFFF`를 둔다.
-- [Techdata.dat - Dat Requirement Offset](reference.md#eud-6562f8) 44칸을 `0xFFFF` 없이 모두 채운다(기술 21은 `281`, 22는 `285`, 23은 `279`, 24는 `143`, 나머지는 원판 위치). 기술 조건 검사는 조회한 기술의 시작 위치가 `0xFFFF`이면 조건 표를 다시 훑어 위치를 덮어쓴다. 미리 채워 두면 처음 로드할 때의 덮어쓰기와, 멀티플레이에서 창마다 다른 시점에 버튼에 마우스를 올려 생기는 차이를 함께 막는다.
+- [Techdata.dat - Dat Requirement Offset](reference.md#eud-6562f8) 44칸을 `0xFFFF` 없이 모두 채운다(기술 21은 `281`, 22는 `285`, 23은 `279`, 24는 `143`, 나머지는 원판 위치). 기술 조건 검사는 조회한 기술의 시작 위치가 `0xFFFF`이면 조건 표를 다시 훑어 위치를 덮어쓴다. 미리 채워 두면 기술을 처음 판정할 때의 덮어쓰기와, 멀티플레이에서 창마다 다른 시점에 버튼에 마우스를 올려 생기는 차이를 함께 막는다.
 - 플레이어별 기술 표를 켠다. [SC Technologies Available (0-23)](reference.md#game-dd34)에서 스팀팩(0)과 판별용 기술 21·22·23, [SC Technologies Researched (0-23)](reference.md#game-de54)에서 스팀팩, [BW Technologies Available (24-43)](reference.md#game-ff60)와 [BW Technologies Researched (24-43)](reference.md#game-10050)에서 복구(기술 24)를 `1`로 둔다.
 
 ```eps
@@ -77,8 +75,7 @@ for (var i = 0; i < 44; i++) {
 복구 버튼은 선택 12칸에서 에너지가 충분한 메딕을 찾아 조준 커서를 연다. 대상을 찍으면 표적 명령을 나누는 처리가 마린과 파이어뱃을 건너뛰고 메딕에게만 [Use Ability (Restoration)](reference.md#dat-orders-180)을 내린다. 일반 명령 패킷이라 모든 클라이언트에 똑같이 적용된다.
 
 ## 주의 사항
-- **초기화와 연결은 모든 창에서 같은 프레임에 돌린다.** s_button 줄, 버튼 배열, 기술 조건 표, 기술 시작 위치, 허브의 Advanced Flags는 그 유닛 종류 전체와 모든 플레이어가 같이 쓰고, 네 기술 표는 플레이어별 동기 값이다. [Current Button Set](reference.md#eud-68c14c)은 이 창의 UI 값이므로 읽은 값을 동기 분기에 섞지 않는다. → 개념 카드: [로컬 분기와 멀티플레이 동기화](concepts/local-vs-sync.md)
+- **초기화와 연결은 모든 창에서 같은 프레임에 돌린다.** s_button 줄, 버튼 배열, 기술 조건 표, 기술 시작 위치는 그 유닛 종류 전체와 모든 플레이어가 같이 쓰고, 네 기술 표는 플레이어별 동기 값이다. [Current Button Set](reference.md#eud-68c14c)은 이 창의 UI 값이므로 읽은 값을 동기 분기에 섞지 않는다. → 개념 카드: [로컬 분기와 멀티플레이 동기화](concepts/local-vs-sync.md)
 - **허브가 선택에 없으면 기본 혼합 카드로 떨어진다.** 메딕과 마린만 고르면 `0xF4` 카드가 뜬다.
 - **허브에는 따로 버튼 배열을 단다.** 원판 마린과 파이어뱃이 같은 배열을 같이 써서, 그 배열을 고치면 분대원 단독 카드까지 바뀐다.
-- **요구 조건 표는 2번째 틱에 쓴다.** 프레임 0~1에 엔진이 초기값으로 덮는다.
 - **복구는 건물이 아닌 아군이면 체력이 꽉 차도 시전된다.** 스팀팩은 `[T]`, 복구는 `[R]` 단축키라 시연 키 `[J]`·`[K]`·`[L]`과 겹치지 않는다.

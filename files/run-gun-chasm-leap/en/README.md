@@ -48,7 +48,7 @@ bwrite(u + 0x97, 0x09);     // Movement State: pathless straight glide
 
 Give the gliding unit [Hold Position (Normal)](reference.md#dat-orders-107) in [Main Order ID](reference.md#cunit-4d). Write `0` to [Main Order State](reference.md#cunit-4e) and [Order Queue Timer](reference.md#cunit-85) at the same time so it starts from the first step.
 - On its first tick, the hold-position order calls the routine that stops movement. That routine checks bit `0x04` of [Movement Flags](reference.md#cunit-20) first and returns right away, so the glide is not cut.
-- In the weapon angle check that follows, [Weapons.dat - Attack Angle](reference.md#eud-656990) `128` makes any angle difference between facing and target (`0–128`) pass. The attack animation plays without stopping movement.
+- In the weapon angle check that follows, [Weapons.dat - Attack Angle](reference.md#eud-656990) `128` makes any angle difference between facing and target (`0–128`) pass, so the attack animation plays without stopping movement. The Dragoon's weapon `66` is already `128` in stock; set `128` on weapons whose stock value is `16`, such as those of the Marine, Goliath and Siege Tank.
 - With bit `0x02` of [Movement Flags](reference.md#cunit-20) set and `0x01` clear, the facing does not turn toward the target. The unit fires while holding the facing written to [Current Direction 1](reference.md#cunit-21) (`0` up, `128` down).
 
 ```eps
@@ -85,7 +85,7 @@ Before gliding, save four fields: [Flingy Movement Type](reference.md#cunit-27),
 - A normal move order afterwards returns it to walking with no ghosting or getting stuck.
 
 ## Caveats
-- **The attack angle is a global weapon table.** Changing [Weapons.dat - Attack Angle](reference.md#eud-656990) changes that weapon (such as the Dragoon's weapon `66`) for every player at once. Restore the original value when the run-and-gun ends.
+- **The attack angle is a global weapon table.** Changing [Weapons.dat - Attack Angle](reference.md#eud-656990) on a weapon with stock value `16` (such as a Marine, Goliath or Siege Tank weapon) changes it for every player at once. Restore the original value when the run-and-gun ends.
 - **Never set a moving unit's turn radius to `0`.** The deceleration math for close turns divides by zero and the game crashes. Always use `1` or more.
 - **Do not read or write [Pathing Pointer](reference.md#cunit-100).** It is a field EUD cannot touch. Judge the glide only by [Movement State](reference.md#cunit-97), [Current Speed 1](reference.md#cunit-38) and [Movement Flags](reference.md#cunit-20).
 - **Restore bit 20 only on walkable flat ground.** The unit passes buildings, units, cliffs and voids alike, so restoring it inside an obstacle leaves the unit stuck there.

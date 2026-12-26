@@ -21,7 +21,7 @@ Two windows side by side: P1 on the left with no detector, P2 on the right with 
         │  the value changed, so the engine drops targets and queued orders and switches the cloak graphics
         ▼
  ③ T+1    restore blindness and Parasite Flags to 0
-    after  Secondary Order Timer = 30 every tick → never recalculated, so the mask is locked
+    after  Secondary Order Timer = 30 every tick → commit again if the mask changes
 ```
 
 ### ① What detection is built from — a mask recalculated every 31 frames
@@ -57,7 +57,7 @@ function executeCommitNow() {
 ### ③ Dodging the fog tick and locking — fixed with no trace
 Fog recalculation runs on the tick when [Fog of War Update Counter](reference.md#eud-51ce98) is `1`. If the detectors are blinded on that tick, their terrain vision can shrink to 2 tiles and flicker. So on ticks where the counter is `0` or `1`, the commit is pushed back one tick.
 - At `T+1`, every detector's [Blind State](reference.md#cunit-123) and the target's [Parasite Flags](reference.md#cunit-121) go back to `0`. No vision flicker or parasite marker is left.
-- From then on, [Secondary Order Timer](reference.md#cunit-91) is held at `30` every tick. The update never runs again, so newly arriving Observers or Scanner Sweeps cannot change the mask.
+- From then on, [Secondary Order Timer](reference.md#cunit-91) is held at `30` every tick. Every 300 frames, the engine reassigns this timer for all units, and any unit that gets `0` updates on that frame and picks up nearby detectors' bits. Check every tick whether [Visibility Status](reference.md#cunit-e4) holds the chosen value, and commit again if it differs.
 - To release the lock, set the parasite flags to `0`, OR `0x80000000` in again and set the timer to `0`. Normal detector detection is recalculated at once and returns to the 31-frame cycle.
 
 ```eps

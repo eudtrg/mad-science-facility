@@ -59,7 +59,7 @@ dwwrite(FIRST_ACTIVE_UNIT, u);
 ```
 
 ### ③ Dying or removed while frozen — the engine waits until reinsertion
-- Because both links were zeroed on detach, a `RemoveUnit` call during the freeze makes the engine's active-list removal do nothing, and the unit moves to the hidden list normally. After that it is no longer a frozen unit, so reinsertion is blocked.
+- Because both links were zeroed on detach, a `RemoveUnit` call during the freeze makes the engine's active-list removal do nothing, and the unit moves to the hidden list normally. After that it is no longer a frozen unit, so reinsertion is blocked. Units with transport space (Shuttle, Dropship, Bunker and Overlord with the transport upgrade, excluding hallucinations) do not move to the hidden list; they stay in place and are removed after reinsertion.
 - A lethal hit or `KillUnit` during the freeze only sets the order to [Die](reference.md#dat-orders-0) and does not move the unit between lists. The unit waits frozen; the frame after it is reinserted, death processing runs, and the slot is reclaimed after that.
 
 ### ④ Target cleanup — clear fields pointing at units that are gone

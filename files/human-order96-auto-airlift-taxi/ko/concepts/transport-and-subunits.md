@@ -17,15 +17,15 @@
 
 ### 탑승 연결
 [Move/Enter Transport](../reference.md#dat-orders-92) 오더에 [Order Target Unit](../reference.md#cunit-5c)으로 수송선을 주면 탄다. 연결은 두 유닛에 나뉘어 적힌다.
-- 탄 유닛: [Connected Unit](../reference.md#cunit-80)이 수송선·벙커를 가리키고, [Status Flags](../reference.md#cunit-dc)에 `0x40`(수송선) 또는 `0x20`(건물)이 켜진다.
+- 탄 유닛: [Connected Unit](../reference.md#cunit-80)이 수송선·벙커를 가리킨다. [Status Flags](../reference.md#cunit-dc)에는 수송선·벙커 어느 쪽에 타도 `0x40`이 켜지고 벙커 같은 건물에 타면 `0x20`이 더 켜지므로, 벙커 탑승을 흉내 내려면 두 비트를 다 켜야 하차가 된다.
 - 수송선: [Loaded Unit Index 1](../reference.md#cunit-b0)부터 8칸에 탄 유닛을 가리키는 2바이트 번호가 찬다. 포인터가 아니다.
 - 공간: 타는 유닛들의 [Units.dat - Transport Space Required](../reference.md#eud-664410) 합이 [Units.dat - Transport Space Provided](../reference.md#eud-660988)를 넘지 않아야 한다.
-- 상태창은 수송선의 탑승 칸을 보고, 하차는 탄 유닛의 Connected Unit·탑승 비트·소유자를 본다. 수송선이 죽으면 엔진이 탄 유닛도 같이 정리한다.
+- 상태창은 수송선의 탑승 칸을 보고, 하차는 탄 유닛의 Connected Unit·탑승 비트·소유자를 본다. 수송선이 죽으면 엔진이 탄 유닛도 같이 정리하지만, 벙커는 안의 유닛이 밖으로 나오고 내릴 자리가 없는 유닛만 죽는다.
 
 ### 본체와 포탑
 [Units.dat - Subunit 1](../reference.md#eud-6607c0)에 포탑 종류가 적힌 유닛은 만들 때 유닛 칸 2개를 이어 잡는다. 본체와 포탑의 [Sub Unit](../reference.md#cunit-70)이 서로를 가리킨다.
 - 포탑 종류는 [Units.dat - Advanced Flags](../reference.md#eud-664080)의 `0x10`이 켜져 있어 클릭·드래그로 잡히지 않고, 고르면 본체가 잡힌다.
-- 포탑은 본체를 따라간다. 포탑의 방향·오더 칸을 직접 써도 엔진이 본체에 맞춰 다시 쓴다.
+- 포탑은 본체를 따라간다. 포탑의 방향을 직접 써도 엔진이 본체에 맞춰 다시 쓴다. 오더는 본체가 기본 대기 오더로 돌아갈 때 덮이지만, 본체와 포탑의 Status Flags `0x1000`을 켜 두면 포탑의 오더가 제대로 돈다.
 
 ### 격납고
 [Carrier/Reaver - In Hangar Count](../reference.md#cunit-c8)는 안에 있는 수, [Carrier/Reaver - Out Hangar Count](../reference.md#cunit-c9)는 나가 있는 수다. 각 1바이트다.

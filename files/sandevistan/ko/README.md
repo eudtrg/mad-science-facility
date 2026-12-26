@@ -23,7 +23,7 @@
 → 개념 카드: [유닛 충돌 상자와 건물 배치 크기](concepts/collision-box.md)
 - 트랩·도어 종류 `203`~`210` 여덟 개의 [Units.dat - Building Dimensions](reference.md#eud-662860)을 `0`으로 둔다.
 - 이 슬롯들은 원래 [Units.dat - Computer Init Action](reference.md#eud-662ea0)·[Units.dat - Human Init Action](reference.md#eud-662268)·[Units.dat - Idle Order](reference.md#eud-664898)가 [Idle (Trap)](reference.md#dat-orders-167)(`203`, `209`, `210`)이나 [Nothing 2 (Normal)](reference.md#dat-orders-23)(`204`~`208`)이다. 세 칸을 모두 `2`([Guard (Normal)](reference.md#dat-orders-2))로, [Units.dat - Ground Weapon](reference.md#eud-6636b8)을 `130`(무기 없음)으로 막는다.
-- 막지 않으면 종류를 바꾼 프레임에 대기 오더로 돌아가면서 높이 0으로 가라앉고, [Attack (Trap)](reference.md#dat-orders-171) 고인돌(없는 애니메이션을 불렀을 때 생기는 바위)이 생기거나 이동이 멈춘다.
+- 막지 않으면 종류를 바꾼 프레임에 대기 오더로 돌아가면서 `167`은 유닛을 은폐시키고 `203`·`209`에서는 높이도 `0`으로 내리며, [Attack (Trap)](reference.md#dat-orders-171) 고인돌(없는 애니메이션을 불렀을 때 생기는 바위)이 생길 수 있다. `204`~`208`의 `23`은 아무 일도 하지 않아 이동이 멈추기만 한다.
 
 ### ② 1프레임 종류 바꾸기 — 안개 잔상을 일부러 만든다
 → 개념 카드: [유닛 종류 잠시 바꾸기](concepts/type-swap.md)
@@ -75,7 +75,7 @@ function finishRingStep() {                             // 프레임 T+1 마지�
 안개 잔상을 만들 때 엔진은 복제 직전 임시 이미지에 원본 주 이미지의 Init 0틱을 돌린다. 이 호출은 동기 난수가 켜진 구간에서 로컬 시야 분기를 거쳐 일어난다. Init 0틱에 `waitrand`가 든 68종(드라군, 마린, 히드라리스크, 하이 템플러, 셔틀 등)은 시야가 열린 플레이어만 동기 난수를 쓰게 된다.
 - 이런 유닛은 T 동안만 그 이미지의 [Images.dat - Iscript ID](reference.md#eud-66ec48)를 난수 없는 스크립트 `340`(`playfram 0; wait 125`)으로 바꾸고, T+1에 되돌린다.
 - 살아 있는 본체는 이미지에 붙어 있는 스크립트 위치를 계속 쓰므로 애니메이션이 끊기지 않는다.
-- Init에 난수가 없는 158종(질럿, 울트라리스크, 다크 템플러, 저글링, 벌처 등)은 이 가드 없이 찍어도 된다.
+- Init에 난수가 없는 160종(질럿, 울트라리스크, 다크 템플러, 저글링, 벌처 등)은 이 가드 없이 찍어도 된다.
 
 ## 주의 사항
 - **바꾸는 표는 모든 플레이어가 같이 쓴다.** 슬롯 `203`~`210`의 Building Dimensions·기본 오더 세 칸·Ground Weapon, 이미지의 Drawing Function·Iscript ID는 그 유닛·이미지 종류 전체에 걸린다. 맵에 트랩·도어를 실제로 깔았다면 안 쓰는 슬롯만 링 버퍼에 쓰고, 바꾸는 프레임 T에는 같은 이미지를 쓰는 다른 유닛을 새로 만들지 않는다.

@@ -7,7 +7,7 @@
 
 ## Concepts
 ```
- ① Unlock the tech use check ── change the Healing use requirement's two cells to "pass if Brood War unit"
+ ① Unlock the tech use check ── change the Healing use requirement's first cell to 0xFFFF (end) so any unit passes
         │                       Medic orders 175–178 have no other place that checks whether the caster is a Medic
         ▼
  ② Prepare the healer        ── give the energy bit, energy and return order; issue auto (175), heal-move (177) or hold (178)
@@ -21,9 +21,9 @@
 → Concept card: [Requirement table](concepts/unit-reqs.md)
 
 Medic idle ([Idle (Medic)](reference.md#dat-orders-175)), heal ([Use Ability (Heal)](reference.md#dat-orders-176)), heal-move ([Move (Medic)](reference.md#dat-orders-177)), hold-heal ([Hold Position&Heal (Medic)](reference.md#dat-orders-178)) and the healing core have no branch that checks whether the caster is a Medic. The only caster filter is the use requirement check for Healing (tech `34`).
-- Player p's Healing research is set by writing `1` to the fixed cell `0x58F140 + p*20 + 10` inside the global [BW Technologies Researched (24-43)](reference.md#game-10050) table.
+- Healing (tech `34`) does not check whether it is researched. Only the player's tech availability cell needs to be on.
 - Healing's use requirement sits in [Tech Use Req Data](reference.md#eud-514a48) at the position given by [Techdata.dat - Dat Requirement Offset](reference.md#eud-6562f8). The stock value is `0xFF02 0x0022` (current unit is a Medic).
-- Changing those two cells to `0xFF21` (pass if Brood War) and `0xFFFF` (end) lets every unit pass the check.
+- Changing just the first cell to `0xFFFF` (end) lets every unit pass the check.
 - The start position table is empty (`0xFFFF`) when the game loads and is filled on the first requirement check. So first give one healer, such as a Ghost, the Medic idle order to fill the table, and overwrite only after a value appears.
 
 ```eps
@@ -31,8 +31,7 @@ function pollUnlockTech34(triggerHealer) {
     if (reqPatched != 0) return 1;
     const off = wread(0x6562F8 + 34 * 2);        // Techdata.dat Dat Requirement Offset: Healing
     if (off != 0xFFFF && off != 0) {             // only once the first check filled it
-        wwrite(0x514A48 + off * 2, 0xFF21);       // Tech Use Req Data: pass if Brood War
-        wwrite(0x514A48 + (off + 1) * 2, 0xFFFF); // end
+        wwrite(0x514A48 + off * 2, 0xFFFF);       // Tech Use Req Data: end (every unit passes)
         reqPatched = 1;
         setHealerOrder(triggerHealer, 175);       // restart the healer
         return 1;
@@ -59,7 +58,7 @@ function setHealerOrder(u, ord) {
 ### ③ Organic bit — makes mechanical and Protoss units heal targets
 → Concept card: [Unit status and advanced flags](concepts/unit-flags.md)
 
-The heal target check looks only at these: not a building, not in the air (`0x04` in [Status Flags](reference.md#cunit-dc)), not the healer itself, both owners in P1–P8, allied, health below maximum, and the organic bit `0x10000` in [Units.dat - Advanced Flags](reference.md#eud-664080).
+The heal target check looks at these: not a building, not in the air (`0x04` in [Status Flags](reference.md#cunit-dc)), not the healer itself, both owners in P1–P8, allied, health below maximum, not a hallucination, not under Lockdown, Stasis, Maelstrom or the disabled bit `0x400`, and the organic bit `0x10000` in [Units.dat - Advanced Flags](reference.md#eud-664080).
 - Setting `0x10000` on the mechanical and Protoss ground types to heal makes their health fill at exactly the Medic's rate.
 - As health rises, the fire and smoke on Terran mechanical units go out on their own.
 

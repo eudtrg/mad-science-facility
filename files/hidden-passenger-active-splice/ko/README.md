@@ -45,10 +45,10 @@ function spliceHiddenAfterNode(u, node) {
 
 수송선·벙커·적을 먼저 만들고 승객을 태운 다음 옮긴다. 그러면 승객은 머리 바로 뒤, 자기 수송선보다 앞에서 처리된다.
 - 하차와 격추 처리는 승객 노드를 자기 앞뒤 연결로 떼어 낸 뒤 활성 머리 뒤에 다시 넣는다. 승객이 이미 활성 목록 안쪽에 있으면 이 떼어 내기가 그대로 맞아떨어진다.
-- 승객이 수송선보다 뒤에 있으면, 다시 넣은 뒤 목록 순회가 머리 쪽 구간을 같은 프레임에 한 번 더 돈다. 머리 바로 뒤에 두면 이 중복 처리가 생기지 않는다.
+- 승객이 수송선 바로 다음 칸에 있으면, 다시 넣은 뒤 목록 순회가 머리 쪽 구간을 같은 프레임에 한 번 더 돈다. 머리 바로 뒤에 두면 이 중복 처리가 생기지 않는다.
 
 ### ② 숨은 채 오더 — 표적이 되지 않고 자기 일을 한다
-엔진은 매 프레임 활성 목록만 머리부터 따라가며 오더와 이동을 처리하고, 수송선·벙커에 탄 유닛은 숨김 목록으로 빼서 건너뛴다.
+수송선·벙커에 탄 유닛이 들어가는 숨김 목록도 매 프레임 따로 돌지만, 이동과 대기 시간 외에는 죽기·벙커 사격 등 몇 가지 오더만 처리하고 공격·주문·수리·치료는 돌지 않는다.
 - 승객 노드를 활성 목록에 다시 넣으면 숨김 표시와 숨은 스프라이트는 그대로인 채 오더만 돈다.
 - 숨은 유닛은 공간 탐색 표에 들어가지 않아 적의 표적 검색에도 안 잡힌다.
 - 하차하거나 수송선이 격추되면 엔진이 평소대로 승객을 내리거나 함께 처리한다.
@@ -59,20 +59,20 @@ function spliceHiddenAfterNode(u, node) {
 셔틀 승객은 매 프레임 다음 값을 받는다.
 - [Target Pos X](reference.md#cunit-10)·[Y](reference.md#cunit-12)와 [Next Movement Waypoint X](reference.md#cunit-18)·[Y](reference.md#cunit-1a)에 셔틀 좌표를 넣어 길찾기 없이 바로 간다.
 - [Movement State](reference.md#cunit-97) `7`(충돌 무시 직진), [Flingy Movement Type](reference.md#cunit-27) `1`(도착하면 멈춤), [Flingy Top Speed](reference.md#cunit-34)·[Current Speed 1](reference.md#cunit-38)·[Move Speed](reference.md#cunit-3c) `0x10000`(한 프레임 256픽셀), [Flingy Acceleration](reference.md#cunit-48) `0x7FFF`(가속 없이 최고 속도). 한 프레임 안에 셔틀 좌표로 붙고, 골리앗 포탑 같은 [Sub Unit](reference.md#cunit-70)도 본체를 따라온다.
-- [Status Flags](reference.md#cunit-dc)를 `& 0xFFFDFFFF`로 이동 가능 비트를 끈다. 오더가 이동 목표를 다른 곳으로 덮어써도 좌표가 셔틀을 벗어나지 않는다.
+- [Status Flags](reference.md#cunit-dc)를 `& 0xFFFDFFFF`로 이동 가능 비트를 꺼 두면 유닛끼리 밀어내는 처리에서 빠져 셔틀과 겹친 채 밀려나지 않는다. 좌표는 매 프레임 이동 목표를 셔틀 좌표로 다시 써서 셔틀에 붙여 둔다.
 - 내릴 때는 그 종류의 [Units.dat - Graphics (Flingy ID)](reference.md#eud-6644f8)가 가리키는 [Flingy.dat - Top Speed](reference.md#eud-6c9ef8)·[Flingy.dat - Acceleration](reference.md#eud-6c9c78)·[Flingy.dat - Movement Control](reference.md#eud-6c9858)을 읽어 이동 칸을 되돌린다.
 
 ### ④ 승객별 오더 — 쏘고, 던지고, 고치고, 치료한다
 → 개념 카드: [현재 오더](concepts/current-order.md)
 - **드라군·골리앗·아콘**: 매 프레임 [Hold Position (Normal)](reference.md#dat-orders-107)을 줘 제자리에서 사거리 안 적을 쏜다.
-- **하이 템플러**: 셔틀이 멈춘 뒤 [Use Ability (Psionic Storm)](reference.md#dat-orders-142)를 준다. 스톰 오더는 이동 가능 비트가 켜져 있거나 이동 목표가 지금 좌표와 다르면 먼저 움직이려 하므로, 비트를 끄고 이동 목표를 제자리로 맞춰 첫 프레임에 바로 시전하게 한다.
+- **하이 템플러**: 셔틀이 멈춘 뒤 [Use Ability (Psionic Storm)](reference.md#dat-orders-142)를 준다. 스톰 오더는 움직이는 중이거나 각도·주문 대기가 안 맞으면 시전을 미루므로, 이동 목표를 제자리로 맞춰 첫 프레임에 바로 시전하게 한다.
 - **리버**: 타기 전에 [Build Queue 1](reference.md#cunit-98)에 스캐럽(`85`)을 넣고 [Secondary Order ID](reference.md#cunit-a6)를 [Training (Subunit)](reference.md#dat-orders-63)로 둬 정식 스캐럽 세 기를 만든다. 시연은 [Remaining Build Time](reference.md#cunit-ac)을 `1`로 줄여 바로 채웠다. 탄 뒤에는 [Hold Position (Reaver)](reference.md#dat-orders-62)로 사거리 안 적에게 쏜다.
 - **벙커 SCV**: 테란이고 탑승 칸이 1이라 원판 벙커에 그대로 탄다. [Order Target Unit](reference.md#cunit-5c)을 자기 벙커로 두고 [Repair Unit (SCV)](reference.md#dat-orders-34)를 줘 고친다.
 - **벙커 메딕**: [Movement State](reference.md#cunit-97)를 `6`(이동 동결)으로 묶고, 환자가 벙커 바깥 30픽셀 안에 있을 때만 [Use Ability (Heal)](reference.md#dat-orders-176)을 준다.
 
 ## 주의 사항
 - **두 목록의 머리 칸에는 쓰지 않는다.** 보초 네 기는 무적으로 화면 밖에 둔다. 머리 유닛이 바뀌거나 머리 뒤에 노드가 없으면 준비 검사가 실패해 옮기지 않는다.
-- **드랍십·셔틀·오버로드 승객에게 건물 탑승 비트 `0x20`을 켜지 않고, [Flingy Turn Radius](reference.md#cunit-22)에 `0`을 쓰지 않는다.** 둘 다 게임이 바로 멈춘다.
+- **드랍십·셔틀·오버로드 승객에게 건물 탑승 비트 `0x20`을 켜지 않고, [Flingy Turn Radius](reference.md#cunit-22)에 `0`을 쓰지 않는다.** `0x20`을 켠 승객은 쏘는 순간 게임이 꺼지고, 회전 반경 `0`은 목표 가까이에서 방향이 어긋난 프레임에 게임이 꺼진다.
 - **벙커 메딕은 이동 동결과 치료 오더를 함께 쓴다.** 이동 상태 `7`로 열린 채 [Move (Medic)](reference.md#dat-orders-177)를 받으면 숨은 좌표가 벙커 밖으로 끌려 나간다.
 - **만피 판정은 벙커 350, 마린 40 기준이다.** 체력을 바꾼 맵이나 마린이 아닌 환자에 쓰려면 이 기준값을 고친다.
 - **내리기 직전이나 내린 프레임에 이동 칸을 되돌린다.** 안 되돌리면 내린 유닛이 한 프레임 256픽셀 속도에 이동 불가 상태로 남는다.

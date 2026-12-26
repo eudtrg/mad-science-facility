@@ -21,7 +21,7 @@
 → 개념 카드: [현재 오더](concepts/current-order.md)
 오더 148([Use Ability (Hallucination)](reference.md#dat-orders-148)) 처리기는 시전자가 하이 템플러인지, 기술을 연구했는지, 대상이 아군인지 전혀 보지 않는다.
 - **에너지**: [Energy](reference.md#cunit-a2)를 [Techdata.dat - Energy Cost](reference.md#eud-656380)의 할루시네이션([Hallucination](reference.md#dat-techdata-20)) 값 × 256(원판 100 → 25600)으로 채우면 마법 유닛이 아니어도 통과한다. 시전 직후 엔진이 그만큼 도로 빼서 에너지는 0으로 돌아간다.
-- **시전**: [Order Target Unit](reference.md#cunit-5c)에 대상, [Main Order State](reference.md#cunit-4e)에 `0`, [Order Queue Timer](reference.md#cunit-85)에 `0`, [Main Order ID](reference.md#cunit-4d)에 `148`을 쓴다. [Status Flags](reference.md#cunit-dc)의 `0x1000`(중단 금지)과 `0x2000`(공격 잠금)을 끄면 공격 중에 걸어도 복귀가 멈추지 않아 끝없이 분신하지 않는다.
+- **시전**: [Order Target Unit](reference.md#cunit-5c)에 대상, [Main Order State](reference.md#cunit-4e)에 `0`, [Order Queue Timer](reference.md#cunit-85)에 `0`, [Main Order ID](reference.md#cunit-4d)에 `148`을 쓴다. [Status Flags](reference.md#cunit-dc)의 `0x1000`(중단 금지)과 `0x2000`(공격 잠금)을 끄면 공격 중에 걸어도 복귀가 멈추지 않아 거듭 분신하지 않는다.
 - **소유자**: 분신은 늘 시전자([Player ID](reference.md#cunit-4c)) 소유다. 적을 복제해도 보급 0인 아군 환영 2기가 생긴다.
 - **자기 분신**: 대상이 시전자 자신이면 목표 좌표와 지금 좌표가 같아 방향 검사(5/256)를 건너뛴다. 돌 수 없는 시즈모드 탱크(`30`)도 1틱에 분신한다. 포탑이 달린 탱크·골리앗은 포탑 보조 유닛까지 같이 복제된다.
 - **격납물**: 격납물을 따라 복제하는 갈래는 캐리어가 아니라 리버(`83`)와 워브링거(`81`)에만 열려 있다. 리버를 복제하면 안팎의 스캐럽까지 따라 복제되고(가득 차면 한 번에 최대 `2 × (1 + 10) = 22`칸), 캐리어 분신은 인터셉터 0기인 환영 2기만 생긴다.

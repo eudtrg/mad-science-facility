@@ -275,27 +275,6 @@ The start offset in the requirements table (Unit Reqs data) checked when a unit 
 - This value is read directly at every production check, so changing it to another valid requirement position makes that requirement apply from the next check, and the check fails if it is 0.
 - It starts as 0xFFFF and the first check fills the whole table, so a value written before that is overwritten.
 
-<a id="eud-6637a0"></a>
-
-## Units.dat - Group Flags
-
-`0x6637A0` · 1B × 228 · RW
-
-Bit flags that set the unit type's race and whether it belongs to the standard trigger unit groups (Men·Buildings·Factories).
-
-**Behavior**
-
-- It holds the bits that decide the Men·Buildings·Factories group conditions and action targets of standard triggers.
-
-**Caveats**
-
-- Changing the group flags can change the Men·Buildings·Factories group counts and action targets of existing triggers too.
-- For the building group, the owned count and the completed count differ, so changing the compared type can change the count even under the same condition.
-
-**Uses**
-
-- Give a specific group bit to a map-specific set of units to control them all at once with standard trigger group actions.
-
 <a id="cunit-ec"></a>
 
 ## Unit beingBuilt
@@ -318,6 +297,27 @@ Holds the CUnit pointer of the target unit a building or worker is currently pro
 
 - Makes a custom production cancel that checks whether a selected player-owned building is currently producing, then clears both the queue and the production state.
 - Excludes buildings with an empty queue and no in-production reference first, to cut the search cost of production watch loops.
+
+<a id="eud-6637a0"></a>
+
+## Units.dat - Group Flags
+
+`0x6637A0` · 1B × 228 · RW
+
+Bit flags that set the unit type's race and whether it belongs to the standard trigger unit groups (Men·Buildings·Factories).
+
+**Behavior**
+
+- It holds the bits that decide the Men·Buildings·Factories group conditions and action targets of standard triggers.
+
+**Caveats**
+
+- Changing the group flags can change the Men·Buildings·Factories group counts and action targets of existing triggers too.
+- For the building group, the owned count and the completed count differ, so changing the compared type can change the count even under the same condition.
+
+**Uses**
+
+- Give a specific group bit to a map-specific set of units to control them all at once with standard trigger group actions.
 
 <a id="dat-orders-23"></a>
 

@@ -56,7 +56,7 @@ function triggerAbduction(carrier, vic, retX, retY) {
 
 운반자가 격추되거나 `RemoveUnit`으로 지워지면, 사망 정리가 운반 칸의 대상을 격추 지점(착지할 수 없는 지형이면 미리 적어 둔 좌표)으로 옮기고 다시 [Idle (Power-Up)](reference.md#dat-orders-97)을 준 뒤 운반자의 [Resource Type](reference.md#cunit-e0)과 운반 칸을 비운다.
 - 나르는 동안에는 매 프레임 대상의 [Order Queue Timer](reference.md#cunit-85)를 `8`로 써 둔다.
-- 오더가 바뀐 직후 이 타이머는 `0`으로 초기화된다. 감시 트리거는 `0`을 보면 `8`로 다시 채운다. 그대로 두면 바로 옆 운반자에게 다시 납치될 수 있다.
+- 오더가 바뀐 직후 이 타이머는 `0`으로 초기화된다. 감시 트리거는 `0`을 보면 `8`로 다시 채워 다음 납치를 늦춘다. 내려오는 순간에는 이 타이머가 듣지 않아, 사방 24픽셀 안에 다른 운반자의 충돌 상자가 걸쳐 있으면 바로 다시 실린다.
 - 숨김 유닛 처리에서 오더가 숨김을 푸는 동안 `8`은 줄지 않다가, 보이는 목록에 들어간 첫 프레임에 `7`이 된다. 이 값을 보고 생환이 끝났다고 판단한다.
 - 그 뒤 [Order Target X](reference.md#cunit-58)·[Y](reference.md#cunit-5a)를 현재 위치로, [Main Order State](reference.md#cunit-4e)와 [Order Queue Timer](reference.md#cunit-85)를 `0`으로 쓰고 [Guard (Player)](reference.md#dat-orders-3)이나 [Hold Position (Normal)](reference.md#dat-orders-107)을 걸어 보통 유닛으로 돌린다.
 

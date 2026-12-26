@@ -53,7 +53,7 @@ Each candidate scores `(strength << 7) / max(1, current HP + shields)` and the h
 
 Both tables are computed only once at game start from Units.dat weapons and health, and the engine never rewrites them during the match. So whatever a trigger writes stays.
 - Regular combat units owned by a computer player ([Player Type](reference.md#player-08) `1`) get a guard AI attached automatically when created or handed over. They read these tables immediately, even without `RunAIScript`.
-- A unit already shooting a target in range ([Order Target Unit](reference.md#cunit-5c)) keeps it. The new values apply when it starts a new engagement, when its target dies or leaves range, and when its order searches for a target again.
+- A unit already shooting a target in range ([Order Target Unit](reference.md#cunit-5c)) keeps it only if that target can attack back. If it is shooting a worker, an unarmed unit or a target that cannot attack it, it picks again from the strength table on each target check, and the new values also apply when it starts a new engagement, when its target dies or leaves range, and when its order searches for a target again.
 - Only stock combat orders are involved, so no rock (the boulder that appears over a unit when a missing animation is called) shows up.
 
 ### ④ Region threat — the strategic AI reads the same tables

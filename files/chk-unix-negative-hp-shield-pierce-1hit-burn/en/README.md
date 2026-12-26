@@ -58,5 +58,5 @@ A unit with negative HP has a non-zero HP cell, so "HP 0 means dead" is not enou
 ## Caveats
 - **Block every path that creates the unit incomplete.** Incomplete units from production, construction or `THG2` placement start with a large positive HP such as unsigned `max HP / 10` (for example `429,494,169`). Clicking such a unit makes the HP bar math run outside its table and crashes at once. In `PUNI` (5700 bytes), stop every player from producing or building Archons and Supply Depots, and keep `THG2` free of both. Use only map-file `UNIT` placement or trigger `CreateUnit` complete spawns.
 - **Turning off use-default makes every field of that unit come from the chunk.** Fill in shields, armor, build time, cost and name index too. Build time in particular must be `1` or more (Archon `300`, Supply Depot `600`); never 0.
-- **Only Brood War UMS maps read it.** `UNIx` and `PUNI` are loaded only on maps whose `VER` is 205 or 206.
+- **How `UNIx` is loaded depends on map revision.** Maps with `VER` 59, 63 or 64 read the classic sections first and apply `UNIx` on top if present; maps with `VER` 205 or 206 require `UNIx`. Every revision reads `PUNI`.
 - **The max HP table is shared by every player.** A changed unit type dies to one shot or burns itself no matter who owns it.

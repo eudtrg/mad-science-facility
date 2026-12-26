@@ -44,8 +44,8 @@ function linkDeathDomino(u, next) {
 → Concept card: [Current order](concepts/current-order.md)
 
 Every frame the engine runs a unit's main order first and its secondary order handler after that. The same two fields behave differently when written on a living unit.
-- Write `38` on a living unit and the normal production handler sees that the slot under [Build Queue Slot](reference.md#cunit-a4) is empty (`228`), then resets the secondary order to `23` on the next frame. Unit beingBuilt is cleared with it and the link is gone. Zerg units and units held by Lockdown, Stasis or Maelstrom skip this handler, so their `38` stays.
-- The hangar production handler for `63` returns at its first check unless the unit is a [Protoss Carrier](reference.md#dat-units-72), a [Protoss Reaver](reference.md#dat-units-83) or one of their heroes. Nothing clears it, so the pointer survives even after the target dies and its slot goes to another unit.
+- Write `38` on a living unit and the normal production handler sees that the slot under [Build Queue Slot](reference.md#cunit-a4) is empty (`228`), then resets the secondary order to `23` on the next frame. Unit beingBuilt is cleared with it and the link is gone, and at that moment a rock appears on units without animation 20. Zerg units and units held by Lockdown, Stasis or Maelstrom skip this handler, so their `38` stays.
+- The hangar production handler for `63` returns at its first check unless the unit is a [Protoss Carrier](reference.md#dat-units-72), a [Protoss Reaver](reference.md#dat-units-83) or one of their heroes. If the linked target dies first, the engine clears Unit beingBuilt and the link is gone.
 - A value written on the death frame ([Main Order ID](reference.md#cunit-4d) `0`) is consumed and cleared by the death cleanup inside the next frame's Die order, before any secondary order handler runs. Death cleanup accepts `38` and `63` alike; `38` is used because it usually clears itself if it ever lands on the wrong unit. A per-unit latch writes it once, and the next target is linked only while its Main Order ID is non-zero and its [Sprite](reference.md#cunit-0c) still exists.
 
 ```eps
@@ -83,7 +83,7 @@ Every frame the engine walks the active list from [First Unit Pointer](reference
 - For units with a [Sub Unit](reference.md#cunit-70) (turret) such as the Siege Tank, link the body. The turret is cleaned up first, then the body's death cleanup kills the next unit.
 
 ## Caveats
-- **Never write the fields on a living unit.** `38` is usually cleared on the next frame and the link is lost, while `38` on Zerg or disabled units and `63` on anything other than a Carrier or Reaver stays forever. A leftover pointer can kill an unrelated unit or crash the game once the slot is reused.
+- **Never write the fields on a living unit.** `38` is usually cleared on the next frame and the link is lost, and a rock appears on units without animation 20. `38` on Zerg or disabled units and `63` on anything other than a Carrier or Reaver stay in place, so when that unit later dies, the linked unit dies with it.
 - **Link only while the next target is alive.** A dead unit's slot is soon handed to another unit. Check that the target's Main Order ID is non-zero and its Sprite still exists. For stricter checks, remember its [Unit Type](reference.md#cunit-64) and compare.
 - **Triggers must run every frame.** Every hop needs a fresh write, so set [Trigger Execution Timer (Hyper triggers)](reference.md#eud-6509a0) to `0` and scan for deaths each frame. Skip even one frame and a death cleanup passes in between, breaking the chain.
 - **`[K]` kills its first unit with `KillUnitAt`.** There is exactly one kill action per row (C0 and M0); M1–M5 die to the death cleanup alone. `[J]` uses no kill action at all and brings E0 down in combat.

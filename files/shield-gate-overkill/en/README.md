@@ -1,7 +1,7 @@
 # One-Shield Overkill Block and 20× Bare-Health Damage
 
 ## What the video shows
-- Scene 1: The 0-shield Zealot on the left dies to one 500-damage shell. The 1-shield Zealot on the right takes 500-damage Siege Tank shells one after another and stays at 100 health. The on-screen text is the hit count and remaining health.
+- Scene 1: The 0-shield Zealot on the left is the baseline target and dies to one 500-damage shell at the stock 1× multiplier. The 1-shield Zealot on the right takes three 500-damage Siege Tank shells in a row at a 0 multiplier and stays at 100 health. The on-screen text shows the multiplier, shields, hit count and remaining health.
 - Scene 2: A 10-damage Marine fires. The Zealot on the left, which still has shields, loses no health; the 0-shield Zealot on the right loses 180 per shot and dies in three.
 
 ## Concepts
@@ -49,5 +49,5 @@ Finally, if the shield absorption is non-zero, the minimum `0.5` (`128`) damage 
 - **The multiplier table is shared by the whole map.** With explosive × small at `0`, not just Siege Tanks but every explosive weapon on the map, such as Dragoons, Vulture mines and Goliath anti-air, deals 0 (0.5 without shields) to small units' health. With normal × small at `5120`, Zealots and Zerglings deal 20× to small bare health too, not just Marines. Restore the stock multipliers when done, or confine the change to a rarely used damage type such as ignore-armor (`dt = 4`) paired with a dedicated size.
 - **Never read or write outside the 20 valid cells.** `sz = 4` (indexes 4, 9, 14, 19) holds the next row's number, and from index 24 (global fixed address `0x515BE8`) on lies neighboring command card data outside the table.
 - **Keep the multiplication within 32 bits.** The shift is unsigned, so it never crashes on negatives, but when `remaining damage × multiplier ≥ 16777216` it wraps to the low 32 bits and damage drops sharply or becomes 0. Keep `remaining damage × multiplier ≤ 8388607` (remaining damage of 1638 or less at 20×).
-- **Use it only on Protoss units that have shields by design.** If shields are turned on for Terran or Zerg units whose [Units.dat - Has Shields](reference.md#eud-6647b0) is stock 0 and they get hit with shields left, the game crashes because there is no shield-hit graphic data.
-- **0.5 leaks through if Defensive Matrix absorbs all the damage.** The shield absorption is then 0, so the minimum floor is not skipped.
+- **Do not turn shields on for units without a shield-hit graphic.** Map Revealers, doors, traps and Start Locations have none. Terran and Zerg units and buildings can use shields with [Units.dat - Has Shields](reference.md#eud-6647b0) turned on.
+- **0.5 still gets through when Defensive Matrix absorbs all the damage.** It comes off shields if shields are 1 or more, and off health if shields are below 1 or the weapon ignores armor (`dt = 4`).

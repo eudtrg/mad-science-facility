@@ -10,21 +10,21 @@
  Mixed selection card ──▶ button 7 = "order 8 target" button (copied into an unused button array)
         │ click on ground · black fog · water
         ▼
- ① Weapon targeting check off ── the command goes out even if a weaponless caster is the lead unit
+ ① Weapon targeting check off ── suppresses the 'Unable to attack target.' error text and sound on ground clicks
         │ command handling (blacklist and tech research checks pass as order 8)
         ▼
  ② Per-type substitution     ── a targetless click becomes each unit's Attack Move Order entry (23 is skipped)
- ③ Obstruction check off     ── no snapping to walkable tiles, so water aiming and formation stay
+ ③ Obstruction check off     ── no snapping the clicked point to walkable tiles, so water and cliff aiming works
  ④ Queueing allowed          ── Can Be Queued on the new orders lets Shift chains stack in the queue
 ```
 
 ### ① Mixed selection card — adds an order 8 targeting button
 → Concept card: [Command card](concepts/button-set.md)
 
-The normal attack button (A) sends order 14 ([Attack Move](reference.md#dat-orders-14)) when you click the ground. Stock data also has a separate targeting button action that sends order 8 ([Attack](reference.md#dat-orders-8)) for ground and fog clicks alike, and this technique puts that action on a button.
+The normal attack button (A) sends order 14 ([Attack Move](reference.md#dat-orders-14)) when you click the ground. Stock data also has a separate targeting button action that sends order 8 ([Attack](reference.md#dat-orders-8)) for empty ground and black fog clicks alike, and this technique puts that action on a button. Clicking a building image left in the fog does not trigger co-casting.
 - The default mixed selection card is row 244 of [s_button Offset](reference.md#eud-5187e8). The stock mixed selection array is 100 bytes (5 buttons) at the fixed spot `0x515D68` in the global button table. Copy those 5 buttons into the 12-button spot `0x518148` (the Factory button array, unused on this map), write the co-cast button for slot 7 as the 6th button, and point row 244 at this 6-button array.
 - The Probe's basic build menu (9 buttons) sits at a separate spot, `0x516D08`, and this technique never touches it.
-- Setting the order 8 entry of [Orders.dat - Use Weapon Targeting](reference.md#eud-664b00) to `0` turns off the weapon targeting check. The client no longer refuses to send the command when a weaponless caster is the lead unit of the mixed squad.
+- Setting the order 8 entry of [Orders.dat - Use Weapon Targeting](reference.md#eud-664b00) to `0` turns off the weapon targeting check. Ground clicks do not trigger the `Unable to attack target.` error text and sound.
 - Right after linking or restoring, write `0xFFFF` to [Current Button Set](reference.md#eud-68c14c) to redraw the card at once.
 
 ```eps
@@ -68,10 +68,10 @@ function setCocastOrder(uid, orderId) {
 }
 ```
 
-### ③ Obstruction check off — water aiming and squad formation stay
+### ③ Obstruction check off — aim directly at water and cliffs
 Setting the order 8 entry of [Orders.dat - Can Be Obstructed](reference.md#eud-6654c0) to `0` drops the step that pulls the clicked point onto a walkable tile.
 - You can aim precisely at water or cliff tops.
-- Each unit keeps its own formation offset, so the area spells spread out in the squad's shape instead of stacking on one point.
+- Over land, area spells spread out in the squad's shape without stacking on one point. Clicking the middle of wide water stacks ground casters' spells on the clicked point.
 
 ### ④ Queueing allowed — Shift chains stack in the command queue
 The queueing step that follows checks [Orders.dat - Can Be Queued](reference.md#eud-665700) for the substituted order. Stock area spells, scan, recall and Die all have `0`, so a Shift click overwrites the previous command.

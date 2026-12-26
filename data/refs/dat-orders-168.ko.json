@@ -1,0 +1,1 @@
+{"kind":"dat","id":"dat-orders-168","table":"orders","index":168,"name":"Open Door","does":"동작이 끝나는 신호가 오면 문을 엶. 충돌을 끄고 높이를 1로 낮춤","ends":"신호가 오면 units.dat 복귀 명령으로 넘어감","runs":"9프레임마다"}

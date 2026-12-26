@@ -16,7 +16,7 @@
         │               쓸 주문이 없으면 156(Script (Computer)) → 다시 160
         ▼
  ③ 주문 조건        ── 에너지 · 기술 표 · 표적 조건이 맞으면 마법사 고유 주문 오더를 낸다
-        │               사람 유닛은 전역 시전 쿨다운을 남기지 않아 연달아 쓴다
+        │               AI가 없는 유닛은 전역 시전 쿨다운을 남기지 않아 연달아 쓴다
         ▼
  ④ 아비터 예외      ── Human Init은 130 그대로 두어 은폐장을 살린다
 ```
@@ -51,9 +51,9 @@ function activateUnitAutocast(u) {
 ### ③ 주문 조건 — 에너지, 기술, 표적
 주문 판단은 [Energy](reference.md#cunit-a2), 기술 표, 표적 조건이 맞으면 마법사 고유 주문 오더를 낸다: [Use Ability (Psionic Storm)](reference.md#dat-orders-142), [Use Ability (Yamato Gun)](reference.md#dat-orders-113), [Use Ability (Defensive Matrix)](reference.md#dat-orders-141), [Use Ability (Irradiate)](reference.md#dat-orders-143), [Use Ability (Stasis Field)](reference.md#dat-orders-147), [Use Ability (Plague)](reference.md#dat-orders-144).
 - 기술은 사용 가능·연구 완료 두 표를 본다. 원판 기술(`0`~`23`)은 [SC Technologies Available (0-23)](reference.md#game-dd34)·[SC Technologies Researched (0-23)](reference.md#game-de54), 확장팩 기술(`24`~`43`)은 [BW Technologies Available (24-43)](reference.md#game-ff60)·[BW Technologies Researched (24-43)](reference.md#game-10050)다. 시전할 기술은 두 표 모두 `1`로 열어 둔다.
-- 공통 주문 실행 루틴은 [AI Data](reference.md#cunit-134)가 있는 컴퓨터 유닛일 때만 전역 AI 시전 쿨다운을 세운다. 사람 유닛은 이 기록을 건너뛰므로 여러 마법사가 막힘 없이 연달아 쓴다.
+- 공통 주문 실행 루틴은 [AI Data](reference.md#cunit-134)가 있는 유닛이면 전역 AI 시전 쿨다운을 세우고, AI가 없는 유닛만 이를 건너뛰어 연달아 쓴다. 같은 사람 플레이어에게 AI가 붙은 마법사가 한 번이라도 시전하면, 이 대기는 AI 타운이 열린 컴퓨터 플레이어에서만 줄어들기 때문에 그 뒤로 자동 시전이 모두 멈춘다.
 - 디펜시브 매트릭스: 은폐하지 않은 아군이 교전 중([Order Target Unit](reference.md#cunit-5c)이 `0`이 아님)이고, 최대 체력 `100` 이상, 현재 체력 `75` 이하일 때.
-- 야마토 포: 공격할 수 있는 방어 건물, 유닛이 탄 벙커, 체력과 보호막 합이 `200`~`450`인 무적 아닌 유닛을 먼저 노린다.
+- 야마토 포: 공격할 수 있는 방어 건물, 유닛이 탄 벙커, 체력과 보호막 합이 `200`~`450`인 영웅 아닌 유닛 가운데 가장 가까운 적을 고른다. 쉴 때는 맵 전체의 보이는 적에서, 맞았을 때는 512픽셀 안에서 찾는다.
 - 스톰·스테이시스·플레이그: 96픽셀 범위 적 점수 합 `250` 이상과 아군 피해 비율 조건을 본다. 스테이시스는 아군과 교전 중인 건물 아닌 적이 있어야 한다.
 - 이레디에이트: UMS 맵에서는 엔진이 모든 플레이어의 AI 전술 플래그를 켜므로 유기체 일꾼(드론, SCV), 오버로드, 메딕에만 반응한다.
 

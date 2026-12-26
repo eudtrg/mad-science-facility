@@ -16,7 +16,7 @@ P1 has only a Shuttle in the west; P2's garrison in the east is pitch-black fog 
  ③ Unchecked cast       ── creates a scanner object there without checking range, vision or exploration
         │
         ▼
- ④ Image chain          ── charge image after 63 frames, castspell 46 frames later, self-removal at 156 frames
+ ④ Image chain          ── charge image after 63 frames, castspell 44 frames later, self-removal at 156 frames
         │
         ▼
  ⑤ Warhead              ── swap the scanner's resident order weapon so it detonates right at the beacon
@@ -56,14 +56,14 @@ The Scanner Sweep cast ([Use Ability (Scanner Sweep)](reference.md#dat-orders-13
 Changing Scanner Sweep main image `246`'s [Images.dat - Iscript ID](reference.md#eud-66ec48) to the Science Vessel's base script `88` attaches overlay `261` and underlay `262` right after creation. Then swap the scripts of those and the following image in turn.
 - `262` ← the original scanner script `81`: handles the targeting sparkles and removes the object with `sigorder 4` at 156 frames.
 - `261` ← script `53`, which starts with `wait 63`: after the initial order 140 ([Idle (Scanner Sweep)](reference.md#dat-orders-140)) has settled, it attaches image `60` (12 frames, Use Full Iscript off) and ends.
-- `60` ← the Yamato overlay script `314`: after the charge sound, it runs `castspell` once at 46 frames.
+- `60` ← the Yamato overlay script `314`: after the charge sound, it runs `castspell` once at 44 frames.
 - Why the delay: `314` runs `nobrkcodestart` before its first wait. If that runs while the object is being created, the sprite is not linked yet and the game crashes. Even on the first tick after creation, it locks the object before it switches from order 23 ([Nothing 2 (Normal)](reference.md#dat-orders-23)) to its initial order 140, and `castspell` never fires.
 
 ```eps
 // Link the delayed chain onto the Scanner Sweep images (Images.dat - Iscript ID)
 dwwrite(0x66EC48 + 246 * 4, 88);  // main image: creates overlay 261 + underlay 262
 dwwrite(0x66EC48 + 261 * 4, 53);  // wait 63, then create image 60
-dwwrite(0x66EC48 + 60 * 4, 314);  // charge sound → castspell 46 frames later
+dwwrite(0x66EC48 + 60 * 4, 314);  // charge sound → castspell 44 frames later
 dwwrite(0x66EC48 + 262 * 4, 81);  // targeting sparkles → self-removal at 156 frames
 ```
 
@@ -78,5 +78,5 @@ dwwrite(0x66EC48 + 262 * 4, 81);  // targeting sparkles → self-removal at 156 
 - **The Shuttle's card and flags are shared by all players.** The Shuttle's card keeps only Scanner Sweep, so the load and unload buttons disappear (right-click moving still works). Every Shuttle gets energy. Only the tech 4 permission is per player.
 - **The image and weapon slots are shared with stock content too.** Images `261` and `262` are the Science Vessel turret and shadow, `60` is the Zerg building explosion, and weapon `33` is the Science Vessel's EMP. Keep Science Vessels and Zerg buildings off the map. The Comsat Station's normal Scanner Sweep also becomes the same orbital strike.
 - **Only the default warhead spares friendlies, and only the same owner's.** Other players' allied units are hit even by the default warhead. EMP, Acid Spores and Ensnare follow their stock spell rules.
-- **Use only Effect `3`, `8`, `10` or `18`.** Other values include ones that crash the game (`19`, `20`, `23`, 25 and above) and ones that throw the effect to the map's top-left corner at (0, 0) (`11`, `12`, `13`, `17`, `22`).
+- **Use only Effect `3`, `8`, `10` or `18`.** Other values include ones that crash the game (`19`, `20`, `23`, 25 and above), ones that throw the effect to the map's top-left corner at (0, 0) (`11`, `13`, `17`), and ones that do nothing (`12`, `22`).
 - **Attach the charge image only after the initial order has settled.** Attaching `314` directly crashes at creation or skips the shot on the first tick. Go through `wait 2` or more; here, script `53` with `wait 63`.

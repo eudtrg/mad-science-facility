@@ -486,9 +486,9 @@ function beforeTriggerExec() {
             if (s1LeftDead == 0) {
                 var hpL1Disp = 0;
                 if (isAlive(zL) == 1) hpL1Disp = dwread(zL + 0x08) / 256;
-                eprintf("\x03[1/2] \x04Shield Gate (500 Dmg)  Left(0-Shd): HP {}  |  \x07Right(1-Shd): {} Hits, HP {}/100", hpL1Disp, s1RightHits, hpR1Disp);
+                eprintf("\x03[1/2] \x04Shield Gate (500 Dmg)  Left(x1, 0-Shd): HP {}  |  \x07Right(x0, 1-Shd): {} Hits, HP {}/100", hpL1Disp, s1RightHits, hpR1Disp);
             } else {
-                eprintf("\x03[1/2] \x04Shield Gate (500 Dmg)  Left(0-Shd): Dead  |  \x07Right(1-Shd): {} Hits, HP {}/100", s1RightHits, hpR1Disp);
+                eprintf("\x03[1/2] \x04Shield Gate (500 Dmg)  Left(x1, 0-Shd): Dead  |  \x07Right(x0, 1-Shd): {} Hits, HP {}/100", s1RightHits, hpR1Disp);
             }
         } else {
             var hpL2Disp = 0;

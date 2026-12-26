@@ -12,10 +12,10 @@ One SCV stands next to black fog that has not been explored yet.
  ① One slot-type byte  ── Player Type 2 (Human) → 7 (Neutral)
         │
         ▼ building placement preview and construction check
- ② Fog check skipped   ── all four fog checks first ask "is this a human slot?"
+ ② Fog check skipped   ── all five fog checks first ask "is this a human slot?"
         │                  if not, they zero the explored/visible conditions or skip the check entirely
         ▼
- ③ Why only 7 is safe  ── triggers keep running, and the player does not turn into computer AI or a rescuable
+ ③ Slot types 4 and 7  ── both keep triggers and manual control; use 4 with combat/training, 7 for trigger Order
         │
         ▼
  ④ Other build rules   ── terrain, collision, cost, requirements and worker reachability stay stock
@@ -40,15 +40,15 @@ function enableBlackFogBuild(playerId) {
 ```
 
 ### ② Fog check skipped — only human slots are checked
-The placement preview and the construction check call four fog checks: the normal tile grid, unit collision and current vision, the unexplored check for gas geysers, and Zerg creep buildings.
-- All four first check whether the slot type is `2` (Human).
+The placement preview and the construction check call five fog checks: the normal tile grid, unit collision and current vision, the unexplored check for gas geysers, Zerg creep buildings, and Nydus Canal exit placement.
+- All five first check whether the slot type is `2` (Human).
 - If it is not, they set the explored mask (`1 << (p + 8)`) and current-vision mask (`1 << p`) to `0`, or skip the unexplored-tile loop entirely. So the spot turns green even on black fog and the build order is accepted.
 
-### ③ Why only 7 is safe — triggers and manual control keep running
+### ③ Slot types 4 and 7 — triggers and manual control keep running
 When choosing which players run triggers, only slot types `1`, `2`, `3`, `4` and `7` pass. Writing `0`, `5` or `6` stops that player's triggers.
-- Of the passing values, `1` (Computer) meets the condition for attaching guard AI, so units walk back to their post or react on their own.
-- `3` and `4` (Rescuable) turn the player into a rescue target.
-- Only `7` avoids the AI condition while keeping trigger execution, mouse and hotkey control, and normal vision updates.
+- Of the passing values, `1` (Computer) meets the condition for attaching guard AI so units walk back to their post or react on their own, and `3` turns the player into a rescue target.
+- `4` does not become a rescue target, and trigger execution, mouse and hotkey control, and black-fog building keep working. Trigger `Order` actions skip units of players set to `4`.
+- `7` keeps trigger execution, mouse and hotkey control, and normal vision updates. While set to `7`, units that finish, spawn or are transferred to that player do not seek enemies on their own, and if such a unit or a friendly unit within 96 pixels takes a hit, the player type changes to `1` (Computer). For maps that train units or fight while unlocked, use `4` instead of `7`.
 
 ### ④ Other build rules — everything but fog stays stock
 Even with slot type `7`, map edges, buildable terrain, unit collision, resource/supply/Pylon/creep requirements, and whether a ground worker can reach the target tile are still checked.

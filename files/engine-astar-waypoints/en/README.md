@@ -52,7 +52,7 @@ The engine's move-target setter skips path invalidation if the current move targ
 
 ### ③ Finish — filter blocked goals and endless loops
 → Concept card: [Unit status and advanced flags](concepts/unit-flags.md)
-Right after the move order is set, the engine pre-fills the next-waypoint field with the goal. If pathfinding fails in the next movement phase, it does not overwrite that field; instead it moves [Movement State](reference.md#cunit-97) to a failure wait (`0x0F`, `0x10`) or sets bit 19 (unreachable, `0x00080000`) in [Status Flags](reference.md#cunit-dc). To avoid misreading the leftover goal as a one-step straight arrival, check all of the following.
+Right after the move order is set, the engine pre-fills the next-waypoint field with the goal. When no path can be built at all, it does not overwrite that field and moves [Movement State](reference.md#cunit-97) to a failure wait (`0x0F`, `0x10`). When it builds a partial path as far as it can reach, it writes that path's first bend to the next-waypoint field and sets bit 19 (unreachable, `0x00080000`) in [Status Flags](reference.md#cunit-dc). To avoid misreading the leftover goal as a one-step straight arrival, check all of the following.
 - Movement state `0x0F` or `0x10`, or a waypoint of `(0, 0)`: end as unreachable.
 - Unreachable bit on and the waypoint more than 16 pixels from the goal: end as unreachable.
 - Waypoint within 4 pixels of the current start or of where the helper actually landed ([Position X](reference.md#cunit-28) and [Position Y](reference.md#cunit-2a)): it is stalled. End as arrived if within 16 pixels of the goal, otherwise unreachable.

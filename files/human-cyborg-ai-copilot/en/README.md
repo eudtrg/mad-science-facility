@@ -44,10 +44,10 @@ function disableCyborgCopilot(p) {
 
 ### ② Existing units — react the moment they are hit
 Units that existed before switching have empty AI data ([AI Data](reference.md#cunit-134)). Even so, the hit reaction routine only checks that [Player Type](reference.md#player-08) is `1` and the player number is below 8.
-- Ghosts and Wraiths: use [Cloak](reference.md#dat-orders-109) when hit, if they have energy.
+- Ghosts and Wraiths: use [Cloak](reference.md#dat-orders-109) when hit if cloaking is researched and they have energy; hero units cloak without the research.
 - Lurkers: [Burrow](reference.md#dat-orders-116) as soon as they are hit, even without Burrow research.
 - Ten casters (High Templar, Science Vessel, Battlecruiser, Medic, Queen, Defiler, Corsair, Dark Archon, Ghost, Arbiter): skip the global AI cast cooldown and cast immediately when hit. The High Templar even bypasses the 250 enemy-score threshold, so a hit from a single enemy is enough for [Use Ability (Psionic Storm)](reference.md#dat-orders-142) as long as no allies are nearby.
-- With no AI data, they are not dragged back to their post after moving. They can be controlled freely.
+- With no AI data, they are not dragged back to their post after moving. They can be controlled freely. While this is on, non-hero units that finish a command and go idle again do not fire on approaching enemies on their own and must be ordered to attack.
 
 ### ③ New units — a guard AI gets attached
 While [Player Type](reference.md#player-08) is `1`, the engine attaches a guard AI to stock non-building combat and transport units that are created, trained or handed over with `GiveUnits`. Only types with bit `0x02` of [Units.dat - Computer AI Unit Type](reference.md#eud-660178) off qualify. In the stock data, buildings, workers, Larvae, Eggs and Overlords have this bit on, so they never get one.

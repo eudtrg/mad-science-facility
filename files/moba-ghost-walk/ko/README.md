@@ -15,7 +15,7 @@
  ② 세 충돌 경로    ── 길찾기·이동 충돌 검사·밀치기 수집이 이동하는 쪽 비트를 먼저 본다
         │             장애물이 일반 유닛이면 통과, 지상 건물이면 충돌
         ▼
- ③ 유지와 해제     ── 비일꾼은 이 비트를 지우는 오더를 타지 않아 켠 채 남고, 끄면 바로 원래 충돌
+ ③ 유지와 해제     ── 비일꾼은 템플러 합체 외에 이 비트를 지우는 오더를 타지 않아 남고, 끄면 바로 원래 충돌
 ```
 
 ### ① 비트 켜기 — 채집 중 표시 하나를 빌린다
@@ -59,8 +59,8 @@ function setGhostWalk(u, enable) {
 ### ③ 유지와 해제 — 한 번 켜면 남고, 끄면 바로 돌아온다
 → 개념 카드: [현재 오더](concepts/current-order.md)
 
-엔진에서 비트 23을 `0`으로 지우는 곳은 일꾼이 채집과 건설을 마무리할 때 부르는 충돌 초기화 오더 [Reset Collision (2 Units)](reference.md#dat-orders-150)·[Reset Collision (Harvester&Mine)](reference.md#dat-orders-151) 두 곳뿐이다.
-- 비일꾼 전투 유닛은 이 오더를 실행하지 않는다. 그래서 한 번 켠 비트가 이동이나 [Hold Position (Normal)](reference.md#dat-orders-107) 같은 명령을 거쳐도 지워지지 않는다. 매 프레임 다시 켤 필요가 없다.
+엔진에서 비트 23을 `0`으로 지우는 곳은 충돌 초기화 오더 [Reset Collision (2 Units)](reference.md#dat-orders-150)·[Reset Collision (Harvester&Mine)](reference.md#dat-orders-151) 두 곳뿐이며, 일꾼의 채집·건설 마무리와 하이 템플러·다크 템플러의 합체 때 걸린다.
+- 비일꾼 전투 유닛은 템플러 합체 때만 이 오더를 실행한다. 그래서 한 번 켠 비트가 이동이나 [Hold Position (Normal)](reference.md#dat-orders-107) 같은 명령을 거쳐도 지워지지 않는다. 매 프레임 다시 켤 필요가 없다.
 - 버프가 끝날 때 마스크 한 줄로 지우면 그 즉시 일반 유닛 충돌이 되살아난다. 유령화 버프, 돌진 기술, 길막 무시 이동기처럼 켜고 끄는 기술에 그대로 쓸 수 있다.
 
 ## 주의 사항

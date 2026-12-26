@@ -12,7 +12,7 @@
  ① 3칸 쓰기       ── Order Target Unit = 적 · Main Order State = 3 · Main Order ID = 64
         │             부모(+0xC0) 0 → 보호막·거리 귀환 검사가 꺼진다 · 부모 없으면 죽이는 코드는 단계 0에만
         ▼
- ② 스침·선회 루프  ── 단계 3: 이동하며 사격, 표적 50px 안 → 표적 ±128px 지점으로 (단계 4)
+ ② 스침·선회 루프  ── 단계 3: 이동하며 사격, 표적 50px+정지거리 안 → 표적 ±128px 지점으로 (단계 4)
         │             단계 4: 그 지점 50px 안 → 표적 ±256px 지점으로 (단계 5) → 도착하면 단계 3
         ▼ 표적이 죽으면
  ③ 오더 69 잡기    ── 69는 부모가 없으면 다음 갱신에 유닛을 죽인다
@@ -25,9 +25,9 @@
 → 개념 카드: [현재 오더](concepts/current-order.md)
 
 [Move&Attack (Interceptor)](reference.md#dat-orders-64)는 부모 캐리어를 [Vulture - Spider Mines](reference.md#cunit-c0) 자리(`+0xC0`)에서 그대로 읽는다. 격납고에서 나온 적 없는 전투기는 이 칸이 0이다.
-- 부모가 0이면 귀환 검사 두 개가 꺼진다. 현재 [Shield Points](reference.md#cunit-60)가 인터셉터 최대 보호막([Units.dat - Shield Amount](reference.md#eud-660e00)[73])의 1/4보다 적으면 돌아가는 검사와, 표적이 부모의 시야 + 2타일보다 멀어지면 돌아가는 검사다.
+- 부모가 0이면 귀환 검사 두 개가 꺼진다. 현재 [Shield Points](reference.md#cunit-60)가 인터셉터 최대 보호막([Units.dat - Shield Amount](reference.md#eud-660e00)[73])의 1/4보다 적으면 돌아가는 검사와, 표적이 부모의 탐색 거리(Units.dat - Seek Range) + 2타일보다 멀어지면 돌아가는 검사다.
 - 부모가 0일 때 유닛을 죽이는 코드는 단계 0(발진)에만 있다. [Main Order State](reference.md#cunit-4e)를 `3`으로 넣으면 발진을 건너뛰고 바로 교전한다.
-- 쓰는 칸은 [Order Target Unit](reference.md#cunit-5c), Main Order State, [Main Order ID](reference.md#cunit-4d) 셋이고 오더 번호를 마지막에 쓴다. [Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a)는 오더가 매 프레임 표적 위치로 다시 쓴다.
+- 쓰는 칸은 [Order Target Unit](reference.md#cunit-5c), Main Order State, [Main Order ID](reference.md#cunit-4d) 셋이고 오더 번호를 마지막에 쓴다. [Order Target X](reference.md#cunit-58)·[Order Target Y](reference.md#cunit-5a)는 오더가 9프레임마다 돌며 표적 위치로 다시 쓴다.
 - 표적의 [Status Flags](reference.md#cunit-dc)에 무적(`0x04000000`)이 켜져 있으면 오더 64는 표적을 잃은 것으로 본다.
 
 ```eps
@@ -43,7 +43,7 @@ function strafe(u, t) {
 ### ② 스침·지나침·선회 — 단계 3 → 4 → 5 → 3
 → 개념 카드: [flingy](concepts/flingy.md)
 
-- 단계 3: 표적이 무기 사거리 안이면 멈추지 않고 쏜다. 공중 표적에는 공중 무기, 지상 표적에는 지상 무기를 고른다. 표적 50px 안에 들면 표적 좌표에 가로·세로 각각 −127~128px을 더한 지점으로 꺾고 단계 4가 된다.
+- 단계 3: 표적이 무기 사거리 안이면 멈추지 않고 쏜다. 공중 표적에는 공중 무기, 지상 표적에는 지상 무기를 고른다. 표적과의 거리가 50px에 움직이는 동안 멈추는 데 드는 거리를 더한 범위 안에 들면 표적 좌표에 가로·세로 각각 −127~128px을 더한 지점으로 꺾고 단계 4가 된다.
 - 단계 4: 그 지점 50px 안에 들면 이번에는 두 배(−254~256px) 떨어진 지점을 골라 단계 5가 된다.
 - 단계 5: 그 지점 50px 안에 들면 다시 표적으로 날아가며 단계 3이 된다.
 - 지점은 게임 난수로 고르고, 맵 밖으로 나가면 반대쪽으로 뒤집는다. 루프의 크기와 속도는 그 유닛의 이동 값(Top Speed·Turn Radius)을 따른다.

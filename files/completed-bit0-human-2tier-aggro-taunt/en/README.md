@@ -9,7 +9,7 @@
 ```
  Enemy unit status bit 0 (completed) ── cleared to 0
         │
-        ├─▶ ① movement, orders and firing unchanged (they do not check the completed bit)
+        ├─▶ ① movement, orders and firing work (re-chasing a fleeing target stops)
         ├─▶ ② auto-targeting: an incomplete target drops one threat tier (Tier 1)
         │         picks the closest within the highest tier → the completed boss (Tier 0) first
         ├─▶ ③ re-acquire mid-fight: if the current target is Tier 1, search again
@@ -22,7 +22,7 @@
 
 Only bit 0 (completed, `0x1`) of the target enemy's [Status Flags](reference.md#cunit-dc) is cleared. No global data table is touched.
 - The movement update runs movement and pathfinding before it checks the completed bit; the bit only makes it skip syncing subunit turrets.
-- Order processing and weapon fire are not blocked by the completed bit either. So enemies that are neither buildings nor turreted walk in and fight as usual.
+- Order processing and weapon fire are not blocked by the completed bit either. So enemies that are neither buildings nor turreted walk in and fight as usual. Against a fleeing target, they chase only to where it was when they first locked on, then stop, and do not chase again until they get a new order.
 - Filter out: allies, units with a [Sub Unit](reference.md#cunit-70) (Siege Tank, Goliath), and units with building (`0x1`) or two-units-in-one-egg (`0x400`, Zergling, Scourge) in [Units.dat - Advanced Flags](reference.md#eud-664080).
 
 ```eps
@@ -76,6 +76,5 @@ function guardDeathRestoreMelee(u, hpThresholdRaw) {
 ## Caveats
 - **Always restore the completed bit before a unit dies or is removed.** Miss it and the completed unit count keeps growing, throwing off count conditions and supply. Watching the death order is enough on ranged-only maps, but add the HP threshold guard when melee units are involved, and always set it before `RemoveUnit`.
 - **Exclude turreted units, buildings and two-in-one-egg units.** The Siege Tank's and Goliath's turrets come loose from the body, and buildings, Zerglings and Scourge throw off the supply count.
-- **Being "incomplete" has side effects.** Zerg HP regeneration, energy regeneration and hallucination time stop. The unit is also skipped by Medic healing, SCV repair and transport loading.
+- **Being "incomplete" has side effects.** Zerg HP regeneration, energy regeneration and hallucination time stop, and the unit is skipped by SCV repair and by the automatic healing of computer AI Medics. Healing by player-controlled Medics and transport loading work as usual.
 - **The `Bring` condition counts these units only with `AtMost`.** `AtLeast` and `Exactly` miss them, so check counts with `Deaths` or the negation of `AtMost`.
-- **What you see depends on who looks.** An enemy player clicking the unit sees a normal status panel, but spectators, replays and the unit's owner see a construction progress bar.

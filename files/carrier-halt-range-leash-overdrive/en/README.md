@@ -36,7 +36,7 @@
 function armCarrierFortress(u, accel, speed2, dir) {
     if (isCarrierAlive(u) == 0) return 0;            // Carrier or Gantrithor, airborne, alive
     var safeAccel = clampAccel(accel);               // at least 1 (no division by zero)
-    var safeSpeed = clampSpeed2(speed2);             // at most 2048 (no square overflow)
+    var safeSpeed = clampSpeed2(speed2);             // at most 2048 (+8,192px at accel 1, covers whole map)
     bwrite(u + 0x97, 6);                             // Movement State: fortress
     wwrite(u + 0x48, safeAccel);                     // Flingy Acceleration
     dwwrite(u + 0x3C, safeSpeed);                    // Move Speed
@@ -66,5 +66,5 @@ function cutLeashRecall(u) {
 ## Caveats
 - **The leash snaps against moving targets fleeing in the same direction.** If a moving target flees in the same direction as the Carrier's [Velocity Direction 1](reference.md#cunit-23), within ±46.4 degrees (under `0x21`), the engine skips the bonus as 0 and the leash snaps to 10 tiles at once. It holds against stationary targets and opposite-direction fights, so when facing moving targets, set Velocity Direction 1 away from the front.
 - **A fortress Carrier cannot see for itself.** In movement state 6 the Carrier's own sight drops to 0 tiles. You need an Observer or scout to reveal distant targets.
-- **Keep acceleration and speed in range.** Clamp Flingy Acceleration to at least 1 (0 divides by zero and crashes) and Move Speed to at most 2048 (its square overflows the integer range). Do not touch [Order Queue Head](reference.md#cunit-74), [AI Data](reference.md#cunit-134), or the sprite's [Elevation Level](reference.md#csprite-0d) and [Draw Flags](reference.md#csprite-0e).
+- **Keep acceleration and speed in range.** Clamp Flingy Acceleration to at least 1 (0 divides by zero and crashes) and Move Speed to at most 2048 (this value already covers the whole map). Do not touch [Order Queue Head](reference.md#cunit-74), [AI Data](reference.md#cunit-134), or the sprite's [Elevation Level](reference.md#csprite-0d) and [Draw Flags](reference.md#csprite-0e).
 - **It cannot be combined with the in-place air speed pre-spool technique.** The engine clears Movement Flags bit 4 (`0x10`) when a Carrier launches interceptors.

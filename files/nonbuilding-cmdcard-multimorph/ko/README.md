@@ -10,7 +10,7 @@
 ## 개념
 ```
  준비 (프레임 2 이후 한 번)
-   요구 조건 표: 마린·고스트·파이어뱃 조건 낱말을 0xFF0C(애드온 짓는 중 아님)로 제자리 교체
+   요구 조건 표: 마린·고스트·파이어뱃 조건 낱말을 0xFF0C(붙은 애드온 없음)로 제자리 교체
    명령 카드: 7·8번에 원판 훈련 버튼 · 세 종류에 저그 표시 · 건설 이미지 0 · 건설 시간 0
         │
         ▼ 플레이어가 7·8번 클릭
@@ -27,7 +27,7 @@
 → 개념 카드: [요구 조건 표](concepts/unit-reqs.md)
 
 마린·고스트·파이어뱃의 원판 요구 조건에는 배럭이어야 한다는 조건(`0xFF02`, `0x006F`)과 내려앉아 있음 검사(`0xFF05`) 같은 건물 쪽 검사가 들어 있다. 보병이 이 버튼을 누르면 여기서 막힌다.
-- [Unit Reqs data](reference.md#eud-514178) 안의 마린 칸(4낱말), 고스트 칸(6낱말), 파이어뱃 칸(5낱말)의 조건 낱말을 모두 `0xFF0C`(애드온을 짓는 중이 아님)로 바꿔 쓴다. 비건물 유닛은 애드온을 짓지 않으므로 늘 통과하고, 자원·보급·가용성 검사는 그대로 살아 있다.
+- [Unit Reqs data](reference.md#eud-514178) 안의 마린 칸(4낱말), 고스트 칸(6낱말), 파이어뱃 칸(5낱말)의 조건 낱말을 모두 `0xFF0C`(붙은 애드온 없음)로 바꿔 쓴다. 이 조건은 애드온 자리가 `0`인지만 보므로 마린·파이어뱃·고스트는 통과하고, 자원·보급·가용성 검사는 그대로 살아 있다. 마인이 남은 벌처, 안에 유닛이 있는 캐리어·리버, 모선이 있는 인터셉터, 물건을 든 일꾼처럼 이 자리를 다른 뜻으로 쓰는 비건물은 그동안 버튼이 사라진다.
 - 각 칸의 길이와 `0xFFFF` 구분자는 건드리지 않는다. 엔진은 요구 조건을 처음 조회할 때 이 표를 읽어 [Units.dat - Dat Requirement Offset](reference.md#eud-660a70) 색인을 채우므로, 낱말만 바꾸면 색인이 어긋나지 않는다.
 - 이 기법의 초기화 함수는 프레임 2 이상에서만 돌도록 막아 두었다.
 
@@ -60,7 +60,7 @@ function unlockMorphUnitReqs() {
 
 트리거는 매 틱 그 칸을 보고, 비어 있지 않고(`228`이 아님) 지금 종류와 다르면 변신 오더를 끝 단계로 건다.
 - [Secondary Order ID](reference.md#cunit-a6)를 [Nothing 2 (Normal)](reference.md#dat-orders-23)로 비우고, [Main Order State](reference.md#cunit-4e) `2`, [Order Signal](reference.md#cunit-4f)에 완료 신호 `4`를 켠 뒤 [Main Order ID](reference.md#cunit-4d)를 [Unit Morph](reference.md#dat-orders-42)로 쓴다.
-- 세 종류에는 미리 [Units.dat - Group Flags](reference.md#eud-6637a0)의 저그 비트(비트 0)를 켜고, [Units.dat - Construction Animation](reference.md#eud-6610b0)과 [Units.dat - Build Time](reference.md#eud-660428)을 `0`으로 둔다. 그래서 다음 틱에 알 단계 없이 바로 목표 종류로 바뀐다.
+- 세 종류에는 미리 [Units.dat - Group Flags](reference.md#eud-6637a0)의 저그 비트(비트 0)를 켜고, [Units.dat - Construction Animation](reference.md#eud-6610b0)과 [Units.dat - Build Time](reference.md#eud-660428)을 `0`으로 둔다. Construction Animation이 `0`이라 다음 틱에 알 단계 없이 바로 목표 종류로 바뀌고, 저그 비트는 대기열이 빌 때 없는 애니메이션이 불리는 것을 막는다.
 - 변신 비용은 [Units.dat - Mineral Cost](reference.md#eud-663888) `25`, [Units.dat - Gas Cost](reference.md#eud-65fd00) `0`, [Units.dat - Supply Used](reference.md#eud-663ce8) `2`로 두었다. 버튼 툴팁에도 이 값이 뜬다.
 - 같은 유닛 개체가 그대로 바뀌므로 선택, 부대지정, 유닛 포인터가 유지된다. 상태 타이머 칸도 지워지지 않아 인스네어 같은 효과가 변신 뒤에도 이어진다.
 

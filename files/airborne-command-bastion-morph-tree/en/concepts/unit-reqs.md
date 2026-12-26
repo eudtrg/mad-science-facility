@@ -14,7 +14,7 @@ Unit type ──▶ Units.dat - Dat Requirement Offset (start position in the ta
 
 ### Unit Reqs data
 [Unit Reqs data](../reference.md#eud-514178) is a list of 2-byte values. An entry starts with a unit number, then its conditions, and ends with `0xFFFF`.
-- Example conditions: `0xFF02 x` current unit is x, `0xFF05` is landed, `0xFF01` or, `0xFF0E` hangar count cap check, `0xFF0B` always true.
+- Example conditions: `0xFF02 x` current unit is x, `0xFF05` is landed, `0xFF01` or, `0xFF0E` hangar count cap check, `0xFF0B` not an SCV constructing a building (always true for other units).
 - Unit requirements have their own handler. Order, research, tech use and upgrade requirements use other tables and another handler.
 
 ### Units.dat - Dat Requirement Offset

@@ -22,8 +22,8 @@
 ### ① Status function table — swap only the display function
 [Unit Information](reference.md#eud-5193a0) is a global table with one 12-byte row per unit type (228 types). Each row holds a check function (+4) that decides whether to redraw the status panel and a display function (+8) that draws it.
 - The EUD write validator does not tell the two fields apart and checks both against the same allow-list tag. So an allowed check function that takes no arguments and does nothing can go into the display function field. At this call site the caller cleans up the argument stack, so the different argument count does not throw the stack off.
-- The stock check function of the 83 normal combat unit types is registered with the wrong allow tag. Once overwritten, writing the original value back is silently skipped and memory does not change. The display functions of all 228 types and the no-op function all have proper tags.
-- So normally only the display function is swapped and the check function is left alone. That keeps a full restore possible at any time.
+- The stock check function of the 83 normal combat unit types, the display functions of all 228 types and the no-op function all have proper status-panel tags, so they can be restored to their original values.
+- Normally, only the display function is swapped and the check function is left alone.
 
 ```eps
 // Global Unit Information table: 12 bytes per type (+4 check function, +8 display function)
@@ -51,7 +51,7 @@ The routine that switches to a single selection leaves hiding the previous widge
 ### ④ Death flush — hide dead cards first
 Once a member dies and its [Sprite](reference.md#cunit-0c) is freed, clicking its card follows an empty pointer and crashes. So check every frame that the members are alive, and flush as soon as even one dies.
 - Alive means: the unit pointer exists, [Main Order ID](reference.md#cunit-4d) is not `0` ([Die](reference.md#dat-orders-0)), and HP and sprite are not `0`. It is caught on the frame the unit enters the death order.
-- The flush writes the original display function back, also writes an allowed check function that redraws every frame for owned units into the check function field, and sets [Selection Status Refresh Flag](reference.md#eud-59723c) to `1`. Even with an ally selected whose HP equals party slot 0, the dead party bar hides on the next frame.
+- The flush writes the original display function back, also writes an allowed check function that redraws every frame for owned units into the check function field, and sets [Selection Status Refresh Flag](reference.md#eud-59723c) to `1`. Even with an ally selected whose HP equals party slot 0, the dead party bar hides on the next frame, and one or more frames later the check function is restored to its saved original value.
 
 ```eps
 function isPartyUnitAlive(u) {
@@ -72,6 +72,6 @@ To end the locked party bar, write only the original display function back and s
 ## Caveats
 - **Status functions apply to the whole unit type.** When any player's unit of that type is single-selected, the HP numbers, kill count and attack/armor upgrade icons are not shown. The portrait and command card stay normal.
 - **Skipping the death watch crashes the game.** If a locked member dies and its sprite is freed, clicking its icon or Shift/Ctrl-clicking inside the panel dereferences an empty pointer. Check every frame that members are alive and flush the moment one dies.
-- **The flush changes the check function too.** Normal combat unit types cannot get their original check function back, so after a flush the check function stays as the per-frame one.
+- **The flush changes the check function too.** Read the original check function at start-up, and restore it one or more frames after the flush.
 - **The back shows through between columns 1 and 2.** The large wireframe that reappears after a single selection peeks through the narrow gap between the first and second party card columns. Columns 3 to 6 do not overlap it.
 - **An empty selection means re-selecting the party.** Clicking empty ground leaves no unit selected, and the engine hides every status widget and resets the layout.

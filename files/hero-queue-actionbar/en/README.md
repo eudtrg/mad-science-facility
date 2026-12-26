@@ -18,7 +18,7 @@ While Jim Raynor fights Zerglings, the command card on the right stays as it is,
  ③ Slot clicks            ── clicking an icon sends a synced cancel command that shifts the queue → detect the changed slot
         │
         ▼
- ④ Restoring              ── restore display function + per-frame check → alternate check one frame later
+ ④ Restoring              ── restore display function + per-frame check → original check one frame later
 ```
 
 ### ① Status function hookup — give the hero a build queue panel
@@ -76,9 +76,9 @@ function pollActionBarClick(hero, i0, i1, i2, i3, i4) {
 ```
 
 ### ④ Restoring — back to the combat panel without touching HP
-The stock check function of normal combat units is registered in the EUD write allow-list with the wrong tag, so writing it back does not change memory.
+The stock check function of normal combat units is registered in the EUD write allow-list as a status panel function, so writing it back restores memory.
 - First unlink the dummy (secondary order `23`, [Unit beingBuilt](reference.md#cunit-ec) `0`, slot 0 `0xE4`), then write the original combat display function as the display function and the per-frame refresh function for owned units as the check function. The original combat panel returns on the next frame without changing HP.
-- One or more frames later, switch the check function to the alternate combat check function, which has a proper tag, so the panel stops redrawing every frame and only redraws on changes.
+- One or more frames later, restore the check function to the saved stock check function so the panel stops redrawing every frame and only redraws on changes.
 
 ## Caveats
 - **Icon and dummy data are shared by all players.** The status functions apply to the whole hero type, but your own units with an empty queue, enemies and allies fall back to the combat panel on their own. The dummy's [Units.dat - Build Time](reference.md#eud-660428) and the mineral and gas costs of the five icon types are global data, though, so pick unit numbers that normal production does not use.

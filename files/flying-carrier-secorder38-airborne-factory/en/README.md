@@ -53,7 +53,7 @@ flushCommandCard();  // Current Button Set = 0xFFFF
 → Concept card: [Build queue](concepts/build-queue.md)
 - The standard train packet does not check for a building. As long as the requirement passes, it puts the unit in [Build Queue 1](reference.md#cunit-98) to [Build Queue 5](reference.md#cunit-a0) and turns on [Train (Normal)](reference.md#dat-orders-38) in [Secondary Order ID](reference.md#cunit-a6).
 - This secondary order's child creation step lets the Carrier and Reaver families through among non-buildings; this technique uses only the Carrier family. The step creates a hidden child unit and hangs it in [Unit beingBuilt](reference.md#cunit-ec), and for a Siege Tank it creates the turret [Sub Unit](reference.md#cunit-70) as well.
-- The Carrier counts as a Protoss unit, so it runs with no Pylon power check. The Carrier's status panel also draws the stock five-slot icons and progress bar whenever its build queue is not empty.
+- The Carrier runs without Pylon power. The Carrier's status panel also draws the stock five-slot icons and progress bar whenever its build queue is not empty.
 - Every train and cancel is a standard synced packet, so it behaves the same in single player, multiplayer and replays.
 
 ### ④ Creation bracket — blocking the missing work animations

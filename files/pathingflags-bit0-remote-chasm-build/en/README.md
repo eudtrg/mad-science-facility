@@ -13,7 +13,7 @@ A 2-tile-wide water channel separates the south shore from an island to the nort
         │
         ▼ build order to a shore SCV
  ② Start promotion     ── within 128 pixels, snap the move destination to its own position and raise the state to 1
-        │                 (otherwise a pathfinding failure cancels the build in the same tick)
+        │                 (otherwise the SCV walks to the nearest reachable spot and stops, and the build is canceled)
         ▼ right after starting
  ③ Shore anchoring     ── restore the cleared collision bit and pin the construct order at state 7 → welds from the shore
         │
@@ -27,11 +27,11 @@ When the building placement check asks whether a ground worker is in the same wa
 - Setting bit 0 back to `1` blocks building across the channel again at once.
 - Clearing the bit alone does not get anything started. The SCV wanders up to 158 pixels off the shore and builds nothing. You need ② and ③ as well.
 
-### ② Start promotion — start building before the pathfinding failure hits
+### ② Start promotion — start building before it walks off
 → Concept card: [Current order](concepts/current-order.md)
 
-When a shore SCV receives [Build (SCV)](reference.md#dat-orders-30) state 0 toward a target across water, within the same tick the pathfinding failure snaps [Target Pos X](reference.md#cunit-10) and [Target Pos Y](reference.md#cunit-12) back to its current position, sets the unreachable bit ([Status Flags](reference.md#cunit-dc) bit 19, `0x00080000`) and cancels the build order.
-- Catch this state first in a trigger every frame. If the SCV's position ([Position X](reference.md#cunit-28), [Position Y](reference.md#cunit-2a)) is within 128 pixels of the building center ([Order Target X](reference.md#cunit-58), [Order Target Y](reference.md#cunit-5a)), snap the move destination to the current position, clear the unreachable bit, then set [Main Order State](reference.md#cunit-4e) to `1` and [Order Queue Timer](reference.md#cunit-85) to `0`. That skips the race and starts construction right away.
+When a shore SCV receives [Build (SCV)](reference.md#dat-orders-30) state 0 toward disconnected ground across water, pathfinding plots a route to the nearest reachable spot, moves [Target Pos X](reference.md#cunit-10) and [Target Pos Y](reference.md#cunit-12) there, and sets the unreachable bit ([Status Flags](reference.md#cunit-dc) bit 19, `0x00080000`). Once the SCV walks there and stops, the build order is canceled. Only when no path can be built at all does it retry about 10 frames later and snap the target back to its current position.
+- Catch this state first in a trigger every frame. If the SCV's position ([Position X](reference.md#cunit-28), [Position Y](reference.md#cunit-2a)) is within 128 pixels of the building center ([Order Target X](reference.md#cunit-58), [Order Target Y](reference.md#cunit-5a)), snap the move destination to the current position, clear the unreachable bit, then set [Main Order State](reference.md#cunit-4e) to `1` and [Order Queue Timer](reference.md#cunit-85) to `0`. That starts construction right away before it walks off.
 - Put the building to make, [Terran Missile Turret](reference.md#dat-units-124), [Terran Bunker](reference.md#dat-units-125) or [Terran Barracks](reference.md#dat-units-111), into the [Build Queue 1](reference.md#cunit-98) cell that [Build Queue Slot](reference.md#cunit-a4) `0` points to.
 
 ```eps

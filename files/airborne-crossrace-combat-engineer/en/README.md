@@ -30,7 +30,7 @@ Copy the seven stock SCV buttons (move, stop, attack, repair, basic build, advan
 ### ② Requirements — swaps a single operand word
 → Concept card: [Requirement table](concepts/unit-reqs.md)
 
-No code on the Terran build and repair paths compares unit IDs directly. Only the "current unit is SCV" blocks in [Order Req Data](reference.md#eud-514cf8) and [Unit Reqs data](reference.md#eud-514178) pick out the SCV.
+No code deciding who can build or repair compares unit IDs directly. Only the "current unit is SCV" blocks in [Order Req Data](reference.md#eud-514cf8) and [Unit Reqs data](reference.md#eud-514178) pick out the SCV. Other commands are blocked during construction only for the SCV (`7`), so a Wraith stops building if given a right-click or move order while constructing.
 - In the order requirements of [Build (SCV)](reference.md#dat-orders-30), [Is Building (SCV)](reference.md#dat-orders-33), [Repair Unit (SCV)](reference.md#dat-orders-34) and [Repair Unit (Obscured)](reference.md#dat-orders-35), and in the unit requirements of the 12 Terran buildings (`106`–`125`), change only the operand `7` (SCV) to `8` (Wraith).
 - Block structure and length stay the same, so the requirement positions the engine precomputed still line up.
 

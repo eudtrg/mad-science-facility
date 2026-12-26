@@ -30,8 +30,8 @@
 - [HP](reference.md#cunit-08)가 0이면 전투 사망이고, 가해자는 마지막 공격자다.
 - 체력이 남았는데 [Status Flags](reference.md#cunit-dc)에 `0x80000000`이 서 있으면 자폭이다. [Zerg Scourge](reference.md#dat-units-47)·[Infested Terran](reference.md#dat-units-50)·[Protoss Scarab](reference.md#dat-units-85)이며, 피해자의 `Deaths`는 오르지 않는다.
 - [Spider Mine](reference.md#dat-units-13)이고 [Order Signal](reference.md#cunit-4f)의 `1`(`sigorder 1`)이 서 있으면 마인 기폭이다. 같은 틱에 `KillUnit`이 겹쳐도 이 비트로 가른다.
-- 그 유닛 종류·주인의 `Deaths`([Death Table Start](reference.md#game-b274))가 이번 틱에 올랐으면 컨슘·브루들링·감염 같은 즉사 주문이다.
-- 나머지는 트리거 경로다. 다음 틱에 [Sprite](reference.md#cunit-0c)가 0이면 `RemoveUnit`, 사망 애니메이션 동안 스프라이트가 남아 있으면 `KillUnit`이다.
+- 그 유닛 종류·주인의 `Deaths`([Death Table Start](reference.md#game-b274))가 이번 틱에 올랐으면 컨슘·브루들링·감염 같은 즉사 주문이다. 전투로 격추된 수송선에 타고 있던 유닛도 체력이 남은 채 `Deaths`가 올라 이 갈래로 묶인다.
+- 나머지는 트리거 경로다. 다음 틱에 [Sprite](reference.md#cunit-0c)가 0이면 `RemoveUnit`, 사망 애니메이션 동안 스프라이트가 남아 있으면 `KillUnit`이다. 제거 타이머가 다한 브루들링 등도 트리거 경로로 똑같이 잡힌다.
 
 ```eps
 function classifyDeathTick(u, uid, deathsDelta) {
@@ -73,7 +73,7 @@ function rollbackAllyKill6Tables(killer, victimOwner, uid) {
 ```
 
 ### ③ 사후 착탄 — 가해자 칸이 빈 처치를 찾아낸다
-탄환을 쏜 유닛이 맞기 전에 사라지면 엔진이 탄환의 발사자 포인터([source](reference.md#cbullet-64))를 0으로 지운다. 그 탄에 죽은 유닛은 [Last Attacking Player](reference.md#cunit-90)가 `8`로 남는데, 처치 수 표와 유닛 처치 수·점수는 쏜 플레이어 쪽으로 그대로 오른다.
+탄환을 쏜 유닛이 맞기 전에 사라지면 엔진이 탄환의 발사자 포인터([source](reference.md#cbullet-64))를 0으로 지운다. 그 탄은 [Last Attacking Player](reference.md#cunit-90)를 건드리지 않으므로, 맞은 적이 없는 유닛만 `8`로 남고 처치 수 표와 유닛 처치 수·점수는 쏜 플레이어 쪽으로 오른다. 이미 다른 적에게 맞은 유닛에는 그 적의 번호가 남아, 아래 분기로 표를 되돌리지 못하거나 엉뚱한 플레이어의 표가 깎인다.
 - 전투 사망인데 마지막 공격자가 `8` 이상이면, 동맹 플레이어마다 [Killed Unit Counts Table](reference.md#game-87b4)의 그 유닛 종류 칸을 직전 틱 기록과 비교한다.
 - 늘어난 플레이어가 가해자다. 그 플레이어의 표를 ②와 같은 방법으로 같은 틱에 되돌린다.
 - 이를 위해 추적할 유닛 종류의 처치 수 표 칸(플레이어 0~7)을 매 프레임 끝에 기록해 둔다.

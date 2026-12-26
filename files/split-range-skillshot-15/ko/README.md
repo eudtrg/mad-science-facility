@@ -11,7 +11,7 @@
  ① 버튼과 조준 커서 ── 기술 에너지 0 + 기술 사용 버튼 → 에너지 0 유닛도 원판 조준 커서를 연다
         │  클릭 (유닛 · 빈 땅 · 검은 안개, Shift 예약 포함)
         ▼
- ② 오더 표 설정     ── 안개 클릭 허용 · 요구 조건 바로 통과 · 예약 허용 → 표준 명령으로 보낸다
+ ② 오더 표 설정     ── 안개 속 건물도 땅 클릭 처리 · 요구 조건 바로 통과 · 예약 허용 → 표준 명령으로 보낸다
         │
         ▼ 유닛이 스킬 오더를 받으면
  ③ 분할 사거리 무기 ── 최대 사거리는 맵 전체라 걷지 않고,
@@ -30,7 +30,7 @@
 → 개념 카드: [요구 조건 표](concepts/unit-reqs.md)
 
 스킬로 쓸 오더마다 Orders.dat 일곱 칸을 맞춘다.
-- [Orders.dat - Obscured Order](reference.md#eud-665400) `0xBD`: 탐험하지 않은 검은 안개나 회색 안개를 찍어도 땅 클릭처럼 통과한다.
+- [Orders.dat - Obscured Order](reference.md#eud-665400) `0xBD`: 안개 속에 남은 건물 그림 위를 찍어도 땅 클릭으로 보낸다.
 - [Orders.dat - Use Weapon Targeting](reference.md#eud-664b00) `0`: 무기의 표적 종류 제한을 건너뛰어 땅과 유닛을 모두 받는다.
 - [Orders.dat - Can Be Queued](reference.md#eud-665700) `1`: 이동 중 `Shift`로 대기열에 이어 예약할 수 있다.
 - [Orders.dat - Energy Technology](reference.md#eud-664e00) `0x2C`(기술 없음): 명령 검증이 기술 요구 대신 오더 요구 표를 본다. 이때 [Orders.dat - Dat Requirement Offset](reference.md#eud-665580)을 `3`으로 두면 [Order Req Data](reference.md#eud-514cf8) 안에서 바로 `0xFFFF` 끝표시가 오는 자리를 가리켜, 환영이 아닌 모든 유닛이 연구나 유닛 종류 제한 없이 통과한다.
@@ -46,7 +46,7 @@ function setupSkillOrder(ord, tech, icon) {
     bwrite(ORD_TECH + ord, 0x2C);        // 기술 대신 오더 요구 표
     wwrite(ORD_HILITE + ord * 2, icon);  // 예약 수 갱신용 아이콘
     wwrite(ORD_REQ + ord * 2, 3);        // 바로 끝나는 요구 조건
-    bwrite(ORD_OBSCURED + ord, 0xBD);    // 안개 클릭 통과
+    bwrite(ORD_OBSCURED + ord, 0xBD);    // 안개 속 건물도 땅 클릭으로
 }
 ```
 

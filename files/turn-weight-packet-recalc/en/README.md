@@ -3,7 +3,7 @@
 ## What the video shows
 Select the P1 Marine and right-click one of the three beacons at the bottom to change the speed. Two Vultures circling the track at the top show the speed and any stutter; the on-screen text is the current frame length, turn weight and turn rate.
 
-- Protoss beacon (Turbo `10`ms): the Vultures speed up to 100 fps without stuttering.
+- Protoss beacon (Turbo `10`ms): the Vultures speed up to 100 fps without stuttering. The screen briefly shows `W: 8333 TR: 12`, then switches to `W: 4167 TR: 24` and stays there.
 - Zerg beacon (Slow `120`ms): a smooth slow motion at about 8 fps.
 - Terran beacon (Normal `42`ms): back to the original speed. All three beacons send turn rate `12`.
 
@@ -40,6 +40,8 @@ On receiving the turn rate command `[0x5F, N]`, the engine changes the current t
 | `10`ms (100 fps) | `12` | `8333` |
 | `10`ms | `24` | `4167` |
 | `120`ms (about 8 fps) | `12` | `1000` (computed `694`) |
+
+In a room opened with automatic turn rate, the engine raises the turn rate back up on its own, and the weights are recalculated then too so the game does not stutter.
 
 ### ③ Appending to the send buffer — protect the first 7 bytes
 Each turn the engine sends the [Network Buffer](reference.md#eud-654880), resets [Network Buffer Used](reference.md#eud-654aa0) to `0`, and, for a multiplayer participant, immediately puts a 7-byte sync checksum command at the front of the buffer. So when triggers run, the length is `7` or more in multiplayer and `0` in single player.

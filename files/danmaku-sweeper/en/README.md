@@ -8,7 +8,7 @@
 ## Concepts
 ```
  Weapon Damage Factor = 2 ── two bullets at once
-        │  the engine adds +launch spin to the first and -launch spin to the second
+        │  the engine adds opposite-sign launch spin to the two bullets
         ▼
  Weapon Behavior = 9 ── ignores the target position, flies straight that way to (max range + 20px)
         │
@@ -35,7 +35,7 @@ While the bullet is alive, sprite 510's stock script creates a child sprite 511 
 → Concept card: [Weapon behaviors and spell-order attacks](concepts/spell-weapons.md)
 
 Pick an ordinary weapon `W`, not the Lurker's ([Subterranean Spines](reference.md#dat-weapons-109), `109`). The example uses the Dragoon weapon [Phase Disruptor (Normal)](reference.md#dat-weapons-66) (`66`).
-- [Weapons.dat - Damage Factor](reference.md#eud-6564e0) `2`: when creating two bullets at once, the engine first adds `+launch spin` to the first bullet's direction and `-launch spin` to the second. They come out as a mirrored pair.
+- [Weapons.dat - Damage Factor](reference.md#eud-6564e0) `2`: when creating two bullets at once, the engine adds opposite-sign launch spin to the two bullets so they come out as a mirrored pair.
 - [Weapons.dat - Behavior](reference.md#eud-656670) `9`: instead of the target position, the endpoint is fixed straight along the launch direction at `max range + 20px`. With [Weapons.dat - Maximum Range](reference.md#eud-657470) `300`, it pierces 320 px in a straight line.
 - [Weapons.dat - Graphics](reference.md#eud-656ca8) `174`, [Weapons.dat - Target Flags](reference.md#eud-657998) `3` (ground and air), [Weapons.dat - Effect](reference.md#eud-6566f8) `3` (enemy splash), [Weapons.dat - Splash Inner Radius](reference.md#eud-656888), [Middle](reference.md#eud-6570c8) and [Outer](reference.md#eud-657780) all `22`, [Weapons.dat - Damage Amount](reference.md#eud-656eb0) `20`, [Weapons.dat - Cooldown](reference.md#eud-656fb8) `5`.
 

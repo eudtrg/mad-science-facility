@@ -55,15 +55,15 @@ bwrite(UNIT_AI_FLAGS + uid, origAi);
 
 ### ③ 날아가는 배틀크루저 수리 — 유휴 SCV가 건물 목록을 돈다
 놀고 있는 컴퓨터 일꾼은 마을 건물 목록을 돌며 [Connected Unit](reference.md#cunit-80)이 `0`인지, 안전한 곳인지, 완성됐는지, 체력이 깎였는지만 본다. 건물 비트는 다시 보지 않고, 거리 제한 없이 [Repair Unit (SCV)](reference.md#dat-orders-34)를 건다. 그래서 맵 끝까지 날아간 배틀크루저도 쫓아간다.
-- AI 수리 처리는 대상이 움직이는 중([Status Flags](reference.md#cunit-dc) `0x20000`)이면 수리를 멈춘다. 매 프레임 이 비트를 끈다.
+- AI SCV는 대상의 이동 가능 비트([Status Flags](reference.md#cunit-dc) `0x20000`)가 켜져 있으면 대상의 오더 목표가 자기일 때만 수리를 이어 간다. 이 비트는 서 있는 배틀크루저에도 늘 켜져 있으므로 한 번 꺼 둔다. 끈 채 멀리 가거나 죽으면 원래 자리에 다른 비행 유닛을 미는 값이 남는다.
 - [Connected Unit](reference.md#cunit-80)은 한 기만 수리하게 잠그는 칸이다. 체력이 덜 찼으면 `0`으로 비워 유휴 SCV 전원이 한꺼번에 붙게 한다.
-- 배틀크루저는 [Movement State](reference.md#cunit-97)를 `7`(공중 직접 이동)로 두고 [Target Pos X](reference.md#cunit-10)·[Next Movement Waypoint X](reference.md#cunit-18)·[Next Target Waypoint X](reference.md#cunit-1c)에 목표 좌표를 써서 날린다. 이 이동은 `0x20000`을 켜지 않는다.
+- 배틀크루저는 [Movement State](reference.md#cunit-97)를 `7`(공중 직접 이동)로 두고 [Target Pos X](reference.md#cunit-10)·[Next Movement Waypoint X](reference.md#cunit-18)·[Next Target Waypoint X](reference.md#cunit-1c)에 목표 좌표를 써서 날린다.
 - 용접 사거리는 5픽셀이라, [Flingy Top Speed](reference.md#cunit-34)를 `180`쯤으로 낮춰 SCV보다 느리게 난다.
 
 ```eps
 function keepAirRepairable(u, maxHpFixed) {
     if (isAliveUnit(u) == 0) return;
-    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF); // 움직임 비트 끄기
+    dwwrite(u + 0xDC, dwread(u + 0xDC) & 0xFFFDFFFF); // 이동 가능 비트 끄기
     if (dwread(u + 0x08) < maxHpFixed) {
         dwwrite(u + 0x80, 0);                         // 수리 잠금 풀기
     }

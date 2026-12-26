@@ -23,7 +23,7 @@
 → Concept card: [Weapon behaviors and spell-order attacks](concepts/spell-weapons.md), [Images and iscript](concepts/iscript.md)
 The common spell handler checks the Psionic Storm range (9 tiles, 288px) and tech cost ([Psionic Storm](reference.md#dat-techdata-19), 75 energy) in order 142 ([Use Ability (Psionic Storm)](reference.md#dat-orders-142)), then hands the [Orders.dat - Animation](reference.md#eud-664d40) number to iscript as an animation number with no upper-limit check.
 - Change it from the stock `7` to `232`. Entry 232 of iscript `158`, shared by the High Templar, Tassadar and Aldaris, runs only `useweapon 82` and `sigorder 1`, with no frame change or random call, then moves on to the idle loop.
-- So it creates no Scarab unit and spawns a [Scarab](reference.md#dat-weapons-82) bullet right at the clicked position ([Order Target X](reference.md#cunit-58) / [Order Target Y](reference.md#cunit-5a)). The bullet script (`292`) deals the blast damage after 7 frames and removes itself after 8.
+- So it creates no Scarab unit and spawns a [Scarab](reference.md#dat-weapons-82) bullet right at the clicked position ([Order Target X](reference.md#cunit-58) / [Order Target Y](reference.md#cunit-5a)). The bullet script (`292`) deals the blast damage after 5 frames and removes itself after 6.
 - The circular impact marker is hidden in the stock game (invisible and silent). Setting sprite `370`'s [Sprites.dat - Visible](reference.md#eud-665c48) to `1` shows it on screen.
 
 ```eps
@@ -61,5 +61,5 @@ function releaseCasterIfDone(u) {
 
 ## Caveats
 - **Both fields are shared by the whole map.** Animation applies to every player's Psionic Storm cast. Visible `1` on sprite `370` also shows a 6-frame circular impact marker for all 19 weapons sharing bullet flingy `172` ([White Circle (Invisible)](reference.md#dat-flingy-172)): Scarab, flamethrower, Warp Blades, Spider Mine, Disruption Web, Stasis, Irradiate and more. When you need stock behavior, restore the backed-up values (`7`, `0`) or turn off just the marker.
-- **Block Infested Kerrigan.** She is the only non-Templar unit with a stock Psionic Storm button, and since she uses iscript `20`, entry 232 jumps out of valid range and crashes the game. Restrict casters to the High Templar (`67`), Tassadar (`79`) and Aldaris (`87`), and on maps where Kerrigan appears, cancel her back to order 2 every frame the moment she enters order 142.
+- **Block Infested Kerrigan.** She is the only non-Templar unit with a stock Psionic Storm button, and since she uses iscript `20`, only her energy is spent, with neither storm nor blast. Restrict casters to the High Templar (`67`), Tassadar (`79`) and Aldaris (`87`), and on maps where Kerrigan appears, cancel her back to order 2 every frame the moment she enters order 142.
 - **Clicking your own unit or dropping near allies hurts them.** Clicking ground or an enemy spares same-player non-target units next to it. But targeting your own unit directly, or dropping it near an allied player's (P2 and so on) units, deals the full 100–125 damage.

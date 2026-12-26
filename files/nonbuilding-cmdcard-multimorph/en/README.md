@@ -10,7 +10,7 @@ The text at the top shows the current type, the morph count and minerals. `[J]` 
 ## Concepts
 ```
  Setup (once, at frame 2 or later)
-   Requirement table: replace Marine, Ghost and Firebat condition words in place with 0xFF0C (not building an add-on)
+   Requirement table: replace Marine, Ghost and Firebat condition words in place with 0xFF0C (no add-on attached)
    Command card: stock train buttons on 7 and 8 · Zerg flag on the three types · construction image 0 · build time 0
         │
         ▼ player clicks 7 or 8
@@ -27,7 +27,7 @@ The text at the top shows the current type, the morph count and minerals. `[J]` 
 → Concept card: [Requirement table](concepts/unit-reqs.md)
 
 The stock requirements for Marine, Ghost and Firebat include building-side checks such as "current unit is a Barracks" (`0xFF02`, `0x006F`) and "is landed" (`0xFF05`). An infantry unit pressing the button is stopped there.
-- In [Unit Reqs data](reference.md#eud-514178), overwrite every condition word of the Marine entry (4 words), the Ghost entry (6 words) and the Firebat entry (5 words) with `0xFF0C` (not building an add-on). Non-building units never build add-ons, so it always passes, while the resource, supply and availability checks stay alive.
+- In [Unit Reqs data](reference.md#eud-514178), overwrite every condition word of the Marine entry (4 words), the Ghost entry (6 words) and the Firebat entry (5 words) with `0xFF0C` (no add-on attached). This checks only that the add-on field is `0`, so Marines, Firebats and Ghosts pass while the resource, supply and availability checks stay alive. Non-buildings that use that field for something else, such as Vultures with mines left, Carriers or Reavers holding units, Interceptors with a parent, and workers carrying an item, lose the button while it is non-zero.
 - Leave each entry's length and its `0xFFFF` terminator untouched. On the first requirement lookup the engine reads this table to fill the [Units.dat - Dat Requirement Offset](reference.md#eud-660a70) index, so changing only the words keeps the index aligned.
 - This technique's setup function is gated to run only at frame 2 or later.
 
@@ -60,7 +60,7 @@ Pressing 7 or 8 makes the stock train handler check resources and supply, write 
 
 Each tick the trigger checks that slot, and if it is not empty (not `228`) and differs from the current type, it puts the morph order at its final state.
 - Clear [Secondary Order ID](reference.md#cunit-a6) to [Nothing 2 (Normal)](reference.md#dat-orders-23), set [Main Order State](reference.md#cunit-4e) to `2`, turn on the done signal `4` in [Order Signal](reference.md#cunit-4f), then write [Unit Morph](reference.md#dat-orders-42) to [Main Order ID](reference.md#cunit-4d).
-- The three types have the Zerg bit (bit 0) of [Units.dat - Group Flags](reference.md#eud-6637a0) turned on in advance, and [Units.dat - Construction Animation](reference.md#eud-6610b0) and [Units.dat - Build Time](reference.md#eud-660428) set to `0`. So on the next tick the unit becomes the target type with no egg stage.
+- The three types have the Zerg bit (bit 0) of [Units.dat - Group Flags](reference.md#eud-6637a0) turned on in advance, and [Units.dat - Construction Animation](reference.md#eud-6610b0) and [Units.dat - Build Time](reference.md#eud-660428) set to `0`. With Construction Animation at `0`, the unit becomes the target type on the next tick with no egg stage, and the Zerg bit keeps a missing animation from being called when the queue empties.
 - The morph cost is [Units.dat - Mineral Cost](reference.md#eud-663888) `25`, [Units.dat - Gas Cost](reference.md#eud-65fd00) `0`, [Units.dat - Supply Used](reference.md#eud-663ce8) `2`. The button tooltip shows these values too.
 - The same unit object changes type, so selection, control groups and the unit pointer are kept. Status timer fields are not cleared either, so effects such as Ensnare continue after the morph.
 

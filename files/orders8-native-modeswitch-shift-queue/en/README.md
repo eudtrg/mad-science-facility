@@ -51,6 +51,6 @@ Some transformations clear the remaining queue when they finish, so the result d
 
 ## Caveats
 - **Both tables are shared by the whole map.** [Orders.dat - Can Be Queued](reference.md#eud-665700) and [Orders.dat - Highlight Button](reference.md#eud-664ec0) apply to every player and every unit using that order. When a stage change needs the original rules back, revert with `disableNativeShiftQueue()`.
-- **Do not leave the highlight icon empty.** Turning on only the queueable flag for an order whose stock value is `0xFFFF` removes the per-unit limit of 8. The engine stops accepting once global order pool usage reaches 90%, but at that point other units' Shift orders are rejected too. Always write a valid icon ID alongside.
+- **Do not leave the highlight icon empty.** Turning on only the queueable flag for an order whose stock value is `0xFFFF` removes the per-unit limit of 8. Once global order pool usage reaches 90%, the engine stops accepting new orders, and at that point other units stop taking any commands too. Always write a valid icon ID alongside.
 - **Leave out the unload order.** Order 111 ([Unload Unit (Transport)](reference.md#dat-orders-111)) is used not only by Bunkers but also by transports unloading after a move ([Move&Unload Unit (Transport)](reference.md#dat-orders-112)), so it is excluded from this unlock.
 - **Instant buttons need a Shift+click on the command card.** The client ignores keyboard hotkeys such as `Shift+O`. Shift+left-click the button in slot 7 for siege and unsiege, and slot 9 for burrow.

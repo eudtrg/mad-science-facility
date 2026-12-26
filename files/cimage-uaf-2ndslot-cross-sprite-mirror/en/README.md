@@ -84,7 +84,7 @@ To make the curved chase visible, set [Weapons.dat - Remove After](reference.md#
 
 ## Caveats
 - **Every table used is shared by the whole map.** The Sprites.dat, Images.dat and Units.dat fields apply to all players and every unit or image of that type, and the three missile fields to the whole weapon. Restore the mirror unit bracket's 8 fields within the same tick, spark `214` at frame D, and the three missile fields when the scene changes. It is an ordered synced sequence, so run it identically in every player's triggers in the same frame.
-- **The anchor and the hijacking image must match in GRP frame count and 32-direction turning.** Mutalisk 85 frames to 85 frames, Wraith 17 frames to the air missile's 17 frames: matched like this, frames never go out of range.
+- **The anchor must match the hijacking image in 32-direction turning and frame layout, and have enough frames.** The anchor takes the source's base frame, direction slot and flip and draws that frame number from its own GRP, so the total frame counts do not have to match as long as the anchor's frame count is greater than that number. The pairs used here are Mutalisk 85 frames to 85 frames and Wraith 17 frames to the air missile's 17 frames.
 - **Use only non-building, subunit-free units with normal movement as the mirror unit.**
 - **No other image may be created or freed around D+3.** If another effect, bullet or unit allocates or frees an image between the trap being freed and the trigger's creation, the 2nd slot order shifts. Place stage decorations and vision units before frame T.
 - **When cleaning up, remove the mirror unit before the source.** The mirror unit's main graphic points at the source's image.
